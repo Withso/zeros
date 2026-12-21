@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WorkspaceHistoryStateSchema, WorkspaceMessageRowSchema } from "./workspace-transcript";
 import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import {
   RemoteOperationReceiptSchema, RemotePrincipalSchema, RemoteWorkspaceBindingSchema,
@@ -36,7 +37,7 @@ export function workspaceScopeKey(scope: WorkspaceScope): string {
 }
 
 const capability = z.enum([
-  "view", "history", "snapshot", "replay", "pending", "answer", "status", "prompt", "runtime",
+  "view", "history", "transcript", "snapshot", "replay", "pending", "answer", "status", "prompt", "runtime",
   "notifications", "browser", "preview", "ports", "browser-use", "computer-use",
   "ios-simulator", "android-emulator", "design", "design-capture",
 ]);
@@ -107,6 +108,7 @@ export function acceptWorkspaceSession(offer: WorkspaceHello | null, input: unkn
 }
 
 const pageSize = z.int().min(1).max(100);
+const transcriptLimit = 1000;
 const cursor = z.strictObject({ scope: WorkspaceScopeSchema, streamId: id, sequence: z.int().nonnegative() });
 export type WorkspaceCursor = z.infer<typeof cursor>;
 const permission = z.strictObject({ permissionId: id, turnId: id, resolverEpoch: z.int().positive(), expiresAt: time });
@@ -118,6 +120,10 @@ const envelope = { ...channel, requestId: uuid };
 export const WorkspaceRequestSchema = z.discriminatedUnion("method", [
   z.strictObject({ ...envelope, method: z.literal("view") }),
   z.strictObject({ ...envelope, method: z.literal("history"), limit: pageSize, before: id.optional() }),
+  z.strictObject({
+    ...envelope, method: z.literal("transcript"), limit: z.int().min(1).max(transcriptLimit),
+    beforeMsgId: WorkspaceMessageRowSchema.shape.msgId.optional(),
+  }),
   z.strictObject({ ...envelope, method: z.literal("snapshot") }),
   z.strictObject({ ...envelope, method: z.literal("replay"), cursor, limit: pageSize }),
   z.strictObject({ ...envelope, method: z.literal("pending") }),
@@ -136,6 +142,15 @@ const page = {
   messages: z.array(message).max(100).refine(rows => distinct(rows.map(row => row.id))),
   before: id.nullable(),
 };
+const transcript = z.strictObject({
+  messages: z.array(WorkspaceMessageRowSchema).max(transcriptLimit),
+  turnOpening: WorkspaceMessageRowSchema.optional(),
+  historyState: WorkspaceHistoryStateSchema.optional(),
+  messageFeed: z.strictObject({ epoch: z.string().min(1).max(256), sequence: time }).optional(),
+}).refine(({ messages, turnOpening }) =>
+  distinct(messages.map(row => row.msgId)) &&
+  (!turnOpening || (messages.length > 0 && messages.every(row => row.msgId !== turnOpening.msgId))));
+export type WorkspaceTranscriptWindow = z.infer<typeof transcript>;
 const view = z.strictObject({ revision: id, state: z.enum(["idle", "working", "needs-answer", "stopped", "error"]) });
 const event = z.strictObject({
   sequence: z.int().positive(), type: z.enum(["changed", "permissions-changed", "status-changed"]),
@@ -151,6 +166,7 @@ const runtime = z.strictObject({
 const result = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("view"), view }),
   z.strictObject({ method: z.literal("history"), ...page }),
+  z.strictObject({ method: z.literal("transcript"), window: transcript }),
   z.strictObject({ method: z.literal("snapshot"), view, ...page, cursor, permissions: pending }),
   z.strictObject({ method: z.literal("replay"), streamId: id, events: z.array(event).max(100), hasMore: z.boolean() }),
   z.strictObject({ method: z.literal("pending"), permissions: pending }),
@@ -246,6 +262,12 @@ export function acceptWorkspaceReply(
   if (body.method === "history" && req.method === "history" &&
       (body.messages.length > req.limit || body.before === req.before))
     return fail("invalid-frame");
+  // Only a latest window can extend back to the start of a turn or carry the live feed cursor.
+  if (body.method === "transcript" && req.method === "transcript" && req.beforeMsgId !== undefined) {
+    const { messages, turnOpening, messageFeed } = body.window;
+    if (turnOpening || messageFeed || messages.length > req.limit || messages.some(row => row.msgId === req.beforeMsgId))
+      return fail("invalid-frame");
+  }
   if (body.method === "snapshot" && workspaceScopeKey(body.cursor.scope) !== workspaceScopeKey(current.scope))
     return fail("scope-changed");
   if (body.method === "replay" && req.method === "replay") {
@@ -257,7 +279,7 @@ export function acceptWorkspaceReply(
   return success(body);
 }
 
-const reads = ["view", "history", "snapshot", "replay", "pending", "status", "runtime"] as const;
+const reads = ["view", "history", "transcript", "snapshot", "replay", "pending", "status", "runtime"] as const;
 type Method = typeof reads[number];
 type Read = { [K in Method]: Omit<Extract<WorkspaceRequest, { method: K }>, keyof typeof envelope> }[Method] &
   { [K in keyof typeof envelope]?: never };
