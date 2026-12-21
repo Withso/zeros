@@ -232,4 +232,4 @@ export function workspaceTextMessage(messageId: string, payload: unknown, create
   return { messageId, createdAt, senderSessionId, role: row.role, text: row.text.slice(0, 20_000), truncated: row.text.length > 20_000 };
 }
 
-export { createWorkspaceDelegation, type TaskDestination, type TaskDispatch } from "./workspace-delegation";
+export { createWorkspaceDelegation, WORKSPACE_TASK_TEXT_MAX, type TaskDestination, type TaskDispatch } from "./workspace-delegation";

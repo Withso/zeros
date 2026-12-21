@@ -16,6 +16,7 @@ import { localFollowersOf, localRootOf } from "../../db/local-orchestration";
 import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
 import { LocalOrchestrationService } from "../service";
+import type { TaskDispatch } from "@zeros/protocol/workspace-tools";
 import type {
   LocalCallerScope,
   LocalCreateWorkspaceInput,
@@ -27,6 +28,21 @@ import type {
   LocalStartTurnOutcome,
   LocalSteerOutcome,
 } from "../types";
+
+const delegated = vi.hoisted(() => ({ origins: [] as unknown[], jobs: [] as TaskDispatch[] }));
+vi.mock("@zeros/protocol/workspace-tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@zeros/protocol/workspace-tools")>();
+  return {
+    ...actual,
+    createWorkspaceDelegation: (...[origin, ports]: Parameters<typeof actual.createWorkspaceDelegation>) => {
+      delegated.origins.push(origin);
+      return actual.createWorkspaceDelegation(origin, { ...ports, send: (job) => {
+        delegated.jobs.push(job);
+        return ports.send(job);
+      } });
+    },
+  };
+});
 
 const REPO = "/tmp/zeros-local-svc/app";
 const OTHER_REPO = "/tmp/zeros-local-svc/other";
@@ -1296,4 +1312,122 @@ it("forwards only selected text without granting access to incidental links", as
   expect(ports.started.at(-1)!.text).toContain("Read zeros-dev://chat/s");
   expect(ok(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "p" }))).toBeTruthy();
   expect(code(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "s" }))).toBe("NOT_FOUND");
+});
+
+describe("Local prompts under the workspace task contract", () => {
+  const send = (text = "Review the diff", requestId = "task-1", signal?: AbortSignal, sessionId = "s") =>
+    service.call(parent, { protocol: 1, command: "tools", args: { operation: "message.send", input: { sessionId, text } }, requestId }, signal);
+  const between = (change: () => void) => {
+    ports.userSettings = () => {
+      change();
+      return {};
+    };
+  };
+
+  it("starts one turn, returns its receipt and replays a duplicate without another turn", async () => {
+    expect(ok(await send())).toMatchObject({ ok: true, requestId: "task-1", data: { sessionId: "s", delivery: "new_turn" } });
+    expect(ports.started).toEqual([expect.objectContaining({ chatId: "s", text: expect.stringContaining("Review the diff") })]);
+    expect(ok(await send())).toMatchObject({ data: { sessionId: "s", delivery: "new_turn" } });
+    expect(code(await send("Something else"))).toBe("REQUEST_CONFLICT");
+    expect(ports.started).toHaveLength(1);
+  });
+
+  it.each([
+    ["moves to an organization workspace", () => ports.upsertChat(chat("s", WS_ORG)), "NOT_FOUND"],
+    ["moves to an unshared workspace", () => ports.upsertChat(chat("s", WS_B)), "NOT_FOUND"],
+    ["is archived", () => ports.upsertChat(chat("s", WS_A, { archived: true })), "NOT_READY"],
+    ["changes provider", () => ports.upsertChat(chat("s", WS_A, { agentId: "codex" })), "STALE"],
+    ["is stopped by the user", () => service.onHumanStop("s"), "STOPPED_BY_USER"],
+  ])("refuses at the effect when the target %s, durably and without a provider turn", async (_change, change, failure) => {
+    between(change);
+    expect(code(await send())).toBe(failure);
+    ports.userSettings = () => ({});
+    expect(code(await send())).toBe(failure);
+    expect(ports.started).toHaveLength(0);
+  });
+
+  it.each([
+    ["switches to Plan", () => ports.setLive("p", "turn-p", "plan"), "MODE_FORBIDS"],
+    ["ends its turn", () => ports.setLive("p", null), "NO_CAPABILITY"],
+    ["leaves Local ownership", () => ports.upsertChat(chat("p", WS_ORG)), "NOT_LOCAL"],
+    ["loses the feature", () => { ports.open = false; }, "UNAVAILABLE"],
+  ])("refuses at the effect when the origin %s", async (_change, change, failure) => {
+    between(change);
+    expect(code(await send())).toBe(failure);
+    expect(ports.started).toHaveLength(0);
+  });
+
+  it("does not start a provider turn once the call is cancelled", async () => {
+    const cancel = new AbortController();
+    between(() => cancel.abort());
+    expect(code(await send(undefined, undefined, cancel.signal))).toBe("STALE");
+    expect(ports.started).toHaveLength(0);
+  });
+
+  it("revokes a steer whose origin turn ends before delivery", async () => {
+    ports.setLive("s", "turn-s");
+    const live = ports.liveChat;
+    ports.liveChat = (chatId) => {
+      const row = live(chatId);
+      if (chatId === "s" && row.activeTurn) ports.setLive("p", null);
+      return row;
+    };
+    expect(code(await send())).toBe("NO_CAPABILITY");
+    expect(ports.steered).toHaveLength(0);
+  });
+
+  it("charges no provider without existing Local authority", async () => {
+    ports.setLive("p", "turn-p", "plan");
+    expect(code(await send())).toBe("MODE_FORBIDS");
+    ports.setLive("p", "turn-p");
+    expect(code(await send(undefined, "other", undefined, "x"))).toBe("NOT_FOUND");
+    expect(code(await send(undefined, "org", undefined, "o"))).toBe("NOT_FOUND");
+    expect(ports.started).toHaveLength(0);
+    expect(ports.steered).toHaveLength(0);
+  });
+
+  it("dispatches as the person at this engine, paid by the target's own sign-in, with no reserved spend", async () => {
+    delegated.origins.length = 0;
+    delegated.jobs.length = 0;
+    ok(await send());
+    expect(delegated.origins).toEqual([expect.objectContaining({ budgetMicros: 0, maxTasks: 1,
+      source: expect.objectContaining({ placement: "local", accountId: null, owner: "personal", deviceId: "engine-test" }) })]);
+    expect(delegated.jobs).toHaveLength(1);
+    expect(delegated.jobs[0]!.actor).toEqual(expect.objectContaining({
+      accountId: null, gitActor: null, deviceId: "engine-test", workspaceOwner: "local", providerOwner: "local", budgetMicros: 0,
+    }));
+    expect(delegated.jobs[0]!.request).toMatchObject({ method: "prompt", text: "Review the diff",
+      scope: { placement: "local", accountId: null, owner: "personal", ownerId: "local" } });
+  });
+
+  describe.each([16_385, 120_000])("a %i-character message", (length) => {
+    const long = "a".repeat(length - 1) + "z";
+
+    it("delivers the full text exactly once under the same contract", async () => {
+      delegated.jobs.length = 0;
+      expect(ok(await send(long))).toMatchObject({ data: { delivery: "new_turn" } });
+      expect(ok(await send(long))).toMatchObject({ data: { delivery: "new_turn" } });
+      expect(ports.started).toHaveLength(1);
+      expect(ports.started[0]!.text).toContain(long);
+      expect(delegated.jobs).toHaveLength(2);
+      expect(delegated.jobs[0]!.request.text.length).toBeLessThan(length);
+    });
+
+    it.each([
+      ["the target changes provider", () => ports.upsertChat(chat("s", WS_A, { agentId: "codex" })), "STALE"],
+      ["the user stops the target", () => service.onHumanStop("s"), "STOPPED_BY_USER"],
+      ["the origin switches to Plan", () => ports.setLive("p", "turn-p", "plan"), "MODE_FORBIDS"],
+    ])("refuses at the effect when %s", async (_change, change, failure) => {
+      between(change);
+      expect(code(await send(long))).toBe(failure);
+      expect(ports.started).toHaveLength(0);
+    });
+
+    it("starts no provider turn once the call is cancelled", async () => {
+      const cancel = new AbortController();
+      between(() => cancel.abort());
+      expect(code(await send(long, undefined, cancel.signal))).toBe("STALE");
+      expect(ports.started).toHaveLength(0);
+    });
+  });
 });
