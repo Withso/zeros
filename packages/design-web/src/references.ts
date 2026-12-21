@@ -1,4 +1,9 @@
-import { parse, parseFragment, type DefaultTreeAdapterTypes } from "parse5";
+import {
+  defaultTreeAdapter,
+  parse,
+  parseFragment,
+  type DefaultTreeAdapterTypes,
+} from "parse5";
 import postcss from "postcss";
 import { portableDesignName } from "@zeros/protocol/design-path";
 import {
@@ -513,14 +518,15 @@ function rebaseCssReferences(
   const css = htmlAttribute
     ? migrationHtmlAttributeSource(source)
     : { value: source, offset: (index: number) => index };
+  let previousUrl: string | undefined;
+  let replacement = "";
   const referenceEdit = (reference: ReferenceSpan, offset = 0) => {
     const start = css.offset(offset + reference.start);
     const end = css.offset(offset + reference.end);
+    // Decoded attributes can have identical tokens with different authored escapes.
     const url = source.slice(start, end);
-    return {
-      start,
-      end,
-      text: options.strict
+    if (url !== previousUrl) {
+      replacement = options.strict
         ? rebaseMigrationReference(
             url,
             fromFile,
@@ -528,8 +534,10 @@ function rebaseCssReferences(
             options,
             htmlAttribute,
           )
-        : rebaseDesignReference(url, fromFile, toFile, options),
-    };
+        : rebaseDesignReference(url, fromFile, toFile, options);
+      previousUrl = url;
+    }
+    return { start, end, text: replacement };
   };
   let root: postcss.Root;
   try {
@@ -596,7 +604,17 @@ export function rebaseDesignHtmlReferences(
     !mayReferenceMovedDesignFrame(source, options.movedFiles)
   )
     return source;
-  const document = parse(source, { sourceCodeLocationInfo: true });
+  const document = parse(source, {
+    sourceCodeLocationInfo: true,
+    treeAdapter: {
+      ...defaultTreeAdapter,
+      // parse5 tracks offsets on text nodes, including unterminated styles.
+      // The visitor slices the source, so it never needs a second copy of the text.
+      insertText(parent) {
+        defaultTreeAdapter.insertText(parent, "");
+      },
+    },
+  });
   const edits: Array<{ start: number; end: number; text: string }> = [];
   let hasBase = false;
   const visit = (

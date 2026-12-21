@@ -111,6 +111,59 @@ describe("reference scanner spans", () => {
   });
 
   it.each([false, true])(
+    "keeps the last URL in an unterminated style across text runs (strict: %s)",
+    (strict) => {
+      const source =
+        "<template><style>/* α  β */\r\n.a { background: url(a.png) url(b.png) }";
+      expect(
+        rebaseDesignHtmlReferences(source, "home.html", "page-1/home.html", {
+          strict,
+        }),
+      ).toBe(source.replaceAll("url(", "url(../"));
+    },
+  );
+
+  it.each([false, true])(
+    "resolves a repeated CSS URL once and edits every span (strict: %s)",
+    (strict) => {
+      let lookups = 0;
+      const movedFiles = {
+        get "assets/a.png"() {
+          lookups++;
+          return "page-1/new asset.png";
+        },
+      };
+      const token = '/* literal */ "discarded" url(assets/a.png) ';
+      const style = (value: string) =>
+        "<style>.a{background:" + value.repeat(100) + "}</style>";
+      expect(
+        rebaseDesignHtmlReferences(
+          style(token),
+          "home.html",
+          "page-1/home.html",
+          { strict, movedFiles },
+        ),
+      ).toBe(style(token.replace("assets/a.png", "new%20asset.png")));
+      expect(lookups).toBe(1);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps repeated inline URLs distinct by authored spelling (strict: %s)",
+    (strict) => {
+      const source =
+        '<i style="background:url(a.png?x&amp;y),url(a.png?x&#38;y),url(a.png?x&amp;y)"></i>';
+      const expected = source.replaceAll("a.png", "../a.png");
+      expect(
+        rebaseDesignHtmlReferences(source, "home.html", "page-1/home.html", {
+          strict,
+          movedFiles: { "home.html": "page-1/home.html" },
+        }),
+      ).toBe(strict ? expected : expected.replace("&#38;", "&amp;"));
+    },
+  );
+
+  it.each([false, true])(
     "retains splice precedence for overlapping import/declaration spans (strict: %s)",
     (strict) => {
       const source =
