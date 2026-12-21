@@ -1,4 +1,12 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { serve } from "@hono/node-server";
 import pg from "pg";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -11,6 +19,22 @@ type Envelope = { ok: boolean; data?: any; error?: { code: string } };
 type WorkerTools = { WorkspaceToolsMcp: any; WorkspaceAgentTools: any };
 
 const nativeFetch = globalThis.fetch;
+const repository = new URL("../../../../../", import.meta.url);
+const workerRoot = fileURLToPath(new URL("apps/cloud-worker/", repository));
+
+/** scripts/build.mjs requires Node 24 and this suite also runs on Node 22, so
+ * the CLI entry is bundled here with the build's own esbuild and options. */
+async function bundleCli(out: string): Promise<void> {
+  const { build } = await import(pathToFileURL(createRequire(join(workerRoot, "package.json")).resolve("esbuild")).href);
+  const { WORKER_ENTRY_POINTS } = await import(new URL("apps/cloud-worker/scripts/entries.mjs", repository).href);
+  await build({ absWorkingDir: workerRoot, entryPoints: { zeros: WORKER_ENTRY_POINTS.zeros }, outdir: out, outExtension: { ".js": ".mjs" },
+    bundle: true, platform: "node", target: "node24", format: "esm", splitting: true, chunkNames: "zeros-[hash]", logLevel: "silent",
+    banner: { js: 'import { createRequire as createRuntimeRequire } from "node:module"; const require = createRuntimeRequire(import.meta.url);' } });
+  await mkdir(join(out, "bin"));
+  await copyFile(join(workerRoot, "bin/zeros"), join(out, "bin/zeros"));
+  await chmod(join(out, "bin/zeros"), 0o755);
+}
+
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
 /** One Cloud workspace's agent coordinates another's through the worker's own
@@ -18,13 +42,15 @@ const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
  * against PostgreSQL. Provider turns are fixture dispatches: nothing reaches a
  * provider or is paid for. */
 database("Cloud-to-Cloud coordination through the worker's workspace tools and PostgreSQL", () => {
-  let pool: pg.Pool, f: ExecutionFixture, worker: WorkerTools;
-  const servers: Array<{ dispose(): Promise<void> }> = [];
+  let pool: pg.Pool, f: ExecutionFixture, worker: WorkerTools, bundle: string;
+  const disposables: Array<{ dispose(): Promise<void> }> = [];
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 4000 });
     const source = (path: string) => import(new URL(`../../../../cloud-worker/src/mcp/${path}`, import.meta.url).href);
     worker = { ...await source("workspace-tools.ts"), ...await source("agent-tools.ts") };
-  });
+    bundle = await mkdtemp(join(tmpdir(), "zeros-cli-"));
+    await bundleCli(bundle);
+  }, 60_000);
   beforeEach(async () => {
     f = await executionFixture(pool);
     await f.login(); await f.activate();
@@ -38,10 +64,10 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     });
   });
   afterEach(async () => {
-    await Promise.all(servers.splice(0).map(server => server.dispose()));
+    await Promise.all(disposables.splice(0).map(item => item.dispose()));
     await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   });
-  afterAll(() => pool.end());
+  afterAll(async () => { await pool.end(); if (bundle) await rm(bundle, { recursive: true, force: true }); });
 
   const outbox = (workspaceId: string) => pool.query(`SELECT chat_id,user_message_id,creator_user_id,sender_credential_kind,sender_credential_id,
     sender_context_id,created_by_session_id,state,cancel_requested,payload FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY created_at`, [workspaceId]).then(r => r.rows);
@@ -64,7 +90,7 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
   /** The grant a native execution receives: the worker's MCP server, reached with the MCP SDK as a provider would. */
   async function tools(env: Record<string, string>, turn = { writable: true }) {
     const mcp = new worker.WorkspaceToolsMcp();
-    servers.push(mcp);
+    disposables.push(mcp);
     const admit = () => mcp.admit(randomUUID(), new worker.WorkspaceAgentTools({ assertCurrent: () => {}, diff: vi.fn(), terminalOutput: vi.fn(),
       coordination: () => ({ env, writable: turn.writable, check: () => {} }) }));
     let grant = await admit(), client: Client | undefined;
@@ -229,4 +255,83 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     expect(await agent.call("message.send", { sessionId: created.data.sessionId, text: "Too late" }, "late")).toMatchObject({ ok: false, error: { code: "AUTH_REQUIRED" } });
     expect(await outbox(target.id)).toHaveLength(1);
   });
+
+  it("runs the bundled worker CLI against the served API through result, reconnect, Stop, retry, another organization and a departed creator", async () => {
+    const source = await viewerWorkspace(), caller = randomUUID(), target = f.workspace.id;
+    await source.chat(caller);
+    const http = serve({ fetch: f.app.fetch, hostname: "127.0.0.1", port: 0 });
+    disposables.push({ dispose: () => new Promise<void>(resolve => { http.close(() => resolve()); }) });
+    await new Promise(resolve => http.once("listening", resolve));
+    const home = await mkdtemp(join(tmpdir(), "zeros-cli-home-"));
+    disposables.push({ dispose: () => rm(home, { recursive: true, force: true }) });
+    const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, ZEROS_API_URL: `http://127.0.0.1:${(http.address() as AddressInfo).port}/api/v0`,
+      ZEROS_API_TOKEN: source.api.token, ZEROS_WORKSPACE_ID: source.id, ZEROS_SESSION_ID: caller };
+    const cli = (operation: string, input: object, requestId?: string) => new Promise<Envelope>((resolve, reject) => {
+      execFile(join(bundle, "bin/zeros"), ["cloud", "tools", operation, "--input", JSON.stringify(input), ...(requestId ? ["--request-id", requestId] : [])],
+        { env, timeout: 20_000 }, (error, stdout) => {
+          try { resolve(JSON.parse(stdout)); } catch { reject(error ?? new Error(`${operation} printed no envelope`)); }
+        });
+    });
+    const task = { workspaceId: target, agent: "claude", text: "Run the fixture check" };
+
+    expect((await cli("workspace.list", {})).data.items.map((row: { workspaceId: string }) => row.workspaceId)).toEqual([source.id]);
+    const created = await cli("session.create", task, "create");
+    expect(created).toMatchObject({ ok: true, data: { workspaceId: target, agent: "claude" } });
+    const sessionId: string = created.data.sessionId;
+    expect(await cli("session.create", task, "create")).toEqual(created);
+    const [first] = await outbox(target);
+    expect(await outbox(target)).toHaveLength(1);
+    const credential = await f.cp.api.credentials.resolve(`Bearer ${source.api.token}`);
+    expect(first).toMatchObject({ creator_user_id: f.viewer.id, sender_credential_kind: "workspace_token", sender_credential_id: credential.credentialId,
+      created_by_session_id: caller });
+
+    const turn = await deliver(first.user_message_id);
+    const [context] = await contexts(target);
+    expect({ caller: context.user_id, payer: context.selection.payer.userId,
+      git: await f.cp.workers.execution!.githubActor({ token: f.token, bootId: f.boot }, turn.contextId) })
+      .toEqual({ caller: f.viewer.id, payer: f.creator.id, git: f.viewer.id });
+    expect((await f.worker("history", { t: "history", bootId: f.boot, sequence: 1, chats: [{ id: sessionId, agentId: "claude" }],
+      messages: { chatId: sessionId, rows: [{ msgId: "result", kind: "text", payload: JSON.stringify({ role: "agent", text: "Fixture check passed" }), createdAt: 1 }] } })).status).toBe(200);
+    await end(turn, "completed");
+    expect(await cli("session.wait", { sessionId, timeoutMs: 1000 })).toMatchObject({ ok: true, data: { state: "idle", timedOut: false } });
+    expect((await cli("message.list", { sessionId })).data.items).toContainEqual(expect.objectContaining({ messageId: "result", role: "agent", text: "Fixture check passed" }));
+
+    const sent = await cli("message.send", { sessionId, text: "Now run the slow check" }, "follow-up");
+    expect(sent).toMatchObject({ ok: true, data: { delivery: "queued" } });
+    const slow = await deliver(sent.data.messageId);
+    expect(await cli("session.cancel", { sessionId })).toMatchObject({ ok: true, data: { sessionId } });
+    expect((await f.worker("turn-lease", slow.lease)).status).not.toBe(200);
+    await end(slow, "cancelled");
+    expect(await cli("message.send", { sessionId, text: "Now run the slow check" }, "follow-up")).toEqual(sent);
+    expect(await cli("session.create", task, "create")).toEqual(created);
+    expect((await outbox(target)).map(row => [row.user_message_id, row.state])).toEqual([[first.user_message_id, "completed"], [sent.data.messageId, "cancelled"]]);
+    expect(await contexts(target)).toHaveLength(2);
+
+    const elsewhere = randomUUID(), foreignChat = randomUUID();
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Elsewhere',$3,false,true)",
+      [elsewhere, `org-${elsewhere}`, f.viewer.id]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [elsewhere, f.viewer.id]);
+    const foreign = await f.store.createWorkspace({ id: randomUUID(), organizationId: elsewhere, creatorUserId: f.viewer.id, name: "Elsewhere",
+      repository: "example/project", sourceRepositoryId: "42", branch: "elsewhere", baseBranch: "main", computerBuildId: null });
+    await f.store.writeHistory(foreign.id, { chats: [{ id: foreignChat, agentId: "claude" }] });
+    for (const [operation, input] of [["workspace.get", { workspaceId: foreign.id }], ["session.create", { ...task, workspaceId: foreign.id }],
+      ["message.send", { sessionId: foreignChat, text: "Across organizations" }]] as const)
+      expect(await cli(operation, input, operation === "workspace.get" ? undefined : `foreign-${operation}`), operation).toMatchObject({ ok: false, error: { code: "NOT_FOUND" } });
+    for (const workspaceId of [foreign.id, source.id]) expect(await outbox(workspaceId), workspaceId).toEqual([]);
+
+    const queued = await cli("message.send", { sessionId, text: "Queued before the creator leaves" }, "queued");
+    expect(queued).toMatchObject({ ok: true, data: { delivery: "queued" } });
+    await withSystemTx(pool, tx => tx.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id]));
+    const pulled = CloudV2PromptPullReplySchema.parse(await (await f.worker("prompts/pull", { waitMs: 0, held: [] })).json());
+    const delivery = pulled.prompts.find(prompt => prompt.payload.userMessageId === queued.data.messageId)!;
+    expect((await f.worker("prompts/ack", { userMessageId: queued.data.messageId, deliveryId: delivery.deliveryId })).status).toBe(200);
+    const refused = await f.worker("prompts/begin", { userMessageId: queued.data.messageId, deliveryId: delivery.deliveryId, dispatchId: randomUUID() });
+    expect({ status: refused.status, code: (await refused.json()).error.code }).toEqual({ status: 409, code: "workspace_creator_required" });
+    expect(await cli("session.wait", { sessionId, timeoutMs: 0 })).toMatchObject({ ok: true, data: { state: "error" } });
+    expect(await cli("message.send", { sessionId, text: "Queued before the creator leaves" }, "queued")).toEqual(queued);
+    expect(await cli("message.send", { sessionId, text: "After the creator left" }, "after")).toMatchObject(
+      { ok: false, error: { code: "UNAVAILABLE", message: "This workspace needs an eligible creator. Check workspace ownership with an organization admin." } });
+    expect((await outbox(target)).map(row => row.state)).toEqual(["completed", "cancelled", "failed"]);
+    expect(await contexts(target)).toHaveLength(2);
+  }, 60_000);
 });
