@@ -10,7 +10,7 @@ import { TRANSCRIPT_WINDOW_LIMIT } from "../../src/engine/host/operation-params"
 interface ChatReads {
   current(): RemoteScope | undefined;
   confirm(): Promise<boolean>;
-  transcript(page: { limit: number; before?: number }): Promise<RemoteCallResult>;
+  transcript?(page: { limit: number; before?: number }): Promise<RemoteCallResult>;
   pending?(): Promise<RemoteCallResult>;
   stillPending(prompt: RemoteHostPrompt): boolean;
   agents?: () => Promise<RemoteCallResult>;
@@ -19,7 +19,8 @@ interface ChatReads {
 
 export async function openHostReader(scope: RemoteScope, reads: ChatReads) {
   let session: WorkspaceSession | undefined;
-  const capabilities: ("pending" | "runtime" | "transcript")[] = ["transcript"];
+  const capabilities: ("pending" | "runtime" | "transcript")[] = [];
+  if (reads.transcript) capabilities.push("transcript");
   if (reads.pending) capabilities.push("pending");
   if (reads.agents) capabilities.push("runtime");
   const prefix = `${scope.hostId}:${scope.workspaceId}:${scope.bindingGeneration}:${scope.chatId}:`;
@@ -50,7 +51,7 @@ export async function openHostReader(scope: RemoteScope, reads: ChatReads) {
           if (!Number.isSafeInteger(before) || before <= 0 || request.beforeMsgId !== prefix + before)
             return reply({ method: "error", code: "invalid-frame" });
         }
-        result = await reads.transcript({ limit: Math.min(request.limit, TRANSCRIPT_WINDOW_LIMIT), ...(before !== undefined && { before }) });
+        result = await reads.transcript?.({ limit: Math.min(request.limit, TRANSCRIPT_WINDOW_LIMIT), ...(before !== undefined && { before }) });
       } else if (method === "pending") result = await reads.pending?.();
       else if (method === "runtime") result = await reads.agents?.();
       // Membership and the host binding can change while the read is in flight.

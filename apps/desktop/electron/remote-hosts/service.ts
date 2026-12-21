@@ -801,7 +801,10 @@ export class RemoteHostsService {
       confirm: async () => (await this.read(caller, hostId, "workspace.get", destination, {
         promptTarget: { chatId, bindingGeneration },
       })).ok,
-      transcript: page => this.read(caller, hostId, "messages.window", destination, { ...page, chatId }),
+      // Legacy sessions omit provider updates and can leave a page with no usable cursor.
+      ...(session.agentSessions ? {
+        transcript: page => this.read(caller, hostId, "messages.window", destination, { ...page, chatId }),
+      } : {}),
       ...(mayPrompt ? { pending: () => this.pending(caller, hostId) } : {}),
       stillPending: prompt => session.stillPending(prompt),
       ...(canRun ? { agents: () => this.read(caller, hostId, "agents.list", undefined, {}) } : {}),

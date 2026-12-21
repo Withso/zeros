@@ -60,10 +60,11 @@ const entitling = (...accounts: string[]) => ({ entitled: (identity: RemoteHosts
 const ownerOf = (caller: RemoteHostsCaller, identity: RemoteHostsIdentity) => ({ contents: caller.contents, document: caller.document, ...identity });
 
 /** A paired controller over a device harness, with every frame it sends counted and results holdable. */
-async function setup(options: { expiresAt?: number } = {}) {
+type SetupOptions = { expiresAt?: number; sessionCapabilities?: readonly [] | null };
+async function setup(options: SetupOptions = {}) {
   const hostDir = tempDir();
   roots.push(hostDir);
-  const h = await startHarness(hostDir, { device: {} });
+  const h = await startHarness(hostDir, { device: {}, sessionCapabilities: options.sessionCapabilities });
   harnesses.push(h);
   const sent: Frame[] = [];
   /** Holds the result of a request of `type`, or the host's first frame of type `inbound`, and everything after it. */
@@ -121,7 +122,7 @@ async function setup(options: { expiresAt?: number } = {}) {
 const reads = (sent: Frame[], operation: string) =>
   sent.filter(frame => frame.type === "read" && (frame.request as Frame | undefined)?.operation === operation).length;
 
-async function connectedService(options: { expiresAt?: number } = {}) {
+async function connectedService(options: SetupOptions = {}) {
   const s = await setup(options);
   expect(s.service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   expect(await s.service.connect(OWNER, HOST)).toEqual({ ok: true });
@@ -135,8 +136,8 @@ async function workspace(service: RemoteHostsService, caller = OWNER) {
 }
 
 describe("main-process draft attachments", () => {
-  async function open() {
-    const c = await connectedService();
+  async function open(options: SetupOptions = {}) {
+    const c = await connectedService(options);
     const workspaceId = await workspace(c.service);
     const chatId = uuid(313);
     expect(await c.service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } }))
@@ -249,6 +250,20 @@ describe("main-process draft attachments", () => {
     expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "scope-changed" });
     expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "stale-connection" });
   });
+
+  it.each([{ sessionCapabilities: null }, { sessionCapabilities: [] as const }])(
+    "keeps the legacy read without advertising structured history when agent sessions are unavailable ($sessionCapabilities)", async options => {
+      const { service, current, sent, view } = await open(options);
+      const reader = await service.openChatReader(OWNER, current);
+      if (!reader) throw new Error("missing chat reader");
+      expect(reader.capabilities).toEqual(["pending"]);
+      const count = sent.length;
+      expect(await reader.read({ method: "transcript", limit: 2 })).toEqual({ ok: false, code: "unsupported" });
+      expect(sent).toHaveLength(count);
+      expect(await service.read(OWNER, HOST, "messages.window", workspaceDestination(view.workspaceId), { chatId: view.chatId }))
+        .toMatchObject({ ok: true, result: { chatId: view.chatId, entries: [] } });
+      reader.close();
+    });
 
   it("pages only the selected host transcript and refuses foreign or invalid cursors before dispatch", async () => {
     const { service, h, current, view, sent } = await open();
