@@ -5,20 +5,10 @@ import { HOST_ATTACH_EXIT, HOST_ATTACH_NOT_RUNNING_LINE, HOST_ATTACH_STDERR_PREF
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 
 /**
- * DEV ONLY: the attach helper, the forced command of a controller's
- * restricted SSH key (`restrict,command="<dev attach entry> --profile <dir>"`).
- * It is not part of the shipped `zeros` launcher.
- *
- * Its whole job is a byte relay between its standard streams and one socket:
- * the profile's `runtime/remote/controller.sock`. The profile comes only from
- * its own arguments, which the forced command fixes; it never reads
- * `SSH_ORIGINAL_COMMAND` or anything else the controller sends, and never
- * parses a frame. Before connecting it checks the profile's paths the way the
- * host does, and that the socket is a private socket of this user with one
- * name in a private, unlinked directory; once connected it checks the same
- * directory and socket are still there.
+ * The restricted SSH command and the internal desktop both fix the profile before
+ * connecting. Never take it from SSH_ORIGINAL_COMMAND or the controller stream.
+ * The private socket must match before and after connecting, before any bytes pass.
  */
-
 export interface HostAttachIo {
   stdin: NodeJS.ReadableStream;
   stdout: NodeJS.WritableStream;

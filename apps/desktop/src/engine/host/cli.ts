@@ -3,6 +3,7 @@ import path from "node:path";
 import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
+import { hostApprovalCode } from "./approval-args";
 import type { PairingView } from "./pairing";
 import { HostControllers } from "./controllers";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
@@ -137,8 +138,9 @@ export async function runDeviceCli(args: readonly string[], deps: HostCliDeps = 
     rest.splice(index, 2);
     const root = path.resolve(profile);
     try {
-      if (command === "connect" && rest.length === 1 && /^[0-9A-Za-z]{3}-?[0-9A-Za-z]{3}$/.test(rest[0]!)) {
-        return await pairingReview(root, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined), normalizeCode(rest[0]!));
+      const code = hostApprovalCode(args);
+      if (code) {
+        return await pairingReview(root, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined), normalizeCode(code));
       }
       if (command === "devices" && (!rest.length || (rest.length === 1 && rest[0] === "--json")))
         return await grantsList(root, rest.length === 1, io, true);

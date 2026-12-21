@@ -1,8 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { installedDirectHost } from "./installed-direct-host";
 import { join } from "node:path";
-import { spawn } from "node-pty";
 import { expect, it } from "vitest";
 import { fixtureSealing } from "./controller-fixtures";
 import { internalController } from "../internal-controller";
@@ -12,54 +11,14 @@ import { waitConfirmed } from "./journey";
 
 it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects and revokes an installed SSH host through the app service", async () => {
   const release = await holdLoopbackSshd();
-  const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
-  const folder = join(staging, "it's a folder");
-  mkdirSync(folder);
-  const profile = join(folder, "p");
-  const pkg = join(folder, "pkg");
-  const script = join(pkg, "zeros.cjs");
-  const profileArgs = ["--profile", profile];
-  const env = { PATH: process.env.PATH!, HOME: folder };
-  const options = { cwd: folder, env, timeout: 30000, encoding: "utf8" as const };
-  const node = process.execPath;
-  const phrase = randomBytes(32).toString("hex");
   const previous = process.env.SSH_AUTH_SOCK;
-  const cli = (...args: string[]) => execFileSync(node, ["--no-global-search-paths", script, ...args, ...profileArgs], options);
-  const procs = new Set<ReturnType<typeof spawn>>();
-  function terminal(args: string[], answers: [string, string][]) {
-    const child = spawn(node, ["--no-global-search-paths", script, ...args, ...profileArgs], { cwd: folder, env, cols: 200 });
-    procs.add(child);
-    let log = "";
-    child.onData(chunk => {
-      log += chunk;
-      if (answers.length && log.includes(answers[0]![0])) child.write(answers.shift()![1] + "\r");
-    });
-    const exit = new Promise<number>(resolve => child.onExit(event => {
-      procs.delete(child);
-      resolve(event.exitCode);
-    }));
-    return { exit, ready: () => log.includes("Zeros host is running") };
-  }
+  let fixture: Awaited<ReturnType<typeof installedDirectHost>> | undefined;
   let daemon: Awaited<ReturnType<typeof startLoopbackSshd>> | undefined;
   const caller = { contents: 7, document: 1, appWindow: true };
   let service: RemoteHostsService | undefined;
   try {
-    execFileSync(node, ["scripts/build-internal-host.mjs", pkg], { timeout: 60000 });
-    const repo = join(folder, "repo");
-    mkdirSync(repo);
-    const git = (...args: string[]) => execFileSync("git", args, { ...options, cwd: repo });
-    git("init", "-b", "main");
-    writeFileSync(join(repo, "README.md"), "original");
-    git("add", "README.md");
-    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "test");
-    expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]).exit).toBe(0);
-    const start = async () => {
-      const host = terminal(["host", "start"], [["Host unlock phrase", phrase]]);
-      await expect.poll(host.ready, { timeout: 15000 }).toBe(true);
-      return host;
-    };
-    const host = await start();
-    cli("host", "repositories", "approve", "web", repo);
+    fixture = await installedDirectHost();
+    const { staging, profile, node, script, profileArgs, cli, terminal, git, repo, host, start } = fixture;
     const ssh = join(staging, "ssh");
     mkdirSync(ssh);
     const argv = [node, "--no-global-search-paths", script, "host", "attach", ...profileArgs];
@@ -152,10 +111,9 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1")("pairs, edits, reconnects
     service?.contentsEnded(caller.contents);
     if (previous === undefined) delete process.env.SSH_AUTH_SOCK;
     else process.env.SSH_AUTH_SOCK = previous;
-    for (const child of procs) child.kill();
     try { await daemon?.stop(); } finally {
       release();
-      rmSync(staging, { recursive: true, force: true });
+      fixture?.cleanup();
     }
   }
 }, 100000);

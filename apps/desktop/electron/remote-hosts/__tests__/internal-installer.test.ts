@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it, onTestFinished } from "vitest";
+import { hostApprovalCode } from "../../../src/engine/host/approval-args";
 import { UpdateRefused, type PublishedVersion } from "../internal-service-update";
 
 // Run the installer's CLI entry with a private argv and no real services or processes.
@@ -55,6 +56,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     },
     "./controller-identity": { syncDirectory: (dir: string) => { if (dir === root && fault === "sync") fail(); } },
     "./host-install": { lockHostInstallation: () => ({ owned() {}, lock: { release() { if (fault === "install-lock") fail(); } } }) },
+    "../../src/engine/host/approval-args": { hostApprovalCode },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
     "../../src/engine/host/windows-profile": {},
     "../../src/engine/host/profile-lock": { acquireHostProfileLock: () => ({ release() { if (fault === "run-lock") fail(); } }) },

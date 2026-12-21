@@ -47,13 +47,15 @@ const waiting = { ...identity, pairingId: uuid, startedAt: time, expiresAt: time
 const route = {
   pairingAlias: alias,
   label: z.string().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
-  carrier: z.enum(["ssh", "relay"]),
+  carrier: z.enum(["ssh", "relay", "local"]),
 };
 
 function validRoute(entry: {
-  carrier: "ssh" | "relay";
-  carriers: { ssh?: unknown; relay?: z.infer<typeof relay> };
+  carrier: "ssh" | "relay" | "local";
+  carriers: { ssh?: unknown; relay?: z.infer<typeof relay>; local?: true };
 }) {
+  if (entry.carrier === "local" || entry.carriers.local)
+    return entry.carrier === "local" && entry.carriers.local === true && !entry.carriers.ssh && !entry.carriers.relay;
   const r = entry.carriers.relay;
   return !!entry.carriers[entry.carrier] && (!r ||
     (r.environment === r.certificate.environment && r.roomId === r.certificate.roomId));
@@ -61,13 +63,13 @@ function validRoute(entry: {
 
 export const PairedHostSchema = z.strictObject({
   ...approved, ...route,
-  carriers: z.strictObject({ ssh: ssh.optional(), relay: pairedRelay.optional() }),
+  carriers: z.strictObject({ local: z.literal(true).optional(), ssh: ssh.optional(), relay: pairedRelay.optional() }),
 }).refine(validRoute);
 export type PairedHost = z.infer<typeof PairedHostSchema>;
 
 export const PendingPairingSchema = z.strictObject({
   ...waiting, ...route,
-  carriers: z.strictObject({ ssh: ssh.optional(), relay: pendingRelay.optional() }),
+  carriers: z.strictObject({ local: z.literal(true).optional(), ssh: ssh.optional(), relay: pendingRelay.optional() }),
 }).refine(validRoute);
 export type PendingPairing = z.infer<typeof PendingPairingSchema>;
 
@@ -136,7 +138,24 @@ export class PairedHostStoreError extends Error {
 export class PairedHostStore {
   constructor(private readonly file: string) {}
 
+  // Keep network pairings byte-compatible with clients that predate same-machine attachment.
   private read(): Store {
+    const network = this.readNetwork();
+    try {
+      if ([...network.hosts, ...network.pending].some(h => h.carrier === "local")) throw new Error();
+      const text = readPrivateFile(this.file + ".local", PAIRED_HOSTS_BYTE_LIMIT);
+      if (text === null) return network;
+      const local = StoreSchema.parse(JSON.parse(text));
+      if ([...local.hosts, ...local.pending].some(h => h.carrier !== "local")) throw new Error();
+      return StoreSchema.parse({
+        version: 2, hosts: [...network.hosts, ...local.hosts], pending: [...network.pending, ...local.pending],
+      });
+    } catch {
+      throw new PairedHostStoreError("The local pairings could not be verified.");
+    }
+  }
+
+  private readNetwork(): Store {
     let text: string | null;
     try {
       text = readPrivateFile(this.file, PAIRED_HOSTS_BYTE_LIMIT);
@@ -180,7 +199,7 @@ export class PairedHostStore {
     if (record.carriers.relay) throw new PairedHostStoreError("Missing sealed credentials.");
     const store = this.read();
     if (store.hosts.some(host => host.hostId === record.hostId)) throw new PairedHostStoreError("This host is already paired.");
-    this.write({ ...store, hosts: [...store.hosts, record] });
+    this.write({ ...store, hosts: [...store.hosts, record] }, record.carrier);
   }
 
   /**
@@ -193,22 +212,22 @@ export class PairedHostStore {
     const store = this.read();
     if (store.hosts.length + store.pending.length >= PAIRED_HOSTS_LIMIT)
       throw new PairedHostStoreError("This Mac is already paired with as many hosts as it can keep.");
-    this.write({ ...store, pending: [...store.pending, entry] });
+    this.write({ ...store, pending: [...store.pending, entry] }, entry.carrier);
   }
 
   /** A pending pairing became a paired host, in one replacement of the file. */
   completePending(alias: string, record: PairedHost): void {
     const store = this.read();
-    if (record.carriers.relay || record.pairingAlias !== alias || !store.pending.some(entry => entry.pairingAlias === alias && !entry.carriers.relay))
+    if (record.carriers.relay || record.pairingAlias !== alias || !store.pending.some(entry => entry.pairingAlias === alias && entry.carrier === record.carrier && !entry.carriers.relay))
       throw new PairedHostStoreError("That pairing is not waiting.");
     if (store.hosts.some(host => host.hostId === record.hostId)) throw new PairedHostStoreError("This host is already paired.");
-    this.write({ ...store, pending: store.pending.filter(entry => entry.pairingAlias !== alias), hosts: [...store.hosts, record] });
+    this.write({ ...store, pending: store.pending.filter(entry => entry.pairingAlias !== alias), hosts: [...store.hosts, record] }, record.carrier);
   }
 
   removePending(alias: string): PendingPairing | undefined {
     const store = this.read();
     const removed = store.pending.find(entry => entry.pairingAlias === alias);
-    if (removed) this.write({ ...store, pending: store.pending.filter(entry => entry !== removed) });
+    if (removed) this.write({ ...store, pending: store.pending.filter(entry => entry !== removed) }, removed.carrier);
     if (removed?.carriers.relay) this.prune(removed.pairingAlias);
     return removed;
   }
@@ -220,13 +239,13 @@ export class PairedHostStore {
     if (index < 0) return;
     const hosts = [...store.hosts];
     hosts[index] = { ...hosts[index]!, lastSeen: update.lastSeen, grant: update.grant };
-    this.write({ ...store, hosts });
+    this.write({ ...store, hosts }, hosts[index]!.carrier);
   }
 
   forget(hostId: string): PairedHost | undefined {
     const store = this.read();
     const removed = store.hosts.find(host => host.hostId === hostId);
-    if (removed) this.write({ ...store, hosts: store.hosts.filter(host => host !== removed) });
+    if (removed) this.write({ ...store, hosts: store.hosts.filter(host => host !== removed) }, removed.carrier);
     if (removed?.carriers.relay) this.prune(removed.pairingAlias);
     return removed;
   }
@@ -265,7 +284,7 @@ export class PairedHostStore {
       if (store.hosts.length + store.pending.length >= PAIRED_HOSTS_LIMIT) throw new PairedHostStoreError("No free pairing slot.");
       store.pending.push(record);
     }
-    this.write(store, publish);
+    this.write(store, "relay", publish);
     this.prune(alias, record);
   }
 
@@ -306,7 +325,7 @@ export class PairedHostStore {
     const record = store.hosts.find(h => h.hostId === hostId && h.pairingAlias === alias);
     if (!record?.carriers[carrier]) throw new PairedHostStoreError("That carrier is not paired.");
     record.carrier = carrier;
-    this.write(store);
+    this.write(store, carrier);
   }
 
   removeRelay(hostId: string, alias: string) {
@@ -328,10 +347,14 @@ export class PairedHostStore {
     }
   }
 
-  private write(next: Store, publish?: () => void): void {
+  private write(next: Store, carrier?: PairedHost["carrier"], publish?: () => void): void {
+    const local = carrier === "local";
+    const file = local ? this.file + ".local" : this.file;
+    const here = (entry: PairedHost | PendingPairing) => (entry.carrier === "local") === local;
     let content: string;
     try {
-      content = JSON.stringify(StoreSchema.parse(next));
+      const checked = StoreSchema.parse(next);
+      content = JSON.stringify({ version: 2, hosts: checked.hosts.filter(here), pending: checked.pending.filter(here) });
     } catch {
       throw new PairedHostStoreError("These paired-host records would not be readable, so they were not written.");
     }
@@ -344,7 +367,7 @@ export class PairedHostStore {
       changeDirectory(dir, () => {
         writeNewPrivateFile(temp, content);
         try {
-          renameSync(temp, this.file);
+          renameSync(temp, file);
         } catch (error) {
           unlinkSync(temp);
           throw error;

@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { hostApprovalCode } from "../../src/engine/host/approval-args";
 import { acquireHostProfileLock, HostProfileBusyError } from "../../src/engine/host/profile-lock";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
@@ -254,7 +255,9 @@ function main(args: string[]) {
     const { versions, latest, dir } = installedVersions(root);
     owned();
     if (action === "build-version" && args.length === 1) return console.log("Internal host version", latest);
-    const holding = action === "host" && (dest === "relay" || dest === "start") || action === "connect";
+    // Pairing approval must reach the host that already holds run.lock.
+    const holding = (action === "host" && (dest === "relay" || dest === "start")) ||
+      (action === "connect" && !hostApprovalCode(args));
     const run = holding || action === "uninstall"
       ? acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "run.lock") }) : undefined;
     try {

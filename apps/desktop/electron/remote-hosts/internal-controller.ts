@@ -1,6 +1,7 @@
 import { RemoteHostController } from "./controller";
 import { accountControllerProfile, sealedPairingKeys, type DeviceKeySealing } from "./controller-identity";
 import { DevControllerRelay } from "./controller-relay";
+import { openLocalHost } from "./local-carrier";
 import { PairedHostStore } from "./paired-hosts";
 import { relayEndpoint, type TestRelayTarget } from "./relay-target";
 import { openSshCarrier } from "./ssh-carrier";
@@ -16,6 +17,7 @@ export function internalController(userData: string, account: string, sealing: D
     account, profile, store, keys,
     notices: new UncertainSendStore(profile.uncertain, sealing),
     relay: new DevControllerRelay({ ...target, enabled: true, keys, store, sealing }),
+    openLocal: openLocalHost,
     open: ssh => openSshCarrier(ssh, { sessionDirectory: profile.sshRuns }),
   });
 }

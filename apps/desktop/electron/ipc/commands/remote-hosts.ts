@@ -296,6 +296,7 @@ const PairingAnswerArgs = z.object({ pairingId: uuid, go: z.boolean() }).strict(
 const pairingAlias = z.string().regex(/^zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const PairArgs = z.union([
   SshPairArgs,
+  z.strictObject({ carrier: z.literal("local"), profileId: uuid, controllerName: SshPairArgs.shape.controllerName }),
   z.strictObject({
     carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
     invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),

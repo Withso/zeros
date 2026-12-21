@@ -673,6 +673,18 @@ describe("remote_hosts_* Add a Mac", () => {
     return calls;
   }
 
+  it("accepts only a registered profile id for same-machine pairing, with the same owner gate", async () => {
+    const calls = pairingService();
+    const request = { carrier: "local", profileId: HOST, controllerName: "Desktop" };
+    expect(await remoteHostsPair(request, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    await remoteHostsFeature({ enabled: true }, from(app));
+    for (const extra of [{ profileId: "/tmp/profile" }, { path: "/tmp/profile" }, { ssh: SSH }, { socket: "controller.sock" }])
+      await expect(async () => remoteHostsPair({ ...request, ...extra }, from(app))).rejects.toThrow("Invalid remote host request");
+    expect(calls.pairs).toHaveLength(0);
+    expect(await remoteHostsPair(request, from(app))).toMatchObject({ ok: true });
+    expect(calls.pairs).toMatchObject([request]);
+  });
+
   it("refuses malformed pairing requests before admission: SSH values that could read as options, keys that are not keys", async () => {
     const calls = pairingService();
     await remoteHostsFeature({ enabled: true }, from(app));

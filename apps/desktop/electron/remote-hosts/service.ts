@@ -35,8 +35,7 @@ export interface RemoteHostView {
   name: string;
   /** The Zeros device key the host proved, as `zeros host` prints it. */
   hostKeyFingerprint: string;
-  /** A Relay connection has no SSH key to display. */
-  carrier?: "relay" | "ssh";
+  carrier?: "relay" | "ssh" | "local";
   sshKeyFingerprint: string | null;
   /** When the host last admitted this Mac; null if never since pairing. */
   lastSeen: number | null;
@@ -81,7 +80,7 @@ export interface RemotePairRequest {
   controllerName: string;
 }
 
-type PairRequest = RemotePairRequest |
+type PairRequest = RemotePairRequest | { carrier: "local"; profileId: string; controllerName: string } |
   ({ carrier: "relay" } & Pick<RelayPairInput, "invitation" | "source" | "label" | "controllerName" | "pendingAlias">) |
   { carrier: "relay"; resume: string; controllerName: string };
 
@@ -555,8 +554,8 @@ export class RemoteHostsService {
         hostId: host.hostId,
         name: host.label,
         hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
-        ...(host.carrier === "relay"
-          ? { carrier: "relay" as const, sshKeyFingerprint: null }
+        ...(host.carrier !== "ssh"
+          ? { carrier: host.carrier, sshKeyFingerprint: null }
           : { sshKeyFingerprint: sshKeyFingerprint(selectedSsh(host).expectedPin.key) }),
         lastSeen: host.lastSeen,
         repositoryLabels: controller.repositoryLabels(host.hostId),
@@ -955,9 +954,9 @@ export class RemoteHostsService {
     };
     const outcome = "ssh" in request
       ? controller.pair({ ...confirmation, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
-      : "resume" in request
-        ? controller.resumeRelay(request.resume, confirmation)
-        : controller.pairRelay({ ...request, ...confirmation });
+      : request.carrier === "local" ? controller.pair({ ...confirmation, carrier: "local", profileId: request.profileId })
+      : "resume" in request ? controller.resumeRelay(request.resume, confirmation)
+      : controller.pairRelay({ ...request, ...confirmation });
     void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };
   }
