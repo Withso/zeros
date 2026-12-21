@@ -685,17 +685,18 @@ export class HostAdapter {
   }
 
   /** A read. Reads claim no receipt; each is authorized against the current grant and binding. */
-  async read(session: RemotePrincipal, input: unknown): Promise<HostResult> {
+  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false): Promise<HostResult> {
     const parsed = ReadEnvelopeSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const { principal, operation, destination, params } = parsed.data;
     if (!samePrincipal(principal, session)) return refuse("identity-changed");
     if (!isRead(operation)) return refuse(remoteOperationCapability(operation) ? "not-available" : "unknown-operation");
+    if (includeTranscriptBinding && operation !== "messages.window") return refuse("invalid-params");
     const checked = HOST_READ_PARAMS[operation].safeParse(params === undefined ? {} : params);
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
     try {
-      return await this.readChecked(session, operation, destination, checked.data);
+      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding);
     } catch {
       return hostFailed();
     }
@@ -1230,7 +1231,7 @@ export class HostAdapter {
     return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).some(id => this.permits(session, id, "run-agent")) ? null : "capability-not-granted";
   }
 
-  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown): Promise<HostResult> {
+  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
       const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
@@ -1377,7 +1378,9 @@ export class HostAdapter {
       // The read can take long enough for the grant to lapse: access is checked again before delivery.
       const delivering = this.finalCheck(session, "read", target, binding.workspaceId);
       if (!delivering.ok) return refuse(delivering.reason);
-      return { ok: true, result: { chatId, ...window, ...unrecorded } };
+      return { ok: true, result: { chatId, ...window, ...unrecorded,
+        ...(includeTranscriptBinding && { binding: { workspaceId: binding.workspaceId, repositoryId: binding.repositoryId, generation: binding.generation } }),
+      } };
     }
     const chats = await this.deps.port.listChats(binding.nativeWorkspaceId);
     const after = this.recheck(session, "read", target, binding.workspaceId);

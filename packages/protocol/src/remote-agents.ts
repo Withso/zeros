@@ -48,10 +48,11 @@ export const RemoteRelayRecoveryPassParamsSchema = z.object({
 export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
 /**
  * `agent-sessions`: provider activity (`update`), every stop reason, sign-ins (terminal and link) and `lastSignIn`.
+ * `transcript-binding`: a transcript page can name its repository and generation for a final host confirmation.
  * `relay-recovery`: the session may read its controller's Relay recovery pass (`REMOTE_RELAY_RECOVERY_PASS_READ`), on a
  * host whose Relay room keeps them.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

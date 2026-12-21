@@ -350,6 +350,10 @@ const windowOf = (entries: z.ZodType<z.infer<typeof AgentSessionEntrySchema>>) =
   ({ chatId: uuid, entries: z.array(entries), hasOlder: z.boolean(), unrecorded: count.optional() });
 const transcriptWindow = windowOf(TranscriptEntrySchema);
 const agentSessionWindow = windowOf(AgentSessionEntrySchema);
+const BoundWindowSchema = z.strictObject({
+  ...agentSessionWindow,
+  binding: z.strictObject({ workspaceId: uuid, repositoryId: workspaceRow.repository.shape.repositoryId, generation: z.int().positive() }),
+});
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
@@ -1763,6 +1767,7 @@ export class RemoteHostSession {
   private ids = 0;
   /** Set once, before catching up, from the host's answer to `session.capabilities`. */
   private agentSessionsAccepted = false;
+  private transcriptBindingAccepted = false;
   /** Likewise: the host answers `relay.recoveryPass` on this connection. */
   private relayRecoveryAccepted = false;
 
@@ -2033,6 +2038,7 @@ export class RemoteHostSession {
     const answer = RemoteSessionCapabilitiesResultSchema.safeParse(result.data.result);
     if (!answer.success || answer.data.accepted.some(name => !announce.includes(name))) return;
     this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
+    this.transcriptBindingAccepted = answer.data.accepted.includes("transcript-binding");
     this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
   }
 
@@ -2327,7 +2333,8 @@ export class RemoteHostSession {
    * host can run, for Run agent in any granted repository. Every other read
    * names a workspace it may read.
    */
-  async read(operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {}): Promise<RemoteCallResult> {
+  async read(operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {},
+    mode?: "confirm-transcript"): Promise<RemoteCallResult> {
     const blocked = this.refusal();
     if (blocked) return blocked;
     const target = destination === undefined ? undefined : frozenJson(destination);
@@ -2345,11 +2352,28 @@ export class RemoteHostSession {
     if (refused) return refused;
     if (!isReadName(operation)) return refuse("not-available");
     if (asked === null || !paramsAdmitted(operation, asked)) return refuse("invalid-params");
+    const bound = operation === "messages.window" && mode === "confirm-transcript" && this.transcriptBindingAccepted;
+    const repository = bound && target?.kind === "workspace" ? this.controller.repositoryOf(target.hostId, target.workspaceId) : undefined;
     const request = { principal: this.principal, operation, ...(target ? { destination: target } : {}), params: asked };
     const askedAt = this.controller.learnedMark();
-    const result = await this.call("read", { request });
+    const result = await this.call("read", { request, ...(bound && { includeTranscriptBinding: true }) });
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
+    if (bound) {
+      const page = BoundWindowSchema.safeParse(result.result);
+      if (!page.success || target?.kind !== "workspace" || page.data.chatId !== asked.chatId ||
+          page.data.binding.workspaceId !== target.workspaceId || page.data.binding.repositoryId !== repository)
+        return this.malformed() ?? refuse("invalid-response");
+      const { binding, ...window } = page.data;
+      // The workspace UUID and chat can survive a remap while this page is in transit.
+      const checked = await this.read("workspace.get", target, {
+        promptTarget: { chatId: window.chatId, bindingGeneration: binding.generation },
+      });
+      if (!checked.ok) return checked;
+      if ((checked.result as z.infer<typeof WorkspaceRowSchema>).repository.repositoryId !== repository)
+        return refuse("binding-changed");
+      return { ok: true, result: window };
+    }
     const prompt = operation === "workspace.get" ? (asked as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>).promptTarget : undefined;
     const discover = prompt && prompt.bindingGeneration === undefined;
     const schema = discover ? PromptWorkspaceSchema : (this.announcedAgentSessions ? AGENT_SESSION_READ_RESULTS : READ_RESULTS)[operation];
@@ -2360,7 +2384,12 @@ export class RemoteHostSession {
       if (operation === "workspace.list") {
         this.controller.learnWorkspaces(this.host.hostId, (parsed.data as z.infer<(typeof READ_RESULTS)["workspace.list"]>).workspaces, true, askedAt);
       } else if (operation === "workspace.get") {
-        this.controller.learnWorkspaces(this.host.hostId, [parsed.data as z.infer<typeof WorkspaceRowSchema>], false);
+        const row = parsed.data as z.infer<typeof WorkspaceRowSchema>;
+        // Confirming a chat must never restore a workspace removed by a more recent list.
+        if (prompt) {
+          if (this.controller.repositoryOf(this.host.hostId, row.workspaceId) !== row.repository.repositoryId)
+            return refuse("binding-changed");
+        } else this.controller.learnWorkspaces(this.host.hostId, [row], false);
       }
     }
     return { ok: true, result: parsed.data };
