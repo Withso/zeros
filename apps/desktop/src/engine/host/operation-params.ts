@@ -3,23 +3,11 @@ import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-c
 import { z } from "zod";
 import {
   RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
-  RemoteAgentsListParamsSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
+  RemoteAgentsListParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
 } from "@zeros/protocol/remote-agents";
 
-/**
- * The parameters the remote host accepts for each operation and read it
- * serves. The host's adapter admits requests with these schemas, and the
- * controller checks its own sends against the same ones before anything
- * crosses the connection. Pure schemas only: the controller loads this
- * without the host's database.
- */
-
-/**
- * The most one transcript entry's text may take, in UTF-8 bytes: what
- * host.db's CHECK on host_transcript.body enforces, and what a prompt is
- * admitted under, so an accepted prompt always fits its transcript entry.
- */
-export const TRANSCRIPT_ENTRY_MAX_BYTES = 100_000;
+// Keep this module independent of the host database. The controller imports the same validators.
+export { REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES as TRANSCRIPT_ENTRY_MAX_BYTES } from "@zeros/protocol/remote-agents";
 
 /**
  * The longest permission title and question prompt a host offers a remote
@@ -82,13 +70,7 @@ export const HOST_OPERATION_PARAMS = {
   "chats.upsert": z.object({
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
-  // Bounded in UTF-8 bytes, as its transcript entry is stored: a prompt the
-  // host accepts is always recorded whole, in any script.
-  AGENT_PROMPT: z.object({
-    chatId: uuid,
-    prompt: z.string().min(1).max(TRANSCRIPT_ENTRY_MAX_BYTES)
-      .refine(prompt => Buffer.byteLength(prompt, "utf8") <= TRANSCRIPT_ENTRY_MAX_BYTES, "too-large"),
-  }).strict(),
+  AGENT_PROMPT: z.object({ chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1) }).strict(),
   AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),

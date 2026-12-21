@@ -338,8 +338,12 @@ export const RemoteAgentPathSchema = z.string().min(1).max(4096).refine(path => 
 
 /** The most text one update carries, in UTF-16 code units per field. */
 export const REMOTE_AGENT_TEXT_LIMITS = Object.freeze({ message: 32_768, title: 4096, toolText: 16_384, diff: 65_536 });
-/** The most one update may take as JSON, in UTF-8 bytes: what one host transcript entry holds. */
-export const REMOTE_AGENT_UPDATE_MAX_BYTES = 100_000;
+// The host transcript stores prompt text and serialized agent updates under the same byte limit.
+export const REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES = 100_000;
+export const REMOTE_AGENT_UPDATE_MAX_BYTES = REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES;
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+export const RemoteTranscriptTextSchema = z.string().max(REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES)
+  .refine(text => utf8Length(text) <= REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES, 'too-large');
 
 const toolCallId = z.string().min(1).max(128);
 const location = z.object({ path: RemoteAgentPathSchema, line: z.number().int().positive().safe().optional() }).strict();
@@ -372,8 +376,6 @@ const updateKinds = z.discriminatedUnion('sessionUpdate', [
   z.object({ sessionUpdate: z.literal('tool_call_update'), toolCallId, title: z.string().max(REMOTE_AGENT_TEXT_LIMITS.title).optional(), ...toolFields }).strict(),
   z.object({ sessionUpdate: z.literal('current_mode_update'), currentModeId: RemoteAgentModeIdSchema }).strict(),
 ]);
-
-const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 
 /**
  * The agent activity a host publishes to agent sessions: a bounded subset of the

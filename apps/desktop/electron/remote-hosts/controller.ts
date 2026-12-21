@@ -2110,13 +2110,12 @@ export class RemoteHostSession {
       if (changed) return changed;
       if (!head || (retryId !== undefined && (head.state !== "uncertain" || retryId !== head.operationId)))
         return refuse("unknown-operation");
-      const draft = head.state === "unsent" ? await queue.claimUnsent(scope, head.operationId) : head;
-      if (!draft) return refuse("superseded");
-      const { operationId } = draft;
-      const params = { chatId: scope.chatId, prompt: draft.text };
+      const { operationId, text } = head;
+      const params = { chatId: scope.chatId, prompt: text };
       if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
       const unsigned = { operationId, principal: { ...this.principal }, destination, operation };
       const request = { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) };
+      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text)) return refuse("superseded");
       const before = check();
       if (before) return before;
       if (head.state === "uncertain") {
