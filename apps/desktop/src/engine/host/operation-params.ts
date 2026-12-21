@@ -3,7 +3,7 @@ import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-c
 import { z } from "zod";
 import {
   RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
-  RemoteAgentsListParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
+  RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
 } from "@zeros/protocol/remote-agents";
 
 // Keep this module independent of the host database. The controller imports the same validators.
@@ -97,6 +97,7 @@ export const HOST_READ_PARAMS = {
   /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
   "agents.signIn": RemoteAgentSignInReadParamsSchema,
   "chats.list": EmptyParams,
+  "messages.search": RemoteMessageSearchParamsSchema,
   /** The workspace's uncommitted changes against HEAD, bounded in files and bytes. */
   "git.diff": EmptyParams,
   /** The host-owned transcript of one chat in the workspace, newest last. */

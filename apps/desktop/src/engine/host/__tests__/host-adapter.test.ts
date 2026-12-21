@@ -267,7 +267,7 @@ describe("host adapter", () => {
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.status", "git.tagCreate", "git.tagList",
-      "git.unstage", "messages.window",
+      "git.unstage", "messages.search", "messages.window",
       "workspace.create", "workspace.get", "workspace.list",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS) expect(Object.hasOwn(REMOTE_OPERATIONS, name)).toBe(true);
@@ -1752,6 +1752,192 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(host.port.provider.invocations).toBe(0);
     expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
     expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+  });
+
+  it("searches only current chats in this binding, including streamed replies but no private updates", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ["read"] }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turn = { workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID() };
+    const search = (query: string, extra = {}) => host.adapter.read(other, {
+      principal: other, operation: "messages.search", destination: ws(workspaceId), params: { query, ...extra },
+    });
+    const prompt = { ...turn, kind: "user" as const, text: "Find the needle" };
+    host.transcript.append(prompt);
+    host.transcript.append({ ...turn, kind: "update", update: { sessionUpdate: "agent_message_chunk", text: "a need" } });
+    host.transcript.append({ ...turn, kind: "update", update: { sessionUpdate: "agent_message_chunk", text: "le here" } });
+    host.transcript.append({ ...turn, kind: "update", update: { sessionUpdate: "agent_thought_chunk", text: "hidden needle" } });
+    host.transcript.append({ ...turn, kind: "update", update: { sessionUpdate: "agent_message_chunk", parentToolId: "child", text: "hidden needle" } });
+    host.transcript.append({ ...prompt, workspaceId: await createWorkspace(host), text: "hidden needle" });
+    host.transcript.append({ ...prompt, bindingGeneration: 2, text: "hidden needle" });
+    const deleted = await createChat(host, workspaceId);
+    host.transcript.append({ ...prompt, chatId: deleted, text: "hidden needle" });
+    host.port.chats.delete(deleted);
+    expect(await search("NEEDLE")).toEqual({ ok: true, result: {
+      workspaceId, bindingGeneration: 1, incomplete: false, truncated: false,
+      hits: [
+        { chatId, seq: 1, recordedAt: NOW, text: prompt.text },
+        { chatId, seq: 2, recordedAt: NOW, text: "a needle here" },
+      ],
+    } });
+    expect(await search("hidden")).toMatchObject({ ok: true, result: { hits: [] } });
+    expect(await search("needle OR hidden")).toMatchObject({ ok: true, result: { hits: [] } });
+    expect(await search("needle", { limit: 1 })).toMatchObject({ ok: true, result: { hits: [{ seq: 1 }], truncated: true } });
+    for (const bad of ["", " ", "a\0b", "q".repeat(4097), "x ".repeat(65)])
+      expect(await search(bad)).toEqual({ ok: false, reason: "invalid-params" });
+    for (const extra of [{ limit: 0 }, { limit: 1.5 }, { limit: 501 }, { folder: "/other" }])
+      expect(await search("needle", extra)).toEqual({ ok: false, reason: "invalid-params" });
+    host.port.chats.delete(chatId);
+    expect(await search("needle")).toMatchObject({ ok: true, result: { hits: [] } });
+  });
+
+  it("joins one provider message across interleaved events without merging different messages, gaps or turns", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turn = { workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID() };
+    const read = (query: string) => host.adapter.read(me, {
+      principal: me, operation: "messages.search", destination: ws(workspaceId), params: { query },
+    });
+    const chunk = (messageId: string, text: string, missingBefore = 0) => host.transcript.append({ ...turn, kind: "update",
+      update: { sessionUpdate: "agent_message_chunk", messageId, text } }, { missingBefore });
+    chunk("first", "retr");
+    host.transcript.append({ ...turn, kind: "update", update: { sessionUpdate: "tool_call", title: "private", toolCallId: "t" } });
+    chunk("second", "other");
+    chunk("first", "ansmit");
+    chunk("first", "ted", 1);
+    turn.turnId = randomUUID();
+    chunk("first", "ious");
+    expect(await read("retransmit")).toMatchObject({ ok: true, result: { incomplete: true, hits: [{ seq: 1, text: "retransmit" }] } });
+    for (const term of ["private", "retrother", "retransmitted", "tedious"])
+      expect(await read(term)).toMatchObject({ ok: true, result: { hits: [] } });
+  });
+
+  it("keeps stream boundaries across search batches and fails closed when the first result cannot fit", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turn = { workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID() };
+    const read = (query: string) => host.adapter.read(me, {
+      principal: me, operation: "messages.search", destination: ws(workspaceId), params: { query },
+    });
+    const chunk = (messageId: string, text: string) => host.transcript.append({ ...turn, kind: "update",
+      update: { sessionUpdate: "agent_message_chunk", messageId, text } });
+    for (let i = 0; i < 31; i++) chunk("first", "word ");
+    chunk("first", "inter");
+    chunk("first", "rupted");
+    chunk("second", "answer");
+    expect(await read("interrupted")).toMatchObject({ ok: true, result: { hits: [{ seq: 1, text: "word ".repeat(31) + "interrupted" }] } });
+    expect(await read("interruptedanswer")).toMatchObject({ ok: true, result: { hits: [] } });
+    for (let i = 0; i < 10; i++) chunk("third", "big " + "z".repeat(30_000) + " ");
+    expect(await read("big")).toEqual({ ok: false, reason: "not-available" });
+    expect(await read("answer")).toMatchObject({ ok: true, result: { hits: [{ seq: 34, text: "answer" }] } });
+  });
+
+  it("does not deliver search results when the workspace gets rebound during the read", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.transcript.append({ workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user", text: "draft" });
+    const search = host.transcript.search.bind(host.transcript);
+    host.transcript.search = input => {
+      const result = search(input);
+      host.bindings.remap(workspaceId, 1, { nativeWorkspaceId: "ws_def456-elsewhere", repositoryId: "web" });
+      return result;
+    };
+    expect(await host.adapter.read(me, {
+      principal: me, operation: "messages.search", destination: ws(workspaceId), params: { query: "draft" },
+    })).toEqual({ ok: false, reason: "binding-changed" });
+  });
+
+  it("refuses an oversized search before returning a partial set of chats", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.transcript.append({ workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user", text: "included" });
+    expect(host.transcript.search({
+      workspaceId, bindingGeneration: 1, query: "included",
+      chatIds: new Set([chatId, ...Array.from({ length: 50_000 }, (_, i) => uuid(i + 10))]),
+    })).toBeNull();
+  });
+
+  it("reports missing history and bounds the serialized search reply", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const search = () => host.adapter.read(me, {
+      principal: me, operation: "messages.search", destination: ws(workspaceId), params: { query: "large" },
+    });
+    for (let i = 0; i < 4; i++) {
+      host.transcript.append({ workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user",
+        text: "large " + "界".repeat(30_000) }, { missingBefore: 1 });
+    }
+    const answer = await search();
+    expect(answer).toMatchObject({ ok: true, result: { incomplete: true, truncated: true, hits: [{ seq: 2 }, { seq: 4 }] } });
+    expect(Buffer.byteLength(JSON.stringify(answer))).toBeLessThan(256 * 1024);
+  });
+
+  it("drops a search when the binding retires during the final repository check", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const binding = host.bindings.get(workspaceId)!;
+    host.transcript.append({ workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user", text: "private" });
+    let approvals = 0;
+    host.port.onApproval = () => {
+      if (++approvals === 2) host.bindings.retire(binding);
+    };
+    const result = await host.adapter.read(me, {
+      principal: me, operation: "messages.search", destination: ws(workspaceId), params: { query: "private" },
+    });
+    expect(host.bindings.get(workspaceId)).toBeUndefined();
+    expect(result).toEqual({ ok: false, reason: "unknown-workspace" });
+  });
+
+  it("preserves a missing entry that becomes a durable gap while rechecking the chat list", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const append = host.transcript.append;
+    host.transcript.append = () => { throw new Error("SQLITE_FULL"); };
+    const turnId = await startTurn(host, workspaceId, chatId);
+    host.transcript.append = append;
+    const list = host.port.listChats.bind(host.port);
+    let calls = 0;
+    host.port.listChats = async native => {
+      if (++calls === 2) await allow(host, turnId, workspaceId);
+      return list(native);
+    };
+    const search = () => host.adapter.read(me, {
+      principal: me, operation: "messages.search", destination: ws(workspaceId), params: { query: "missing" },
+    });
+    expect(await search()).toMatchObject({ ok: true, result: { incomplete: true } });
+    expect(await search()).toMatchObject({ ok: true, result: { incomplete: true } });
+  });
+
+  it("drops search results after expiry or a chat moving before delivery", async () => {
+    const expiresAt = NOW + 30_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.transcript.append({ workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user", text: "confidential" });
+    const read = () => host.adapter.read(me, {
+      principal: me, operation: "messages.search", destination: ws(workspaceId), params: { query: "confidential" },
+    });
+    const search = host.transcript.search.bind(host.transcript);
+    host.transcript.search = input => {
+      const result = search(input);
+      clock.now = expiresAt;
+      return result;
+    };
+    expect(await read()).toEqual({ ok: false, reason: "expired" });
+    clock.now = NOW;
+    host.transcript.search = input => {
+      const result = search(input);
+      host.port.chats.delete(chatId);
+      return result;
+    };
+    expect(await read()).toEqual({ ok: false, reason: "invalid-request" });
   });
 
   it("checks Read again after reading the transcript window and delivers nothing when the grant lapsed during the read", async () => {

@@ -6,6 +6,7 @@
  * either side can refuse anything else.
  */
 import { z } from 'zod';
+import { messageSearchInput } from './message-search';
 import type { PermissionOptionKind, ToolCallStatus, ToolKind } from './agent-events';
 import {
   authorizeRemote,
@@ -205,10 +206,10 @@ export const RemoteAgentLinkProviderSchema = z.enum(
 );
 export type RemoteAgentLinkProvider = z.infer<typeof RemoteAgentLinkProviderSchema>;
 
-const signInId = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
+const canonicalId = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
 export const RemoteAgentSignInLinkParamsSchema = z.object({ provider: RemoteAgentLinkProviderSchema }).strict();
-export const RemoteAgentSignInLinkResultSchema = z.object({ signInId, expiresAt: time }).strict();
-export const RemoteAgentSignInCancelParamsSchema = z.object({ signInId }).strict();
+export const RemoteAgentSignInLinkResultSchema = z.object({ signInId: canonicalId, expiresAt: time }).strict();
+export const RemoteAgentSignInCancelParamsSchema = z.object({ signInId: canonicalId }).strict();
 export const RemoteAgentSignInCancelResultSchema = z.object({ cancelled: z.boolean() }).strict();
 export const RemoteAgentSignInReadParamsSchema = RemoteAgentSignInCancelParamsSchema;
 /**
@@ -344,6 +345,31 @@ export const REMOTE_AGENT_UPDATE_MAX_BYTES = REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES;
 const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 export const RemoteTranscriptTextSchema = z.string().max(REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES)
   .refine(text => utf8Length(text) <= REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES, 'too-large');
+
+export const REMOTE_SEARCH_MAX_BYTES = 256 * 1024;
+export const REMOTE_SEARCH_DEFAULT_LIMIT = 50;
+const SEARCH_MAX_HITS = 100;
+export const RemoteMessageSearchParamsSchema = z.strictObject({
+  query: z.string().refine(value => {
+    try { return messageSearchInput(value, undefined).match !== ''; }
+    catch { return false; }
+  }),
+  limit: z.int().min(1).max(SEARCH_MAX_HITS).optional(),
+});
+
+const searchHit = z.strictObject({
+  chatId: canonicalId, seq: z.int().positive(), recordedAt: time, text: z.string().min(1).max(REMOTE_SEARCH_MAX_BYTES),
+});
+export const RemoteMessageSearchResultSchema = z.strictObject({
+  workspaceId: canonicalId, bindingGeneration: z.int().positive(),
+  hits: z.array(searchHit).max(SEARCH_MAX_HITS), incomplete: z.boolean(), truncated: z.boolean(),
+}).refine(value => utf8Length(JSON.stringify(value)) <= REMOTE_SEARCH_MAX_BYTES);
+export type RemoteMessageSearchResult = z.infer<typeof RemoteMessageSearchResultSchema>;
+
+export function answersRemoteSearch(result: RemoteMessageSearchResult, workspaceId: string, limit?: number): boolean {
+  return result.workspaceId === workspaceId && result.hits.length <= (limit ?? REMOTE_SEARCH_DEFAULT_LIMIT) &&
+    new Set(result.hits.map(hit => `${hit.chatId}:${hit.seq}`)).size === result.hits.length;
+}
 
 const toolCallId = z.string().min(1).max(128);
 const location = z.object({ path: RemoteAgentPathSchema, line: z.number().int().positive().safe().optional() }).strict();

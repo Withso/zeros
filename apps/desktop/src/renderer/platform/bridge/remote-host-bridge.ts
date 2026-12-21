@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import {
+  RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema, type RemoteAgentsList,
+  RemoteMessageSearchParamsSchema, RemoteMessageSearchResultSchema, answersRemoteSearch,
+} from "@zeros/protocol/remote-agents";
 import {
   applyRemoteStream, RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema,
   type RemoteHostContent, type RemoteTranscriptEntry,
@@ -156,6 +159,7 @@ const READ_RESULTS = {
     patch: z.string(),
     truncated: z.boolean(),
   }).strict(),
+  "messages.search": RemoteMessageSearchResultSchema,
   "messages.window": z.object({
     chatId: uuid, entries: z.array(RemoteTranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(),
   }).strict(),
@@ -460,6 +464,20 @@ export class RemoteHostBridge implements RemoteRouter {
     const deliver = await this.prepareRead("chats.list", target.hostId, { kind: "workspace", ...target });
     const listed = deliver();
     return listed.chats.map(chat => ({ key: remoteScopedId(target, chat.chatId), ...chat }));
+  }
+
+  async searchMessages(key: string, query: string, limit?: number) {
+    const target = workspaceTarget(key);
+    const request = RemoteMessageSearchParamsSchema.safeParse({ query, ...(limit === undefined ? {} : { limit }) });
+    if (!request.success) throw new RemoteRefusedError("invalid-params");
+    const deliver = await this.prepareRead("messages.search", target.hostId, { kind: "workspace", ...target }, request.data);
+    const result = deliver();
+    if (!answersRemoteSearch(result, target.workspaceId, limit)) throw new RemoteRefusedError("invalid-response");
+    return {
+      key: remoteWorkspaceKey(target), bindingGeneration: result.bindingGeneration,
+      incomplete: result.incomplete, truncated: result.truncated,
+      hits: result.hits.map(({ chatId, ...hit }) => ({ key: remoteScopedId(target, chatId), ...hit })),
+    };
   }
 
   /** A chat named by its qualified id: the host, workspace and chat it belongs to come from the id alone. */

@@ -239,16 +239,40 @@ describe("typed remote reads", () => {
     } finally { runtime.dispose(); }
   });
 
-  it.each(["messages", "workspace", "pending"])("refuses %s if a new pairing wins the race with reply delivery", async method => {
+  it("resolves search hits within the requested host and refuses malformed or mismatched replies", async () => {
+    const result = { workspaceId: WS, bindingGeneration: 2, incomplete: false, truncated: false,
+      hits: [{ chatId: CHAT, seq: 5, recordedAt: 10, text: "fix it" }] };
+    const read = vi.fn(async () => ({ ok: true, result }));
+    const { instance } = bridge({ commands: commands({ read }) });
+    expect(await instance.searchMessages(remoteKey, "fix", 1)).toEqual({
+      key: remoteKey, bindingGeneration: 2, incomplete: false, truncated: false,
+      hits: [{ key: chatKey, seq: 5, recordedAt: 10, text: "fix it" }],
+    });
+    expect(read).toHaveBeenCalledWith(HOST_A, "messages.search", destination, { query: "fix", limit: 1 });
+    await expect(instance.searchMessages(remoteKey, " ")).rejects.toMatchObject({ reason: "invalid-params" });
+    await expect(instance.searchMessages("remote:broken", "fix")).rejects.toBeDefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    for (const bad of [{ ...result, workspaceId: WS2 }, { ...result, hits: [...result.hits, ...result.hits] },
+      { ...result, hits: [{ ...result.hits[0]!, chatId: chatKey }] }]) {
+      read.mockResolvedValueOnce({ ok: true, result: bad });
+      await expect(instance.searchMessages(remoteKey, "fix", 1)).rejects.toMatchObject({ reason: "invalid-response" });
+    }
+  });
+
+  it.each(["search", "messages", "workspace", "pending"])("refuses %s if a new pairing wins the race with reply delivery", async method => {
     let resolveRead!: (value: { ok: boolean; result: unknown }) => void;
     let resolveList!: (value: { enabled: boolean; hosts: RemoteHostView[] }) => void;
     const response = new Promise<{ ok: boolean; result: unknown }>(resolve => { resolveRead = resolve; });
     const listing = new Promise<{ enabled: boolean; hosts: RemoteHostView[] }>(resolve => { resolveList = resolve; });
     const { instance } = bridge({ commands: commands({ read: () => response, pending: () => response, list: () => listing }) });
-    const reading = method === "messages" ? instance.messages(chatKey)
+    const reading = method === "search" ? instance.searchMessages(remoteKey, "old")
+      : method === "messages" ? instance.messages(chatKey)
       : method === "workspace" ? instance.workspace(remoteKey) : instance.pending(HOST_A);
     const refreshed = instance.refresh();
-    const result = method === "messages" ? hostRead("messages.window", 1, { chatId: CHAT })
+    const result = method === "search" ? {
+      workspaceId: WS, bindingGeneration: 1, incomplete: false, truncated: false,
+      hits: [{ chatId: CHAT, seq: 5, recordedAt: 10, text: "old pairing" }],
+    } : method === "messages" ? hostRead("messages.window", 1, { chatId: CHAT })
       : method === "workspace" ? hostRead("workspace.get", 1) : { requests: [] };
     resolveRead({ ok: true, result });
     resolveList({ enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] });
