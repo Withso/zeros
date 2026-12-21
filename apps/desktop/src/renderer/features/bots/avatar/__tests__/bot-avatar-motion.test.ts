@@ -56,6 +56,7 @@ beforeEach(() => {
   paint.calls = [];
   paint.cost = 0;
   paint.clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => paint.clock);
   size += 1;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
     frames.push(callback);
@@ -100,13 +101,18 @@ describe("BotAvatar motion", () => {
     expect(paint.calls.every((call) => !call.effects)).toBe(true);
   });
 
-  it("keeps a sidebar of still avatars free of per-frame work", async () => {
+  it.each([0, 10])("stops requesting frames once the still sidebar is painted at %i ms per portrait", async cost => {
+    paint.cost = cost;
     const rows = Array.from({ length: 20 }, (_, i) => createElement(BotAvatar, { key: i, avatar: i % 2 ? scout : gearbox, size, motion: (["still", "sleeping", "failed"] as const)[i % 3] }));
     await render(createElement("div", null, rows));
     runFrame();
+    if (cost) {
+      expect(frames).toHaveLength(1);
+      expect(avatarRuntimeSnapshot().queued).toBeGreaterThan(0);
+      for (let step = 1; step <= 6 && frames.length; step++) runFrame(1000 + 16 * step);
+    }
     expect(frames).toHaveLength(0);
     expect(avatarRuntimeSnapshot()).toMatchObject({ mounted: 20, moving: 0, queued: 0 });
-    // Equal avatars share one cached portrait per pose, so most paints are copies.
     expect(paint.calls.length).toBeLessThanOrEqual(6);
   });
 
@@ -188,7 +194,6 @@ describe("BotAvatar motion", () => {
     };
     const poses = () => [...host.querySelectorAll("canvas")].map((canvas) => canvas.dataset.pose);
     const tileOf = (call: { size: number }) => call.size - size * 100;
-    const clock = () => vi.spyOn(performance, "now").mockImplementation(() => paint.clock);
 
     it("moves every tile in its own state", async () => {
       await render(gallery(4));
@@ -205,7 +210,6 @@ describe("BotAvatar motion", () => {
     });
 
     it("bounds the work: a budget per frame, a frame rate per tile, oldest first", async () => {
-      clock();
       paint.cost = 1;
       await render(gallery(12));
       runFrame(1000);
