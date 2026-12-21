@@ -259,7 +259,7 @@ it.each([true, false, undefined])("respects prompt delivery on direct tools canc
 });
 
 it("distinguishes disabled prompt delivery from a send whose outcome is unknown", async () => {
-  for (const [reason, code] of [["api_prompts_unavailable", "UNAVAILABLE"], ["internal", "OUTCOME_UNKNOWN"]]) {
+  for (const [reason, code] of [["api_prompts_unavailable", "UNAVAILABLE"], ["internal", "OUTCOME_UNKNOWN"], ["agent_login_required", "OUTCOME_UNKNOWN"]]) {
     const api = await fakeApi({
       "POST /api/v0/sessions": () => ({ status: 503, body: { error: { code: reason, message: "private response" } } }),
     });
@@ -269,4 +269,18 @@ it("distinguishes disabled prompt delivery from a send whose outcome is unknown"
     expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, retryable: false } });
     expect(t.out()).not.toContain("private response");
   }
+});
+
+it.each([
+  [409, "AUTH_REQUIRED", 3, false],
+  [429, "BUSY", 1, true],
+] as const)("names a missing agent login as required authorization only on a %i refusal", async (status, code, exit, retryable) => {
+  const api = await fakeApi({
+    "POST /api/v0/sessions": () => ({ status, body: { error: { code: "agent_login_required", agent: "claude", loginRequiredFrom: "creator", message: "private response" } } }),
+  });
+  const t = io({ ZEROS_API_URL: api.url, ZEROS_API_TOKEN: TOKEN, ZEROS_WORKSPACE_ID: WORKSPACE, ZEROS_SESSION_ID: "sender" });
+  const input = { workspaceId: WORKSPACE, agent: "claude", model: "default", text: "Test" };
+  expect(await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify(input)], t.io)).toBe(exit);
+  expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, retryable } });
+  expect(t.out()).not.toContain("private response");
 });
