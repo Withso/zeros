@@ -3,6 +3,7 @@
 // SSH leg is covered by the carrier and journey tests), and helpers that pair
 // a controller with the owner approving on the harness.
 
+import { createWorkspaceStorage } from "../workspace-storage";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -225,6 +226,7 @@ export async function testController(
   const notices = new UncertainSendStore(profile.uncertain, sealing);
   const controller = new RemoteHostController({
     ...(options.account ? { account: options.account } : {}),
+    promptQueue: () => createWorkspaceStorage(profile.root, sealing).queue,
     profile, store, keys, notices, open, timeoutMs: options.timeoutMs ?? 5_000, ...(options.now ? { now: options.now } : {}),
   });
   await controller.restoreUncertain();

@@ -136,6 +136,7 @@ export interface RemoteControllerDeps {
   keys: PairingKeys;
   /** Sealed notices of sends that may have run. */
   notices: UncertainSendStore;
+  promptQueue?: () => StoredPromptQueue;
   open: OpenCarrier;
   openLocal?: (profileId: string) => AdmittedChannel | null;
   now?: () => number;
@@ -324,6 +325,9 @@ const workspaceRow = {
   repository: z.object({ repositoryId: z.string().min(1).max(256), name: z.string().max(256) }).strict(),
 };
 const WorkspaceRowSchema = z.object(workspaceRow).strict();
+const PromptWorkspaceSchema = WorkspaceRowSchema.extend({
+  promptTarget: z.strictObject({ chatId: uuid, bindingGeneration: z.int().positive() }),
+});
 const SnapshotWorkspaceSchema = z.object({
   ...workspaceRow, chats: z.array(ChatRowSchema), chatsTruncated: z.literal(true).optional(),
 }).strict();
@@ -676,6 +680,10 @@ export class RemoteHostController {
   constructor(private readonly deps: RemoteControllerDeps) {
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  openPromptQueue(): StoredPromptQueue | undefined {
+    return this.deps.promptQueue?.();
   }
 
   /** @internal A queued prompt must belong to this signed-in account. */
@@ -2131,7 +2139,7 @@ export class RemoteHostSession {
       const confirmed = await this.read("workspace.get", destination, { promptTarget: { bindingGeneration, chatId } });
       const changedTarget = check();
       if (changedTarget || !confirmed.ok) return changedTarget ?? confirmed;
-      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text)) return refuse("superseded");
+      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check())) return refuse("superseded");
       const before = check();
       if (before) return before;
       // Keep the original payload digest for receipts created before generation checks.
@@ -2330,8 +2338,12 @@ export class RemoteHostSession {
     const result = await this.call("read", { request });
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
-    const parsed = (this.announcedAgentSessions ? AGENT_SESSION_READ_RESULTS : READ_RESULTS)[operation].safeParse(result.result);
-    if (!parsed.success || !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
+    const prompt = operation === "workspace.get" ? (asked as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>).promptTarget : undefined;
+    const discover = prompt && prompt.bindingGeneration === undefined;
+    const schema = discover ? PromptWorkspaceSchema : (this.announcedAgentSessions ? AGENT_SESSION_READ_RESULTS : READ_RESULTS)[operation];
+    const parsed = schema.safeParse(result.result);
+    if (!parsed.success || (discover && (parsed.data as z.infer<typeof PromptWorkspaceSchema>).promptTarget.chatId !== prompt.chatId) ||
+        !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
     if (this.options.alive()) {
       if (operation === "workspace.list") {
         this.controller.learnWorkspaces(this.host.hostId, (parsed.data as z.infer<(typeof READ_RESULTS)["workspace.list"]>).workspaces, true, askedAt);
@@ -2374,6 +2386,10 @@ export class RemoteHostSession {
     if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
     this.retirePrompt(requestId);
     return { ok: true, result: parsed.data };
+  }
+
+  stillPending(prompt: RemoteHostPrompt): boolean {
+    return !this.closed && isDeepStrictEqual(this.prompts.get(prompt.requestId), prompt);
   }
 
   /** The host's authoritative list of this controller's unanswered prompts. */

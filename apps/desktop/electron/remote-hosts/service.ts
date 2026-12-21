@@ -1,3 +1,5 @@
+import { workspaceScopeKey } from "@zeros/protocol/workspace-client";
+import { openHostReader } from "./workspace-reader";
 import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
@@ -189,6 +191,9 @@ const identityKey = (identity: RemoteHostsIdentity) => JSON.stringify([identity.
 /** Entitles nobody. */
 export const denyRemoteHosts: RemoteHostsAuthorizer = { entitled: () => false };
 
+type ChatAttachment = Pick<RemoteScope,
+  "hostId" | "workspaceId" | "chatId" | "accountId" | "owner" | "ownerId" | "projectId" | "repositoryId" | "accessRevision">;
+
 export interface RemoteHostsServiceDeps {
   /**
    * Builds the controller for one account the first time the feature is on
@@ -285,6 +290,8 @@ export class RemoteHostsService {
   private generation = 0;
   /** The session each host was explicitly connected with, under the current generation. */
   private readonly sessions = new Map<string, RemoteHostSession>();
+  // Drafts remain available offline until a new connection must confirm their binding.
+  private readonly draftStreams = new Map<string, string>();
   /** Account sessions being signed out: none of them is admitted again, whatever a window asks meanwhile. */
   private readonly retiring = new Set<string>();
   /** The app window's latest feature request: only it may still decide. */
@@ -485,6 +492,7 @@ export class RemoteHostsService {
     const controller = this.controller;
     this.controller = null;
     this.sessions.clear();
+    this.draftStreams.clear();
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
     const pairings = [...this.pairings.values()];
     this.pairings.clear();
@@ -663,6 +671,7 @@ export class RemoteHostsService {
       if (outcome.ok) outcome.session.close();
       return refuse("feature-off");
     }
+    if (!outcome.ok && remoteHostStateBlocksExecution(outcome.reading.state)) this.draftStreams.delete(hostId);
     if (this.suspensions !== suspensions) {
       // A revalidation started while it connected: its sync may have been dropped, so this session is never handed out.
       if (outcome.ok) outcome.session.close();
@@ -676,7 +685,10 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
-      void session.ended.then(() => {
+      this.draftStreams.set(hostId, stream);
+      void session.ended.then(reading => {
+        if (this.draftStreams.get(hostId) === stream && remoteHostStateBlocksExecution(reading.state))
+          this.draftStreams.delete(hostId);
         // Only this generation's current session for the host is removed, and the window hears the state it ended in.
         if (this.generation !== generation || this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
@@ -731,8 +743,98 @@ export class RemoteHostsService {
     return changed || !now || expired ? minimalOutcome(result) : result;
   }
 
-  /** Main owns the attachment and its sealed queue. Neither is accepted from renderer IPC. */
-  async deliverQueuedPrompt(
+  /** Main supplies the live project membership. Only the paired host supplies the workspace binding. */
+  private async attachChat(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
+    if (this.refusal(caller)) return null;
+    let initial: ChatAttachment | undefined;
+    try { initial = current(); } catch { return null; }
+    if (!initial || initial.accountId !== this.owner?.account) return null;
+    const attached = { ...initial };
+    const { hostId, workspaceId, chatId, repositoryId } = attached;
+    const controller = this.current();
+    const session = this.sessions.get(hostId);
+    const generation = this.generation;
+    const stream = this.draftStreams.get(hostId);
+    if (!controller || !session || !stream || !Object.hasOwn(session.grant.repositories, repositoryId) ||
+        !session.grant.repositories[repositoryId]!.includes("run-agent")) return null;
+    const reply = await this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, {
+      promptTarget: { chatId },
+    });
+    if (!reply.ok || this.sessions.get(hostId) !== session || generation !== this.generation) return null;
+    const target = reply.result as { repository: { repositoryId: string }; promptTarget: { bindingGeneration: number } };
+    if (target.repository.repositoryId !== repositoryId) return null;
+    const { profileId, controllerId: deviceId, grantEpoch } = session.principal;
+    const binding = {
+      placement: "remote" as const, profileId, deviceId, grantEpoch, pairingId: session.host.pairingAlias,
+      bindingGeneration: target.promptTarget.bindingGeneration,
+    };
+    const scope = Object.freeze({ ...attached, ...binding });
+    const active = () => {
+      if (this.generation !== generation || this.refusal(caller) || this.controller !== controller ||
+          this.draftStreams.get(hostId) !== stream || this.connecting.has(hostId)) return;
+      const selected = current();
+      if (!selected) return;
+      const paired = controller.paired().find(entry => entry.hostId === hostId);
+      if (!paired || paired.controllerId !== deviceId || paired.profileId !== profileId ||
+          paired.pairingAlias !== binding.pairingId || paired.grant.grantEpoch !== grantEpoch ||
+          (paired.grant.expiresAt !== undefined && paired.grant.expiresAt <= this.now())) return;
+      const reading = controller.status(hostId).reading;
+      if (reading && remoteHostStateBlocksExecution(reading.state)) return;
+      if (workspaceScopeKey({ ...selected, ...binding }) === workspaceScopeKey(scope)) return scope;
+    };
+    try { return active() ? { scope, active, controller, session } : null; }
+    catch { return null; }
+  }
+
+  async openChatReader(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
+    const suspensions = this.suspensions;
+    const attachment = await this.attachChat(caller, current);
+    if (!attachment) return null;
+    const { scope, active, session } = attachment;
+    const { hostId, workspaceId, chatId, bindingGeneration } = scope;
+    const grants = session.grant.repositories[scope.repositoryId]!;
+    const canRun = session.agentSessions && grants.includes("edit") && grants.includes("terminal");
+    return openHostReader(scope, {
+      current: () => this.suspensions === suspensions && this.sessions.get(hostId) === session && !session.closed ? active() : undefined,
+      confirm: async () => (await this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, {
+        promptTarget: { chatId, bindingGeneration },
+      })).ok,
+      pending: () => this.pending(caller, hostId),
+      stillPending: prompt => session.stillPending(prompt),
+      ...(canRun ? { agents: () => this.read(caller, hostId, "agents.list", undefined, {}) } : {}),
+      now: () => this.now(),
+    });
+  }
+
+  async openPromptQueue(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
+    const attachment = await this.attachChat(caller, current);
+    if (!attachment) return null;
+    const { scope, active, controller } = attachment;
+    try {
+      if (!active()) return null;
+      const queue = controller.openPromptQueue();
+      if (!queue) return null;
+      const writable = () => !!active();
+      async function guard<T>(action: () => Promise<T>, refused: T) {
+        try {
+          if (!active()) return refused;
+          const result = await action();
+          return active() ? result : refused;
+        } catch { return refused; }
+      }
+      return {
+        list: () => guard(() => queue.list(scope), null),
+        putUnsent: (draft: { operationId: string; text: string }) =>
+          guard(async () => { await queue.putUnsent(scope, draft, writable); return true; }, false),
+        cancelUnsent: (id: string) => guard(() => queue.cancelUnsent(scope, id, writable), false),
+        failedDrafts: () => guard(() => queue.failedDrafts(scope), null),
+        dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id, writable), false),
+        deliver: (retryId?: string) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId),
+      };
+    } catch { return null; }
+  }
+
+  private async deliverQueuedPrompt(
     caller: RemoteHostsCaller, queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined,
     retryId?: string,
   ): Promise<RemoteCallResult> {
@@ -1074,6 +1176,7 @@ export class RemoteHostsService {
     if (!controller.paired().some(host => host.hostId === hostId)) return refuse("not-paired");
     this.sessions.get(hostId)?.close();
     this.sessions.delete(hostId);
+    this.draftStreams.delete(hostId);
     controller.forget(hostId);
     this.publish();
     return { ok: true };

@@ -96,11 +96,14 @@ async function serialize<T>(file: string, operation: () => Promise<T>) {
 
 /** Host receipt knowledge survives a controller restart and can only advance. */
 export interface StoredPromptQueue extends RemotePromptQueue {
+  putUnsent(scope: RemoteScope, draft: Draft, writable?: () => boolean): Promise<void>;
+  cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
+  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Draft | null>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
-  dismissFailedDraft(scope: RemoteScope, operationId: string): Promise<boolean>;
+  dismissFailedDraft(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
 }
 
 export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): {
@@ -145,6 +148,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 
   async function editList<T, R>(
     scope: RemoteScope, kind: "queue" | "failed", schema: z.ZodType<T[]>, edit: (items: T[]) => R | Promise<R>,
+    writable?: () => boolean,
   ) {
     const entry = record(scope, kind);
     return serialize(entry.file, async () => {
@@ -159,6 +163,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       entry.verify();
       if (readPrivateFile(entry.file) !== original) throw unavailable();
       if (changed) changeDirectory(root, () => {
+        if (writable && !writable()) throw unavailable();
         if (next) replace(entry.file, next);
         else {
           remove(entry.file + ".tmp");
@@ -169,8 +174,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     });
   }
 
-  function update<T>(scope: RemoteScope, edit: (items: Row[]) => T | Promise<T>) {
-    return editList(scope, "queue", rows, edit);
+  function update<T>(scope: RemoteScope, edit: (items: Row[]) => T | Promise<T>, writable?: () => boolean) {
+    return editList(scope, "queue", rows, edit, writable);
   }
 
   // Only the head can leave. Its durable uncertain state blocks later
@@ -198,28 +203,28 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       }
       throw unavailable();
     }),
-    putUnsent: (scope, input) => protect(async () => {
+    putUnsent: (scope, input, writable) => protect(async () => {
       const item = draft.parse(input);
       return update(scope, items => {
         const existing = items.find(row => row.operationId === item.operationId);
         if (existing?.state === "uncertain") throw unavailable();
         if (existing) existing.text = item.text;
         else items.push({ ...item, state: "unsent" });
-      });
+      }, writable);
     }),
-    cancelUnsent: (scope, id) => protect(() => update(scope, items => {
+    cancelUnsent: (scope, id, writable) => protect(() => update(scope, items => {
       const index = items.findIndex(item => item.operationId === id && item.state === "unsent");
       if (index < 0) return false;
       items.splice(index, 1);
       return true;
-    })),
-    claimUnsent: (scope, id, expectedText) => protect(() => update(scope, items => {
+    }, writable)),
+    claimUnsent: (scope, id, expectedText, writable) => protect(() => update(scope, items => {
       const head = items[0];
       if (!head || head.operationId !== id || head.state !== "unsent") return null;
       if (expectedText !== undefined && head.text !== expectedText) return null;
       head.state = "uncertain";
       return Object.freeze({ operationId: head.operationId, text: head.text });
-    })),
+    }, writable)),
     noteReceipt: (scope, id) => protect(() => update(scope, items => {
       const head = items[0];
       if (head?.operationId === id && head.state === "uncertain") head.receiptHeld = true;
@@ -240,12 +245,12 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       items.shift();
     })),
     failedDrafts: scope => protect(() => editList(scope, "failed", failed, drafts => drafts)),
-    dismissFailedDraft: (scope, id) => protect(() => editList(scope, "failed", failed, drafts => {
+    dismissFailedDraft: (scope, id, writable) => protect(() => editList(scope, "failed", failed, drafts => {
       const index = drafts.findIndex(item => item.operationId === id);
       if (index < 0) return false;
       drafts.splice(index, 1);
       return true;
-    })),
+    }, writable)),
     settle: (scope, id) => protect(() => update(scope, items => {
       if (items[0]?.operationId === id && items[0].state === "uncertain") items.shift();
     })),

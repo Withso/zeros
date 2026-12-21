@@ -6,7 +6,7 @@
 // a host sends for a second read.
 
 import { readdirSync, rmSync } from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FULL, HOST, START, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
@@ -133,6 +133,198 @@ async function workspace(service: RemoteHostsService, caller = OWNER) {
   if (!created.ok) throw new Error(`create refused: ${created.reason}`);
   return (created.result as { workspaceId: string }).workspaceId;
 }
+
+describe("main-process draft attachments", () => {
+  async function open() {
+    const c = await connectedService();
+    const workspaceId = await workspace(c.service);
+    const chatId = uuid(313);
+    expect(await c.service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } }))
+      .toMatchObject({ ok: true });
+    const view = {
+      hostId: HOST, workspaceId, chatId, accountId: A.account, owner: "personal" as const,
+      ownerId: A.account, projectId: "project", repositoryId: "web", accessRevision: "one",
+    };
+    const current = () => view;
+    const drafts = await c.service.openPromptQueue(OWNER, current);
+    if (!drafts) throw new Error("missing chat attachment");
+    const draft = { operationId: uuid(412), text: "message for this binding" };
+    expect(await drafts.putUnsent(draft)).toBe(true);
+    return { ...c, current, view, drafts, draft };
+  }
+
+  it("refuses attachment without contacting the host when the membership lookup fails", async () => {
+    const { service, sent } = await connectedService();
+    const count = sent.length;
+    await expect(service.openPromptQueue(OWNER, () => { throw new Error("directory unavailable"); })).resolves.toBeNull();
+    expect(sent).toHaveLength(count);
+  });
+
+  it("refuses a pending attachment if the chat disappears during the workspace lookup", async () => {
+    const { service, h, view, current } = await open();
+    const gate = h.port.holdGets();
+    const next = service.openPromptQueue(OWNER, current);
+    await gate.entered;
+    h.port.chats.delete(view.chatId);
+    gate.release();
+    expect(await next).toBeNull();
+    expect(await service.openPromptQueue(OWNER, current)).toBeNull();
+  });
+
+  it("keeps a draft when the document closes during cancellation", async () => {
+    const { c, service, drafts, draft, current } = await open();
+    const read = c.sealing.unseal.bind(c.sealing);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const unseal = vi.spyOn(c.sealing, "unseal").mockImplementationOnce(async input => { await held; return read(input); });
+    const remove = drafts.cancelUnsent(draft.operationId);
+    await until(() => unseal.mock.calls.length > 0, "cancellation to open the queue");
+    service.contentsEnded(OWNER.contents);
+    release();
+    expect(await remove).toBe(false);
+    expect(service.setEnabled(RELOADED, true)).toMatchObject({ enabled: true });
+    expect(await service.connect(RELOADED, HOST)).toMatchObject({ ok: true });
+    const next = await service.openPromptQueue(RELOADED, current);
+    expect(await next?.list()).toEqual([{ ...draft, state: "unsent" }]);
+  });
+
+  it.each(["edit", "claim"] as const)("abandons a draft %s if resync retires its attachment during sealing", async action => {
+    const { c, h, service, drafts, draft, current } = await open();
+    const write = c.sealing.seal.bind(c.sealing);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const seal = vi.spyOn(c.sealing, "seal").mockImplementationOnce(async value => { await held; return write(value); });
+    const editing = action === "edit" ? drafts.putUnsent({ ...draft, text: "obsolete" }) : drafts.deliver();
+    await until(() => seal.mock.calls.length > 0, "draft update to reach sealing");
+    expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
+    release();
+    expect(await editing).toEqual(action === "edit" ? false : expect.objectContaining({ ok: false }));
+    const next = await service.openPromptQueue(OWNER, current);
+    expect(await next?.list()).toEqual([{ ...draft, state: "unsent" }]);
+    expect(h.port.turns.size).toBe(0);
+  });
+
+  it("does not return a permission retired while its binding is confirmed", async () => {
+    const { service, h, view, current, events } = await open();
+    const turn = await service.operate(OWNER, HOST, "AGENT_PROMPT", workspaceDestination(view.workspaceId),
+      { chatId: view.chatId, prompt: "edit" });
+    const { turnId } = turn.result as { turnId: string };
+    h.port.permission(turnId);
+    await expect.poll(async () => ((await service.pending(OWNER, HOST)).result as { requests: unknown[] }).requests.length).toBe(1);
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing permission reader");
+    const gate = h.port.holdGets();
+    const pending = reader.read({ method: "pending" });
+    await gate.entered;
+    h.port.finish(turnId);
+    await until(() => events().some(e => e.kind === "event" && e.event.kind === "done"), "the end of the turn");
+    gate.release();
+    expect(await pending).toEqual({ ok: true, value: { method: "pending", permissions: [] } });
+  });
+
+  it("limits the portable permission list to the current chat and refuses a retired binding", async () => {
+    const { service, h, current, view } = await open();
+    const destination = workspaceDestination(view.workspaceId);
+    const ask = async (chatId: string) => {
+      const turn = await service.operate(OWNER, HOST, "AGENT_PROMPT", destination, { chatId, prompt: "edit" });
+      const { turnId } = turn.result as { turnId: string };
+      h.port.permission(turnId);
+      return turnId;
+    };
+    const turnId = await ask(view.chatId);
+    const other = uuid(314);
+    expect(await service.operate(OWNER, HOST, "chats.upsert", destination, { chat: { chatId: other } })).toMatchObject({ ok: true });
+    await ask(other);
+    await expect.poll(async () => ((await service.pending(OWNER, HOST)).result as { requests: unknown[] }).requests.length).toBe(2);
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing portable reader");
+    expect(await reader.read({ method: "pending" })).toEqual({
+      ok: true, value: { method: "pending", permissions: [
+        { turnId, permissionId: expect.any(String), expiresAt: expect.any(Number), resolverEpoch: expect.any(Number) },
+      ] },
+    });
+    expect(await reader.read({ method: "status", operationId: uuid(34) })).toEqual({ ok: false, code: "unsupported" });
+    const old = h.bindings.get(view.workspaceId)!;
+    h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
+    expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "scope-changed" });
+    expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "stale-connection" });
+  });
+
+  it.each(["membership", "suspension"] as const)("drops a late portable read after a %s change", async change => {
+    const { service, carrier, current, view, hold } = await open();
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing portable reader");
+    hold.type = "pending";
+    const reply = reader.read({ method: "pending" });
+    await until(() => hold.held, "the pending list");
+    if (change === "membership") view.accessRevision = "two";
+    else service.resume(service.suspend()!);
+    hold.type = null;
+    carrier.release();
+    expect(await reply).toMatchObject({ ok: false });
+    expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "stale-connection" });
+    expect((await service.pending(OWNER, HOST)).ok).toBe(true);
+  });
+
+  it("keeps drafts with the verified binding and retires the previous connection on a fresh sync", async () => {
+    const { service, h, drafts, view, current } = await open();
+    const old = h.bindings.get(view.workspaceId)!;
+    h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
+    expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
+    const next = await service.openPromptQueue(OWNER, current);
+    if (!next) throw new Error("missing new binding");
+    expect(await next.list()).toEqual([]);
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.deliver()).toMatchObject({ ok: false });
+    expect(h.port.turns.size).toBe(0);
+  });
+
+  it("reconciles the original receipt after the document closes before the reply arrives", async () => {
+    const { service, h, drafts, draft, hold, sent, current, carrier } = await open();
+    hold.type = "operate";
+    const send = drafts.deliver();
+    await until(() => hold.held, "a queued send to be accepted");
+    service.contentsEnded(OWNER.contents);
+    await send;
+    hold.type = null;
+    carrier.release();
+    expect(await drafts.list()).toBeNull();
+    expect(service.setEnabled(RELOADED, true)).toMatchObject({ enabled: true });
+    expect(await service.connect(RELOADED, HOST)).toMatchObject({ ok: true });
+    const next = await service.openPromptQueue(RELOADED, current);
+    if (!next) throw new Error("missing reopened queue");
+    expect(await next.list()).toMatchObject([{ ...draft, state: "uncertain" }]);
+    expect(await next.deliver()).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    expect(await next.list()).toEqual([]);
+    expect(sent.filter(f => f.type === "operate" && (f.request as Frame).operationId === draft.operationId)).toHaveLength(1);
+    expect(h.port.turns.size).toBe(1);
+  });
+
+  it("drops a sealed draft read when the grant is revoked", async () => {
+    const { drafts, h, c, host, draft, service } = await open();
+    h.controllers.revoke(host.controllerId);
+    await until(() => c.controller.status(HOST).reading?.state === "access-revoked", "the controller revocation");
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.putUnsent(draft)).toBe(false);
+    expect(await drafts.deliver()).toMatchObject({ ok: false });
+    await h.transport.stop();
+    expect(await service.connect(OWNER, HOST)).toMatchObject({ ok: false });
+    expect(await drafts.list()).toBeNull();
+    expect(h.port.turns.size).toBe(0);
+  });
+
+  it("withdraws draft access during revalidation and on account change", async () => {
+    const { service, drafts, draft, account } = await open();
+    const token = service.suspend()!;
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.cancelUnsent(draft.operationId)).toBe(false);
+    service.resume(token);
+    expect(await drafts.list()).toEqual([{ ...draft, state: "unsent" }]);
+    account.key = B;
+    expect(await drafts.list()).toBeNull();
+    expect(await drafts.cancelUnsent(draft.operationId)).toBe(false);
+  });
+});
 
 describe("main owns admission", () => {
   it("delivers provider updates and failed turns to the owning document and its transcript", async () => {
