@@ -693,6 +693,15 @@ describe("account-bound queued delivery", () => {
       .toMatchObject({ ok: true, result: { promptTarget: { ...promptTarget, bindingGeneration: binding.generation + 1 } } });
   });
 
+  it("refuses discovery replies for a different chat in the same workspace", async () => {
+    const { session, scope, s } = await queued();
+    const promptTarget = { chatId: randomUUID(), bindingGeneration: scope.bindingGeneration };
+    s.replaceNext("read", frame => ({ ...frame, result: { ...(frame.result as Frame), promptTarget } }));
+    expect(await session.read("workspace.get", workspaceDestination(scope.workspaceId), { promptTarget: { chatId: scope.chatId } }))
+      .toEqual({ ok: false, reason: "invalid-response" });
+    expect(session.closed).toBe(true);
+  });
+
   it.each(["rebound", "missing-chat"] as const)("leaves a %s target unsent until its host confirms the chat and binding", async kind => {
     const { h, session, scope, draft, queue, s } = await queued();
     const target = kind === "missing-chat" ? { ...scope, chatId: randomUUID() } : scope;

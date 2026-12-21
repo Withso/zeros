@@ -153,6 +153,13 @@ describe("main-process draft attachments", () => {
     return { ...c, current, view, drafts, draft };
   }
 
+  it("refuses attachment without contacting the host when the membership lookup fails", async () => {
+    const { service, sent } = await connectedService();
+    const count = sent.length;
+    await expect(service.openPromptQueue(OWNER, () => { throw new Error("directory unavailable"); })).resolves.toBeNull();
+    expect(sent).toHaveLength(count);
+  });
+
   it("keeps drafts with the verified binding and retires the previous connection on a fresh sync", async () => {
     const { service, h, drafts, view, current } = await open();
     const old = h.bindings.get(view.workspaceId)!;

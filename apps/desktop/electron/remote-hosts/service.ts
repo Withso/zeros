@@ -742,7 +742,8 @@ export class RemoteHostsService {
   /** Main supplies the live project membership. Only the paired host supplies the workspace binding. */
   async openPromptQueue(caller: RemoteHostsCaller, current: () => PromptAttachment | undefined) {
     if (this.refusal(caller)) return null;
-    const initial = current();
+    let initial: PromptAttachment | undefined;
+    try { initial = current(); } catch { return null; }
     if (!initial || initial.accountId !== this.owner?.account) return null;
     const attached = { ...initial };
     const { hostId, workspaceId, chatId, repositoryId } = attached;
