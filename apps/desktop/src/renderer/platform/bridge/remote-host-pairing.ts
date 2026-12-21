@@ -77,7 +77,8 @@ export type RemotePairingProgress = z.infer<typeof ProgressSchema>;
 export type RemoteSshKey = z.infer<typeof SshKeySchema>;
 export type RemotePendingPairing = z.infer<typeof PendingPairingSchema>;
 
-export type RemotePairRequest = { carrier: "local"; profileId: string; controllerName: string } | {
+export type RemotePairRequest = { carrier: "local"; profileId: string; controllerName: string } |
+  { carrier: "local"; discover: true; controllerName: string } | {
   ssh: { user: string; host: string; port: number; identityFile: string };
   sshPin: { algorithm: string; key: string };
   controllerName: string;

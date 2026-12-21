@@ -84,6 +84,7 @@ export interface RemotePairRequest {
 }
 
 type PairRequest = RemotePairRequest | { carrier: "local"; profileId: string; controllerName: string } |
+  { carrier: "local"; discover: true; controllerName: string } |
   ({ carrier: "relay" } & Pick<RelayPairInput, "invitation" | "source" | "label" | "controllerName" | "pendingAlias">) |
   { carrier: "relay"; resume: string; controllerName: string };
 
@@ -1050,6 +1051,11 @@ export class RemoteHostsService {
     if (refused) return refused;
     const controller = this.current();
     if (!controller) return refuse("not-available");
+    if ("discover" in request) {
+      const profileId = controller.discoverLocalProfile();
+      if (!profileId) return refuse("profile-required");
+      request = { carrier: "local", profileId, controllerName: request.controllerName };
+    }
     const pairingId = randomUUID();
     const run: PairingRun = {
       contents: caller.contents, document: caller.document, generation: this.generation,

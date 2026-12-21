@@ -46,7 +46,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
       return { home, app, controller, events };
     };
     const pair = async ({ app, events }: ReturnType<typeof open>, grants: string, ...args: string[]) => {
-      const { pairingId } = app.startPairing(caller, { carrier: "local", profileId, controllerName: "Desktop" });
+      const { pairingId } = app.startPairing(caller, { carrier: "local", discover: true, controllerName: "Desktop" });
       const step = () => events.find(e => e.kind === "pairing" && e.pairingId === pairingId && e.progress.step !== "connecting");
       await expect.poll(step, { timeout: 5000 }).toBeDefined();
       const shown = step();
@@ -61,11 +61,15 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a
     };
     const first = open("first");
     const wrong = randomUUID();
-    writeFileSync(join(dir, hostServiceLabel(wrong) + (mac ? ".plist" : ".service")), definition.replaceAll(profileId, wrong));
+    const extra = join(dir, hostServiceLabel(wrong) + (mac ? ".plist" : ".service"));
+    writeFileSync(extra, definition.replaceAll(profileId, wrong));
+    const discover = { carrier: "local", discover: true, controllerName: "Desktop" } as const;
+    expect(first.app.startPairing(caller, discover)).toEqual({ ok: false, reason: "profile-required" });
     const mismatch = first.app.startPairing(caller, { carrier: "local", profileId: wrong, controllerName: "Desktop" });
     await expect.poll(() => first.events.find(e => e.kind === "pairing" && e.pairingId === mismatch.pairingId && e.progress.step === "failed"))
       .toMatchObject({ progress: { reason: "wrong-profile" } });
     expect(first.controller.paired()).toEqual([]);
+    unlinkSync(extra);
     await pair(first, "read edit create-workspace run-agent terminal");
     const created = await first.app.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
     const { workspaceId } = created.result as { workspaceId: string };
