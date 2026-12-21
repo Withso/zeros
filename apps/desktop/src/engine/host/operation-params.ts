@@ -41,6 +41,8 @@ const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).r
 
 /** Providers whose own sessions a host runs. Antigravity and Cursor follow once their host posture lands. */
 export const HOST_SESSION_PROVIDERS = ["claude", "codex", "opencode"] as const satisfies readonly RemoteAgentProvider[];
+export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SESSION_PROVIDERS)[number] =>
+  (HOST_SESSION_PROVIDERS as readonly unknown[]).includes(value);
 
 /**
  * The permission modes a person may choose for a provider's sessions on a

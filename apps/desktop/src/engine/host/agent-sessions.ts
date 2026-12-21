@@ -19,8 +19,6 @@ import { HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, bound
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
-export const isHostSessionProvider = (value: unknown): value is HostSessionProvider =>
-  (HOST_SESSION_PROVIDERS as readonly unknown[]).includes(value);
 
 /**
  * Each provider's ask-before-acting mode: the first of its `HOST_SESSION_MODES`.
