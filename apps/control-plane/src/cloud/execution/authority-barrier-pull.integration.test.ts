@@ -4,7 +4,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { withSystemTx } from "../../db.js";
 import { AUTHORITY_BARRIER_MS, AuthorityBarrier } from "./authority-barrier.js";
 import { AuthorityPull } from "./authority-pull.js";
+import { CloudV2AuthorityReplySchema } from "../contract.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
+
+const repository = new URL("../../../../../", import.meta.url);
 
 // The barrier scans only when a worker pull asks for it, at most once per AUTHORITY_BARRIER_MS.
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -58,6 +61,39 @@ database("pull-driven authority barrier", () => {
     const second = await Promise.all(Array.from({ length: 6 }, () => ask()));
     expect(scans).toHaveBeenCalledTimes(2);
     expect(second.every(reply => reply?.ageMs === 0)).toBe(true);
+  });
+
+  it("rounds a sub-millisecond proof age up to the whole milliseconds the worker accepts", async () => {
+    await ask();
+    clock += 1234.25;
+    const reply = await ask();
+    expect(reply).toMatchObject({ fresh: true, ageMs: 1235 });
+    expect(CloudV2AuthorityReplySchema.safeParse(reply).success).toBe(true);
+    const served = await f.worker("execution-leases/authority", { acked: "0", contextIds: [] }, { features: r2() });
+    expect(CloudV2AuthorityReplySchema.safeParse(await served.json()).success).toBe(true);
+  });
+
+  it("keeps a fractional age near the worker's 45 s cutoff on the stale side and offers no freshness past the contract", async () => {
+    const { ExecutionContexts, AUTHORITY_SILENCE_CUTOFF_MS } = await import(new URL("apps/cloud-worker/src/sharing/execution-contexts.ts", repository).href);
+    expect(await ask()).toMatchObject({ fresh: true, ageMs: 0 });
+    scans.mockRejectedValue(Object.assign(new Error("down"), { code: "57P01" }));
+    const observed = clock, contextId = randomUUID();
+    const worker = async (age: number) => {
+      clock = observed + age;
+      const reply = await ask();
+      expect(CloudV2AuthorityReplySchema.safeParse(reply).success).toBe(true);
+      const contexts = new ExecutionContexts({ now: () => 1_000_000, post: async () => reply });
+      try {
+        contexts.setMessageAuthority(true);
+        contexts.adopt(contextId, f.viewer.id);
+        await contexts.pull();
+        return { fresh: reply!.fresh, ageMs: reply!.ageMs, admits: contexts.admits(contextId) };
+      } finally { contexts.dispose(); }
+    };
+    expect(await worker(AUTHORITY_SILENCE_CUTOFF_MS - 1.25)).toEqual({ fresh: true, ageMs: 44_999, admits: true });
+    expect(await worker(AUTHORITY_SILENCE_CUTOFF_MS - 0.375)).toEqual({ fresh: true, ageMs: 45_000, admits: true });
+    expect(await worker(AUTHORITY_SILENCE_CUTOFF_MS + 0.375)).toEqual({ fresh: true, ageMs: 45_001, admits: false });
+    expect(await worker(86_400_000 + 0.5)).toEqual({ fresh: false, ageMs: 86_400_000, admits: false });
   });
 
   it("a revocation just after a scan is reported by the first pull 5 s later", async () => {
