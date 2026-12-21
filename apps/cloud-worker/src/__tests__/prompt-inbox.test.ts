@@ -981,17 +981,28 @@ it("R1 push-signals-v1: an accepted pushSignals config long-polls 60 s; without 
   expect(f.worker).toBeDefined();
 });
 
-/** Lets real I/O run under fake setTimeout (setImmediate is not faked) until `done`, never a fixed number of turns. */
-async function ioUntil(done: () => boolean): Promise<void> {
-  for (let turn = 0; !done(); turn++) {
-    if (turn > 100_000) throw new Error("Condition was not reached");
-    await new Promise(resolve => setImmediate(resolve));
+// These tests freeze the notification clock while the worker persists real transcript writes.
+class TranscriptRelay extends PullRelay {
+  private nextFrame = defer();
+
+  override async send(frame: Parameters<FakeRelay["send"]>[0]) {
+    const sent = await super.send(frame);
+    if (sent) {
+      this.nextFrame.resolve();
+      this.nextFrame = defer();
+    }
+    return sent;
+  }
+
+  async untilSent(done: () => boolean) {
+    while (!done()) await this.nextFrame.promise;
   }
 }
+
 const chunk = { sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } } as const;
 
 it("announces streamed transcript changes at most every 250 ms per chat, ending with the latest", async () => {
-  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const relay = new TranscriptRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });
   await until(() => f.driver.prompts.length).toBe(1);
   const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatIds?: string[] })
@@ -1002,7 +1013,7 @@ it("announces streamed transcript changes at most every 250 ms per chat, ending 
     const before = notices().length, updatesBefore = updates();
     for (let i = 0; i < 50; i++) f.driver.emit(chunk);
     // Each chunk is recorded before its live update is broadcast, so the 50th update means every change is in.
-    await ioUntil(() => updates() - updatesBefore >= 50);
+    await relay.untilSent(() => updates() - updatesBefore >= 50);
     expect(notices().length - before).toBe(1);
     // The rest of the burst waits out the whole window, then is announced once, naming the chat.
     await vi.advanceTimersByTimeAsync(249);
@@ -1017,7 +1028,7 @@ it("announces streamed transcript changes at most every 250 ms per chat, ending 
 });
 
 it("does not announce a deleted chat's transcript again after its deletion", async () => {
-  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const relay = new TranscriptRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });
   await until(() => f.driver.prompts.length).toBe(1);
   await relay.receive({ t: "open", clientId: CLIENT_A });
@@ -1026,11 +1037,11 @@ it("does not announce a deleted chat's transcript again after its deletion", asy
   try {
     const updatesBefore = updates();
     for (let i = 0; i < 20; i++) f.driver.emit(chunk);
-    await ioUntil(() => updates() - updatesBefore >= 20);
+    await relay.untilSent(() => updates() - updatesBefore >= 20);
     // A trailing notice is now pending; deleting the chat announces it, so that notice must not follow.
     const remove = browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } });
     void relay.request(CLIENT_A, remove);
-    await ioUntil(() => !!relay.response(remove.id));
+    await relay.untilSent(() => !!relay.response(remove.id));
     await vi.advanceTimersByTimeAsync(1000);
     // Count from the deletion notice itself, so a notice sent while deletion cleanup ran is not missed.
     const changes = relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatDeletions?: string[] });
@@ -1041,7 +1052,7 @@ it("does not announce a deleted chat's transcript again after its deletion", asy
 });
 
 it("still announces the transcript when the notice that covered it fails to send", async () => {
-  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const relay = new TranscriptRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });
   await until(() => f.driver.prompts.length).toBe(1);
   await relay.receive({ t: "open", clientId: CLIENT_A });
@@ -1059,10 +1070,10 @@ it("still announces the transcript when the notice that covered it fails to send
   try {
     const updatesBefore = updates();
     for (let i = 0; i < 20; i++) f.driver.emit(chunk);
-    await ioUntil(() => updates() - updatesBefore >= 20);
+    await relay.untilSent(() => updates() - updatesBefore >= 20);
     const remove = browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } });
     void relay.request(CLIENT_A, remove);
-    await ioUntil(() => !!relay.response(remove.id));
+    await relay.untilSent(() => !!relay.response(remove.id));
     expect(dropped).toBe(1);
     const atDeletion = notices().length;
     await vi.advanceTimersByTimeAsync(250);
