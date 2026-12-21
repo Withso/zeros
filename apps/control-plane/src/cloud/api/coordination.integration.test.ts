@@ -19,22 +19,20 @@ type Envelope = { ok: boolean; data?: any; error?: { code: string } };
 type WorkerTools = { WorkspaceToolsMcp: any; WorkspaceAgentTools: any };
 
 const nativeFetch = globalThis.fetch;
-const workerRoot = fileURLToPath(new URL("../../../../cloud-worker/", import.meta.url));
+const repository = new URL("../../../../../", import.meta.url);
+const workerRoot = fileURLToPath(new URL("apps/cloud-worker/", repository));
 
-/** The VM's `zeros` CLI: its entry bundled with the worker's own esbuild and
- * the options scripts/build.mjs uses for it, run through the shipped launcher.
- * The full build needs Node 24 and this suite also runs on Node 22. */
-async function bundleCli(): Promise<string> {
+/** scripts/build.mjs requires Node 24 and this suite also runs on Node 22, so
+ * the CLI entry is bundled here with the build's own esbuild and options. */
+async function bundleCli(out: string): Promise<void> {
   const { build } = await import(pathToFileURL(createRequire(join(workerRoot, "package.json")).resolve("esbuild")).href);
-  const { WORKER_ENTRY_POINTS } = await import(pathToFileURL(join(workerRoot, "scripts/entries.mjs")).href);
-  const out = await mkdtemp(join(tmpdir(), "zeros-cli-"));
+  const { WORKER_ENTRY_POINTS } = await import(new URL("apps/cloud-worker/scripts/entries.mjs", repository).href);
   await build({ absWorkingDir: workerRoot, entryPoints: { zeros: WORKER_ENTRY_POINTS.zeros }, outdir: out, outExtension: { ".js": ".mjs" },
     bundle: true, platform: "node", target: "node24", format: "esm", splitting: true, chunkNames: "zeros-[hash]", logLevel: "silent",
     banner: { js: 'import { createRequire as createRuntimeRequire } from "node:module"; const require = createRuntimeRequire(import.meta.url);' } });
   await mkdir(join(out, "bin"));
   await copyFile(join(workerRoot, "bin/zeros"), join(out, "bin/zeros"));
   await chmod(join(out, "bin/zeros"), 0o755);
-  return out;
 }
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -50,7 +48,8 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 4000 });
     const source = (path: string) => import(new URL(`../../../../cloud-worker/src/mcp/${path}`, import.meta.url).href);
     worker = { ...await source("workspace-tools.ts"), ...await source("agent-tools.ts") };
-    bundle = await bundleCli();
+    bundle = await mkdtemp(join(tmpdir(), "zeros-cli-"));
+    await bundleCli(bundle);
   }, 60_000);
   beforeEach(async () => {
     f = await executionFixture(pool);
@@ -267,7 +266,6 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
     disposables.push({ dispose: () => rm(home, { recursive: true, force: true }) });
     const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, ZEROS_API_URL: `http://127.0.0.1:${(http.address() as AddressInfo).port}/api/v0`,
       ZEROS_API_TOKEN: source.api.token, ZEROS_WORKSPACE_ID: source.id, ZEROS_SESSION_ID: caller };
-    /** Each call is a new CLI process: a fresh connection with only the request ID carried over. */
     const cli = (operation: string, input: object, requestId?: string) => new Promise<Envelope>((resolve, reject) => {
       execFile(join(bundle, "bin/zeros"), ["cloud", "tools", operation, "--input", JSON.stringify(input), ...(requestId ? ["--request-id", requestId] : [])],
         { env, timeout: 20_000 }, (error, stdout) => {
