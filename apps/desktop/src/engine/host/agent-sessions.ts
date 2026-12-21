@@ -63,7 +63,7 @@ const PROVIDER_SESSIONS: Record<HostSessionProvider, {
 };
 
 /** The model option a session reports, flattened by its adapter: its choices and the one it runs on. */
-function sessionModelOption(options: AgentSessionConfigOption[] | undefined): { listed: unknown[]; current: string } | null {
+function sessionModelOption(options: AgentSessionConfigOption[] | undefined): { listed: { value: string; label: string }[]; current: string } | null {
   const option = options?.find(entry => entry.category === "model");
   return option?.type === "select" ? { listed: option.options.map(choice => ({ value: choice.value, label: choice.name })), current: option.currentValue } : null;
 }
@@ -118,6 +118,12 @@ export interface HostSessionBindings {
 export interface HostChatChoices {
   get(chatId: string): { modeId: string | null; modelId: string | null };
   set(chatId: string, choice: { modeId?: string | null; modelId?: string | null }): void;
+  /**
+   * For a provider whose sessions list their own models: the model the
+   * chat's current provider session started on, which a null choice returns
+   * it to, also after the host restarted. Null when unknown.
+   */
+  sessionDefault?: { get(chatId: string): string | null; set(chatId: string, modelId: string | null): void };
 }
 
 /** What the gateway reports, for the host to route here when it creates the gateway. */
@@ -262,16 +268,18 @@ type OpenSession = {
   modeId?: string;
   modes?: string[];
   modelId: string | null;
+  /** For a provider whose sessions list their own models: the ids this session offers; null, it offers no model option. */
+  models?: string[] | null;
 };
 
 type SessionToEnd = Pick<OpenSession, "provider" | "sessionId" | "idle">;
 
 /**
  * A chat's mode and model for one turn, checked, and what the turn says about
- * a choice it couldn't use. `unchecked`: a model of a provider whose
- * sessions list its models, to check against the list of the session opening now.
+ * a choice it couldn't use. A provider whose sessions list their own models
+ * has its model checked against its session's list once that is open.
  */
-type Choice = { modeId: string | null; modelId: string | null; notices: string[]; unchecked?: boolean };
+type Choice = { modeId: string | null; modelId: string | null; notices: string[] };
 
 type Pending =
   | { turnId: string; chatId: string; kind: "permission"; options: PermissionOption[]; planExit: boolean }
@@ -305,10 +313,11 @@ export class HostAgentSessions {
   /** Chats told this host run that their model isn't listed yet. */
   private readonly unlisted = new Set<string>();
   /**
-   * What the last session of each provider whose sessions list its models
-   * reported, this host run: the list, and the model a new session started on.
+   * The list the last session of each provider whose sessions list their
+   * own models reported, this host run: what a chat without an open session
+   * may choose from. Each session's own list decides once it opens.
    */
-  private readonly sessionModels = new Map<HostSessionProvider, { listed: unknown[]; initial?: string }>();
+  private readonly sessionModels = new Map<HostSessionProvider, unknown[]>();
   private stopped = false;
   private gateway: HostSessionGateway | null = null;
   /** The host-wide update budget left, when it was last worked out, its timer, and the chat served last. */
@@ -382,7 +391,7 @@ export class HostAgentSessions {
   async models(provider: HostSessionProvider): Promise<RemoteAgentModel[] | null> {
     if (!this.gateway) return null;
     let advertised: unknown;
-    if (PROVIDER_SESSIONS[provider].model === "option") advertised = this.sessionModels.get(provider)?.listed;
+    if (PROVIDER_SESSIONS[provider].model === "option") advertised = this.sessionModels.get(provider);
     else try {
       advertised = (await this.gateway.currentAgentInitialize(provider))?._meta?.models;
     } catch {
@@ -423,7 +432,11 @@ export class HostAgentSessions {
    */
   async chooseModel(chatId: string, provider: HostSessionProvider, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available"> {
     if (!this.choices || (authorize && !authorized(authorize))) return "not-available";
-    if (modelId !== null) {
+    const open = this.sessions.get(chatId);
+    if (modelId !== null && PROVIDER_SESSIONS[provider].model === "option" && open?.provider === provider) {
+      if (!open.models) return "not-available";
+      if (!open.models.includes(modelId)) return "invalid";
+    } else if (modelId !== null) {
       const listed = await this.models(provider);
       if (!listed || (authorize && !authorized(authorize))) return "not-available";
       if (!listed.some(model => model.id === modelId)) return "invalid";
@@ -858,7 +871,7 @@ export class HostAgentSessions {
         if (existing.idle) clearTimeout(existing.idle);
         existing.idle = undefined;
         this.sessions.set(turn.chatId, existing);
-        await this.checkModel(turn, choice);
+        this.checkModel(turn, choice, existing);
         if (await this.applyChoice(gateway, turn, existing, choice) && this.allowed(turn))
           return { sessionId: existing.sessionId, resumeFailed: false, notices: choice.notices };
         if (this.sessions.get(turn.chatId) === existing) this.sessions.delete(turn.chatId);
@@ -932,15 +945,14 @@ export class HostAgentSessions {
     this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider });
     const offered = modes?.availableModes.map(mode => mode.id);
     const reported = model === "option" ? sessionModelOption(options) : null;
-    if (reported) {
-      // A resumed session reports the model it was given, not the one a new session starts on.
-      const initial = fresh ? reported.current : this.sessionModels.get(turn.provider)?.initial;
-      this.sessionModels.set(turn.provider, { listed: reported.listed, ...(initial ? { initial } : {}) });
-    }
+    if (reported) this.sessionModels.set(turn.provider, reported.listed);
+    // Only a new session reports its default: a resumed one reports the model it was given.
+    if (model === "option" && fresh) this.keepSessionDefault(turn.chatId, reported?.current ?? null);
     const session: OpenSession = {
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId,
+      ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null } : {}),
       ...(offered ? { modes: offered } : {}), ...((modes?.currentModeId ?? choice.modeId) ? { modeId: modes?.currentModeId ?? choice.modeId! } : {}),
     };
     if (!this.allowed(turn)) {
@@ -956,9 +968,7 @@ export class HostAgentSessions {
       this.resetChoice(turn.chatId, choice, "mode");
       choice.modeId = askMode(turn.provider);
     }
-    // Its list may have changed since the one the choice was checked against.
-    if (reported && choice.modelId) choice.unchecked = true;
-    await this.checkModel(turn, choice);
+    this.checkModel(turn, choice, session);
     if (!await this.applyChoice(gateway, turn, session, choice)) {
       if (this.sessions.get(turn.chatId) === session) this.sessions.delete(turn.chatId);
       await this.endSession(gateway, session);
@@ -991,10 +1001,7 @@ export class HostAgentSessions {
       this.requireAccess(turn);
       if (listed?.some(model => model.id === saved.modelId)) choice.modelId = saved.modelId;
       else if (listed) this.resetChoice(turn.chatId, choice, "model");
-      else if (PROVIDER_SESSIONS[turn.provider].model === "option") {
-        choice.modelId = saved.modelId;
-        choice.unchecked = true;
-      }
+      else if (PROVIDER_SESSIONS[turn.provider].model === "option") choice.modelId = saved.modelId;
       // Not listed yet since the host started: kept for when it is, and said once until then.
       else if (!this.unlisted.has(turn.chatId)) {
         this.unlisted.add(turn.chatId);
@@ -1004,13 +1011,25 @@ export class HostAgentSessions {
     return choice;
   }
 
-  /** Checks a model not yet checked against the list its provider's session gave since. */
-  private async checkModel(turn: Turn, choice: Choice): Promise<void> {
-    if (!choice.unchecked) return;
-    choice.unchecked = false;
-    if ((await this.models(turn.provider))?.some(listed => listed.id === choice.modelId)) return;
+  /** Drops a chosen model the chat's own session doesn't offer, for a provider whose sessions list their own models. */
+  private checkModel(turn: Turn, choice: Choice, session: OpenSession): void {
+    if (session.models === undefined || choice.modelId === null || session.models?.includes(choice.modelId)) return;
     this.resetChoice(turn.chatId, choice, "model");
     choice.modelId = null;
+  }
+
+  /** The model the chat's provider session started on, as kept with the chat; null when unknown or unreadable. */
+  private sessionDefault(chatId: string): string | null {
+    try { return this.choices?.sessionDefault?.get(chatId) ?? null; } catch { return null; }
+  }
+
+  private keepSessionDefault(chatId: string, modelId: string | null): boolean {
+    try {
+      this.choices?.sessionDefault?.set(chatId, modelId);
+      return !!this.choices?.sessionDefault;
+    } catch {
+      return false;
+    }
   }
 
   /** Forgets a choice the chat can't use, so its turns say so once. */
@@ -1027,8 +1046,10 @@ export class HostAgentSessions {
    * Puts an open session in the chat's mode and model before its prompt.
    * False when it can't take them live, such as a model given back to the
    * provider's default: the session is then ended and opened again. A
-   * session's model option takes the default as the model a new session
-   * started on; until one has this host run, the session keeps its model.
+   * session with its own model list returns to the model it started on; one
+   * that offers no model option is given none. Its start is recorded before
+   * the host first moves it, so one whose start is unknown was never moved and
+   * keeps its model; a move that can't be recorded is refused.
    */
   private async applyChoice(gateway: HostSessionGateway, turn: Turn, session: OpenSession, choice: Choice): Promise<boolean> {
     try {
@@ -1037,11 +1058,12 @@ export class HostAgentSessions {
         if (!this.allowed(turn)) return false;
         session.modeId = choice.modeId;
       }
-      const modelId = PROVIDER_SESSIONS[turn.provider].model === "option"
-        ? choice.modelId ?? this.sessionModels.get(turn.provider)?.initial ?? session.modelId
-        : choice.modelId;
+      if (session.models === null) return true;
+      const modelId = session.models ? choice.modelId ?? this.sessionDefault(turn.chatId) ?? session.modelId : choice.modelId;
+      if (session.models && modelId !== null && !session.models.includes(modelId)) return false;
       if (session.modelId !== modelId) {
         if (modelId === null) return false;
+        if (session.models && this.sessionDefault(turn.chatId) === null && !this.keepSessionDefault(turn.chatId, session.modelId)) return false;
         await gateway.setModel(turn.provider, session.sessionId, modelId);
         if (!this.allowed(turn)) return false;
         session.modelId = modelId;

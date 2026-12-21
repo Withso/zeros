@@ -30,13 +30,15 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
   const contextSeen: string[][] = [];
   const approved = `${marker}-${steps.indexOf("allow") + 1}`;
   let modelSelected = true;
+  // The model each agent request must name; titles always use the small model.
+  let expectedModel = "qwenlocal";
   let accountSelected = true;
   const model = createServer(async (req, res) => {
     if (!req.url?.endsWith("/chat/completions")) return void res.writeHead(404).end();
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const body = JSON.parse(Buffer.concat(chunks).toString()) as { model?: string; tools?: unknown[]; messages: Array<{ role: string }> };
-    modelSelected &&= body.model === "qwenlocal";
+    modelSelected &&= body.model === (body.tools?.length ? expectedModel : "qwenlocal");
     accountSelected &&= req.headers.authorization === "Bearer local-only";
     const send = (delta: object, finish: string | null = null) =>
       res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "qwenlocal",
@@ -77,7 +79,7 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
       enabled_providers: ["localtest"], model: id, small_model: id, share: "disabled", autoupdate: false,
       provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
         options: { baseURL: `http://127.0.0.1:${address.port}/v1` },
-        models: { qwenlocal: { name: "Local Qwen" } } } },
+        models: { qwenlocal: { name: "Local Qwen" }, qwenalt: { name: "Local Qwen Alt" } } } },
     }), { flag: "wx", mode: 0o600 });
     execFileSync(executable, ["auth", "import", "--standalone"], {
       cwd: folder, env: { PATH: "/usr/bin:/bin", HOME: folder, ...offlineOpenCode }, timeout: 15_000, stdio: ["pipe", "ignore", "ignore"],
@@ -110,6 +112,16 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
         expect(await app.operate(caller, hostId, operation, dest, params))
           .toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
       }
+    }
+    const choose = (modelId: string | null) => app.operate(caller, hostId, "AGENT_SET_MODEL", dest, { chatId, modelId });
+    if (decision === "cancel") {
+      // Restarted: no session of OpenCode has listed its models since, so none can be confirmed yet.
+      expect(await choose("localtest/qwenlocal")).toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+    }
+    if (decision === "allow") {
+      // Back to the default after the restart: the model this chat's session started on.
+      expect(await choose(null)).toMatchObject({ ok: true, result: { modelId: null, appliesTo: "next-turn" } });
+      expectedModel = "qwenlocal";
     }
     const started = await app.operate(caller, hostId, "AGENT_PROMPT", dest, { chatId, prompt: `Run local check ${decision}` });
     expect(started).toMatchObject({ ok: true });
@@ -169,6 +181,18 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
       expect.objectContaining({ kind: "user", turnId, text: `Run local check ${decision}` }),
       expect.objectContaining({ kind: "done", turnId, stopReason }),
     ]) });
+    if (decision === "deny") {
+      // After its first session: the models it offers are listed and choosable; one it doesn't offer is refused.
+      const listed = await app.read(caller, hostId, "agents.list", undefined, { models: true });
+      expect((listed.result as { agents: { provider: string; models?: unknown }[] }).agents.find(row => row.provider === "opencode")?.models)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ id: "localtest/qwenlocal" }), expect.objectContaining({ id: "localtest/qwenalt" })]));
+      expect(await choose("localtest/missing")).toMatchObject({ ok: false, error: { code: "agent-choice-invalid" } });
+      expect(await app.operate(caller, hostId, "AGENT_SET_MODE", dest, { chatId, modeId: "plan" }))
+        .toMatchObject({ ok: false, error: { code: "agent-choice-unavailable" } });
+      expect(await choose("localtest/qwenalt")).toMatchObject({ ok: true, result: { modelId: "localtest/qwenalt", appliesTo: "next-turn" } });
+      // The next turn, after the host restarts, runs on it.
+      expectedModel = "qwenalt";
+    }
   }
   function verifyFinal(edited: string, controller: string) {
     expect(readFileSync(join(edited, path), "utf8")).toBe(approved);

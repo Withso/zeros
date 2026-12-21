@@ -102,6 +102,24 @@ export const hostChatChoices: HostChatChoices = {
       };
     });
   },
+  // No chat field holds it: it is the host's own record, removed with the chat's workspace.
+  sessionDefault: {
+    get(chatId) {
+      const workspace = chatWorkspaceId(chatId);
+      return (workspace && getWorkspaceMeta(workspace, sessionDefaultKey(chatId))) || null;
+    },
+    set(chatId, modelId) {
+      const workspace = chatWorkspaceId(chatId);
+      if (workspace) setWorkspaceMeta(workspace, sessionDefaultKey(chatId), modelId ?? "");
+    },
+  },
+};
+
+/** The host-private key of the model a chat's provider session started on. Persisted: keep it stable. */
+const sessionDefaultKey = (chatId: string) => `host-session-default:${chatId}`;
+const chatWorkspaceId = (chatId: string) => {
+  const folder = getChat(chatId)?.folder;
+  return folder ? getWorkspaceByPath(folder)?.id ?? null : null;
 };
 
 /**

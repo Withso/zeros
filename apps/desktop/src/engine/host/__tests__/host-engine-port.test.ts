@@ -2163,12 +2163,18 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     fake.state.configOptions = modelOption("opencode/hy4-flash-free");
     const second = await served(w, undefined, fake, [row], opencode);
     try {
-      const { a, turn, finish } = await connect(second.running);
+      const { a, choose, turn, finish } = await connect(second.running);
       const resumed = await turn("session-2");
       expect(fake.state.opened[1]).toMatchObject({ agentId: "opencode", loaded: fake.state.binding });
       await finish("session-2", resumed);
       expect(fake.state.changed).toEqual(["model:session-1:opencode/hy4-flash-free"]);
       expect(a.client.events().map(frame => frame.event).filter(event => event.kind === "text")).toEqual([]);
+
+      // Back to the default: the model this chat's session started on, kept by the host through the restart.
+      expect(await choose("AGENT_SET_MODEL", { modelId: null })).toEqual({ ok: true, result: { modelId: null, appliesTo: "next-turn" } });
+      const reset = await turn("session-2");
+      expect(fake.state.changed).toEqual(["model:session-1:opencode/hy4-flash-free", "model:session-2:opencode/big-pickle"]);
+      await finish("session-2", reset);
       await a.client.close();
     } finally {
       await second.running.stop();
