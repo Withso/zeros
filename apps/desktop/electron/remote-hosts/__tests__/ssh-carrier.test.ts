@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOST_ATTACH_NOT_RUNNING_LINE } from "../../../src/engine/host/attach-contract";
 import { remoteHostStateBlocksExecution, remoteHostStateOf, type RemoteHostConnectionState, type RemoteHostEvidence } from "../connection-state";
 import {
@@ -12,6 +12,8 @@ import {
 } from "../ssh-carrier";
 import { REPO_ROOT, replayingSsh } from "./fake-ssh";
 import { sshString, testHostKey } from "./ssh-keys";
+
+vi.mock("node:child_process", { spy: true });
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -307,6 +309,27 @@ describe("SSH host pins: one file per host, recorded once", () => {
 });
 
 describe("SSH carrier evidence", () => {
+  it.skipIf(process.platform === "win32")("drains final output even when Node closes the SSH input first", async () => {
+    const dir = tempDir();
+    const t = target(dir);
+    recordSshHostPin(t.pinDirectory, ALIAS, PIN);
+    const sshPath = path.join(dir, "ssh");
+    fs.writeFileSync(sshPath, "#!/bin/sh\ncat >/dev/null\nprintf 'verdict'\n", { mode: 0o700, flag: "wx" });
+    const opened = openSshCarrier(t, { sshPath, sessionDirectory: dir });
+    if (!opened.ok) throw new Error(opened.evidence.kind);
+    const { stream, ended, close } = opened.connection;
+    try {
+      const output: Buffer[] = [];
+      stream.on("data", chunk => output.push(chunk));
+      // Node destroys stdin on process exit, even if stdout has not drained.
+      vi.mocked(spawn).mock.results.at(-1)!.value.stdin.destroy();
+      expect(await ended).toEqual({ kind: "ended", code: 0, signal: null });
+      expect(Buffer.concat(output).toString()).toBe("verdict");
+    } finally {
+      close();
+    }
+  });
+
   it("names a cause only from OpenSSH's explicit words: exit 255 alone is never an auth failure or Remote Login off", () => {
     for (const [name, stderr, code, evidence] of OPENSSH) expect(classifySshExit(code, null, stderr), name).toEqual(evidence);
     expect(classifySshExit(null, "SIGKILL", "")).toEqual({ kind: "ended", code: null, signal: "SIGKILL" });
