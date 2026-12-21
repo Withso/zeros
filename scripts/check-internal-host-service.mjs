@@ -6,7 +6,8 @@
 // macOS and Linux serve a direct host; Windows can host only through Relay,
 // so there the host stops for the owner (exit 8, no room yet), which shows
 // the task, its detached supervisor and the stop record. The service, its
-// stored key and the profile are removed again, also when a step fails.
+// stored key and the profile are removed again. A failed cleanup retains
+// the profile so the operator can finish removing the service or its key.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
@@ -66,7 +67,6 @@ async function until(what, check, ms = 90_000) {
 
 const hostRunning = () => run("status").status === 0;
 const status = () => run("service", "status").output;
-let enabled = false;
 try {
   const init = await interact(["init"], [["New host unlock phrase", phrase], ["Confirm host unlock phrase", phrase], ["Store the unlock key", "y"]]);
   assert.equal(init.status, 0, init.output);
@@ -78,7 +78,6 @@ try {
     throw new Error("This Linux session has no systemd user manager: " + enable.output.trim());
   }
   assert.equal(enable.status, 0, enable.output);
-  enabled = true;
   console.log(enable.output.trim());
 
   if (windows) {
@@ -122,15 +121,22 @@ try {
 
   const disabled = run("service", "disable");
   assert.equal(disabled.status, 0, disabled.output);
-  enabled = false;
   assert.match(status(), /No host service is enabled/);
   assert.ok(!existsSync(join(profile, "unlock-key")), "The stored key was kept");
   console.log("Host service checks passed on", process.platform);
 } finally {
-  if (enabled) {
-    const disabled = run("service", "disable");
-    if (disabled.status !== 0) console.error("Remove the service by hand:", disabled.output.trim());
+  // Enable records its configuration before the OS registers and starts the service.
+  const config = join(profile, "service.json");
+  const key = join(profile, "unlock-key");
+  const disabled = !existsSync(config) || run("service", "disable").status === 0;
+  const removed = !existsSync(key) || run("unlock-key", "remove").status === 0;
+  if (!disabled || !removed || existsSync(config) || existsSync(key)) {
+    console.error("Host service cleanup incomplete. Kept profile for recovery:", profile);
+    process.exitCode = 1;
+  } else {
+    try { rmSync(temp, { recursive: true, force: true }); } catch {
+      console.error("Could not remove the host service test folder:", temp);
+      process.exitCode = 1;
+    }
   }
-  if (existsSync(join(profile, "unlock-key"))) run("unlock-key", "remove");
-  try { rmSync(temp, { recursive: true, force: true }); } catch { console.error("Remove", temp, "by hand."); }
 }
