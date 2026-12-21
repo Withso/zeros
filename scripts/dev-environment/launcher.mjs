@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline/promises";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { ensureWorkspace, acquireWorkspaceLock, systemEnvironment, privateDirectory, writePrivateFile, saveWorkspace, readPrivateJson } from "./state.mjs";
+import { ensureWorkspace, acquireWorkspaceLock, systemEnvironment, previewControllerBuild, privateDirectory, writePrivateFile, saveWorkspace, readPrivateJson } from "./state.mjs";
 import { loadProfile, profileIssues, publicDevProfile, backendEnvironment, webEnvironment, cloudV2Switches } from "./profile.mjs";
 import { ensureTunnel, configureTunnel, deleteTunnel } from "./cloudflare.mjs";
 import { ensureWorkosWebhook, enableWorkosWebhook, pauseWorkosWebhook, deleteWorkosWebhook } from "./workos.mjs";
@@ -243,7 +243,7 @@ async function start(workspace, profile) {
  * preview's validated public values reach them; the shared Alpha profile and
  * its lock are not involved. The checkout lock covers the build and every copy
  * that runs from it. */
-async function launchPreviewDesktops(acceptance) {
+async function launchPreviewDesktops(acceptance, controllerBuild) {
   const target = parsePreviewTarget(process.argv[3]);
   const slugs = previewInstanceSlugs(target, process.argv[4] === "--instances" ? Number(process.argv[5]) : 1);
   const fixtures = process.argv[6] === "--fixture" ? parsePreviewFixtures(process.argv[7], slugs.length, target) : null;
@@ -263,7 +263,7 @@ async function launchPreviewDesktops(acceptance) {
     }
     const auth = await fetchPreviewAuthEnvironment(target);
     const env = { ...systemEnvironment(), ...auth, ZEROS_DEV: "1", ZEROS_CLOUD_WORKSPACES_ENABLED: "true" };
-    await run("pnpm", ["electron:dev:prep"], { cwd: root, env, inherit: true, timeout: 300_000, signal: controller.signal });
+    await run("pnpm", ["electron:dev:prep"], { cwd: root, env: { ...env, ...controllerBuild }, inherit: true, timeout: 300_000, signal: controller.signal });
     console.log(`[zeros-dev] Opening ${slugs.length} Dev desktop${slugs.length === 1 ? "" : "s"} against preview ${target.value}`);
     // One copy quitting leaves its siblings running; a failed copy stops them all.
     const copies = slugs.map(slug => withDevPortRetry(attempt => run(process.execPath,
@@ -306,7 +306,7 @@ async function main() {
     }
     return;
   }
-  if (action === "preview") return launchPreviewDesktops(process.env.ZEROS_DEV_ACCEPTANCE_DIR);
+  if (action === "preview") return launchPreviewDesktops(process.env.ZEROS_DEV_ACCEPTANCE_DIR, previewControllerBuild(process.env));
   if (!["start", "doctor", "stop", "seed", "archive"].includes(action)) throw new Error("Use start, doctor, stop, seed, archive, alpha or preview");
   const workspace = ensureWorkspace({ repositoryRoot: root });
   if (action === "stop") return stop(workspace);

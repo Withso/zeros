@@ -4,6 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rm
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { previewControllerBuild } from "../dev-environment/state.mjs";
 
 import {
   PREVIEW_DESKTOP_CLIENT_ID,
@@ -122,6 +123,15 @@ describe("Zeros Dev preview public sign-in contract", () => {
 });
 
 describe("Zeros Dev preview desktop instance", () => {
+  it("keeps the default build and rejects incompatible internal settings", () => {
+    const direct = { ZEROS_INTERNAL_DIRECT_HOSTS: "1" };
+    expect(previewControllerBuild({ ZEROS_CHANNEL: "alpha" })).toEqual({});
+    for (const channel of [undefined, "alpha", "stable"]) {
+      expect(() => previewControllerBuild({ ...direct, ZEROS_CHANNEL: channel })).toThrow();
+    }
+    expect(() => previewControllerBuild({ ...direct, ZEROS_CHANNEL: "dev", ZEROS_INTERNAL_RELAY_PORT: "8765" })).toThrow();
+  });
+
   const isolated = { ...PREVIEW, ZEROS_INSTANCE: "preview-0123456789ab-a", ZEROS_ISOLATE: "1" };
 
   it("re-validates the launcher's values and passes on only public ones", () => {
@@ -154,7 +164,12 @@ describe("Zeros Dev preview desktop instance", () => {
     expect(preview).not.toMatch(/ensureDevAuthEnvironment|prepareAlphaLaunch|electron-alpha|process\.env/);
   });
 
-  it("passes the acceptance directory and exact lease to both isolated copies through electron:dev", () => {
+  it.each([
+    ["default", {}],
+    ["direct", { ZEROS_CHANNEL: "dev", ZEROS_INTERNAL_DIRECT_HOSTS: "1" }],
+    ["staging", { ZEROS_CHANNEL: "dev", ZEROS_INTERNAL_RELAY_ORIGIN: "https://zeros-relay-staging.example.workers.dev" }],
+    ["loopback", { ZEROS_CHANNEL: "dev", ZEROS_INTERNAL_RELAY_PORT: "8765" }],
+  ] as const)("uses the %s controller only at build time and isolates both preview copies", (_mode, options) => {
     const checkout = mkdtempSync(join(tmpdir(), "zeros-preview-launcher-"));
     try {
       cpSync("scripts", join(checkout, "scripts"), { recursive: true });
@@ -162,21 +177,24 @@ describe("Zeros Dev preview desktop instance", () => {
         symlinkSync(resolve(directory), join(checkout, directory), "dir");
       const bin = join(checkout, "bin");
       mkdirSync(bin);
-      writeFileSync(join(bin, "pnpm"), '#!/bin/sh\n[ "$1" = electron:dev:prep ] && [ "$#" -eq 1 ]\n', { mode: 0o700 });
+      writeFileSync(join(bin, "pnpm"), `#!${process.execPath}
+        if (process.argv.length !== 3 || process.argv[2] !== "electron:dev:prep") process.exit(1);
+        const settings = Object.entries(process.env).filter(([name]) => name === "ZEROS_CHANNEL" || name.startsWith("ZEROS_INTERNAL_"));
+        require("node:fs").writeFileSync("build.json", JSON.stringify(Object.fromEntries(settings)));
+      `, { mode: 0o700 });
       const preload = join(checkout, "preview-config.cjs");
       writeFileSync(preload, `globalThis.fetch = async (url, options) => {
         if (url !== ${JSON.stringify(`${target.controlPlaneUrl}/auth/desktop/dev-config`)} || options.credentials !== "omit")
           throw new Error("Unexpected network request");
         return Response.json(${JSON.stringify({ version: 1, environment: "preview",
-          env: { ...PREVIEW, ZEROS_TEST_PRIVATE_VALUE: "config-only" } })});
+          env: { ...PREVIEW, ZEROS_TEST_PRIVATE_VALUE: "config-only", ZEROS_INTERNAL_RELAY_PORT: "9876" } })});
       };`);
-      // Exercise the shared CLI and supervisor with real child processes. Replace
-      // the build and Electron process so this test runs without providers or a UI.
       writeFileSync(join(checkout, "scripts/dev-instance.mjs"), `
         import { previewInstanceAuthEnvironment } from "./dev-preview-profile.mjs";
         if (process.argv[2] !== "--run-only" || process.argv[3] !== "--preview") throw new Error("Unexpected launch");
         const { target } = previewInstanceAuthEnvironment(process.argv[4], process.env);
         if (process.env.ZEROS_TEST_PRIVATE_VALUE !== undefined) throw new Error("Unexpected inherited value");
+        if (Object.keys(process.env).some(key => key.startsWith("ZEROS_INTERNAL_"))) throw new Error("Leaked build option");
         console.log(JSON.stringify([process.env.ZEROS_INSTANCE, target.value, process.env.ZEROS_DEV_ACCEPTANCE_DIR]));
       `);
       const acceptance = join(checkout, "acceptance");
@@ -185,8 +203,9 @@ describe("Zeros Dev preview desktop instance", () => {
         cwd: checkout, encoding: "utf8", timeout: 4000,
         env: { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), HOME: checkout,
           NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, ZEROS_DEV_ACCEPTANCE_DIR: acceptance,
-          ZEROS_TEST_PRIVATE_VALUE: "parent-only" },
+          ZEROS_TEST_PRIVATE_VALUE: "parent-only", ZEROS_INTERNAL_UNRELATED: "omit", ...options },
       });
+      expect(JSON.parse(readFileSync(join(checkout, "build.json"), "utf8"))).toEqual(options);
       const copies = output.split("\n").filter(line => line.startsWith('["preview-')).sort().map(line => JSON.parse(line));
       expect(copies).toEqual([
         ["preview-0123456789ab-a", target.value, acceptance],
