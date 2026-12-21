@@ -86,7 +86,9 @@ export const HOST_OPERATION_PARAMS = {
 export const HOST_READ_PARAMS = {
   ...checkoutReads,
   PTY_LIST: terminalQuery,
-  "workspace.get": EmptyParams,
+  "workspace.get": z.strictObject({
+    promptTarget: z.strictObject({ chatId: uuid, bindingGeneration: z.int().positive() }).optional(),
+  }),
   "workspace.list": EmptyParams,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,

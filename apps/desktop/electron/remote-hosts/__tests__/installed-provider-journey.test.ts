@@ -6,6 +6,7 @@ import { openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/ru
 import { trustedExecutable } from "../../../src/engine/host/trusted-executable";
 import { RemoteHostBridge } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
+import { createWorkspaceStorage } from "../workspace-storage";
 import { socketCarrier, SSH, SSH_PIN, testController } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { waitConfirmed } from "./journey";
@@ -46,7 +47,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
   const { hostId, controllerSocket } = JSON.parse(host.cli("host", "status", "--json")) as { hostId: string; controllerSocket: string };
   const identity = { account: name, session: "test" };
   // The installed host admits each controller on its private socket without an SSH daemon.
-  const { controller } = await testController(socketCarrier(() => controllerSocket), {
+  const { controller, profile, sealing } = await testController(socketCarrier(() => controllerSocket), {
     dir: join(host.staging, name), account: name, timeoutMs: 15_000,
   });
   const events: RemoteHostsEvent[] = [];
@@ -88,7 +89,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
   await bridge.refresh();
   expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
   expect(app.hosts(caller).hosts[0]?.grant.repositories).toEqual({ web: capabilities.split(" ") });
-  return { bridge, hostId };
+  return { bridge, hostId, app, controller, profile, sealing };
 }
 
 // macOS also probes the login Keychain, which changing HOME does not isolate.
@@ -101,7 +102,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       writeFileSync(join(host.repo, "calls.jsonl"), "", { flag: "wx" });
       host.git("add", "calls.jsonl");
       host.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "track fixture audit");
-      const { bridge, hostId } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
+      const { bridge, hostId, app, controller, profile, sealing } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
       const limited = await paired(host, cleanup, "Limited", "read edit create-workspace run-agent");
       // The draft store's type graph includes browser components. Keep it in the renderer test program.
       const { createOnInstalledHost } = await vi.importActual<{
@@ -143,12 +144,34 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       host.cli("host", "stop");
       expect(await host.host.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
+      const device = controller.paired()[0]!;
+      const scope = {
+        hostId, workspaceId, chatId, placement: "remote", accountId: "Owner", deviceId: device.controllerId,
+        owner: "personal", ownerId: "Owner", projectId: "project", repositoryId: "web", accessRevision: "v1",
+        pairingId: device.pairingAlias, grantEpoch: device.grant.grantEpoch, profileId: device.profileId, bindingGeneration: 1,
+      } as const;
+      const queue = createWorkspaceStorage(profile.root, sealing).queue;
+      const draft = { operationId: randomUUID(), text: randomUUID() };
+      await queue.putUnsent(scope, draft);
+      expect(await app.deliverQueuedPrompt(caller, queue, scope, () => scope)).toMatchObject({ ok: false });
+      expect(await queue.list(scope)).toEqual([{ ...draft, state: "unsent" }]);
       const restarted = await host.start();
       expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
       expect(await history()).toEqual(before);
       expect(bridge.content(hostId)?.transcripts[chatId]?.entries).toEqual(before.entries);
       // Host shutdown may append session/close. Reconnecting must not deliver another prompt.
       expect(await prompts()).toEqual(sent);
+      const reopened = createWorkspaceStorage(profile.root, sealing).queue;
+      expect(await app.deliverQueuedPrompt({ ...caller, document: 2 }, reopened, scope, () => scope))
+        .toMatchObject({ ok: false, reason: "not-authorized" });
+      expect(await app.deliverQueuedPrompt(caller, reopened, scope, () => undefined)).toMatchObject({ ok: false });
+      expect(await reopened.list(scope)).toEqual([{ ...draft, state: "unsent" }]);
+      expect(await app.deliverQueuedPrompt(caller, reopened, scope, () => scope)).toMatchObject({ ok: true });
+      await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(2);
+      expect((await prompts())[1].wirePrompt).toContainEqual({ type: "text", text: draft.text });
+      expect(await reopened.list(scope)).toEqual([]);
+      expect(await app.deliverQueuedPrompt(caller, reopened, scope, () => scope)).toMatchObject({ ok: false, reason: "unknown-operation" });
+      expect(await prompts()).toHaveLength(2);
       host.cli("host", "stop");
       expect(await restarted.exit).toBe(0);
     } finally {

@@ -473,9 +473,9 @@ export class HostAdapter {
    * started is kept, but its result is never delivered to a session whose
    * grant, binding or repository approval changed meanwhile.
    */
-  async operate(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+  async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number): Promise<HostResult> {
     try {
-      return await this.operateOnce(session, input, params);
+      return await this.operateOnce(session, input, params, expectedBindingGeneration);
     } finally {
       this.recordSignInWrite(input, params);
     }
@@ -554,7 +554,7 @@ export class HostAdapter {
     return repository && capability && this.permits(session, repository, capability, binding) ? grant : undefined;
   }
 
-  private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+  private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number): Promise<HostResult> {
     const parsed = RemoteOperationRequestSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const request = parsed.data;
@@ -569,13 +569,17 @@ export class HostAdapter {
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
 
+    if (expectedBindingGeneration !== undefined && request.operation !== "AGENT_PROMPT") return refuse("invalid-request");
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
       input,
       params,
       authenticated: session,
       grant: () => this.operationGrant(session, request),
-      binding: workspaceId => this.visibleBinding(session, workspaceId),
+      binding: workspaceId => {
+        const binding = this.visibleBinding(session, workspaceId);
+        return expectedBindingGeneration === undefined || binding?.generation === expectedBindingGeneration ? binding : undefined;
+      },
       digest: this.digest,
       now: this.now,
     });
@@ -1290,6 +1294,13 @@ export class HostAdapter {
       return state.success ? { ok: true, result: state.data } : hostFailed();
     }
     if (operation === "workspace.get") {
+      const { promptTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
+      if (promptTarget) {
+        if (binding.generation !== promptTarget.bindingGeneration) return refuse("binding-changed");
+        if (await this.deps.port.chatWorkspace(promptTarget.chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
+        const current = this.recheck(session, "read", target, binding.workspaceId);
+        if (!current.ok) return refuse(current.reason);
+      }
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);

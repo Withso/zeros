@@ -5,8 +5,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
-  RemoteHostSnapshot, UncertainStatus,
+  RemoteHostSnapshot, RemoteScope, UncertainStatus,
 } from "./controller";
+import type { StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
@@ -728,6 +729,21 @@ export class RemoteHostsService {
     }
     // The outcome happened on the host and stays; the content it carries (ids to open, rows) is dropped once access changed or lapsed.
     return changed || !now || expired ? minimalOutcome(result) : result;
+  }
+
+  /** Main owns the attachment and its sealed queue. Neither is accepted from renderer IPC. */
+  async deliverQueuedPrompt(
+    caller: RemoteHostsCaller, queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined,
+    retryId?: string,
+  ): Promise<RemoteCallResult> {
+    const { hostId, workspaceId } = scope;
+    const generation = this.generation;
+    return this.on(caller, hostId, { kind: "workspace", hostId, workspaceId }, "change", async session => {
+      const active = () => this.generation === generation && !this.refusal(caller) && this.sessions.get(hostId) === session
+        ? current() : undefined;
+      try { return await session.deliverQueuedPrompt(queue, scope, active, retryId); }
+      catch { return refuse("notice-unavailable"); }
+    });
   }
 
   async operate(

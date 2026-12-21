@@ -125,7 +125,7 @@ export interface ControllerRelay {
   }): Promise<boolean>;
 }
 
-type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
+export type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
 
 export interface RemoteControllerDeps {
   account?: string;
@@ -2109,9 +2109,6 @@ export class RemoteHostSession {
       if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
       const unsigned = { operationId, principal: { ...this.principal }, destination, operation };
       const request = { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) };
-      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text)) return refuse("superseded");
-      const before = check();
-      if (before) return before;
       if (head.state === "uncertain") {
         const reply = await this.call("status", { request, params });
         const stale = check();
@@ -2129,7 +2126,15 @@ export class RemoteHostSession {
         const revoked = check();
         if (revoked || retryId === undefined) return revoked ?? reply;
       }
-      const reply = await this.call("operate", { request, params });
+      const { bindingGeneration, chatId } = scope;
+      const confirmed = await this.read("workspace.get", destination, { promptTarget: { bindingGeneration, chatId } });
+      const changedTarget = check();
+      if (changedTarget || !confirmed.ok) return changedTarget ?? confirmed;
+      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text)) return refuse("superseded");
+      const before = check();
+      if (before) return before;
+      // Keep the original payload digest for receipts created before generation checks.
+      const reply = await this.call("operate", { request, params, expectedBindingGeneration: bindingGeneration });
       const stale = check();
       if (stale) return stale;
       if (!reply) return refuse("uncertain");
