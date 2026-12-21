@@ -28,7 +28,7 @@ export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string
       // The API refuses these requests before admitting any prompt.
       if (status === 503 && reason === "api_prompts_unavailable")
         throw new WorkspaceToolError("UNAVAILABLE", "Cloud prompt delivery is disabled on this deployment.");
-      const code = status === 401 || status === 403 ? "AUTH_REQUIRED" : status === 404 ? "NOT_FOUND"
+      const code = status === 401 || status === 403 || reason === "agent_login_required" ? "AUTH_REQUIRED" : status === 404 ? "NOT_FOUND"
         : reason === "already_settled" ? "ALREADY_SETTLED" : ["request_conflict", "prompt_conflict", "session_conflict", "idempotency_conflict"].includes(reason ?? "") ? "REQUEST_CONFLICT"
         : reason === "record_limit" ? "UNAVAILABLE" : status === 429 || status === 409 ? "BUSY"
         : status >= 500 ? (method === "POST" ? "OUTCOME_UNKNOWN" : "UNAVAILABLE") : "USAGE";
