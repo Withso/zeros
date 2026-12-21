@@ -446,6 +446,7 @@ const READ_RESULTS = {
   "agents.list": RemoteAgentsListResultSchema,
   "agents.signIn": RemoteAgentSignInStateSchema,
 } as const;
+export type RemoteWorkspaceList = z.infer<(typeof READ_RESULTS)["workspace.list"]>;
 const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.hasOwn(READ_RESULTS, name);
 /** The same reads on a connection that announced agent sessions. */
 const AGENT_SESSION_READ_RESULTS: Readonly<Record<keyof typeof READ_RESULTS, z.ZodType>> = {
@@ -675,6 +676,8 @@ export class RemoteHostController {
   private readonly workspaceRepositories = new Map<string, Map<string, { repositoryId: string; at: number }>>();
   /** Per host, the names its repositories were last read under: labels only, never a path. */
   private readonly repositoryNames = new Map<string, Map<string, string>>();
+  private readonly lastWorkspaceList = new Map<string, number>();
+  private readonly listRequests = new WeakMap<object, number>();
   private learned = 0;
   /** @internal */
   readonly uncertain = new Map<string, UncertainSend>();
@@ -1155,6 +1158,7 @@ export class RemoteHostController {
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
+    this.lastWorkspaceList.delete(hostId);
     this.repositoryNames.delete(hostId);
     for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
   }
@@ -1411,29 +1415,46 @@ export class RemoteHostController {
     return this.workspaceRepositories.get(hostId)?.get(workspaceId)?.repositoryId;
   }
 
-  /** @internal A mark taken before a full list is asked: what is learned after it outlives that list. */
-  learnedMark(): number {
-    return this.learned;
+  nextWorkspaceRequest(): number {
+    return ++this.learned;
   }
 
-  /**
-   * @internal Rows from a snapshot or a full list replace what was known
-   * when it was asked (`since`, by default everything); single rows add to
-   * it. A workspace learned after a list was asked (one this controller just
-   * created) is newer than that list and stays.
-   */
+  listRevision(hostId: string): number {
+    return this.lastWorkspaceList.get(hostId) ?? 0;
+  }
+
+  isCurrentList(hostId: string, list: RemoteWorkspaceList): boolean {
+    return this.listRequests.get(list.workspaces) === this.listRevision(hostId);
+  }
+
+  confirmWorkspace(hostId: string, row: z.infer<typeof WorkspaceRowSchema>): boolean {
+    if (this.repositoryOf(hostId, row.workspaceId) !== row.repository.repositoryId) return false;
+    this.repositoryNames.get(hostId)?.set(row.repository.repositoryId, row.repository.name);
+    return true;
+  }
+
   learnWorkspaces(
     hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string; name?: string } }>, replace: boolean,
-    since = Infinity,
-  ): void {
-    const names = this.repositoryNames.get(hostId) ?? new Map<string, string>();
-    for (const row of rows) if (row.repository.name) names.set(row.repository.repositoryId, row.repository.name);
-    this.repositoryNames.set(hostId, names);
+    at = this.nextWorkspaceRequest(),
+  ): boolean {
+    // Order full lists by request, including empty answers. A later create survives an older list.
+    if (replace && this.listRevision(hostId) > at) return false;
     const previous = this.workspaceRepositories.get(hostId);
     const known = new Map(replace ? [] : previous ?? []);
-    if (replace && previous) for (const [workspaceId, entry] of previous) if (entry.at > since) known.set(workspaceId, entry);
-    for (const row of rows) known.set(row.workspaceId, { repositoryId: row.repository.repositoryId, at: ++this.learned });
+    if (replace && previous) for (const [workspaceId, entry] of previous) if (entry.at > at) known.set(workspaceId, entry);
+    const names = this.repositoryNames.get(hostId) ?? new Map<string, string>();
+    for (const row of rows) {
+      if ((known.get(row.workspaceId)?.at ?? 0) > at) continue;
+      if (row.repository.name) names.set(row.repository.repositoryId, row.repository.name);
+      known.set(row.workspaceId, { repositoryId: row.repository.repositoryId, at });
+    }
+    if (replace) {
+      this.listRequests.set(rows, at);
+      this.lastWorkspaceList.set(hostId, at);
+    }
+    this.repositoryNames.set(hostId, names);
     this.workspaceRepositories.set(hostId, known);
+    return true;
   }
 
   // ── Sends that may have run ────────────────────────────
@@ -2219,6 +2240,7 @@ export class RemoteHostSession {
   private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown): Promise<RemoteCallResult & { operationId: string }> {
     const operationId = request.operationId;
     const uncertain = { ok: false as const, reason: "uncertain", operationId };
+    const listed = this.controller.listRevision(this.host.hostId);
     const result = await this.call("operate", { request, params });
     if (!result) return uncertain;
     if (result.ok) {
@@ -2226,7 +2248,8 @@ export class RemoteHostSession {
       // A success without its result, or about another id, is no conclusion: the send stays uncertain.
       if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data)) return this.malformed() ?? uncertain;
       this.controller.settleSend(operationId);
-      if (this.options.alive()) this.learnCreated(request, parsed.data);
+      if (operation === "workspace.create" && this.options.alive())
+        await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
     }
     const send = this.controller.uncertain.get(operationId);
@@ -2242,11 +2265,13 @@ export class RemoteHostSession {
     return { ...result, operationId };
   }
 
-  private learnCreated(request: Readonly<RemoteOperationRequest>, result: unknown): void {
-    if (request.destination.kind !== "repository" || request.operation !== "workspace.create") return;
-    const created = OPERATION_RESULTS["workspace.create"].safeParse(result);
-    if (created.success)
-      this.controller.learnWorkspaces(this.host.hostId, [{ workspaceId: created.data.workspaceId, repository: { repositoryId: request.destination.repositoryId } }], false);
+  private async learnCreated(request: Readonly<RemoteOperationRequest>, result: unknown, refresh: boolean): Promise<void> {
+    if (request.destination.kind !== "repository") return;
+    const { workspaceId } = result as z.infer<(typeof OPERATION_RESULTS)["workspace.create"]>;
+    if (this.controller.repositoryOf(this.host.hostId, workspaceId) !== undefined) return;
+    // A receipt proves creation, but the workspace may since have been retired.
+    if (refresh) await this.read("workspace.list");
+    else this.controller.learnWorkspaces(this.host.hostId, [{ workspaceId, repository: { repositoryId: request.destination.repositoryId } }], false);
   }
 
   /**
@@ -2297,7 +2322,8 @@ export class RemoteHostSession {
     send.applied = lookup;
     if (status.state === "succeeded" || status.state === "failed") {
       this.controller.settleSend(operationId);
-      if (status.state === "succeeded" && this.options.alive()) this.learnCreated(request, status.result);
+      if (status.state === "succeeded" && operation === "workspace.create" && this.options.alive())
+        await this.learnCreated(request, status.result, true);
     } else if (status.state === "unconfirmed" && RECEIPT_HELD.has(send.status)) {
       // The host reported a receipt before: that stands, and is what the caller hears.
       return { ok: true, result: { state: send.status } };
@@ -2355,7 +2381,7 @@ export class RemoteHostSession {
     const bound = operation === "messages.window" && mode === "confirm-transcript" && this.transcriptBindingAccepted;
     const repository = bound && target?.kind === "workspace" ? this.controller.repositoryOf(target.hostId, target.workspaceId) : undefined;
     const request = { principal: this.principal, operation, ...(target ? { destination: target } : {}), params: asked };
-    const askedAt = this.controller.learnedMark();
+    const askedAt = operation === "workspace.list" ? this.controller.nextWorkspaceRequest() : undefined;
     const result = await this.call("read", { request, ...(bound && { includeTranscriptBinding: true }) });
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
@@ -2382,14 +2408,11 @@ export class RemoteHostSession {
         !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
     if (this.options.alive()) {
       if (operation === "workspace.list") {
-        this.controller.learnWorkspaces(this.host.hostId, (parsed.data as z.infer<(typeof READ_RESULTS)["workspace.list"]>).workspaces, true, askedAt);
+        const { workspaces } = parsed.data as RemoteWorkspaceList;
+        if (!this.controller.learnWorkspaces(this.host.hostId, workspaces, true, askedAt)) return refuse("binding-changed");
       } else if (operation === "workspace.get") {
-        const row = parsed.data as z.infer<typeof WorkspaceRowSchema>;
-        // Confirming a chat must never restore a workspace removed by a more recent list.
-        if (prompt) {
-          if (this.controller.repositoryOf(this.host.hostId, row.workspaceId) !== row.repository.repositoryId)
-            return refuse("binding-changed");
-        } else this.controller.learnWorkspaces(this.host.hostId, [row], false);
+        if (!this.controller.confirmWorkspace(this.host.hostId, parsed.data as z.infer<typeof WorkspaceRowSchema>))
+          return refuse("binding-changed");
       }
     }
     return { ok: true, result: parsed.data };

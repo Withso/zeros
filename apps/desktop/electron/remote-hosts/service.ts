@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
-  RemoteHostSnapshot, RemoteScope, UncertainStatus,
+  RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
 import type { StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
@@ -712,7 +712,7 @@ export class RemoteHostsService {
    * its notice either way.
    */
   private async on(
-    caller: RemoteHostsCaller, hostId: string, destination: RemoteDestination | undefined, kind: "read" | "change",
+    caller: RemoteHostsCaller, hostId: string, destination: RemoteDestination | undefined, kind: "read" | "list" | "change",
     work: (session: RemoteHostSession) => Promise<RemoteCallResult & { operationId?: string }>,
   ): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal(caller);
@@ -726,6 +726,8 @@ export class RemoteHostsService {
     const session = this.sessions.get(hostId);
     if (!session || session.closed) return refuse("not-connected");
     const generation = this.generation;
+    const workspaceId = kind === "read" && destination?.kind === "workspace" ? destination.workspaceId : undefined;
+    const repository = workspaceId && controller.repositoryOf(hostId, workspaceId);
     const result = await work(session);
     // A revalidation that started meanwhile decides first: nothing is handed back before a matching yes.
     // The loop's last check and the delivery check below run in one synchronous step, so a second
@@ -736,9 +738,13 @@ export class RemoteHostsService {
     // The grant can lapse while the call is out, with nothing else changing: checked again at delivery.
     const now = controller.paired().find(entry => entry.hostId === hostId);
     const expired = !!now && now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now();
-    if (kind === "read") {
+    if (kind !== "change") {
       if (changed || !now) return refuse("host-changed");
-      return expired ? refuse("expired") : result;
+      if (expired) return refuse("expired");
+      if (!result.ok) return result;
+      if (workspaceId && controller.repositoryOf(hostId, workspaceId) !== repository) return refuse("binding-changed");
+      if (kind === "list" && !controller.isCurrentList(hostId, result.result as RemoteWorkspaceList)) return refuse("binding-changed");
+      return result;
     }
     // The outcome happened on the host and stays; the content it carries (ids to open, rows) is dropped once access changed or lapsed.
     return changed || !now || expired ? minimalOutcome(result) : result;
@@ -867,7 +873,7 @@ export class RemoteHostsService {
   async read(
     caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>,
   ): Promise<RemoteCallResult> {
-    return this.on(caller, hostId, destination, "read", session => operation === "messages.window"
+    return this.on(caller, hostId, destination, operation === "workspace.list" ? "list" : "read", session => operation === "messages.window"
       ? session.read(operation, destination, params, "confirm-transcript")
       : session.read(operation, destination, params));
   }
