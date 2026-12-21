@@ -7,6 +7,7 @@ import {
   type MessageSearchHit,
 } from "../platform/bridge/workspace-bridge";
 import type { Workspace } from "../platform/git";
+import { isRemoteWorkspaceRow } from "../state/remote-destination";
 import { messageMatchLine, type PaletteMessageHit } from "./command-palette-model";
 
 export const MESSAGE_SEARCH_MIN_LENGTH = 3;
@@ -28,16 +29,22 @@ export function messageSearchPlan(
 ): SearchPlan | null {
   const term = query.trim();
   if (term.length < MESSAGE_SEARCH_MIN_LENGTH) return null;
-  const cloud = workspaces
-    .filter((workspace) => isCloudWorkspace(workspace.path))
-    .sort(
-      (a, b) =>
-        (b.lastActiveAt ?? b.createdAt) - (a.lastActiveAt ?? a.createdAt) ||
-        a.id.localeCompare(b.id),
-    );
+  let local = false;
+  const cloud: Workspace[] = [];
+  for (const workspace of workspaces) {
+    if (isRemoteWorkspaceRow(workspace)) continue;
+    if (isCloudWorkspace(workspace.path)) cloud.push(workspace);
+    else local = true;
+  }
+  if (!local && !cloud.length) return null;
+  cloud.sort(
+    (a, b) =>
+      (b.lastActiveAt ?? b.createdAt) - (a.lastActiveAt ?? a.createdAt) ||
+      a.id.localeCompare(b.id),
+  );
   return {
     query: term,
-    local: workspaces.some((workspace) => !isCloudWorkspace(workspace.path)),
+    local,
     cloudFolders: [
       ...new Set(
         cloud
