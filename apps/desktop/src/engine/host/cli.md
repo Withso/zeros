@@ -193,7 +193,19 @@ zeros host init --profile <new-absolute-folder>
 zeros host start --profile <absolute-folder>
 ```
 
-In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap 0.8 or later at /usr/bin/bwrap: its isolation uses `--disable-userns`, which older releases, such as 0.6.1 on Ubuntu 22.04, reject. When the host starts with `--terminal`, it launches Bubblewrap once with that isolation in an empty private folder. If the launch fails, the host's console says why (missing, too old, or unable to create user namespaces) and repeats it each start until fixed; a controller is only told terminals are unavailable. Files, Git and chats keep working meanwhile, and nothing is installed or replaced: install a newer Bubblewrap yourself, then restart the host. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap 0.8 or later at /usr/bin/bwrap: its isolation uses `--disable-userns`, which older releases, such as 0.6.1 on Ubuntu 22.04, reject. When the host starts with `--terminal`, it launches Bubblewrap once with that isolation in an empty private folder. If the launch fails, the host's console says why (missing, too old, or unable to create user namespaces) and repeats it each start until fixed; a controller is only told terminals are unavailable. Files, Git and chats keep working meanwhile, and nothing is installed or replaced: install a newer Bubblewrap yourself, then restart the host, or [use a private Bubblewrap](#use-a-private-bubblewrap-on-linux). On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+
+### Use a private Bubblewrap on Linux
+
+Where the distribution's `/usr/bin/bwrap` is older than 0.8, install Bubblewrap 0.8 or later privately, without replacing the distribution's file, and record its path and an independently checked SHA-256 in the profile while the host is stopped:
+
+```sh
+zeros host bubblewrap set --profile <absolute-folder> --executable <absolute-path> --sha256 <digest>
+zeros host bubblewrap status --profile <absolute-folder>
+zeros host bubblewrap clear --profile <absolute-folder>
+```
+
+`set` refuses an executable reached through a link, one that you or root don't own, one that another account could change through write access to it or a folder above it, one whose digest doesn't match, and one that can't start the isolated shell. A refused `set` keeps the previous setting. Every start with `--terminal` (in a terminal, as a service or through Relay) checks the file the same way, and before each terminal or agent command confirms the file itself is unchanged. If a check fails, terminals stay unavailable, and the host never falls back to `/usr/bin/bwrap`. Its console says why and what to run, and files, Git and chats keep working. `status` checks it now. `clear` returns to `/usr/bin/bwrap` from the next start. The setting is kept in the profile's private `bubblewrap.json`. Only these commands change it, and no controller can. The isolation is the same with either executable, and nothing is downloaded.
 
 ### Store the unlock key
 

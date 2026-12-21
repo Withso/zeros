@@ -43,12 +43,14 @@ function isolation() {
 /** Only an explicitly configured host may supply a trusted Bubblewrap
  * executable. No fallback to a native host shell. Start a second PTY inside
  * the new session to keep Bash job control separate from the host terminal. */
-export function linuxWorkspaceShell(bwrap: string): IsolatedShell {
-  if (process.platform !== "linux" || process.getuid?.() === 0 || !isAbsolute(bwrap)) throw new Error("terminal-unavailable");
+export function linuxWorkspaceShell(bwrap: string | (() => string)): IsolatedShell {
+  if (process.platform !== "linux" || process.getuid?.() === 0 || (typeof bwrap === "string" && !isAbsolute(bwrap))) throw new Error("terminal-unavailable");
   return (root, { cols, rows }, authorized) => {
+    const executable = typeof bwrap === "string" ? bwrap : bwrap();
+    if (!isAbsolute(executable)) throw new Error("terminal-unavailable");
     const identity = checkout(root);
     if (!authorized()) throw new Error("terminal-access-changed");
-    const pty = spawn(bwrap, [
+    const pty = spawn(executable, [
       ...isolation(),
       "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity,
     ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
