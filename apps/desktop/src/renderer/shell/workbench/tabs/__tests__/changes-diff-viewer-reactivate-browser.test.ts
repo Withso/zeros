@@ -11,14 +11,15 @@ let listener: Server;
 let origin: string;
 
 beforeAll(async () => {
+  listener = createHttpServer();
   server = await createServer({
     mode: "ui-smoke",
     logLevel: "error",
     cacheDir: path.resolve("node_modules/.vite-changes-diff-reactivate-test"),
     define: { "import.meta.env.VITE_CONTROL_PLANE_URL": JSON.stringify("https://api.example.test") },
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, watch: null, hmr: { server: listener } },
   });
-  listener = createHttpServer(server.middlewares);
+  listener.on("request", server.middlewares);
   await new Promise<void>((resolve, reject) => {
     listener.once("error", reject);
     listener.listen(0, "127.0.0.1", () => { listener.off("error", reject); resolve(); });
@@ -39,6 +40,11 @@ afterAll(async () => {
 it("does not rebuild unchanged diffs when a retained viewer is hidden and shown", async () => {
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   const errors: string[] = [];
+  const otherSockets: string[] = [];
+  page.on("websocket", socket => {
+    const { host } = new URL(socket.url());
+    if (host !== new URL(origin).host) otherSockets.push(host);
+  });
   page.on("pageerror", error => errors.push(error.stack ?? error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   page.on("response", response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
@@ -48,6 +54,7 @@ it("does not rebuild unchanged diffs when a retained viewer is hidden and shown"
     return (fixture?.shadowRoots() ?? 0) > 0;
   }, undefined, { timeout: 30_000 });
   const result = await page.evaluate(() => (window as unknown as { reactivateFixture: { cycle: () => Promise<unknown> } }).reactivateFixture.cycle());
+  expect(otherSockets).toEqual([]);
   expect(errors).toEqual([]);
   const { hidden, shown } = result as { hidden: { mutations: number; layoutReads: number }; shown: { mutations: number; layoutReads: number } };
   // Before: 82 mutations and 16 layout reads on each flip of 30 unchanged files.
