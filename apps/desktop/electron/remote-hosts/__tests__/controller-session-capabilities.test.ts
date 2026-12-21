@@ -1,8 +1,3 @@
-// What a controller announces after admission (`session.capabilities`), and
-// how it carries on whatever the host answers: the app announces nothing and
-// sends exactly what it sent before; a development driver may announce agent
-// sessions, and an earlier host, a refusal or silence leaves nothing accepted.
-
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -36,7 +31,8 @@ async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbou
   harnesses.push(h);
   const sent: Frame[] = [];
   let recording = false;
-  const open = socketCarrier(() => h.socketPath, undefined, {
+  const gate = { dropNext: false };
+  const open = socketCarrier(() => h.socketPath, gate, {
     outbound: frame => { if (recording) sent.push(frame); },
     ...(options.inbound ? { inbound: options.inbound } : {}),
   });
@@ -49,7 +45,7 @@ async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbou
     sessions.push(outcome.session);
     return outcome.session;
   };
-  return { h, c, sent, connect };
+  return { h, c, sent, connect, gate };
 }
 
 const capabilityReads = (sent: Frame[]) =>
@@ -217,6 +213,89 @@ describe("a controller's session capabilities", () => {
     const { turnId } = await failedTurn(h, session);
     await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
     expect(events.at(-1)).toMatchObject({ stopReason: "cancelled" });
+  });
+
+  it.each([
+    ["AGENT_SIGN_IN", { provider: "codex", cols: 80, rows: 24 }],
+    ["AGENT_SIGN_IN_LINK", { provider: "codex" }],
+    ["AGENT_SIGN_IN_CANCEL", { signInId: crypto.randomUUID() }],
+    ["AGENT_SET_MODE", { chatId: crypto.randomUUID(), modeId: "plan" }],
+    ["AGENT_SET_MODEL", { chatId: crypto.randomUUID(), modelId: null }],
+  ] as const)("keeps an unconfirmed %s local when the next capability reply is lost", async (operation, params) => {
+    let dropAcceptance = false;
+    const { h, c, sent, connect, gate } = await setup({
+      timeoutMs: 400,
+      inbound: frame => dropAcceptance && frame.type === "result" && frame.id === "c1" ? [] : "pass",
+    });
+    Object.assign(h.port, {
+      signIn: async () => ({ terminalId: crypto.randomUUID() }),
+      signInLink: async () => ({ signInId: crypto.randomUUID(), expiresAt: 5 }),
+      cancelSignInLink: () => true,
+      setChatMode: async () => "saved", setChatModel: async () => "saved",
+    });
+    const first = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId);
+    if ("chatId" in params) expect(await first.operate("chats.upsert", destination, { chat: { chatId: params.chatId } })).toMatchObject({ ok: true });
+    gate.dropNext = true;
+    const lost = await first.operate(operation, destination, params);
+    expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+    const id = lost.operationId!;
+    const original = sent.at(-1)!;
+    expect(await first.statusOf(id)).toMatchObject({ ok: true, result: { state: "unconfirmed", operationId: id } });
+    first.close();
+    await first.ended;
+
+    // The host accepted the capability, but this connection did not receive that decision.
+    dropAcceptance = true;
+    const fallback = await connect({ announce: ["agent-sessions"] });
+    expect(fallback.agentSessions).toBe(false);
+    const before = sent.length;
+    expect(await fallback.retry(id)).toEqual({ ok: false, reason: "not-available" });
+    expect(await fallback.statusOf(id)).toEqual({ ok: false, reason: "not-available" });
+    expect(sent).toHaveLength(before);
+    expect(c.controller.uncertainSends(HOST)).toMatchObject([{ operationId: id, status: "unconfirmed" }]);
+    fallback.close();
+    await fallback.ended;
+
+    dropAcceptance = false;
+    const restored = await connect({ announce: ["agent-sessions"] });
+    expect(await restored.retry(id)).toMatchObject({ ok: true, operationId: id });
+    expect(sent.at(-1)).toMatchObject({ type: "operate", request: original.request, params: original.params });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  });
+
+  it("preserves a lost sign-in acknowledgement until a negotiated connection can read the receipt", async () => {
+    let dropReply = false;
+    const { h, c, sent, connect } = await setup({
+      timeoutMs: 400, inbound: frame => dropReply && frame.type === "result" ? [] : "pass",
+    });
+    let starts = 0;
+    const result = { signInId: crypto.randomUUID(), expiresAt: 5 };
+    Object.assign(h.port, { signInLink: async () => { starts++; return result; } });
+    const first = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    dropReply = true;
+    const lost = await first.operate("AGENT_SIGN_IN_LINK", workspaceDestination(workspaceId), { provider: "codex" });
+    expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+    expect(starts).toBe(1);
+    first.close();
+    await first.ended;
+
+    dropReply = false;
+    const fallback = await connect();
+    const before = sent.length;
+    expect(await fallback.statusOf(lost.operationId!)).toEqual({ ok: false, reason: "not-available" });
+    expect(await fallback.retry(lost.operationId!)).toEqual({ ok: false, reason: "not-unconfirmed" });
+    expect(sent).toHaveLength(before);
+    expect(c.controller.uncertainSends(HOST)).toMatchObject([{ operationId: lost.operationId, status: "sent" }]);
+    fallback.close();
+    await fallback.ended;
+
+    const restored = await connect({ announce: ["agent-sessions"] });
+    expect(await restored.statusOf(lost.operationId!)).toEqual({ ok: true, result: { state: "succeeded", result } });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(starts).toBe(1);
   });
 
   it("starts each connection over: nothing accepted is kept past it", async () => {
