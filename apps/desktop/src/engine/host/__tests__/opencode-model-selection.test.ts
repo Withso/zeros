@@ -73,7 +73,7 @@ async function checkoutAndRuntime() {
 function profileStores() {
   const bindings = new Map<string, ProviderBinding>();
   const choices = new Map<string, { modeId: string | null; modelId: string | null }>();
-  const defaults = new Map<string, string>();
+  const defaults = new Map<string, { session: string; modelId: string }>();
   const keptBindings: HostSessionBindings = {
     get: chatId => bindings.get(chatId) ?? null,
     set: (chatId, _provider, binding) => { bindings.set(chatId, binding); },
@@ -83,8 +83,8 @@ function profileStores() {
     get: chatId => choices.get(chatId) ?? { modeId: null, modelId: null },
     set: (chatId, choice) => { choices.set(chatId, { ...(choices.get(chatId) ?? { modeId: null, modelId: null }), ...choice }); },
     sessionDefault: {
-      get: chatId => defaults.get(chatId) ?? null,
-      set: (chatId, modelId) => { if (modelId) defaults.set(chatId, modelId); else defaults.delete(chatId); },
+      get: (chatId, session) => defaults.get(chatId)?.session === session ? defaults.get(chatId)!.modelId : null,
+      set: (chatId, session, modelId) => { if (modelId) defaults.set(chatId, { session, modelId }); else defaults.delete(chatId); },
     },
   };
   return { bindings, choices, defaults, keptBindings, keptChoices };
@@ -250,7 +250,7 @@ describe("an OpenCode chat's model on a host", () => {
     host = hostOn(checkout, runtime, stores);
     stores.choices.set("legacy", { modeId: null, modelId: "opencode/hy4-flash-free" });
     expect(await host.turn("switch", "legacy")).toBe("Answered by opencode/hy4-flash-free");
-    expect(stores.defaults.get("legacy")).toBe("opencode/big-pickle");
+    expect(stores.defaults.get("legacy")?.modelId).toBe("opencode/big-pickle");
     await host.sessions.stop();
 
     host = hostOn(checkout, runtime, stores);
@@ -269,6 +269,52 @@ describe("an OpenCode chat's model on a host", () => {
     stores.choices.set("unrecorded", { modeId: null, modelId: "opencode/hy4-flash-free" });
     host = hostOn(checkout, runtime, stores);
     expect(await host.turn("switch", "unrecorded")).toBe(HOST_FAILED_TURN_TEXT);
+    expect((await calls(checkout)).filter(call => call.method === "session/set_config_option")).toEqual([]);
+  }, 60_000);
+
+  it("doesn't switch a session whose default a store accepts but doesn't keep", async () => {
+    const { checkout, runtime } = await checkoutAndRuntime();
+    const stores = profileStores();
+    const db = stores.keptChoices.sessionDefault!;
+    db.set = () => {};
+    const host = hostOn(checkout, runtime, stores);
+    expect(await host.turn("hello", "io")).toBe("Answered by opencode/big-pickle");
+    expect(await host.sessions.chooseModel("io", "opencode", "opencode/hy4-flash-free")).toBe("saved");
+    expect(await host.turn("switch", "io")).toBe(HOST_FAILED_TURN_TEXT);
+    expect((await calls(checkout)).filter(call => call.method === "session/set_config_option")).toEqual([]);
+  }, 60_000);
+
+  it("refuses to return to a default it can't read, instead of keeping the chosen model", async () => {
+    const { checkout, runtime } = await checkoutAndRuntime();
+    const stores = profileStores();
+    const db = stores.keptChoices.sessionDefault!;
+    let host = hostOn(checkout, runtime, stores);
+    expect(await host.turn("hello", "io")).toBe("Answered by opencode/big-pickle");
+    expect(await host.sessions.chooseModel("io", "opencode", "opencode/hy4-flash-free")).toBe("saved");
+    expect(await host.turn("switch", "io")).toBe("Answered by opencode/hy4-flash-free");
+    await host.sessions.stop();
+    db.get = () => { throw Error("read failure"); };
+    host = hostOn(checkout, runtime, stores);
+    expect(await host.sessions.chooseModel("io", "opencode", null)).toBe("saved");
+    expect(await host.turn("default", "io")).toBe(HOST_FAILED_TURN_TEXT);
+  }, 60_000);
+
+  it("never returns a new session to the default its chat's earlier session recorded", async () => {
+    const { checkout, runtime } = await checkoutAndRuntime();
+    const stores = profileStores();
+    const db = stores.keptChoices.sessionDefault!;
+    const save = db.set;
+    let host = hostOn(checkout, runtime, stores);
+    expect(await host.turn("hello", "io")).toBe("Answered by opencode/big-pickle");
+    await host.sessions.stop();
+    // The chat's next session starts on another default, which the store fails to save.
+    stores.bindings.delete("io");
+    await writeFile(path.join(checkout, "opencode-default.json"), JSON.stringify("opencode/deepseek-v4.1-flash-free"));
+    db.set = () => { throw Error("write failure"); };
+    host = hostOn(checkout, runtime, stores);
+    expect(await host.turn("hello again", "io")).toBe("Answered by opencode/deepseek-v4.1-flash-free");
+    db.set = save;
+    expect(await host.turn("default", "io")).toBe("Answered by opencode/deepseek-v4.1-flash-free");
     expect((await calls(checkout)).filter(call => call.method === "session/set_config_option")).toEqual([]);
   }, 60_000);
 });

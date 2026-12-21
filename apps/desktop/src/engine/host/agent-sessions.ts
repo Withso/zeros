@@ -119,11 +119,14 @@ export interface HostChatChoices {
   get(chatId: string): { modeId: string | null; modelId: string | null };
   set(chatId: string, choice: { modeId?: string | null; modelId?: string | null }): void;
   /**
-   * For a provider whose sessions list their own models: the model the
-   * chat's current provider session started on, which a null choice returns
-   * it to, also after the host restarted. Null when unknown.
+   * For a provider whose sessions list their own models: the model the chat's
+   * provider session, named by its binding's resume id, started on. `get` is
+   * null when none is kept for that session, and throws when it can't read.
    */
-  sessionDefault?: { get(chatId: string): string | null; set(chatId: string, modelId: string | null): void };
+  sessionDefault?: {
+    get(chatId: string, session: string): string | null;
+    set(chatId: string, session: string, modelId: string | null): void;
+  };
 }
 
 /** What the gateway reports, for the host to route here when it creates the gateway. */
@@ -270,6 +273,8 @@ type OpenSession = {
   modelId: string | null;
   /** For a provider whose sessions list their own models: the ids this session offers; null, it offers no model option. */
   models?: string[] | null;
+  /** Its binding's resume id, which its kept default is for. */
+  resumeId?: string;
 };
 
 type SessionToEnd = Pick<OpenSession, "provider" | "sessionId" | "idle">;
@@ -947,12 +952,12 @@ export class HostAgentSessions {
     const reported = model === "option" ? sessionModelOption(options) : null;
     if (reported) this.sessionModels.set(turn.provider, reported.listed);
     // Only a new session reports its default: a resumed one reports the model it was given.
-    if (model === "option" && fresh) this.keepSessionDefault(turn.chatId, reported?.current ?? null);
+    if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const session: OpenSession = {
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId,
-      ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null } : {}),
+      ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null, resumeId: bound?.resumeId } : {}),
       ...(offered ? { modes: offered } : {}), ...((modes?.currentModeId ?? choice.modeId) ? { modeId: modes?.currentModeId ?? choice.modeId! } : {}),
     };
     if (!this.allowed(turn)) {
@@ -1018,15 +1023,12 @@ export class HostAgentSessions {
     choice.modelId = null;
   }
 
-  /** The model the chat's provider session started on, as kept with the chat; null when unknown or unreadable. */
-  private sessionDefault(chatId: string): string | null {
-    try { return this.choices?.sessionDefault?.get(chatId) ?? null; } catch { return null; }
-  }
-
-  private keepSessionDefault(chatId: string, modelId: string | null): boolean {
+  /** Whether the session's default is now kept and reads back as `modelId`. */
+  private keepSessionDefault(chatId: string, session: string, modelId: string | null): boolean {
+    const store = this.choices?.sessionDefault;
     try {
-      this.choices?.sessionDefault?.set(chatId, modelId);
-      return !!this.choices?.sessionDefault;
+      store?.set(chatId, session, modelId);
+      return !!store && store.get(chatId, session) === modelId;
     } catch {
       return false;
     }
@@ -1047,9 +1049,9 @@ export class HostAgentSessions {
    * False when it can't take them live, such as a model given back to the
    * provider's default: the session is then ended and opened again. A
    * session with its own model list returns to the model it started on; one
-   * that offers no model option is given none. Its start is recorded before
-   * the host first moves it, so one whose start is unknown was never moved and
-   * keeps its model; a move that can't be recorded is refused.
+   * that offers no model option is given none. The host moves such a session
+   * only once its start reads back as kept, so one without a kept start was
+   * never moved and keeps its model. A start it can't read refuses the turn.
    */
   private async applyChoice(gateway: HostSessionGateway, turn: Turn, session: OpenSession, choice: Choice): Promise<boolean> {
     try {
@@ -1059,11 +1061,14 @@ export class HostAgentSessions {
         session.modeId = choice.modeId;
       }
       if (session.models === null) return true;
-      const modelId = session.models ? choice.modelId ?? this.sessionDefault(turn.chatId) ?? session.modelId : choice.modelId;
+      const store = this.choices?.sessionDefault;
+      const kept = session.models && session.resumeId && store ? store.get(turn.chatId, session.resumeId) : null;
+      const modelId = session.models ? choice.modelId ?? kept ?? session.modelId : choice.modelId;
       if (session.models && modelId !== null && !session.models.includes(modelId)) return false;
       if (session.modelId !== modelId) {
         if (modelId === null) return false;
-        if (session.models && this.sessionDefault(turn.chatId) === null && !this.keepSessionDefault(turn.chatId, session.modelId)) return false;
+        if (session.models && kept === null &&
+            (!session.resumeId || !session.modelId || !this.keepSessionDefault(turn.chatId, session.resumeId, session.modelId))) return false;
         await gateway.setModel(turn.provider, session.sessionId, modelId);
         if (!this.allowed(turn)) return false;
         session.modelId = modelId;
@@ -1120,6 +1125,8 @@ export class HostAgentSessions {
     const route = this.routes.get(sessionId);
     if (!route || binding.providerId !== route.provider || this.bySession.get(sessionId)?.tripped) return;
     this.bindings?.set(route.chatId, route.provider, binding);
+    const open = this.sessions.get(route.chatId);
+    if (open?.sessionId === sessionId && open.models !== undefined) open.resumeId = binding.resumeId;
   }
 
   /** Ends the least recently used sessions with no running turn, and so no open prompt, until at most `keep` remain. */

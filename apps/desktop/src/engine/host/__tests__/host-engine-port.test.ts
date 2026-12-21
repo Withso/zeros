@@ -49,7 +49,7 @@ import { runFile, runGitProbeSync } from "../../git/git-exec";
 import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
-import { RealHostEnginePort, HostEnginePortError, hostChatBindings, hostRepositorySlug } from "../engine-port";
+import { RealHostEnginePort, HostEnginePortError, hostChatBindings, hostChatChoices, hostRepositorySlug } from "../engine-port";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import { HostControllers } from "../controllers";
 import { devAgentLogin } from "../dev-agent-login";
@@ -2179,6 +2179,32 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     } finally {
       await second.running.stop();
     }
+  });
+
+  it("keeps a chat's session default for that session only, and fails rather than reading a damaged or homeless record as none", async () => {
+    const w = world();
+    w.repositories.approve("repo-1", w.repo);
+    const port = new RealHostEnginePort(w.repositories, () => {}, Date.now, null);
+    const { nativeWorkspaceId: native } = await createVia(port, "repo-1");
+    const chat = (id: string, folder: string) => upsertEngineChat({
+      id, folder, agentId: "opencode", agentName: "OpenCode", model: null, effort: "", permissionMode: "default",
+      lastModeId: null, prePlanModeId: null, fast: false, additionalDirectories: [], title: "", createdAt: 1, updatedAt: 1, sessionId: null,
+      providerBinding: null, providerMetadata: null, pinned: false, archived: false, sourceChatId: null, kind: null,
+    });
+    const chatId = randomUUID();
+    chat(chatId, getWorkspaceById(native)!.path);
+    const store = hostChatChoices.sessionDefault!;
+    expect(store.get(chatId, "ses_1")).toBeNull();
+    store.set(chatId, "ses_1", "opencode/big-pickle");
+    expect(store.get(chatId, "ses_1")).toBe("opencode/big-pickle");
+    expect(store.get(chatId, "ses_2")).toBeNull();
+    setWorkspaceMeta(native, `host-session-default:${chatId}`, "{");
+    expect(() => store.get(chatId, "ses_1")).toThrow();
+
+    const homeless = randomUUID();
+    chat(homeless, path.join(w.repo, "gone"));
+    expect(() => store.set(homeless, "ses_1", "opencode/big-pickle")).toThrow();
+    expect(() => store.get(homeless, "ses_1")).toThrow();
   });
 
   it("drops a chat's binding of another provider or another checkout before it could be loaded", () => {
