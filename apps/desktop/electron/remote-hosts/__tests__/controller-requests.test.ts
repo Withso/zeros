@@ -734,6 +734,34 @@ describe("account-bound queued delivery", () => {
     expect(h.db.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(draft.operationId)).toBeUndefined();
   });
 
+  it.each([false, true])("keeps failed text recoverable after the chat disappears during claim, lost reply %s", async lost => {
+    const { h, s, c, session, scope, draft, queue } = await queued();
+    const later = { operationId: randomUUID(), text: "next" };
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, later);
+    const raced = { ...queue, claimUnsent: async (...args: Parameters<typeof queue.claimUnsent>) => {
+      const claimed = await queue.claimUnsent(...args);
+      h.port.chats.delete(scope.chatId);
+      return claimed;
+    } };
+    if (lost) s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+    const result = await session.deliverQueuedPrompt(raced, scope, () => scope);
+    if (lost) {
+      expect(result).toMatchObject({ ok: false, reason: "outcome-unknown" });
+      expect((await queue.list(scope))[0]).toMatchObject({ ...draft, state: "uncertain" });
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({
+        ok: true, result: { state: "failed", error: { code: "chat-not-in-workspace" } },
+      });
+    } else expect(result).toMatchObject({ ok: false, error: { code: "chat-not-in-workspace" } });
+    expect(h.port.turns.size).toBe(0);
+    const back = createWorkspaceStorage(c.profile.root, c.sealing).queue;
+    expect(await back.list(scope)).toEqual([{ ...later, state: "unsent" }]);
+    expect(await back.failedDrafts(scope)).toEqual([draft]);
+    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([]);
+    expect(await back.dismissFailedDraft(scope, draft.operationId)).toBe(true);
+    expect(await queue.failedDrafts(scope)).toEqual([]);
+  });
+
   it("does not claim an edit another window made after validation", async () => {
     const { s, c, session, scope, draft, queue } = await queued();
     const other = createWorkspaceStorage(c.profile.root, c.sealing).queue;

@@ -39,6 +39,44 @@ function gate() {
   return { ready, release, pause: () => { entered(); return held; } };
 }
 
+it("retains a failed draft only after a receipt and never loses it when sealing fails", async () => {
+  const { queue, open, files, sealing } = fixture();
+  const id = draft.operationId;
+  await queue.putUnsent(remote, draft);
+  await queue.claimUnsent(remote, id);
+  await queue.retainFailedDraft(remote, id);
+  expect(await queue.failedDrafts(remote)).toEqual([]);
+  await queue.noteReceipt(remote, id);
+  vi.spyOn(sealing, "seal").mockRejectedValueOnce(new Error(draft.text));
+  await expect(queue.retainFailedDraft(remote, id)).rejects.toThrow("Workspace storage unavailable");
+  expect(await queue.list(remote)).toEqual([{ ...draft, state: "uncertain", receiptHeld: true }]);
+  expect(await queue.canRetry(remote, id)).toBe(false);
+  await queue.retainFailedDraft(remote, id);
+  await queue.retainFailedDraft(remote, id);
+  expect(await open().queue.failedDrafts(remote)).toEqual([draft]);
+  expect(await open().queue.list(remote)).toEqual([]);
+  expect(files()).toHaveLength(1);
+  expect(readFileSync(files()[0]!, "utf8")).not.toContain(draft.text);
+  expect(await queue.dismissFailedDraft(remote, id)).toBe(true);
+  expect(files()).toEqual([]);
+});
+
+it("never moves recovery text to a scope changed while opening the queue", async () => {
+  const { queue, sealing } = fixture();
+  const target = { ...remote };
+  await queue.putUnsent(target, draft);
+  await queue.claimUnsent(target, draft.operationId);
+  await queue.noteReceipt(target, draft.operationId);
+  const unseal = sealing.unseal.bind(sealing);
+  vi.spyOn(sealing, "unseal").mockImplementationOnce(value => {
+    target.workspaceId = randomUUID();
+    return unseal(value);
+  });
+  await expect(queue.retainFailedDraft(target, draft.operationId)).rejects.toThrow("Workspace storage unavailable");
+  expect(await queue.failedDrafts(target)).toEqual([]);
+  expect(await queue.list(remote)).toEqual([{ ...draft, state: "uncertain", receiptHeld: true }]);
+});
+
 describe("device prompt queue", () => {
   it.each(["a".repeat(100_000), "🙂".repeat(25_000), "字".repeat(33_333) + "a"])(
     "keeps the host byte limit through sealing, reopening and refused oversize edits %#", async text => {

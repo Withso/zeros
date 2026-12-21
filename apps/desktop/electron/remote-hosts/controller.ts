@@ -2119,7 +2119,8 @@ export class RemoteHostSession {
           return this.malformed() ?? refuse("invalid-response");
         if (status.data.state !== "unconfirmed") {
           await queue.noteReceipt(scope, operationId);
-          if (status.data.state === "failed" || status.data.state === "succeeded") await queue.settle(scope, operationId);
+          if (status.data.state === "failed") await queue.retainFailedDraft(scope, operationId);
+          if (status.data.state === "succeeded") await queue.settle(scope, operationId);
           return check() ?? reply;
         }
         if (!await queue.canRetry(scope, operationId)) return refuse("not-unconfirmed");
@@ -2143,7 +2144,8 @@ export class RemoteHostSession {
       if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
       if (reply.ok || (reply.reason === "failed" && reply.error)) {
         await queue.noteReceipt(scope, operationId);
-        await queue.settle(scope, operationId);
+        if (reply.ok) await queue.settle(scope, operationId);
+        else await queue.retainFailedDraft(scope, operationId);
       }
       return check() ?? reply;
     } finally {
