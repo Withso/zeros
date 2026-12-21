@@ -1,3 +1,4 @@
+import { text } from "node:stream/consumers";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { PreparedBoundary } from "../../../containment/types";
@@ -34,13 +35,11 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
           env: { ZEROS_SAFE_ONLY: "visible" },
         });
         processes.push(agent);
-        agent.child.stdout?.setEncoding("utf8");
-        let output = "";
-        agent.child.stdout?.on("data", (data: string) => {
-          output += data;
-        });
-
-        await expect(agent.exited).resolves.toEqual({ code: 0, signal: null });
+        const [exit, output] = await Promise.all([
+          agent.exited,
+          text(agent.child.stdout!),
+        ]);
+        expect(exit).toEqual({ code: 0, signal: null });
         expect(JSON.parse(output)).toEqual({ safe: "visible", leaked: null });
       } finally {
         if (previous === undefined) delete process.env[key];
@@ -61,13 +60,11 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         cwd: process.cwd(),
       });
       processes.push(agent);
-      agent.child.stdout?.setEncoding("utf8");
-      let output = "";
-      agent.child.stdout?.on("data", (data: string) => {
-        output += data;
-      });
-      await agent.exited;
-      expect(agent.child.exitCode).toBe(0);
+      const [exit, output] = await Promise.all([
+        agent.exited,
+        text(agent.child.stdout!),
+      ]);
+      expect(exit.code).toBe(0);
       const descendantPid = Number.parseInt(output, 10);
       expect(Number.isSafeInteger(descendantPid)).toBe(true);
 
