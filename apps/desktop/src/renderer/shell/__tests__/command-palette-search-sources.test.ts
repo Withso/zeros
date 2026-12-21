@@ -1,3 +1,4 @@
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
@@ -164,6 +165,42 @@ describe("message search", () => {
       local: false,
       cloudFolders: [cloud.path],
     });
+  });
+
+  const target = {
+    hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    workspaceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  };
+  const remoteRows = [
+    { ...local, path: remoteWorkspaceKey(target) },
+    { ...local, id: remoteScopedId(target, "workspace") },
+    { ...local, path: "REMOTE://bad", placement: "local" as const },
+    { ...local, placement: "remote" } as unknown as Workspace,
+    { ...cloud, id: "remote:bad" },
+    { ...cloud, repoRoot: "remote://bad" },
+    { ...cloud, repoSlug: "Remote:bad" },
+    { ...cloud, parentWorkspaceId: "remote:" },
+  ];
+
+  it.each(remoteRows)("never searches Local or Cloud for a remote row %#", async (row) => {
+    const search = vi.fn(async () => []);
+    const plan = messageSearchPlan("needle", [row]);
+    if (plan) await searchPaletteMessages(plan, search);
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  const organizationLocal = workspace("legacy", { organizationId: "org-a", placement: "local" });
+  it.each([
+    { name: "Personal", rows: [local] },
+    { name: "organization-local", rows: [organizationLocal] },
+    { name: "both Local owners", rows: [local, organizationLocal] },
+  ])("searches $name once and only the genuine Cloud folder in a mixed list", async ({ rows }) => {
+    const search = vi.fn(async () => []);
+    const plan = messageSearchPlan("  needle  ", [
+      ...remoteRows, ...rows, workspace("other", { path: "cloud://org-a/other" }),
+    ]);
+    await searchPaletteMessages(plan!, search);
+    expect(search.mock.calls).toEqual([["needle", 40], ["needle", 10, "cloud://org-a/other"]]);
   });
 
   it("merges sources, keeps going when one fails and reports when all fail", async () => {

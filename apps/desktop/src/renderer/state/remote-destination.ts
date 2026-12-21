@@ -13,4 +13,16 @@ export function isRemoteChatRow(row: {
   return [row.id, row.folder, row.sourceChatId, row.parentChatId, row.rootChatId].some(isRemoteDestinationValue);
 }
 
+export function isRemoteWorkspaceRow(row: {
+  placement?: unknown;
+  id?: unknown;
+  path?: unknown;
+  repoRoot?: unknown;
+  repoSlug?: unknown;
+  parentWorkspaceId?: unknown;
+}): boolean {
+  return row.placement === "remote" ||
+    [row.id, row.path, row.repoRoot, row.repoSlug, row.parentWorkspaceId].some(isRemoteDestinationValue);
+}
+
 export { isRemoteDestinationValue };
