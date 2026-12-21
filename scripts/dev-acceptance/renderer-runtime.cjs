@@ -29,10 +29,16 @@ function observeTurn(expected) {
 
 // Only the private acceptance socket loads these adapters from the local Vite origin.
 async function probe(action, value, observe) {
+  if (action === "active-organization") {
+    const { getActiveTeamId } = await import("/apps/desktop/src/renderer/features/team/active-team.ts");
+    return getActiveTeamId() === value;
+  }
   if (["account", "pro-grant", "create-organization", "organization", "invite"].includes(action)) {
     const { controlPlane } = await import("/apps/desktop/src/renderer/features/team/control-plane.ts");
-    const me = await controlPlane.me();
-    if (me.user.email !== value.email) return null;
+    const me = action === "organization"
+      ? await (await import("/apps/desktop/src/renderer/features/team/team-store.ts")).refreshTeams()
+      : await controlPlane.me();
+    if (me?.user.email !== value.email) return null;
     if (action === "account") return true;
     if (action === "pro-grant") return me.capabilities?.pro === true && me.capabilities.createOrganization === true;
     if (action === "create-organization") {
@@ -43,24 +49,37 @@ async function probe(action, value, observe) {
     }
     const organization = me.organizations.find(org => !org.isPersonal &&
       org.name === value.name && org.role === value.role && (!value.id || org.id === value.id));
-    if (!organization) return null;
+    if (!organization?.workspaceCapabilities?.cloud || organization.seat === "hold") return null;
     if (action === "organization") return organization.id;
     if (value.role !== "owner" || !/^zd-test-[1-9][0-9]{0,29}@zeros\.build$/.test(value.invitee)) return null;
     const { invitation } = await controlPlane.createInvitation(organization.id, value.invitee, "member");
     return /^[A-Za-z0-9_-]{20,200}$/.test(invitation?.token) ? invitation.token : null;
   }
-  if (action === "workspace") {
-    const { cloudWorkspaceDocumentById } = await import("/apps/desktop/src/renderer/state/cloud-workspace-catalog.ts");
-    const doc = cloudWorkspaceDocumentById(value.workspaceId);
-    return !!doc && doc.organizationId === value.organizationId && doc.title === value.title &&
-      doc.placement === "cloud" && ["ready", "busy"].includes(doc.status) && !doc.privateOwnerUserId &&
-      !!doc.sharing && doc.sharing.viewerRole === value.viewerRole &&
-      doc.repository.forge === "github" && `${doc.repository.owner}/${doc.repository.name}` === value.repository &&
-      !doc.repositories?.length && doc.github?.branch === value.branch && doc.github?.baseBranch === value.baseBranch;
+  if (action === "workspace" || action === "agent-cost") {
+    const { getActiveTeamId } = await import("/apps/desktop/src/renderer/features/team/active-team.ts");
+    const { cloudWorkspaceKey } = await import("/apps/desktop/src/renderer/platform/bridge/cloud-workspace-key.ts");
+    const { refreshCloudWorkspace } = await import("/apps/desktop/src/renderer/state/cloud-workspace-catalog.ts");
+    const { organizationId, workspaceId } = value;
+    if (getActiveTeamId() !== organizationId) return null;
+    const doc = await refreshCloudWorkspace({ organizationId, workspaceId }, "harness");
+    const matches = getActiveTeamId() === organizationId && doc.id === workspaceId && doc.organizationId === organizationId &&
+      doc.name === value.title && doc.placement === "cloud" && ["ready", "busy"].includes(doc.status) &&
+      !doc.privateOwnerUserId && doc.sharing?.viewerRole === value.viewerRole && doc.capabilities.canWrite &&
+      doc.capabilities.promptOutbox === 1 && doc.repository.forge === "github.com" &&
+      `${doc.repository.owner}/${doc.repository.name}` === value.repository && !doc.repositories?.length &&
+      doc.github?.repositoryId === value.repositoryId && doc.github.branch === value.branch &&
+      doc.github.baseBranch === value.baseBranch;
+    if (!matches) return null;
+    return action === "agent-cost" ? doc.agentCost ?? null : cloudWorkspaceKey(value);
   }
   if (action === "model-selected") {
-    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/store.tsx");
-    const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === value.chatId);
+    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+    const { getActiveWorkspaceFolder } = await import("/apps/desktop/src/renderer/state/active-workspace-folder.ts");
+    const { cloudWorkspaceKey, parseCloudScopedId } = await import("/apps/desktop/src/renderer/platform/bridge/cloud-workspace-key.ts");
+    const folder = cloudWorkspaceKey(value);
+    const scoped = parseCloudScopedId(value.chatId);
+    if (!scoped || cloudWorkspaceKey(scoped) !== folder || getActiveWorkspaceFolder() !== folder) return false;
+    const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === value.chatId && chat.folder === folder);
     return chat?.agentId === value.provider && chat?.model === value.model;
   }
   const observerKey = Symbol.for("zeros.dev.acceptance.turn");

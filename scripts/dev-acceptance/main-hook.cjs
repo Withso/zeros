@@ -8,6 +8,7 @@ const { githubAuthorization } = require("./external-links.cjs");
 const { listenOnSocket } = require("./hook-socket.cjs");
 const inspect = require("./renderer-probe.cjs");
 const { observeTurn, probe } = require("./renderer-runtime.cjs");
+const seed = require("./renderer-seed.cjs");
 const fixtureAction = require("./renderer-fixture.cjs");
 const { p0Probe, confirmReadCycle, requestChatWrites } = require("./renderer-p0.cjs");
 
@@ -55,7 +56,20 @@ async function command({ action, value }) {
     case "identity": return { slug, profile: app.getPath("userData"), sessionData: app.getPath("sessionData"),
       port: process.env.ZEROS_VITE_PORT, engine: process.env.ZEROS_ENGINE_BASE_PORT };
     case "authorize": return authorization ?? null;
-    case "github-authorize": return github ?? null;
+    case "github-authorize": {
+      const start = github;
+      github = undefined;
+      return start ?? null;
+    }
+    case "tester-start":
+    case "tester-ready":
+    case "before-registration":
+    case "provider-ready":
+    case "fixture-create":
+    case "fixture-ready":
+      if (action === "tester-start") github = undefined;
+      if (slug.at(-1) !== "a") return null;
+      return contents.executeJavaScript(`(${seed})(${JSON.stringify(action)}, ${JSON.stringify(value)}, "https://dev-api.zeros.build/p/${target}")`);
     case "callback": {
       if (!authorization) return false;
       const url = new URL(value);
@@ -66,11 +80,16 @@ async function command({ action, value }) {
       app.emit("open-url", { preventDefault() {} }, url.href);
       return true;
     }
+    case "select-organization":
+      if (typeof value === "string") return dom(action, value);
+      if (await contents.executeJavaScript(`(${probe})("active-organization", ${JSON.stringify(value.id)})`)) return true;
+      await dom(action, value.name);
+      return false;
     case "click":
     case "present":
     case "model-menu":
     case "pick-model":
-    case "select-organization":
+    case "open-shared":
     case "open-workspace":
     case "new-chat":
     case "active-chat":
@@ -81,6 +100,7 @@ async function command({ action, value }) {
     case "create-organization":
     case "organization":
     case "invite":
+    case "agent-cost":
     case "workspace":
     case "model-selected":
     case "arm-turn":
@@ -114,6 +134,8 @@ async function command({ action, value }) {
       if (await dom("active-chat") !== value.chatId) return false;
       if (!await dom("focus")) return false;
       await contents.insertText(value.prompt);
+      if (value.provider && (await dom("active-chat") !== value.chatId ||
+          !await contents.executeJavaScript(`(${probe})("model-selected", ${JSON.stringify(value)})`))) return false;
       return dom("click", "Send message");
     case "reload": {
       const loaded = new Promise(resolve => {

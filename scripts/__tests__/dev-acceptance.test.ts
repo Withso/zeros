@@ -3,13 +3,14 @@ import { constants, createPublicKey, publicEncrypt, randomBytes } from "node:cry
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { acceptDev, Unverified } from "../dev-acceptance/run.mjs";
+import { fixtureGateway } from "../dev-acceptance/gateway.mjs";
 import { joinWithInvite } from "../dev-acceptance/native.mjs";
 import { confirmReadCycle, requestChatWrites } from "../dev-acceptance/renderer-p0.cjs";
 import { observeTurn } from "../dev-acceptance/renderer-runtime.cjs";
 
 const revision = { branch: "zeros/ab12cd34", commit: "a".repeat(40) };
 const id = "te123st4";
-const slot = "zd-1", lease = "0123456789ab";
+const slot = "zd-" + id, lease = "0123456789ab";
 const preview = { id, branch: revision.branch, commit_sha: revision.commit, mode: "standard",
   provisioning_configured: true, railway_slot: slot, lease_generation: "01234567-89ab-4000-8000-000000000000",
   url: `https://dev-api.zeros.build/p/${slot}/${lease}/` };
@@ -32,7 +33,7 @@ it("selects the full scenario offline and requires its own workspace and organiz
   expect(run("--cloud-workspace", "fixture title", "--cloud-organization", "fixture owner").status).toBe(1);
 });
 
-function scenario() {
+function scenario(full = false) {
   const calls: string[] = [];
   const fixture = { email: "zd-test-1@zeros.build", password: "only-a-synthetic-fixture" };
   const health = vi.fn(async () => ({ ok: true, development: { kind: "preview", id, slot, lease, commit: revision.commit } }));
@@ -50,7 +51,7 @@ function scenario() {
     switch (name) {
       case "whoami":
         return { principal: "private-caller", environments: ["dev"], grants: { dev: [
-          "zeros_dev_up", "zeros_dev_status", "zeros_dev_down", "workos_dev_sign_in_credential",
+          "zeros_dev_up", "zeros_dev_status", "zeros_dev_down", "workos_dev_sign_in_credential", "zeros_dev_grant", "zeros_dev_github_assign", "zeros_dev_agent_keys_register",
         ] } };
       case "zeros_dev_up":
         expect(args).toMatchObject(revision);
@@ -62,7 +63,7 @@ function scenario() {
           expect(_signal).toBeUndefined();
           return sweepResponse();
         }
-        return { ...preview, status: "ready" };
+        return { ...preview, status: "ready", prompt_delivery: full };
       case "workos_dev_sign_in_credential": {
         expect(args.preview_id).toBe(id);
         const key = createPublicKey({ key: Buffer.from(args.public_key as string, "base64url"), format: "der", type: "spki" });
@@ -86,6 +87,7 @@ it("verifies the exact preview, decrypts its synthetic fixture, and reports reda
   const s = scenario();
   const report = await acceptDev({ ...s.options, cloudWorkspace: "Cloud fixture", cloudOrganization: "Fixture organization" });
   expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "workos_dev_sign_in_credential", "zeros_dev_down", "zeros_dev_status"]);
+  expect(s.call.mock.calls[1]![1]).not.toHaveProperty("prompt_delivery");
   expect(s.home).toHaveBeenCalledOnce();
   expect(s.cloud).toHaveBeenCalledWith("Cloud fixture", "Fixture organization");
   expect(s.stop).toHaveBeenCalledOnce();
@@ -156,10 +158,10 @@ it("rejects a deletion receipt for a different slot before reading inventory", a
 });
 
 function fullScenario() {
-  const s = scenario();
+  const s = scenario(true);
   const phases: string[] = [];
-  const fixture = { workspaceId: "00000000-0000-4000-8000-000000000001", repository: "DevFixtures/zd-fixture-1",
-    branch: `zd-${id}-acceptance`, baseBranch: "main",
+  const fixture = { workspaceId: "00000000-0000-4000-8000-000000000001", repositoryId: "19", repository: "zeros-dev-tester-1/zd-fixture-1",
+    branch: `zd-${id}-00000000000000000000000000000001`, baseBranch: "main",
     models: { claude: "claude-haiku", codex: "gpt-mini", cursor: "composer-mini" } };
   const desktop = {
     home: s.home, close: s.stop,
@@ -184,9 +186,10 @@ function fullScenario() {
   const gateway = {
     call: s.call, close: async () => {},
     fullFixtures: vi.fn(async (_id, issue) => [await issue({ fixture: "a" }), await issue({ fixture: "b" })]),
+    grantPro: vi.fn(async () => {}),
     seedSharedWorkspace: vi.fn(async () => fixture),
   };
-  const options = { ...s.options, full: true, cloudWorkspace: "private-workspace-title",
+  const options = { ...s.options, full: true, paid: true, main: revision.commit, cloudWorkspace: "private-workspace-title",
     connect: async () => gateway,
     launch: vi.fn(async (_target, credentials) => {
       expect(credentials.map((user: { email: string }) => user.email)).toEqual(["zd-test-1@zeros.build", "zd-test-2@zeros.build"]);
@@ -195,9 +198,30 @@ function fullScenario() {
   return { s, phases, desktop, options, gateway, fixture };
 }
 
+it.each([{ paid: false }, { main: "b".repeat(40) }])("requires spending consent and the main revision before provisioning (%j)", async change => {
+  const s = fullScenario();
+  const report = await acceptDev({ ...s.options, ...change });
+  expect(report.status).toBe("unverified");
+  expect(s.s.calls).not.toContain("zeros_dev_up");
+});
+
+it("rejects a lease replacement with the same routing prefix before issuing fixtures", async () => {
+  const s = fullScenario();
+  const call = s.gateway.call;
+  const report = await acceptDev({ ...s.options, connect: async () => ({ ...s.gateway, call: async (...args) => {
+    const result = await call(...args);
+    return args[0] === "zeros_dev_status" ? { ...result, lease_generation: preview.lease_generation.slice(0, -1) + "1" } : result;
+  } }) });
+  expect(report.steps.ready.status).toBe("failed");
+  expect(s.s.calls).not.toContain("workos_dev_sign_in_credential");
+  expect(s.s.calls).not.toContain("zeros_dev_down");
+});
+
 it("runs two actors independently of Home and closes the fixture PR before shutdown", async () => {
   const s = fullScenario();
   const report = await acceptDev(s.options);
+  expect(s.s.call.mock.calls.find(([name]) => name === "zeros_dev_up")?.[1]).toMatchObject({ prompt_delivery: true });
+  expect(s.gateway.grantPro).toHaveBeenCalledOnce();
   expect(s.desktop.home).not.toHaveBeenCalled();
   expect(s.gateway.seedSharedWorkspace).toHaveBeenCalledWith(expect.objectContaining({ id, organizationId: "private-org-id" }));
   expect(s.phases).toEqual(["pro-grant", "organization", "p0", "stream:claude:claude-haiku", "stream:codex:gpt-mini", "reconnect", "stream:cursor:composer-mini",
@@ -393,6 +417,20 @@ it("reports unavailable Dev access without making an admission request", async (
     receipts: { down: { status: "unverified" }, sweep: { status: "unverified" } } });
 });
 
+it("does not provision a paid preview if its creator cannot register the approved providers", async () => {
+  const f = fullScenario();
+  const gateway = await f.options.connect();
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await f.s.call(name, args);
+    if (name !== "whoami") return result;
+    return { ...result, grants: { dev: ["zeros_dev_up", "zeros_dev_status", "zeros_dev_down",
+      "workos_dev_sign_in_credential", "zeros_dev_grant", "zeros_dev_github_assign"] } };
+  };
+  const report = await acceptDev({ ...f.options, connect: async () => ({ ...gateway, call }) });
+  expect(f.s.calls).toEqual(["whoami"]);
+  expect(report.steps.whoami.status).toBe("unverified");
+});
+
 it("refuses a connection with access outside Dev before admitting a preview", async () => {
   const s = scenario();
   const broad = vi.fn(async (name: string, args: Record<string, string>) =>
@@ -414,4 +452,91 @@ it("withholds provider errors and still sends down after an interrupted native c
   expect(s.stop).toHaveBeenCalledOnce();
   expect(report).toMatchObject({ status: "failed", steps: { home: { status: "failed" }, down: { status: "passed" } } });
   expect(JSON.stringify(report)).not.toContain("private-provider-error");
+});
+
+it.each(["accepted", "declined", "cleanup missing", "cost missing"])("grants only after sign-in and leaves tester cleanup to the preview sweep when %s", async scenario => {
+  const consent = scenario !== "declined";
+  const f = fullScenario();
+  const order: string[] = [];
+  const tester = "zeros-dev-tester-2";
+  if (scenario !== "cleanup missing") f.s.providerSweep.mockResolvedValue(verifiedSweep);
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    if (name === "zeros_dev_grant") {
+      order.push("grant");
+      return { state: "applied", preview_id: args.preview_id, operation_id: args.operation_id, grant: args.grant, fixture: args.fixture };
+    }
+    if (name === "zeros_dev_github_assign") {
+      order.push(args.release ? "release" : "assign");
+      if (args.release) throw new Unverified();
+      return { state: "assigned", preview_id: args.preview_id, fixture: args.fixture, lease_generation: args.lease_generation,
+        tester: { login: tester, id: 53 }, released_at: null };
+    }
+    if (name === "zeros_dev_down") order.push("down");
+    return f.s.call(name, args, signal);
+  };
+  const confirm = vi.fn(async () => { order.push("confirmation"); return consent; });
+  const desktop = { ...f.desktop,
+    organization: async () => ({ id: "11111111-1234-4123-8123-111111111111", name: "private-organization" }),
+    proGrant: async () => { order.push("pro"); },
+    connectTester: async () => { order.push("github"); return true; },
+    registrationReady: async () => true,
+    providerReadiness: async () => { order.push("models"); return true; },
+    createFixture: async () => {
+      order.push("create");
+      return { ...f.fixture, repository: tester + "/zd-fixture-1" };
+    },
+    cost: async () => scenario === "cost missing" ? null : ({ totalUsd: 0.02, estimated: true, extra: "private-field" }),
+    close: async () => { order.push("stop"); },
+  };
+  const report = await acceptDev({ ...f.options,
+    connect: async () => ({ ...fixtureGateway(call, confirm), call, close: async () => {} }),
+    launch: async () => { order.push("sign-in"); return desktop; } });
+  expect(order).toEqual(["sign-in", "grant", "pro", "assign", "github", "confirmation",
+    ...(consent ? ["models", "create"] : []), "stop", "down"]);
+  expect(report.status).toBe(scenario === "accepted" ? "passed" : "unverified");
+  if (scenario === "cleanup missing") expect(report.steps.sweep.status).toBe("unverified");
+  if (scenario === "cost missing") expect(report.steps.agent_cost.status).toBe("unverified");
+  else if (consent) expect(report.receipts.agentCost).toEqual({ totalUsd: 0.02, estimated: true });
+  else expect(f.desktop.stream).not.toHaveBeenCalled();
+  expect(JSON.stringify(report)).not.toMatch(/private-|zd-test-|synthetic-fixture|zd-fixture-1/);
+});
+
+it("does not resume paid actions when an old lease reappears after replacement", async () => {
+  const f = fullScenario();
+  let swapped = false;
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const result = await f.s.call(name, args, signal);
+    if (!swapped && name === "zeros_dev_status" && f.desktop.measureP0.mock.calls.length) {
+      swapped = true;
+      return { ...result, lease_generation: preview.lease_generation.slice(0, -1) + "2" };
+    }
+    return result;
+  };
+  await acceptDev({ ...f.options, connect: async () => ({ ...f.gateway, call }) });
+  expect(swapped).toBe(true);
+  expect(f.desktop.stream).not.toHaveBeenCalled();
+  expect(f.phases).not.toContain("editFile");
+  expect(f.s.calls).not.toContain("zeros_dev_down");
+});
+
+it("does not request credentials if prompt delivery was not confirmed", async () => {
+  const f = fullScenario();
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const result = await f.s.call(name, args, signal);
+    return name === "zeros_dev_status" ? { ...result, prompt_delivery: false } : result;
+  };
+  const report = await acceptDev({ ...f.options, connect: async () => ({ ...f.gateway, call }) });
+  expect(report.steps.ready.status).toBe("unverified");
+  expect(f.s.calls).not.toContain("workos_dev_sign_in_credential");
+  expect(f.s.calls).toContain("zeros_dev_down");
+});
+
+it("retires the run if the clean main revision changes during fixture setup, preserving teardown", async () => {
+  const f = fullScenario();
+  const report = await acceptDev({ ...f.options, main: () => f.gateway.seedSharedWorkspace.mock.calls.length
+    ? "b".repeat(40) : revision.commit });
+  expect(f.desktop.sharedWorkspace).not.toHaveBeenCalled();
+  expect(f.desktop.stream).not.toHaveBeenCalled();
+  expect(report.steps.shared_workspace.status).toBe("unverified");
+  expect(report.steps.down.status).toBe("passed");
 });

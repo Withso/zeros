@@ -28,15 +28,27 @@ profile and browser process. The run creates a fresh chat and waits for generate
 replies in both directions, then reloads one renderer and checks history and
 delivery again.
 
-The independent full scenario uses `--full-e2e --cloud-workspace <fixture title>`.
+For the full scenario, use an interactive Mac terminal at the clean, published
+`origin/main` revision. The preview creator needs a Dev-only human connection
+with the fixture, Pro, tester assignment and provider registration grants.
+The approved connection must remain valid through cleanup. There is no
+automatic token refresh in this runner.
+
+Run `pnpm dev:acceptance --live --full-e2e --allow-paid --cloud-workspace "<fixture title>" --report /path/to/new-report.json`
+only for authorized paid Dev checks. Without paid opt-in the full scenario
+stops before starting a preview.
 It requests two encrypted Dev users by passing `fixture: "a"` and
 `fixture: "b"` to `workos_dev_sign_in_credential`, each with a fresh public key.
-The runner checks A's Dev Pro and organization creation capabilities before
+The runner grants A Dev Pro after sign-in and verifies organization creation before
 creating the organization. B joins through the native dialog using the issued
 bare invite token.
-Full runs also need gateway support to seed an active shared cloud workspace
-in the new organization and supply the cheapest allowed model for Claude,
-Codex, and Cursor. Desktop A opens and reads a short-lived P0 observation on
+The runner assigns one tester and opens the preview's GitHub sign-in in a
+separate browser. Complete the sign-in as that tester, then the owner approval
+and creator registration described below. Confirm only after both complete.
+The runner checks the selected product credentials and allowed models, creates
+the workspace through desktop A, and checks that desktop B can open it.
+The preview owns tester cleanup. Require a confirmed deletion receipt and a
+clear sweep, including GitHub. Desktop A opens and reads a short-lived P0 observation on
 the Dev preview control plane using its authenticated session. The observation
 is scoped to the lease, workspace, exact native chat, worker boot and access
 epoch. It counts committed history frames containing that chat. The P0 check

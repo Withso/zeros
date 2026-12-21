@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { systemEnvironment } from "../dev-environment/state.mjs";
 import { run } from "../dev-environment/processes.mjs";
@@ -10,8 +11,11 @@ import { completeHostedSignIn } from "../native-alpha/signin.mjs";
 import { previewInstanceSlugs } from "../dev-preview-profile.mjs";
 import { Unverified } from "./run.mjs";
 import { p0HistoryGatherMs } from "./p0.mjs";
+import { githubAuthorization } from "./external-links.cjs";
+import { openTesterBrowser } from "./tester.mjs";
 
-const longActions = new Set(["create-organization", "invite", "file-edit", "terminal", "commit", "push", "pr-open", "pr-close"]);
+const longActions = new Set(["tester-start", "tester-ready", "before-registration", "provider-ready", "fixture-create", "fixture-ready",
+  "account", "organization", "agent-cost", "workspace", "pro-grant", "create-organization", "invite", "file-edit", "terminal", "commit", "push", "pr-open", "pr-close"]);
 
 function nativeRequest(socketPath, action, value) {
   return new Promise(resolve => {
@@ -37,11 +41,55 @@ export async function joinWithInvite(member, token, poll) {
   await poll(() => member("click", "Join"), 20_000);
 }
 
+export function fixtureDesktop({ owner, email, poll, signal, openGithub = openTesterBrowser }) {
+  let scope;
+  return {
+    async connectTester(organizationId, tester, id) {
+      const identity = { email, organizationId, tester };
+      if (!await owner("tester-start", identity)) throw new Unverified();
+      const start = githubAuthorization(await owner("github-authorize"));
+      if (!start) throw new Unverified();
+      const params = new URL(start).searchParams;
+      if (params.get("login") !== tester || params.get("prompt") !== "select_account" || params.size !== 7 ||
+          [...params.keys()].some(key => params.getAll(key).length !== 1)) throw new Unverified();
+      await openGithub(start, tester, id, signal);
+      const repo = await poll(() => owner("tester-ready", identity), 30_000, undefined, 2000);
+      if (!repo?.id || !repo.generation || !repo.baseBranch) throw new Unverified();
+      scope = { ...identity, repositoryId: repo.id, generation: repo.generation, baseBranch: repo.baseBranch };
+      return true;
+    },
+    async registrationReady(organizationId) {
+      return scope?.organizationId === organizationId && await owner("before-registration", scope) === true;
+    },
+    async providerReadiness(organizationId, models) {
+      if (scope?.organizationId !== organizationId) throw new Unverified();
+      const selection = await owner("provider-ready", { ...scope, models });
+      if (!Array.isArray(selection) || selection.length !== 3) throw new Unverified();
+      scope = { ...scope, selection, models };
+      return true;
+    },
+    async verifySelection(organizationId, provider, model) {
+      if (scope?.organizationId !== organizationId || !scope.selection || scope.models[provider] !== model ||
+          JSON.stringify(await owner("provider-ready", scope)) !== JSON.stringify(scope.selection)) throw new Unverified();
+    },
+    async createFixture(organizationId, title, tester, idempotencyKey) {
+      if (scope?.organizationId !== organizationId || scope.tester !== tester || !scope.selection) throw new Unverified();
+      // A missing reply can still mean a VM was created. Poll only a confirmed workspace identity.
+      const created = await owner("fixture-create", { ...scope, title, idempotencyKey });
+      if (!created?.workspaceId) throw new Unverified();
+      const result = await poll(() => owner("fixture-ready", { ...scope, title, workspaceId: created.workspaceId }),
+        300_000, undefined, 2500);
+      if (result?.workspaceId !== created.workspaceId || result.baseBranch !== scope.baseBranch) throw new Unverified();
+      return result;
+    },
+  };
+}
+
 export async function launchDesktops(target, fixture, signal) {
   const directory = await mkdtemp("/tmp/zeros-dev-acceptance-");
   const controller = new AbortController();
   const shutdown = new Error("acceptance_desktops_stop");
-  const runSignal = AbortSignal.any([signal, controller.signal]);
+  const runSignal = globalThis.AbortSignal.any([signal, controller.signal]);
   let exited = false;
   const exitedPromise = run("pnpm", ["electron:dev", "--env", target.value, "--instances", "2"], {
     env: { ...systemEnvironment(), ZEROS_DEV_ACCEPTANCE_DIR: directory }, signal: runSignal, timeout: 3_600_000,
@@ -54,17 +102,18 @@ export async function launchDesktops(target, fixture, signal) {
   }
   const apps = ["a", "b"].map(copy => (action, value) => nativeRequest(path.join(directory, `${copy}.sock`), action, value));
   const fixtures = Array.isArray(fixture) ? fixture : [fixture, fixture];
-  async function poll(probe, maxMs, missing = () => new Unverified()) {
+  async function poll(probe, maxMs, missing = () => new Unverified(), interval = 300) {
     const until = Date.now() + maxMs;
     do {
       runSignal.throwIfAborted();
       if (exited) throw new Error("native_launcher_exited");
       const result = await probe();
       if (result) return result;
-      await delay(300, undefined, { signal: runSignal });
+      await delay(interval, undefined, { signal: runSignal });
     } while (Date.now() < until);
     throw missing();
   }
+  const seed = Array.isArray(fixture) && fixtureDesktop({ owner: apps[0], email: fixtures[0].email, poll, signal: runSignal });
   async function open(app, title, organization) {
     if (organization) await poll(() => app("select-organization", organization), 20_000);
     await poll(() => app("click", "Home"), 20_000);
@@ -109,14 +158,16 @@ export async function launchDesktops(target, fixture, signal) {
     const token = await owner("invite", { ...ownerScope, id, invitee: fixtures[1].email });
     await joinWithInvite(member, token, poll);
     await poll(() => member("organization", { email: fixtures[1].email, role: "member", name, id }), 45_000);
+    for (const app of apps) await poll(() => app("select-organization", { id, name }), 20_000);
     return { id, name };
   }
   async function openShared(app, team, fixture, title, viewerRole) {
     const context = { ...fixture, organizationId: team.id, title, viewerRole };
-    await poll(() => app("select-organization", team.name), 20_000);
+    await poll(() => app("select-organization", team), 20_000);
     await poll(() => app("click", "Home"), 20_000);
-    await poll(() => app("workspace", context), 60_000);
-    if (await poll(() => app("open-workspace", title), 20_000) !== fixture.workspaceId)
+    const key = await poll(() => app("workspace", context), 60_000, undefined, 2000);
+    if (key !== "cloud://" + team.id + "/" + fixture.workspaceId ||
+        await poll(() => app("open-shared", key), 20_000) !== key)
       throw new Error("native_workspace_mismatch");
     return context;
   }
@@ -172,7 +223,8 @@ export async function launchDesktops(target, fixture, signal) {
       await Promise.all(apps.map(app => app("p0-stop")));
     }
   }
-  async function stream(workspace, provider, model) {
+  async function stream(workspace, provider, model, current) {
+    const { organizationId, workspaceId } = workspace;
     const [sender, receiver] = provider === "codex" ? [apps[1], apps[0]] : apps;
     await createChat(sender);
     await poll(() => sender("model-menu"), 20_000);
@@ -181,16 +233,20 @@ export async function launchDesktops(target, fixture, signal) {
     // Choosing a different provider can create another parent chat.
     const chatId = await poll(async () => {
       const active = await sender("active-chat");
-      return active && await sender("model-selected", { chatId: active, provider, model }) && active;
+      return active && await sender("model-selected", { chatId: active, provider, model, organizationId, workspaceId }) && active;
     }, 20_000);
-    const { organizationId, workspaceId } = workspace;
     const selection = { chatId, provider, model, organizationId, workspaceId };
     await poll(() => receiver("open-chat", chatId), 45_000);
     const marker = `DEV-${randomBytes(12).toString("hex")}`;
     const prompt = `Reply with exactly ${marker} and perform no actions.`;
     try {
       await Promise.all(apps.map(app => poll(() => app("arm-turn", selection), 20_000)));
-      await poll(() => sender("send", { chatId, prompt }), 20_000);
+      if (!await apps[0]("workspace", workspace) || !await apps[1]("workspace", { ...workspace, viewerRole: "member" }) ||
+          !await apps[1]("account", { email: fixtures[1].email })) throw new Unverified();
+      await seed.verifySelection(organizationId, provider, model);
+      await current();
+      runSignal.throwIfAborted();
+      if (!await sender("send", { ...selection, prompt })) throw new Unverified();
       const results = await Promise.all(apps.map(app => poll(() => app("turn-result"), 90_000)));
       if (results.some(result => result !== "streamed")) throw new Error("native_stream_delta_missing");
       await Promise.all(apps.map(app => poll(() => app("reply", { chatId, marker }), 45_000)));
@@ -234,7 +290,8 @@ export async function launchDesktops(target, fixture, signal) {
       if (Array.isArray(fixture)) await poll(() => app("account", { email: fixtures[index].email }), 20_000);
     }
     return {
-      home: () => chat("Home"), cloud: chat, organization, sharedWorkspace, measureP0, stream, reconnect, close,
+      ...seed, home: () => chat("Home"), cloud: chat, organization, sharedWorkspace, measureP0, stream, reconnect, close,
+      cost: workspace => apps[0]("agent-cost", workspace),
       proGrant: () => poll(() => apps[0]("pro-grant", { email: fixtures[0].email }), 20_000),
       async editFile(fixture) {
         writeFixture = { ...fixture.workspace, marker: randomBytes(12).toString("hex") };

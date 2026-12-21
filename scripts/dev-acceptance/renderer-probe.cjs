@@ -1,5 +1,6 @@
 // Serialized into the isolated Dev renderer. Keep all helpers inside the probe.
 module.exports = function inspect(action, value) {
+  const { document, KeyboardEvent } = globalThis;
   const visible = element => element.getClientRects().length && !element.closest("[inert]");
   const all = selector => Array.from(document.querySelectorAll(selector)).filter(visible);
   const only = elements => elements.length === 1 ? elements[0] : null;
@@ -43,10 +44,19 @@ module.exports = function inspect(action, value) {
       if (trigger?.textContent.trim() === value && trigger.getAttribute("aria-expanded") !== "true") return true;
       const list = menu(trigger);
       const item = only(Array.from(list?.querySelectorAll("[role=menuitem]") ?? [])
-        .filter(element => visible(element) && element.textContent.trim() === value));
+        .filter(element => {
+          if (!visible(element)) return false;
+          const label = element.cloneNode(true);
+          for (const badge of label.querySelectorAll('[aria-hidden="true"]')) badge.remove();
+          return label.textContent.trim() === value;
+        }));
       click(item);
       // Wait for the switcher itself to show the new owner before opening Home.
       return false;
+    }
+    case "open-shared": {
+      const row = only(all("[data-dashboard-workspace]").filter(item => item.dataset.dashboardWorkspace === value));
+      return click(row) ? row.dataset.dashboardWorkspace : null;
     }
     case "open-workspace": {
       const expected = `Open ${value}`;

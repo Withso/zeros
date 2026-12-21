@@ -134,8 +134,8 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
       "active-workspace-folder": { getActiveWorkspaceFolder: () => cloudWorkspaceKey({ organizationId, workspaceId }) },
       "cloud-workspace-catalog": { cloudWorkspaceDocument: () => ({
         status: "ready", sharing: { viewerRole: "creator" }, capabilities: { canWrite: true },
-        repository: { forge: "github", owner: "zeros-dev-tester-1", name: "zd-fixture-1" },
-        github: { branch: run.branch, baseBranch: run.baseBranch },
+        repository: { forge: "github.com", owner: "zeros-dev-tester-1", name: "zd-fixture-1" },
+        github: { repositoryId: "19", branch: run.branch, baseBranch: run.baseBranch },
       }) },
       "workspace-bridge": { bridgeGitCommit, workspaceOp, bridgeGhPrCreate },
       "cloud-github-pr": prClient,
@@ -145,13 +145,13 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
     const execute = new Function("loadRendererModule", `return (${fixtureAction.toString().replaceAll("await import(", "await loadRendererModule(")})`)(
       (path: string) => modules[path.split("/").at(-1)!.replace(/\.ts$/, "")],
     ) as (action: string, value: object) => Promise<unknown>;
-    const fixture = { workspaceId, organizationId, repository, branch: run.branch, baseBranch: run.baseBranch, marker, commit: "" };
+    const fixture = { workspaceId, organizationId, repository, repositoryId: "19", branch: run.branch, baseBranch: run.baseBranch, marker, commit: "" };
     await expect(execute("commit", { ...fixture, branch: "zr-1234abcd-other" })).resolves.toBeNull();
     const steps = Object.fromEntries(fullStages.map(name => [name, { status: "unverified", reason: "prerequisite_not_completed" }]));
     const errors = new Map<string, unknown>();
     await runFullScenario({
       id, target: {}, cloudWorkspace: "Fixture", report: { steps }, Unverified: Error, signal: undefined,
-      gateway: { seedSharedWorkspace: async () => fixture },
+      gateway: { grantPro: async () => {}, seedSharedWorkspace: async () => fixture },
       async step(name: string, reason: string, action: () => Promise<unknown>) {
         try { const value = await action(); steps[name] = { status: "passed", reason }; return value; }
         catch (error) { steps[name] = { status: "failed", reason }; errors.set(name, error); throw error; }
@@ -159,7 +159,7 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
       desktop: {
         proGrant: async () => true, organization: async () => ({ id: organizationId }),
         sharedWorkspace: async (_organization: unknown, scope: object) => {
-          expect(scope).toEqual({ workspaceId, repository, branch: run.branch, baseBranch: run.baseBranch });
+          expect(scope).toEqual({ workspaceId, repository, repositoryId: "19", branch: run.branch, baseBranch: run.baseBranch });
           return fixture;
         },
         reconnect: async () => {},
