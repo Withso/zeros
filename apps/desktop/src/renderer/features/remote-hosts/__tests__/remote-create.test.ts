@@ -2,6 +2,7 @@
 // AGENT_PROMPT, each with its own id. Each step recovers on its own, by its
 // own id; a step already done is never sent again, so a lost prompt
 // acknowledgement never makes a second workspace. Nothing falls back to Local.
+import type { RemoteAgentRow, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { describe, expect, it, vi } from "vitest";
 import { classifySend, RemoteCreateFlow, RemoteCreates, startRemoteCreate, type RemoteCallResult, type RemoteCreateOps } from "../remote-create";
 import { RemoteCreateDrafts } from "../remote-create-drafts";
@@ -31,7 +32,7 @@ function fakeHost(script: Partial<Record<string, (sent: Sent) => RemoteCallResul
   let next = 100;
   const ok: Record<string, (s: Sent) => RemoteCallResult> = {
     "workspace.create": s => ({ ok: true, operationId: s.operationId, result: { workspaceId: WS } }),
-    "chats.upsert": s => ({ ok: true, operationId: s.operationId, result: { chat: { chatId: (s.params.chat as { chatId: string }).chatId } } }),
+    "chats.upsert": s => ({ ok: true, operationId: s.operationId, result: { chat: s.params.chat } }),
     AGENT_PROMPT: s => ({ ok: true, operationId: s.operationId, result: { turnId: TURN } }),
   };
   const ops: RemoteCreateOps = {
@@ -69,6 +70,14 @@ describe("remote create sequence", () => {
     expect(host.sent[0]!.params).not.toHaveProperty("prompt");
     expect(host.sent[1]).toMatchObject({ destination: { kind: "workspace", hostId: HOST, workspaceId: WS }, params: { chat: { chatId: CHAT } } });
     expect(host.sent[2]).toMatchObject({ params: { chatId: CHAT, prompt: "Fix the build" } });
+  });
+
+  it("accepts a legacy fixture chat without an agent id but never prompts a provider in its place", async () => {
+    const legacy = fakeHost({ "chats.upsert": () => ({ ok: true, result: { chat: { chatId: CHAT } } }) });
+    expect(await new RemoteCreateFlow(legacy.ops, input).run()).toMatchObject({ phase: "done" });
+    const other = fakeHost({ "chats.upsert": () => ({ ok: true, result: { chat: { chatId: CHAT, agentId: "codex" } } }) });
+    expect(await new RemoteCreateFlow(other.ops, input).run()).toMatchObject({ phase: "unreadable" });
+    expect(other.operations()).toEqual(["workspace.create", "chats.upsert"]);
   });
 
   it("a lost prompt acknowledgement never creates another workspace: recovery follows the prompt up by its own id", async () => {
@@ -309,6 +318,103 @@ describe("starting a create in one scope (account, Mac, repository)", () => {
     if (!started.ok) throw new Error(started.reason);
     return started.flow;
   };
+
+  const ready: RemoteAgentRow = {
+    provider: "opencode", allowed: true, installed: null, runtime: { source: "managed", version: "2.4.4", supported: true },
+    signIn: "configured", unavailable: [],
+  };
+  const admitted = (agents: () => Promise<RemoteAgentsList>) => ({
+    host: () => ({ hostId: HOST, pairing: "original", connected: true, grant: { repositories: { web: ["read", "create-workspace", "run-agent", "edit", "terminal"] } } }),
+    agents,
+  });
+
+  it("uses only the explicit provider of the admitted Mac, even when the workspace reply needs recovery", async () => {
+    const host = fakeHost({ "workspace.create": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
+    const agents = vi.fn(async () => ({ agents: [{ ...ready, provider: "codex" as const }, ready], checkedAt: 1 }));
+    const ops = { ...host.ops, ...admitted(agents) };
+    const { drafts, creates } = setup(ops);
+    drafts.set(scope, { text: "For this provider" });
+    const choice = { ...scope, agentId: ready.provider };
+    const flow = flowOf(startRemoteCreate(choice, { ops, creates, drafts, id: () => CHAT }));
+    choice.agentId = "codex";
+    expect(await flow.run()).toMatchObject({ phase: "waiting" });
+    expect(agents).toHaveBeenCalledWith(HOST, { refresh: true });
+    host.statuses.set(host.sent[0]!.operationId, { ok: true, result: { state: "succeeded", result: { workspaceId: WS } } });
+    expect(await flow.recover()).toMatchObject({ phase: "done", turnId: TURN });
+    expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
+    expect(host.sent.map(s => s.params)).toEqual([
+      { agentId: "opencode" }, { chat: { chatId: CHAT, agentId: "opencode" } }, { chatId: CHAT, prompt: "For this provider" },
+    ]);
+    expect(agents).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a missing choice", undefined, [ready]],
+    ["a different provider", "codex", [ready]],
+    ["a refused provider", "opencode", [{ ...ready, allowed: false }]],
+    ["a changed runtime", "opencode", [{ ...ready, unavailable: ["changed"] }]],
+    ["an unsupported runtime", "opencode", [{ ...ready, runtime: { ...ready.runtime!, supported: false } }]],
+    ["a signed-out account", "opencode", [{ ...ready, signIn: "signed-out" }]],
+  ] as const)("keeps the draft and sends no operation for %s", async (_why, agentId, rows) => {
+    const host = fakeHost();
+    const ops = { ...host.ops, ...admitted(async () => ({ agents: rows.map(row => ({ ...row, unavailable: [...row.unavailable] })), checkedAt: 1 })) };
+    const { drafts, creates, busy } = setup(ops);
+    drafts.set(scope, { text: "Keep me" });
+    const flow = flowOf(startRemoteCreate({ ...scope, ...(agentId ? { agentId } : {}) }, { ops, creates, drafts, id: () => CHAT }));
+    expect(await flow.run()).toMatchObject({ phase: "failed", steps: { workspace: { reason: "agent-unavailable" } } });
+    expect(host.sent).toEqual([]);
+    expect(busy()).toBe(false);
+    expect(drafts.get(scope)).toEqual({ text: "Keep me" });
+  });
+
+  it("retains the unconfirmed workspace id if a provider becomes unavailable before retry", async () => {
+    const host = fakeHost({ "workspace.create": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
+    let available = true;
+    const ops = { ...host.ops, ...admitted(async () => ({ agents: available ? [ready] : [], checkedAt: 1 })) };
+    const flow = new RemoteCreateFlow(ops, { ...input, agentId: ready.provider });
+    await flow.run();
+    const operationId = host.sent[0]!.operationId;
+    host.statuses.set(operationId, { ok: true, result: { state: "unconfirmed" } });
+    await flow.recover();
+    available = false;
+    expect(await flow.retryStep("workspace")).toMatchObject({ phase: "waiting", steps: { workspace: { operationId, evidence: "unconfirmed" } } });
+    expect(host.retried).toEqual([]);
+    available = true;
+    expect(await flow.retryStep("workspace")).toMatchObject({ phase: "done" });
+    expect(host.retried).toEqual([operationId]);
+  });
+
+  it.each(["account", "pairing", "inventory error"])("retains the draft if the provider check loses its caller or fails (%s)", async reason => {
+    let resolve!: (value: RemoteAgentsList) => void;
+    const read = new Promise<RemoteAgentsList>(done => { resolve = done; });
+    const host = fakeHost();
+    const agents = vi.fn(async () => {
+      const result = await read;
+      if (reason === "inventory error") throw new Error("host-changed");
+      return result;
+    });
+    const ops = { ...host.ops, ...admitted(agents) };
+    const { drafts, creates } = setup(ops);
+    drafts.set(scope, { text: "Keep me" });
+    const flow = flowOf(startRemoteCreate({ ...scope, agentId: "opencode" }, { ops, creates, drafts, id: () => CHAT }));
+    await vi.waitFor(() => expect(agents).toHaveBeenCalledOnce());
+    if (reason === "account") creates.retainAccount("account-b");
+    if (reason === "pairing") {
+      const host = ops.host();
+      ops.host = () => ({ ...host, pairing: "replacement" });
+    }
+    resolve({ agents: [ready], checkedAt: 1 });
+    expect(await flow.run()).toMatchObject({ phase: reason === "account" ? "stopped" : "failed" });
+    expect(host.sent).toEqual([]);
+    expect(drafts.get(scope)).toEqual({ text: "Keep me" });
+  });
+
+  it("does not prompt a chat returned for a different provider", async () => {
+    const host = fakeHost({ "chats.upsert": () => ({ ok: true, result: { chat: { chatId: CHAT, agentId: "codex" } } }) });
+    const ops = { ...host.ops, ...admitted(async () => ({ agents: [ready], checkedAt: 1 })) };
+    expect(await new RemoteCreateFlow(ops, { ...input, agentId: "opencode" }).run()).toMatchObject({ phase: "unreadable" });
+    expect(host.operations()).toEqual(["workspace.create", "chats.upsert"]);
+  });
 
   it("sends only that scope's remote draft: never another Mac's, repository's or account's text", async () => {
     const host = fakeHost();
