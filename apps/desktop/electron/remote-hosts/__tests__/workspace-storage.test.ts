@@ -40,6 +40,19 @@ function gate() {
 }
 
 describe("device prompt queue", () => {
+  it.each(["a".repeat(100_000), "🙂".repeat(25_000), "字".repeat(33_333) + "a"])(
+    "keeps the host byte limit through sealing, reopening and refused oversize edits %#", async text => {
+      const { queue, cache, open } = fixture();
+      const saved = { ...page, messages: [{ ...page.messages[0]!, text }] };
+      await queue.putUnsent(remote, { ...draft, text });
+      await cache.store(remote, saved);
+      await expect(queue.putUnsent(remote, { ...draft, text: text + "!" })).rejects.toThrow();
+      await expect(cache.store(remote, { ...saved, messages: [{ ...saved.messages[0]!, text: text + "!" }] })).rejects.toThrow();
+      expect(await open().queue.list(remote)).toEqual([{ ...draft, text, state: "unsent" }]);
+      expect(await open().cache.read(remote)).toEqual(saved);
+    },
+  );
+
   it("edits in order, durably cancels and claims once across competing clients and restart", async () => {
     const { queue, open } = fixture();
     const next = { operationId: randomUUID(), text: "second" };

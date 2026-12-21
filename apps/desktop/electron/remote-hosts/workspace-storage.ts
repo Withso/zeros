@@ -200,9 +200,10 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       items.splice(index, 1);
       return true;
     })),
-    claimUnsent: (scope, id) => protect(() => update(scope, items => {
+    claimUnsent: (scope, id, expectedText) => protect(() => update(scope, items => {
       const head = items[0];
       if (!head || head.operationId !== id || head.state !== "unsent") return null;
+      if (expectedText !== undefined && head.text !== expectedText) return null;
       head.state = "uncertain";
       return Object.freeze({ operationId: head.operationId, text: head.text });
     })),

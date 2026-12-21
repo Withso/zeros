@@ -650,7 +650,7 @@ describe("a delivery failure right after a resync", () => {
 });
 
 describe("account-bound queued delivery", () => {
-  it.each(["before", "after"] as const)("resumes %s acceptance without automatically repeating a send", async point => {
+  async function queued() {
     const h = await deviceHarness();
     const s = scripted();
     const c = await testController(s.carrier, { account: "arun" });
@@ -663,6 +663,53 @@ describe("account-bound queued delivery", () => {
       grantEpoch: session.principal.grantEpoch, bindingGeneration: 1 } as const;
     const draft = { operationId: randomUUID(), text: "one message" };
     const { queue } = createWorkspaceStorage(c.profile.root, c.sealing);
+    return { h, s, c, session, scope, draft, queue };
+  }
+
+  it("leaves a draft with a non-host chat ID unsent and cancelable across restarts", async () => {
+    const { s, c, session, scope, draft, queue } = await queued();
+    const invalid = { ...scope, chatId: "chat-one" };
+    await queue.putUnsent(invalid, draft);
+    const sent = { ...s.sent };
+    const reopened = createWorkspaceStorage(c.profile.root, c.sealing).queue;
+    for (const store of [queue, reopened]) {
+      expect(await session.deliverQueuedPrompt(store, invalid, () => invalid))
+        .toMatchObject({ ok: false, reason: "invalid-params" });
+      expect(await store.list(invalid)).toEqual([{ ...draft, state: "unsent" }]);
+    }
+    expect(s.sent.operate).toBe(sent.operate);
+    expect(s.sent.status).toBe(sent.status);
+    expect(await reopened.cancelUnsent(invalid, draft.operationId)).toBe(true);
+  });
+
+  it("does not claim an edit another window made after validation", async () => {
+    const { s, c, session, scope, draft, queue } = await queued();
+    const other = createWorkspaceStorage(c.profile.root, c.sealing).queue;
+    const edited = { ...draft, text: "still editing" };
+    await queue.putUnsent(scope, draft);
+    const count = s.sent.operate;
+    const raced = { ...queue, list: async () => {
+      const pending = await queue.list(scope);
+      await other.putUnsent(scope, edited);
+      return pending;
+    } };
+    expect(await session.deliverQueuedPrompt(raced, scope, () => scope)).toMatchObject({ ok: false, reason: "superseded" });
+    expect(s.sent.operate).toBe(count);
+    expect(await other.list(scope)).toEqual([{ ...edited, state: "unsent" }]);
+  });
+
+  it("delivers a full host prompt without cutting a multibyte character", async () => {
+    const { h, session, scope, draft, queue } = await queued();
+    const text = "字".repeat(33_332) + "🙂";
+    await queue.putUnsent(scope, { ...draft, text });
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: true });
+    expect(h.db.prepare("SELECT body FROM host_transcript WHERE chat_id = ? AND kind = 'user'").get(scope.chatId))
+      .toEqual({ body: text });
+    expect(await queue.list(scope)).toEqual([]);
+  });
+
+  it.each(["before", "after"] as const)("resumes %s acceptance without automatically repeating a send", async point => {
+    const { h, s, c, session, scope, draft, queue } = await queued();
     await queue.putUnsent(scope, draft);
     const count = s.sent.operate!;
     expect(await session.deliverQueuedPrompt(queue, scope, () => ({ ...scope, accessRevision: "r2" })))

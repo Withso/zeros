@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RemoteAgentRowSchema, REMOTE_AGENT_PROVIDERS } from "./remote-agents";
+import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import {
   RemoteOperationReceiptSchema, RemotePrincipalSchema, RemoteWorkspaceBindingSchema,
   canonicalRemoteJson, negotiateRemoteVersion,
@@ -112,7 +112,7 @@ export type WorkspaceCursor = z.infer<typeof cursor>;
 const permission = z.strictObject({ permissionId: id, turnId: id, resolverEpoch: z.int().positive(), expiresAt: time });
 export type WorkspacePermission = z.infer<typeof permission>;
 const pending = z.array(permission).max(64).refine(rows => distinct(rows.map(row => row.permissionId)));
-const prompt = z.strictObject({ operationId: uuid, text: z.string().min(1).max(16_384).regex(/\S/) });
+const prompt = z.strictObject({ operationId: uuid, text: RemoteTranscriptTextSchema.regex(/\S/) });
 const envelope = { ...channel, requestId: uuid };
 
 export const WorkspaceRequestSchema = z.discriminatedUnion("method", [
@@ -131,7 +131,7 @@ export const WorkspaceRequestSchema = z.discriminatedUnion("method", [
 ]);
 export type WorkspaceRequest = z.infer<typeof WorkspaceRequestSchema>;
 
-const message = z.strictObject({ id, role: z.enum(["user", "agent", "notice"]), text: z.string().max(16_384) });
+const message = z.strictObject({ id, role: z.enum(["user", "agent", "notice"]), text: RemoteTranscriptTextSchema });
 const page = {
   messages: z.array(message).max(100).refine(rows => distinct(rows.map(row => row.id))),
   before: id.nullable(),
@@ -186,7 +186,7 @@ export interface RemotePromptQueue {
   list(scope: RemoteScope): Promise<readonly (QueuedPrompt & { state: "unsent" | "uncertain" })[]>;
   putUnsent(scope: RemoteScope, draft: QueuedPrompt): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string): Promise<boolean>;
-  claimUnsent(scope: RemoteScope, operationId: string): Promise<QueuedPrompt | null>;
+  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string): Promise<QueuedPrompt | null>;
   settle(scope: RemoteScope, operationId: string): Promise<void>;
 }
 

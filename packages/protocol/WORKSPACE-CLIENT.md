@@ -41,8 +41,10 @@ never permits an attempt on a different destination.
    turn, resolver epoch, scope and deadline in Unix milliseconds. Check all responses with
    `acceptWorkspaceReply` against the current session and outstanding request.
    Retire that request once consumed. Apply the same checks to error replies.
-4. A history page contains up to 100 messages, each at most 16,384 UTF-16
-   code units. A continuation must advance and an empty page ends pagination.
+4. Each prompt, offline draft and history message fits the host transcript
+   limit of 100,000 UTF-8 bytes. Preserve text exactly. The portable prompt
+   and draft require non-whitespace content. Delegated tasks have a separate
+   forwarding limit. A history page contains up to 100 messages. A continuation must advance and an empty page ends pagination.
    A replay returns up to 100 consecutive changes after the last
    accepted cursor. Apply changes in order before saving a new cursor. A
    snapshot requires view, history and pending permissions together. Replace
