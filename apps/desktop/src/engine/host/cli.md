@@ -193,7 +193,7 @@ zeros host init --profile <new-absolute-folder>
 zeros host start --profile <absolute-folder>
 ```
 
-In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap at /usr/bin/bwrap. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
+In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap 0.8 or later at /usr/bin/bwrap: its isolation uses `--disable-userns`, which older releases, such as 0.6.1 on Ubuntu 22.04, reject. When the host starts with `--terminal`, it launches Bubblewrap once with that isolation in an empty private folder. If the launch fails, the host's console says why (missing, too old, or unable to create user namespaces) and repeats it each start until fixed; a controller is only told terminals are unavailable. Files, Git and chats keep working meanwhile, and nothing is installed or replaced: install a newer Bubblewrap yourself, then restart the host. On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
 
 ### Store the unlock key
 

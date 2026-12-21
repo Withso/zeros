@@ -1,7 +1,9 @@
 import { spawn as spawnCommand } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import type { WorkspaceCommand } from "./text-turns";
 import { boundedCommand, checkout, readyShell } from "./workspace-shell";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { spawn } from "node-pty";
 import type { IsolatedShell } from "./terminals";
 
@@ -69,4 +71,63 @@ export function linuxWorkspaceCommand(bwrap: string): (root: string, ...args: Pa
   return boundedCommand((root, identity) =>
     spawnCommand(bwrap, [...isolation(), "/usr/bin/python3", "-I", "-S", "-c", commandBootstrap, identity],
       { cwd: root, env: { PATH: "/usr/bin:/bin" }, stdio: "pipe" }));
+}
+
+const probe = `
+import os, sys
+if all(os.access(path, os.X_OK) for path in ("/usr/bin/script", "/bin/bash")):
+    sys.stdout.write("ZEROS_READY")
+`;
+
+/** What a short run printed, its first line only, without control characters. */
+function said(output: string) {
+  const line = output.split("\n").find(entry => entry.trim())?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 200);
+  return line ? ` (${line})` : "";
+}
+
+function run(bwrap: string, args: string[], cwd: string) {
+  return new Promise<{ code: number | null; stdout: string; stderr: string; missing: boolean }>(resolve => {
+    const child = spawnCommand(bwrap, args, { cwd, env: { PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+    const output = { stdout: "", stderr: "" };
+    for (const name of ["stdout", "stderr"] as const)
+      child[name].on("data", (chunk: Buffer) => { output[name] = (output[name] + chunk.toString("utf8")).slice(0, 4096); });
+    child.once("error", (error: NodeJS.ErrnoException) => resolve({ code: null, ...output, missing: error.code === "ENOENT" }));
+    child.once("close", code => resolve({ code, ...output, missing: false }));
+  });
+}
+
+/**
+ * Launches the configured Bubblewrap once, with the isolation every shell and
+ * command gets, in a private empty folder. Null when it starts; otherwise
+ * what the host owner can fix, for the owner's console only: it names host
+ * paths, so it never reaches a controller, which is only told that terminals
+ * are unavailable. The isolation needs --disable-userns, which Bubblewrap
+ * gained in 0.8; Ubuntu 22.04 ships 0.6.1. Nothing is installed or replaced.
+ */
+export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<string | null> {
+  const unavailable = (reason: string) => `Isolated terminals are unavailable on this host: ${reason} Files, Git and chats keep working.`;
+  if (process.getuid?.() === 0) return unavailable("the host runs as root. Run it as an unprivileged account.");
+  let bwrap: string;
+  try { bwrap = bubblewrap(); }
+  catch { return unavailable("the configured Bubblewrap changed since the host verified it. Restart the host."); }
+  let folder: string;
+  try { folder = mkdtempSync(join(realpathSync(tmpdir()), "zeros-terminal-probe-")); }
+  catch { return unavailable("the host couldn't create a private temporary folder to check Bubblewrap. Check the temporary folder, then restart the host."); }
+  try {
+    writeFileSync(join(folder, ".git"), "");
+    const launched = await run(bwrap, [...isolation(), "/usr/bin/python3", "-I", "-S", "-c", probe], folder);
+    if (launched.code === 0 && launched.stdout === "ZEROS_READY") return null;
+    if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap 0.8 or later there, then restart the host.`);
+    const version = /^bubblewrap (\d+)\.(\d+)\.\d+/.exec((await run(bwrap, ["--version"], folder)).stdout);
+    const detail = said(launched.stderr);
+    if (version && Number(version[1]) === 0 && Number(version[2]) < 8) {
+      return unavailable(`Bubblewrap ${version[0].slice(11)} at ${bwrap} is older than 0.8, which isolated terminals require${detail}. ` +
+        "Install Bubblewrap 0.8 or later, then restart the host.");
+    }
+    return unavailable(`Bubblewrap ${version ? `${version[0].slice(11)} ` : ""}at ${bwrap} couldn't start an isolated shell${detail}. ` +
+      "Check that this account may create user namespaces, and that /usr/bin/python3, /usr/bin/script and /bin/bash are installed, " +
+      "then restart the host.");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 }

@@ -139,3 +139,37 @@ it.skipIf(process.platform === "win32")("doesn't start a host package without it
   expect(lines).toEqual(["This host package has no agent process supervisor, so it can't run agents. Install the host package again."]);
   expect(ready).not.toHaveBeenCalled();
 });
+
+it.skipIf(process.platform !== "linux" || process.getuid?.() === 0)("tells the owner at start why Linux terminals can't run, keeps serving, and stops once Bubblewrap is fixed", async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "zp-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "host"), phrase = randomUUID(), bwrap = join(dir, "bwrap");
+  const lines: string[] = [];
+  const io = { out: (line: string) => lines.push(line), err: (line: string) => lines.push(line) };
+  expect(await runInternalHost(["init", "--profile", path], { io, secret: async () => phrase })).toBe(0);
+  const install = (version: string, body: string) => writeFileSync(bwrap,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "bubblewrap ${version}"; exit 0; fi\n${body}\n`, { mode: 0o755 });
+  const tooOld = "Isolated terminals are unavailable on this host: Bubblewrap 0.6.1";
+  const start = (untilStopped: () => Promise<void>) => runInternalHost(["start", "--profile", path, "--terminal"], {
+    io, bubblewrap: bwrap, secret: async () => phrase, untilStopped,
+  });
+
+  // Ubuntu 22.04's Bubblewrap: the host still serves files, Git and chats, and says what to fix.
+  install("0.6.1", 'echo "bwrap: Unknown option --disable-userns" >&2; exit 1');
+  const ready = vi.fn();
+  expect(await start(async () => {
+    ready();
+    await vi.waitFor(() => expect(lines.some(line => line.startsWith(tooOld))).toBe(true), { timeout: 10_000 });
+  })).toBe(0);
+  expect(ready).toHaveBeenCalled();
+  expect(lines.filter(line => line.startsWith("Isolated terminals"))).toEqual([expect.stringContaining(`at ${bwrap} is older than 0.8`)]);
+
+  // Restarted after an upgrade: the check passes and says nothing.
+  lines.length = 0;
+  install("0.12.0", 'while [ $# -gt 0 ] && [ "$1" != /usr/bin/python3 ]; do shift; done; touch "$0.ran"; exec "$@"');
+  expect(await start(async () => {
+    await vi.waitFor(() => expect(existsSync(`${bwrap}.ran`)).toBe(true), { timeout: 10_000 });
+  })).toBe(0);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(lines.filter(line => line.startsWith("Isolated terminals"))).toEqual([]);
+}, 30_000);
