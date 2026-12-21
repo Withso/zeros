@@ -1077,6 +1077,14 @@ export class CloudV2Store {
     return workspace(await withSystemTx(this.pool, tx => ownedRow(tx, id, userId)));
   }
 
+  /** get() for a reply already read: the request's session and account must still be current. */
+  async getCurrent(id: string, user: AuthedUser): Promise<CloudV2Workspace> {
+    return workspace(await withSystemTx(this.pool, async tx => {
+      if (!await securityStreamAuthority(tx, user)) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
+      return ownedRow(tx, id, user.id);
+    }));
+  }
+
   /** The workspace an organization's page names (`<slug>/w/<n>`), with the
    * same creator-only access as by id: anyone else sees the same 404. */
   async getByNumber(organizationSlug: string, number: number, userId: string): Promise<CloudV2Workspace> {
