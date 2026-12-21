@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { remoteUnavailableError } from "./remote-unavailable";
 
 /**
@@ -77,12 +78,19 @@ export type RemotePairingProgress = z.infer<typeof ProgressSchema>;
 export type RemoteSshKey = z.infer<typeof SshKeySchema>;
 export type RemotePendingPairing = z.infer<typeof PendingPairingSchema>;
 
-export type RemotePairRequest = { carrier: "local"; profileId: string; controllerName: string } |
-  { carrier: "local"; discover: true; controllerName: string } | {
-  ssh: { user: string; host: string; port: number; identityFile: string };
-  sshPin: { algorithm: string; key: string };
-  controllerName: string;
-};
+export type RemotePairRequest = { controllerName: string } & (
+  | { carrier: "local"; profileId: string }
+  | { carrier: "local"; discover: true }
+  | { carrier: "relay"; resume: string }
+  | {
+    carrier: "relay"; source: "qr" | "copied-text"; label: string;
+    invitation: z.input<typeof RelayInvitationSchema>; pendingAlias?: string;
+  }
+  | {
+    ssh: { user: string; host: string; port: number; identityFile: string };
+    sshPin: { algorithm: string; key: string };
+  }
+);
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; pairingId?: string };
 
