@@ -1,8 +1,7 @@
-# Marketing SPA deep links for standalone marketing deploys / vite preview.
-# KEEP IN SYNC with src/routes.tsx (only real client routes belong here).
-# The unified zeros-web assemble step (apps/web/scripts/assemble-marketing.mjs)
-# REWRITES this to an explicit path list — do NOT use a blanket `/*` rule in the
-# unified dist, or app.zeros.build unknown paths would serve the marketing homepage.
+# Marketing SPA deep links for vite preview and bare static hits. On Pages,
+# functions/_middleware.ts serves these routes (case- and slash-tolerant) and
+# apps/web/scripts/assemble-marketing.mjs writes its own list for zeros-web.
+# Only real client routes belong here: edge/pages.mjs MARKETING_SPA_PATHS.
 /changelog  /spa  200
 /privacy    /spa  200
 /terms      /spa  200

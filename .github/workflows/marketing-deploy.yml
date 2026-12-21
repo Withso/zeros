@@ -1,0 +1,106 @@
+name: Deploy marketing
+
+# Publishes apps/marketing (zeros.build) to its own Cloudflare Pages project
+# from main, independent of desktop and hosted releases: app.zeros.build stays
+# on the release-gated zeros-web project. Runs on every main push that changes
+# the site's inputs; run it by hand from Actions ▸ Deploy marketing on main.
+#
+# The `marketing` environment (deployment branches: main) holds:
+#   secret CLOUDFLARE_API_TOKEN       Pages Edit, this account only
+#   var    CLOUDFLARE_ACCOUNT_ID
+#   var    CF_PAGES_MARKETING_PROJECT optional, default zeros-marketing
+#   var    MARKETING_ORIGIN           optional, default https://zeros.build;
+#                                     set https://<project>.pages.dev until the
+#                                     custom domains move to the project
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/marketing/**
+      - apps/web/package-lock.json
+      - scripts/dev-server-policy.mjs
+      - scripts/check-web-deploy.mjs
+      - LICENSE
+      - THIRD-PARTY-NOTICES.md
+      - THIRD-PARTY-LICENSES.txt
+      - .github/workflows/marketing-deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One deployer for the project; a newer main commit waits rather than racing.
+  group: marketing-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy zeros.build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: marketing
+      url: ${{ vars.MARKETING_ORIGIN || 'https://zeros.build' }}
+    env:
+      CF_PAGES_MARKETING_PROJECT: ${{ vars.CF_PAGES_MARKETING_PROJECT || 'zeros-marketing' }}
+      MARKETING_ORIGIN: ${{ vars.MARKETING_ORIGIN || 'https://zeros.build' }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Require deployment configuration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing secret:CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing var:CLOUDFLARE_ACCOUNT_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::The marketing environment is missing:$missing"
+            exit 1
+          fi
+
+      - name: Build the Pages artifact
+        env:
+          ZEROS_COMMIT_SHA: ${{ github.sha }}
+        run: node apps/marketing/scripts/build-pages.mjs --standalone-install
+
+      - name: Install the pinned Wrangler
+        run: npm --prefix apps/web ci
+
+      - name: Deploy to Cloudflare Pages
+        working-directory: apps/marketing
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        # Run from apps/marketing so Wrangler bundles functions/ with dist/.
+        run: >-
+          ../web/node_modules/.bin/wrangler pages deploy dist
+          --project-name "$CF_PAGES_MARKETING_PROJECT"
+          --branch main
+          --commit-hash "$GITHUB_SHA"
+          --commit-dirty=false
+
+      - name: Verify the public site serves this commit
+        env:
+          CF_PAGES_PROJECT: ${{ vars.CF_PAGES_MARKETING_PROJECT || 'zeros-marketing' }}
+          WEB_DEPLOY_REF: ${{ github.sha }}
+          WEB_DEPLOY_ORIGIN: ${{ vars.MARKETING_ORIGIN || 'https://zeros.build' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        # The custom domain can lag the deployment API while the edge updates.
+        run: |
+          for attempt in $(seq 1 20); do
+            if node scripts/check-web-deploy.mjs; then exit 0; fi
+            echo "Attempt $attempt: not serving $GITHUB_SHA yet"
+            sleep 15
+          done
+          exit 1
