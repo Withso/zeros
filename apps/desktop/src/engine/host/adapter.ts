@@ -27,6 +27,7 @@ import {
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
 import {
+  REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults,
   remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
   type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
@@ -108,7 +109,7 @@ export interface HostEnginePort {
   getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null>;
   /** The native workspace a chat belongs to, or null for an unknown or unbound chat. */
   chatWorkspace(chatId: string): Promise<string | null>;
-  listChats(nativeWorkspaceId: string): Promise<HostChatView[]>;
+  listChats(nativeWorkspaceId: string, order?: "updated" | "created"): Promise<HostChatView[]>;
   /** One atomic write: saves the chat only when it already lives in this workspace or never existed. */
   upsertChatIfOwnedOrAbsent(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string }): Promise<HostChatClaim>;
   /**
@@ -316,7 +317,7 @@ export interface HostAdapterDeps {
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
-  transcript?: Pick<HostTranscript, "append" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
+  transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
   /** The host's own log; see HostDiagnostic. */
@@ -1300,12 +1301,19 @@ export class HostAdapter {
       return state.success ? { ok: true, result: state.data } : hostFailed();
     }
     if (operation === "workspace.get") {
-      const { promptTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
+      const { promptTarget, historyTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
+      if (historyTarget && binding.generation !== historyTarget.bindingGeneration) return refuse("binding-changed");
       if (promptTarget?.bindingGeneration !== undefined && binding.generation !== promptTarget.bindingGeneration)
         return refuse("binding-changed");
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
+      if (historyTarget) {
+        const ids = new Set((await this.deps.port.listChats(binding.nativeWorkspaceId)).map(chat => chat.chatId));
+        const current = this.recheck(session, "read", target, binding.workspaceId);
+        if (!current.ok) return refuse(current.reason);
+        if (!historyTarget.chatIds.every(id => ids.has(id))) return refuse("invalid-request");
+      }
       if (promptTarget) {
         if (await this.deps.port.chatWorkspace(promptTarget.chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
         const current = this.recheck(session, "read", target, binding.workspaceId);
@@ -1339,6 +1347,32 @@ export class HostAdapter {
           patch: diff.patch, truncated: diff.truncated,
         },
       };
+    }
+    if (operation === "chats.titleSeeds" || operation === "chats.summariesForFolder") {
+      if (!this.deps.transcript) return refuse("not-available");
+      const chats = await this.deps.port.listChats(binding.nativeWorkspaceId, operation === "chats.summariesForFolder" ? "created" : "updated");
+      const current = this.recheck(session, "read", target, binding.workspaceId);
+      if (!current.ok) return refuse(current.reason);
+      const byId = new Map(chats.map(chat => [chat.chatId, chat]));
+      const { chatIds, excludeChatId } = params as { chatIds?: string[]; excludeChatId?: string };
+      const ids = chatIds ?? chats.filter(chat => chat.chatId !== excludeChatId).map(chat => chat.chatId);
+      if (ids.length > REMOTE_HISTORY_CHAT_LIMIT) return refuse("not-available");
+      if (ids.some(id => !byId.has(id))) return refuse("invalid-request");
+      if (ids.some(id => this.unrecordedOf(binding.workspaceId, binding.generation, id).unrecorded)) return refuse("not-available");
+      const previews = this.deps.transcript.previews(binding.workspaceId, binding.generation, ids);
+      if (!previews) return refuse("not-available");
+      const scope = { workspaceId: binding.workspaceId, bindingGeneration: binding.generation };
+      const result = remoteHistoryResults[operation].safeParse(operation === "chats.titleSeeds" ? {
+        ...scope, seeds: previews.filter(row => row.prompt.trim()).map(({ chatId, seq, prompt, answered }) => ({ chatId, seq, prompt, answered })),
+      } : {
+        ...scope, summaries: previews.map(({ chatId, prompt, userMessageCount, lastMessageAt }) => {
+          const chat = byId.get(chatId)!;
+          return { chatId, title: chat.title ?? "", agentId: chat.agentId, summary: prompt, userMessageCount, lastMessageAt };
+        }),
+      });
+      if (!result.success) return refuse("not-available");
+      const delivering = this.finalCheck(session, "read", target, binding.workspaceId);
+      return delivering.ok ? { ok: true, result: result.data } : refuse(delivering.reason);
     }
     if (operation === "messages.search") {
       if (!this.deps.transcript) return refuse("not-available");

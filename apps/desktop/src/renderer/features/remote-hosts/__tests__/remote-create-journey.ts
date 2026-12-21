@@ -1,5 +1,8 @@
 import { expect } from "vitest";
 import { openCodeRuntime } from "../../../../engine/agents/adapters/opencode/runtime";
+import { remoteRouter, setRemoteRouter } from "../../../platform/bridge/remote-router";
+import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runtime-client";
+import { bridgeChatSummaries, bridgeChatTitleSeeds } from "../../../platform/bridge/workspace-bridge";
 import type { RemoteHostBridge } from "../../../platform/bridge/remote-host-bridge";
 import { RemoteCreates, startRemoteCreate } from "../remote-create";
 import { RemoteCreateDrafts } from "../remote-create-drafts";
@@ -43,4 +46,18 @@ export async function createOnInstalledHost(
   const { input: { chatId }, workspaceId, turnId } = state;
   if (!workspaceId || !turnId) throw new Error("The host did not return the workspace and turn");
   return { workspaceId, chatId, turnId };
+}
+
+export async function readOnInstalledHost(bridge: RemoteHostBridge, folder: string, chat: string) {
+  const previous = remoteRouter();
+  const client = new WorkspaceRuntimeClient({ open: async () => { throw new Error("Unexpected Cloud route"); }, workspaces: () => [] });
+  setRemoteRouter(bridge);
+  try {
+    const seeds = await bridgeChatTitleSeeds(client, [chat], folder);
+    const summaries = await bridgeChatSummaries(client, folder);
+    return { seeds, summaries };
+  } finally {
+    setRemoteRouter(previous);
+    client.dispose();
+  }
 }

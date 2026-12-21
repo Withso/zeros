@@ -153,12 +153,16 @@ describe("paired transcript delivery", () => {
     return { ...fixture, workspaceId, chatId, page };
   }
 
-  it.each(["remapped", "deleted"])("drops the held page when the binding is %s", async change => {
-    const { page, workspaceId, chatId, h, carrier, hold, sent } = await conversation();
+  it.each([
+    ["messages.window", "deleted"], ["chats.titleSeeds", "deleted"], ["chats.summariesForFolder", "deleted"],
+    ["messages.window", "remapped"], ["chats.titleSeeds", "remapped"], ["chats.summariesForFolder", "remapped"],
+  ])("drops a held %s when the binding is %s", async (operation, change) => {
+    const { service, workspaceId, chatId, h, carrier, hold, sent, page } = await conversation();
     hold.type = "read";
-    const pending = page();
-    await until(() => hold.held, "the transcript reply");
-    expect(reads(sent, "messages.window")).toBe(1);
+    const pending = operation === "messages.window" ? page() :
+      service.read(OWNER, HOST, operation, workspaceDestination(workspaceId), operation === "chats.titleSeeds" ? { chatIds: [chatId] } : {});
+    await until(() => hold.held, "the history reply");
+    expect(reads(sent, operation)).toBe(1);
     if (change === "deleted") h.port.chats.delete(chatId);
     else {
       const binding = h.bindings.get(workspaceId)!;
@@ -167,7 +171,7 @@ describe("paired transcript delivery", () => {
     hold.type = null;
     carrier.release();
     expect(await pending).toEqual({ ok: false, reason: change === "deleted" ? "invalid-request" : "binding-changed" });
-    expect(reads(sent, "messages.window")).toBe(1);
+    expect(reads(sent, operation)).toBe(1);
   });
 
   it("does not let a delayed confirmation replace a newer repository observation", async () => {

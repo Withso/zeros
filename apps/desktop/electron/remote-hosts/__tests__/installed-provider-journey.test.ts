@@ -129,7 +129,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const { bridge, hostId, app } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
       const limited = await paired(host, cleanup, "Limited", "read edit create-workspace run-agent");
       // The draft store's type graph includes browser components. Keep it in the renderer test program.
-      const { createOnInstalledHost } = await vi.importActual<{
+      const { createOnInstalledHost, readOnInstalledHost } = await vi.importActual<{
+        readOnInstalledHost(bridge: RemoteHostBridge, folder: string, chat: string): Promise<{ seeds: unknown[]; summaries: unknown[] }>;
         createOnInstalledHost(owner: RemoteHostBridge, limited: RemoteHostBridge, hostId: string, marker: string, worktrees: () => number):
           Promise<{ workspaceId: string; chatId: string; turnId: string }>;
       }>("../../../src/renderer/features/remote-hosts/__tests__/remote-create-journey");
@@ -159,12 +160,22 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await bridge.messages(chatKey, { before: tail.entries[0]!.seq, limit: 2 })).toEqual({
         key: chatKey, entries: before.entries.slice(0, 1), hasOlder: false,
       });
+      // The raw host pages by seq. Only the portable reader accepts a qualified beforeMsgId.
+      expect(await app.read(caller, hostId, "messages.windowOlder", target, { chatId, beforeMsgId: "2", limit: 2 }))
+        .toEqual({ ok: false, reason: "not-available" });
+      const metadata = await readOnInstalledHost(bridge, key, chatKey);
+      expect(metadata.seeds).toEqual([
+        { chatId: chatKey, messageId: [hostId, workspaceId, 1, chatId, before.entries[0]!.seq].join(":"), prompt: marker, answered: true },
+      ]);
+      expect(metadata.summaries).toEqual([{
+        chatId: chatKey, title: "Synthetic turn", folder: key, summary: marker, agentId: "opencode",
+        agentName: null, summaryAt: 0, userMessageCount: 1, lastMessageAt: before.entries.at(-1)!.recordedAt,
+      }]);
       for (const [operation, params] of [
-        ["messages.windowOlder", { chatId, beforeMsgId: String(tail.entries[0]!.seq), limit: 2 }],
         ["chats.titleSeeds", { chatIds: [chatId], workspaceId }],
         ["chats.summariesForFolder", { folder: key }],
       ] as const) {
-        expect(await app.read(caller, hostId, operation, target, params), operation).toEqual({ ok: false, reason: "not-available" });
+        expect(await app.read(caller, hostId, operation, target, params), operation).toEqual({ ok: false, reason: "invalid-params" });
       }
       expect(await app.read(caller, hostId, "messages.search", target, { query: id, folder: key }))
         .toEqual({ ok: false, reason: "invalid-params" });
@@ -217,6 +228,12 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
         { turnId: otherTurn, kind: "user", text: prompt }, { turnId: otherTurn, kind: "update", update },
         { turnId: otherTurn, kind: "done", stopReason: "end_turn" },
       ]);
+      await expect(readOnInstalledHost(scoped.bridge, key, chatKey)).rejects.toMatchObject({ reason: "unknown-workspace" });
+      expect(await readOnInstalledHost(scoped.bridge, other.key, otherKey)).toMatchObject({
+        seeds: [{ chatId: otherKey, prompt }], summaries: [{ chatId: otherKey, summary: prompt }],
+      });
+      expect(await scoped.app.read(caller, hostId, "chats.titleSeeds", destination, { chatIds: [chatId] }))
+        .toEqual({ ok: false, reason: "invalid-request" });
       expect(await scoped.bridge.searchMessages(other.key, id)).toMatchObject({ hits: [] });
       expect(await scoped.bridge.searchMessages(other.key, prompt)).toMatchObject({ hits: [{ key: otherKey, text: prompt }] });
       expect(await bridge.searchMessages(key, prompt)).toMatchObject({ hits: [] });
@@ -271,11 +288,18 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const page = await reader.read({ method: "transcript", limit: 200 });
       if (!page.ok || page.value.method !== "transcript") throw new Error("Missing portable history");
       expect(page.value.window.messages.map(row => JSON.parse(row.payload))).toEqual(before.entries);
+      const cursor = page.value.window.messages[1]!.msgId;
+      expect(await reader.read({ method: "transcript", beforeMsgId: cursor, limit: 2 })).toEqual({
+        ok: true, value: { method: "transcript", window: { messages: page.value.window.messages.slice(0, 1) } },
+      });
+      expect(await reader.read({ method: "transcript", beforeMsgId: cursor.replace(chatId, chat.chatId), limit: 2 }))
+        .toEqual({ ok: false, code: "invalid-frame" });
       const viewer = await paired(host, cleanup, "Viewer", "read");
       const viewing = () => ({ ...attachment, accountId: "Viewer" });
       const readOnly = await viewer.app.openChatReader(caller, viewing);
       if (!readOnly) throw new Error("Missing read-only history");
       expect(await viewer.bridge.searchMessages(key, id)).toEqual(found);
+      expect(await readOnInstalledHost(viewer.bridge, key, chatKey)).toEqual(metadata);
       expect(readOnly.capabilities).toEqual(["transcript"]);
       expect(await readOnly.read({ method: "transcript", limit: 200 })).toEqual(page);
       expect(await readOnly.read({ method: "pending" })).toEqual({ ok: false, code: "unsupported" });

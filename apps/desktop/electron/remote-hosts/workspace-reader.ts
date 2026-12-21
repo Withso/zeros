@@ -1,4 +1,4 @@
-import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { remoteTranscriptPrefix, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import {
   checkWorkspaceRequest, negotiateWorkspaceSession, openWorkspaceReader,
   type WorkspaceReply, type WorkspaceSession,
@@ -23,7 +23,7 @@ export async function openHostReader(scope: RemoteScope, reads: ChatReads) {
   if (reads.transcript) capabilities.push("transcript");
   if (reads.pending) capabilities.push("pending");
   if (reads.agents) capabilities.push("runtime");
-  const prefix = `${scope.hostId}:${scope.workspaceId}:${scope.bindingGeneration}:${scope.chatId}:`;
+  const prefix = remoteTranscriptPrefix(scope.hostId, scope.workspaceId, scope.bindingGeneration, scope.chatId);
   const opened = await openWorkspaceReader({
     async connect(offer) {
       const live = reads.current();

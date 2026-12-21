@@ -471,10 +471,10 @@ export class RealHostEnginePort implements HostEnginePort {
     return getWorkspaceByPath(chat.folder)?.id ?? null;
   }
 
-  async listChats(nativeWorkspaceId: string): Promise<HostChatView[]> {
+  async listChats(nativeWorkspaceId: string, order?: "updated" | "created"): Promise<HostChatView[]> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) return [];
-    return listChatsForFolder(ws.path).map(chatView);
+    return listChatsForFolder(ws.path, order).map(chatView);
   }
 
   async upsertChatIfOwnedOrAbsent(

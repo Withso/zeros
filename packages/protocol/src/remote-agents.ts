@@ -347,6 +347,33 @@ const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 export const RemoteTranscriptTextSchema = z.string().max(REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES)
   .refine(text => utf8Length(text) <= REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES, 'too-large');
 
+export const REMOTE_HISTORY_CHAT_LIMIT = 50;
+export const REMOTE_HISTORY_REPLY_BYTES = 256 * 1024;
+const historyScope = { workspaceId: canonicalId, bindingGeneration: z.int().positive() };
+const titleSeed = z.strictObject({
+  chatId: canonicalId, seq: z.int().positive(), prompt: RemoteTranscriptTextSchema, answered: z.boolean(),
+});
+const chatSummary = z.strictObject({
+  chatId: canonicalId, title: z.string().max(4096), agentId: z.string().max(256).nullable(), summary: RemoteTranscriptTextSchema,
+  userMessageCount: z.int().positive(), lastMessageAt: time,
+});
+const fitsHistory = (value: unknown) => utf8Length(JSON.stringify(value)) <= REMOTE_HISTORY_REPLY_BYTES;
+export const remoteHistoryResults = {
+  'chats.titleSeeds': z.strictObject({ ...historyScope, seeds: z.array(titleSeed).max(REMOTE_HISTORY_CHAT_LIMIT) }).refine(fitsHistory),
+  'chats.summariesForFolder': z.strictObject({ ...historyScope, summaries: z.array(chatSummary).max(REMOTE_HISTORY_CHAT_LIMIT) }).refine(fitsHistory),
+};
+export type RemoteHistoryResult = z.infer<(typeof remoteHistoryResults)[keyof typeof remoteHistoryResults]>;
+
+export function answersRemoteHistory(result: RemoteHistoryResult, workspaceId: string, params: { chatIds?: string[]; excludeChatId?: string }): boolean {
+  const rows = 'seeds' in result ? result.seeds : result.summaries;
+  return result.workspaceId === workspaceId && new Set(rows.map(row => row.chatId)).size === rows.length &&
+    rows.every(row => params.chatIds ? params.chatIds.includes(row.chatId) : row.chatId !== params.excludeChatId);
+}
+
+export function remoteTranscriptPrefix(hostId: string, workspaceId: string, generation: number, chatId: string): string {
+  return [hostId, workspaceId, generation, chatId, ''].join(':');
+}
+
 export const REMOTE_SEARCH_MAX_BYTES = 256 * 1024;
 export const REMOTE_SEARCH_DEFAULT_LIMIT = 50;
 const SEARCH_MAX_HITS = 100;
