@@ -46,7 +46,7 @@ export type ChatSnapshotRefresh = "all" | "local" | "retained" | readonly string
 type RequestOptions = Exclude<
   Parameters<RuntimeClient["request"]>[1],
   number | undefined
->;
+> & { historyCurrent?: () => boolean };
 /** A window part's budget, well below the relay's 4 MiB output queue (which holds replies while it rechecks access)
  * and the 16 MiB frame, so a slow link still makes progress on each part. */
 const WINDOW_PART_BYTES = 1024 * 1024;
@@ -304,7 +304,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   });
   private readonly historyWorkspaces = new Map<string, CloudWorkspaceTarget>();
   private readonly confirmedRoots = new Map<string, string>();
-  private readonly historyWarmups = new Map<string, Promise<WireRecord>>();
+  private readonly historyWarmups = new Map<string, { flight: Promise<WireRecord>; readers: Set<(() => boolean) | undefined> }>();
+  private readonly historyReaders = new Map<string, Set<() => boolean>>();
   private readonly historySources = new WeakMap<object, "worker" | "control-plane">();
   /** Orders accepted chat lists across a workspace's worker copies and its mirror; see confirmedCloudChats. */
   private chatAcceptSequence = 0;
@@ -314,6 +315,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   historySource(snapshot: object): "worker" | "control-plane" | undefined {
     return this.historySources.get(snapshot);
   }
+  get supportsPassiveHistory(): boolean { return !!this.routing.readHistory; }
   private localEpoch = 0;
   private readonly localLists = new Map<string, LocalListEntry>();
   private readonly cloudRepositorySlugs = new Set<string>();
@@ -671,24 +673,32 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return JSON.stringify([cloudWorkspaceKey(target), this.accountEpoch, owner?.account, owner?.stopVersion, this.routing.canAccess?.(target)]);
   }
 
-  private warmHistorySnapshot(target: CloudWorkspaceTarget, reuseMs = 0): Promise<WireRecord> {
+  private warmHistorySnapshot(target: CloudWorkspaceTarget, reuseMs = 0, current?: () => boolean): Promise<WireRecord> {
     const key = cloudWorkspaceKey(target);
     const historyKey = this.historyKey(target, "chats.list", {});
     const pending = this.historyWarmups.get(historyKey);
-    if (pending) return pending;
+    if (pending) {
+      pending.readers.add(current);
+      return pending.flight;
+    }
     if (this.historyWarmups.size >= 32) return Promise.reject(new Error("Too many cloud history reads"));
     const before = this.history.peekSnapshot(historyKey).data;
     // An invalidation forces a re-read even inside the confirmed list's reuse window.
     const reuse = this.unconfirmedLists.has(historyKey) ? 0 : reuseMs;
-    const flight = this.readHistory(target, "chats.list", {}, reuse).then(snapshot => {
+    const readers = new Set([current]);
+    const wanted = () => {
+      for (const live of readers) if (!live || live()) return true;
+      return false;
+    };
+    const flight = this.readHistory(target, "chats.list", {}, reuse, current ? wanted : undefined).then(snapshot => {
       // Polling unchanged catalog data must not invalidate retained workspace surfaces.
       if (snapshot !== before && this.history.peekSnapshot(historyKey).data === snapshot)
         this.changed(key, ["chats", "messages"]);
       return snapshot;
     }).finally(() => {
-      if (this.historyWarmups.get(historyKey) === flight) this.historyWarmups.delete(historyKey);
+      if (this.historyWarmups.get(historyKey)?.flight === flight) this.historyWarmups.delete(historyKey);
     });
-    this.historyWarmups.set(historyKey, flight);
+    this.historyWarmups.set(historyKey, { flight, readers });
     return flight;
   }
 
@@ -705,11 +715,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   /** At launch all restored chats join one workspace list read; on failure use the normal transcript read. */
-  private async knownHistoryReady(target: CloudWorkspaceTarget, op: string, params: WireRecord): Promise<CloudHistoryReadOptions | undefined> {
+  private async knownHistoryReady(target: CloudWorkspaceTarget, op: string, params: WireRecord, current?: () => boolean): Promise<CloudHistoryReadOptions | undefined> {
     if (op !== "messages.window" || params.before !== undefined || typeof params.chatId !== "string" || !this.routing.readHistory) return undefined;
     const listKey = this.historyKey(target, "chats.list", {});
     if (!this.history.peekSnapshot(listKey).data || this.unconfirmedLists.has(listKey))
-      await this.warmHistorySnapshot(target).catch(() => undefined);
+      await this.warmHistorySnapshot(target, 0, current).catch(() => undefined);
     return this.knownHistory(target, op, params);
   }
 
@@ -733,7 +743,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return `${cloudWorkspaceKey(target)}\0${this.identity(target)}\0${op}\0${JSON.stringify(params)}`;
   }
   /** `reuseMs`: a passive warm accepts a confirmed snapshot this old (an invalidation still forces a re-read). */
-  private async readHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord, reuseMs = 0): Promise<WireRecord> {
+  private async readHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord, reuseMs = 0,
+    current?: () => boolean): Promise<WireRecord> {
     const epoch = this.accountEpoch, listGeneration = this.listInvalidations, marks = this.revisionMarks;
     const identity = this.identity(target);
     const assertAccess = () => {
@@ -769,30 +780,44 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       this.mirrorAcceptedAt.set(cacheKey, ++this.chatAcceptSequence);
       while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
     };
-    try { snapshot = await this.history.load(cacheKey, async () => {
+    // The fetch is shared. A follow-up request needs at least one caller that still has access.
+    const readers = this.historyReaders.get(cacheKey) ?? new Set<() => boolean>();
+    const caller = () => {
+      try { return current?.() ?? true; } catch { return false; }
+    };
+    readers.add(caller);
+    this.historyReaders.set(cacheKey, readers);
+    const wanted = () => {
+      for (const live of readers) if (live()) return true;
+      return false;
+    };
+    const beforeRead = () => {
       assertAccess();
+      if (!wanted()) throw new Error("Cloud history access changed");
+    };
+    try { snapshot = await this.history.load(cacheKey, async () => {
+      beforeRead();
       let result: WireRecord;
       let fromMirror = false;
       const readMirror = async () => {
         const scope = this.mirrorScope(target);
         const native = record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params);
-        const known = await this.knownHistoryReady(target, op, params);
-        // The revision lookup can read the mirror; an account or destination change while it waits ends this read.
-        assertAccess();
+        const known = await this.knownHistoryReady(target, op, params, current ? wanted : undefined);
+        beforeRead();
         const reply = await (known ? this.routing.readHistory!(target, op, native, known) : this.routing.readHistory!(target, op, native));
         return record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
       };
       if (peer) {
         this.assertCurrent(peer);
         const patched = op === "messages.window" && params.before === undefined
-          ? await this.windowChanges(peer, params, this.history.peekSnapshot(cacheKey).data) : undefined;
+          ? await this.windowChanges(peer, params, this.history.peekSnapshot(cacheKey).data, wanted) : undefined;
         if (patched) result = patched;
         else {
           let response: BridgeMessage | undefined;
           try {
             response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, {
               type: "WORKSPACE_REQUEST", op, params,
-            }) as Message);
+            }) as Message, { historyCurrent: wanted });
           } catch (error) {
             // The worker is between connections and the relay cannot send this in parts: read the mirror.
             if (!(error instanceof BoundedHistoryUnavailable) || !this.routing.readHistory) throw error;
@@ -805,7 +830,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           } else { result = await readMirror(); fromMirror = true; }
         }
       } else { result = await readMirror(); fromMirror = true; }
-      assertAccess();
+      beforeRead();
       if (op === "chats.list" && "chatFeed" in result) {
         // A change number differs on every read; it must not make an unchanged list look new.
         const { chatFeed: _feed, ...listed } = result;
@@ -823,21 +848,32 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       onCommit: stampMirror }); }
     catch (error) {
       assertAccess();
+      if (!caller()) throw error;
       const confirmed = this.history.peekSnapshot(cacheKey).data;
       if (!retryableCloudRequest(error) || (!confirmed && op !== "chats.list")) {
         this.historyRetries.delete(cacheKey);
         throw error;
       }
+      const shared = current && readers.size > 1 ? [...readers] : undefined;
+      const shouldRetry = shared ? () => shared.some(live => live()) : caller;
+      const retryCurrent = shared ? shouldRetry : current;
       this.retryHistoryQuietly(cacheKey, error, async () => {
         assertAccess();
-        if (op === "chats.list" && !peer) return this.warmHistorySnapshot(target);
-        const fresh = await this.readHistory(target, op, params);
+        if (!shouldRetry()) {
+          this.historyRetries.delete(cacheKey);
+          return;
+        }
+        if (op === "chats.list" && !peer) return this.warmHistorySnapshot(target, 0, retryCurrent);
+        const fresh = await this.readHistory(target, op, params, 0, retryCurrent);
         if (fresh !== confirmed && op === "messages.window" && typeof params.chatId === "string")
           this.changed(key, ["messages"], { ...chatChange("read"), chatIds: [params.chatId] });
         return fresh;
       });
       if (!confirmed) throw error;
       return confirmed;
+    } finally {
+      readers.delete(caller);
+      if (!readers.size) this.historyReaders.delete(cacheKey);
     }
     if (!this.historyRetries.get(cacheKey)?.timer) this.historyRetries.delete(cacheKey);
     assertAccess();
@@ -845,7 +881,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const currentPeer = this.peers.get(key);
     if (!peer && currentPeer && currentPeer.identity === identity && !currentPeer.retired &&
         currentPeer.client.status === "connected")
-      return this.readHistory(target, op, params);
+      return this.readHistory(target, op, params, 0, current);
     if (op === "chats.list") {
       // Only a list read started after the latest invalidation can confirm it.
       if (listGeneration === this.listInvalidations) this.unconfirmedLists.delete(this.historyKey(target, op, params));
@@ -861,7 +897,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
    * holds. The worker names the exact rows of the window it would return now; this rebuilds it from held rows and
    * the changed ones. Undefined means read the whole window: nothing held, a reset (rows removed, another worker
    * run, a forgotten change), a failed request, or a row this copy cannot supply. */
-  private async windowChanges(peer: PeerEntry, params: WireRecord, previous: WireRecord | undefined): Promise<WireRecord | undefined> {
+  private async windowChanges(peer: PeerEntry, params: WireRecord, previous: WireRecord | undefined,
+    historyCurrent: () => boolean): Promise<WireRecord | undefined> {
     const feed = chatFeed(previous?.messageFeed);
     if (!previous || !feed || !Array.isArray(previous.messages)) return undefined;
     let response: BridgeMessage;
@@ -869,7 +906,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, { type: "WORKSPACE_REQUEST", op: "messages.changes",
         // Bounded like a window part: a larger delta resets, and the window is then read in parts.
         params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, maxBytes: WINDOW_PART_BYTES,
-          ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
+          ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message, { historyCurrent });
     } catch (error) {
       if (error instanceof HistoryOperationMismatch) throw error;
       return undefined;
@@ -1662,7 +1699,6 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       throw new Error("Cloud connection changed while the request was running");
   }
 
-  /** Retry only acknowledged history conflicts, within the same elapsed budget and authority fences. */
   /** A worker history read. A window read asks for parts of at most WINDOW_PART_BYTES and joins them (a row too
    * large for a part arrives in pieces), so a window of any size arrives whole; a worker that predates parts
    * answers in one. Rows that change mid-read start it over, a bounded number of times. */
@@ -1743,10 +1779,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private async readNativeOnce(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000, until = Number.POSITIVE_INFINITY): Promise<BridgeMessage> {
     const op = (message as WireRecord).op;
     const deadline = Math.min(performance.now() + 8_000, until);
-    const requestOptions = typeof options === "number" ? { timeoutMs: options } : options;
+    const { historyCurrent, ...requestOptions } = typeof options === "number" ? { timeoutMs: options } : options;
     const current = () => {
       this.assertCurrent(entry);
-      if (this.closed || entry.epoch !== this.accountEpoch || this.routing.canAccess?.(entry.scope) === false)
+      if (this.closed || entry.epoch !== this.accountEpoch || this.routing.canAccess?.(entry.scope) === false || historyCurrent?.() === false)
         throw new Error("Cloud history access changed");
       requestOptions.signal?.throwIfAborted();
     };
@@ -1815,7 +1851,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       const wire = message as unknown as WireRecord;
       if (["chats.list", "messages.window", "messages.windowOlder", "messages.search"].includes(String(wire.op)))
         return { type: "WORKSPACE_RESPONSE", op: wire.op,
-          result: await this.readHistory(target, String(wire.op), wire.op === "chats.list" ? {} : record(wire.params)),
+          result: await this.readHistory(target, String(wire.op), wire.op === "chats.list" ? {} : record(wire.params),
+            0, typeof options === "number" ? undefined : options.historyCurrent),
         } as unknown as BridgeMessage;
     }
     this.claimPeer(cloudWorkspaceKey(target));
