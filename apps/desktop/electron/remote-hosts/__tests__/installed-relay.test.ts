@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
+import { REMOTE_OPERATIONS } from "@zeros/protocol/remote-host";
 import { bundle, config } from "../../../../../apps/relay/test/staging-worker";
 import { localRuntime } from "../../../../../apps/relay/test/workerd";
 import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
@@ -13,6 +14,7 @@ import { nodeRemoteCrypto, generateDeviceKey } from "../../../src/engine/host/de
 import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { RelayChildLink } from "../../../src/engine/transport/relay-child";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import { hostLaunchKeys } from "../host-launch-keys";
 import * as identity from "../controller-identity";
 import { internalController } from "../internal-controller";
@@ -181,6 +183,15 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     const created = await initial.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
     expect(created.ok).toBe(true);
     const dest = { kind: "workspace" as const, hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
+    for (const [operation, capability] of Object.entries(REMOTE_OPERATIONS)) {
+      if (Object.hasOwn(HOST_OPERATION_PARAMS, operation) || Object.hasOwn(HOST_READ_PARAMS, operation)) continue;
+      const destination = capability === "create-workspace" ? { kind: "repository" as const, hostId, repositoryId: "web" } : dest;
+      const reply = capability === "read"
+        ? await initial.session.read(operation, destination)
+        : await initial.session.operate(operation, destination);
+      expect(reply, operation).toEqual({ ok: false, reason: "not-available" });
+    }
+    expect(client.uncertainSends(hostId)).toEqual([]);
     expect(await initial.session.operate("checkout.create", dest, { path: "sample.txt", text: "from peer" })).toMatchObject({ ok: true });
     expect(await initial.session.operate("git.fetch", dest, {})).toMatchObject({ ok: false, reason: "not-available" });
     client.shutdown();
@@ -297,6 +308,15 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       expect(await session.operate("git.merge", dest, integrate)).toMatchObject({ ok: true,
         result: { state: "conflicted", sha: ours, conflicts: ["README.md"] } });
       expect((await status({ includeOperation: true })).operation).toEqual({ kind: "merge", target: theirs });
+      const abort = { kind: "merge", expectedTarget: theirs, expectedIndexFingerprint: (await status()).indexFingerprint };
+      expect(await session.operate("git.abort", dest, { ...abort, expectedIndexFingerprint: "0".repeat(64) }))
+        .toMatchObject({ ok: false });
+      expect((await status({ includeOperation: true })).operation).toEqual({ kind: "merge", target: theirs });
+      expect(await session.operate("git.abort", dest, abort))
+        .toMatchObject({ ok: true, result: { state: "aborted", kind: "merge", sha: ours } });
+      expect((await readme()).text).toBe("host writer");
+      expect(await session.operate("git.merge", dest, integrate)).toMatchObject({ ok: true,
+        result: { state: "conflicted", sha: ours, conflicts: ["README.md"] } });
       expect(await session.read("git.show", dest, { stage: 3, path: "README.md" })).toMatchObject({ result: { text: "other again" } });
       await save("both writers");
       const concluded = await session.operate("git.continue", dest, { kind: "merge", expectedTarget: theirs,
@@ -308,6 +328,26 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         ok: true, result: { state: "published", branch, sha: joined },
       });
       expect(invoke("--git-dir", bare, "show", branch + ":README.md")).toBe("both writers");
+      const current = await session.read("workspace.get", dest);
+      expect(current.ok).toBe(true);
+      const workspaceBranch = (current.result as { branch: string }).branch;
+      expect(invoke("-C", repo, "worktree", "list", "--porcelain").split("\n")).toContain("branch refs/heads/" + workspaceBranch);
+      const ref = { name: "review-branch", expectedHead: joined };
+      expect(await session.operate("git.createBranch", dest, ref)).toMatchObject({ ok: true, result: { name: ref.name, sha: joined } });
+      expect(await session.operate("git.tagCreate", dest, { name: "review-tag", expectedHead: joined }))
+        .toMatchObject({ ok: true, result: { name: "review-tag", sha: joined } });
+      expect(invoke("-C", repo, "rev-parse", "refs/tags/review-tag")).toBe(joined);
+      expect(await session.read("git.tagList", dest)).toMatchObject({ ok: true, result: { names: ["review-tag"] } });
+      expect(await session.read("git.branches", dest)).toMatchObject({ ok: true, result: { names: expect.arrayContaining([ref.name, workspaceBranch]) } });
+      expect(await session.operate("git.checkoutBranch", dest, { ...ref, expectedTarget: ours })).toMatchObject({ ok: false });
+      expect(await session.read("workspace.get", dest)).toMatchObject({ result: { branch: workspaceBranch } });
+      for (const name of [ref.name, workspaceBranch]) {
+        expect(await session.operate("git.checkoutBranch", dest, { name, expectedHead: joined, expectedTarget: joined }))
+          .toMatchObject({ ok: true, result: { name, sha: joined } });
+        expect(await session.read("workspace.get", dest)).toMatchObject({ result: { branch: name } });
+        expect(invoke("-C", repo, "worktree", "list", "--porcelain").split("\n")).toContain("branch refs/heads/" + name);
+        expect(invoke("-C", repo, "branch", "--show-current")).toBe("main");
+      }
       expect(await session.operate("checkout.create", dest, { path: "sample.txt", text: "from peer" })).toMatchObject({ ok: true });
     }
     const createTerminal = await restored.session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
@@ -319,6 +359,12 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
       await expect.poll(async () => (await restored.session.read("PTY_LIST", dest, { terminalId })).result,
         { timeout: 15000 }).toMatchObject({ output: expect.stringContaining("from peer") });
       expect(await restored.session.operate("PTY_RESIZE", dest, { terminalId, cols: 120, rows: 30 })).toMatchObject({ ok: true });
+      const sibling = await restored.session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
+      expect(sibling.ok).toBe(true);
+      expect(sibling.result).not.toEqual({ terminalId });
+      expect(await restored.session.operate("PTY_KILL", dest, { terminalId })).toMatchObject({ ok: true, result: { terminalId } });
+      expect(await restored.session.read("PTY_LIST", dest)).toMatchObject({ ok: true, result: { terminals: [sibling.result] } });
+      expect(await restored.session.operate("PTY_WRITE", dest, { terminalId, data })).toMatchObject({ ok: false });
     }
     let last = next;
     let session = restored.session;

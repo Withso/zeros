@@ -14,6 +14,29 @@ import { waitConfirmed } from "./journey";
 type Host = Awaited<ReturnType<typeof installedDirectHost>>;
 const caller = { contents: 7, document: 1, appWindow: true };
 
+const codexLogin = (home: string) => String.raw`
+if (process.argv[2] !== "--version" && process.env.HOME !== ${JSON.stringify(home)}) process.exit(2);
+const args = process.argv.slice(2).join(" ");
+if (args === "--version") console.log("codex-cli 0.175.0");
+else if (args === "login status") {
+  console.error("Not logged in");
+  process.exitCode = 1;
+} else if (args === "login --device-auth") {
+  process.stdout.write("Waiting in test terminal");
+  process.stdin.resume();
+} else if (args === "app-server") {
+  const input = require("node:readline").createInterface({ input: process.stdin });
+  input.on("line", line => {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined) return;
+    const result = method === "account/login/start" ? {
+      type: "chatgptDeviceCode", loginId: "fixture", verificationUrl: "https://auth.openai.com/codex/device", userCode: "TEST-ONLY",
+    } : method === "account/login/cancel" ? { status: "canceled" } : {};
+    console.log(JSON.stringify({ id, result }));
+  });
+} else process.exitCode = 2;
+`;
+
 async function installFixture({ folder, node }: Host) {
   const bin = join(folder, ".local", "bin");
   mkdirSync(bin, { recursive: true, mode: 0o700 });
@@ -38,7 +61,7 @@ switch (process.argv.slice(2).join(" ")) {
     break;
   default: process.exit(2);
 }
-` : "#!/bin/sh\nexit 1\n", { flag: "wx", mode: 0o700 });
+` : name === "codex" ? `#!${interpreter}\n${codexLogin(folder)}` : "#!/bin/sh\nexit 1\n", { flag: "wx", mode: 0o700 });
     expect(await trustedExecutable(file, name)).toBe(true);
   }
 }
@@ -201,6 +224,41 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await scoped.app.read(caller, hostId, "messages.window", destination, { chatId })).toEqual({ ok: false, reason: "invalid-request" });
       expect(await bridge.chats(key)).toEqual(chats);
       expect(await history()).toEqual(before);
+
+      const peer = await paired(host, cleanup, "Peer", "read edit run-agent terminal");
+      expect(await peer.bridge.workspaces(hostId)).toEqual(expect.arrayContaining([expect.objectContaining({ key })]));
+      const provider = { provider: "codex" };
+      expect(await limited.bridge.operate(target, "AGENT_SIGN_IN_LINK", provider))
+        .toMatchObject({ ok: false, reason: "capability-not-granted" });
+      const link = await bridge.operate(target, "AGENT_SIGN_IN_LINK", provider);
+      expect(link).toMatchObject({ ok: true, result: { signInId: expect.any(String) } });
+      const { signInId } = link.result as { signInId: string };
+      const state = () => app.read(caller, hostId, "agents.signIn", target, { signInId });
+      await expect.poll(async () => {
+        const value = (await state()).result as { state?: string; link?: { code?: string } };
+        return value?.state === "waiting" && value.link?.code === "TEST-ONLY";
+      }, { timeout: 10_000 }).toBe(true);
+      for (const [device, dest] of [[scoped, destination], [peer, target]] as const) {
+        expect(await device.app.read(caller, hostId, "agents.signIn", dest, { signInId }))
+          .toEqual({ ok: true, result: { state: "ended", outcome: null } });
+        expect(await device.bridge.operate(dest, "AGENT_SIGN_IN_CANCEL", { signInId }))
+          .toMatchObject({ ok: true, result: { cancelled: false } });
+      }
+      expect(await bridge.operate(target, "AGENT_SIGN_IN_CANCEL", { signInId }))
+        .toMatchObject({ ok: true, result: { cancelled: true } });
+      await expect.poll(state, { timeout: 15_000 }).toEqual({ ok: true, result: { state: "ended", outcome: "signed-out" } });
+      const login = await bridge.operate(target, "AGENT_SIGN_IN", { ...provider, cols: 80, rows: 24 });
+      expect(login).toMatchObject({ ok: true, result: { terminalId: expect.any(String) } });
+      const { terminalId } = login.result as { terminalId: string };
+      await expect.poll(() => bridge.terminal(key, { terminalId }), { timeout: 10_000 })
+        .toMatchObject({ output: expect.stringContaining("Waiting in test terminal") });
+      // The CLI runs without --terminal. Only the initiating controller can use the login terminal by ID.
+      await expect(bridge.terminal(key, {})).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
+      await expect(scoped.bridge.terminal(other.key, { terminalId })).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
+      await expect(peer.bridge.terminal(key, { terminalId })).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
+      expect(await peer.bridge.operate(target, "PTY_KILL", { terminalId })).toMatchObject({ ok: false });
+      expect(await bridge.terminal(key, { terminalId })).toMatchObject({ output: expect.stringContaining("Waiting in test terminal") });
+      expect(await bridge.operate(target, "PTY_KILL", { terminalId })).toMatchObject({ ok: true });
 
       const attachment = {
         hostId, workspaceId, chatId, accountId: "Owner", owner: "personal" as const, ownerId: "Owner",
