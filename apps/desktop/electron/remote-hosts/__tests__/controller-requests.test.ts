@@ -682,6 +682,86 @@ describe("account-bound queued delivery", () => {
     expect(await reopened.cancelUnsent(invalid, draft.operationId)).toBe(true);
   });
 
+  it.each(["rebound", "missing-chat"] as const)("leaves a %s target unsent until its host confirms the chat and binding", async kind => {
+    const { h, session, scope, draft, queue, s } = await queued();
+    const target = kind === "missing-chat" ? { ...scope, chatId: randomUUID() } : scope;
+    if (kind === "rebound") {
+      const binding = h.bindings.get(scope.workspaceId)!;
+      h.bindings.remap(scope.workspaceId, scope.bindingGeneration,
+        { repositoryId: scope.repositoryId, nativeWorkspaceId: binding.nativeWorkspaceId });
+    }
+    await queue.putUnsent(target, draft);
+    const sent = s.sent.operate;
+    expect(await session.deliverQueuedPrompt(queue, target, () => target)).toMatchObject({
+      ok: false, reason: kind === "rebound" ? "binding-changed" : "invalid-request",
+    });
+    expect(s.sent.operate).toBe(sent);
+    expect(await queue.list(target)).toEqual([{ ...draft, state: "unsent" }]);
+    expect(await queue.cancelUnsent(target, draft.operationId)).toBe(true);
+    expect(h.db.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(draft.operationId)).toBeUndefined();
+  });
+
+  it("retains an editable draft on an older host or a changed attachment during confirmation", async () => {
+    const { s, session, scope, draft, queue } = await queued();
+    const sent = s.sent.operate;
+    await queue.putUnsent(scope, draft);
+    s.replaceNext("read", () => ({ ok: false, reason: "invalid-params" }));
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false, reason: "invalid-params" });
+    let active = true;
+    s.replaceNext("read", result => { active = false; return result; });
+    expect(await session.deliverQueuedPrompt(queue, scope, () => active ? scope : undefined))
+      .toMatchObject({ ok: false, reason: "identity-changed" });
+    expect(s.sent.operate).toBe(sent);
+    expect(await queue.list(scope)).toEqual([{ ...draft, state: "unsent" }]);
+  });
+
+  it("does not run a queued turn on a binding changed during the durable claim", async () => {
+    const { h, session, scope, draft, queue } = await queued();
+    await queue.putUnsent(scope, draft);
+    const raced = { ...queue, claimUnsent: async (...args: Parameters<typeof queue.claimUnsent>) => {
+      const claimed = await queue.claimUnsent(...args);
+      const binding = h.bindings.get(scope.workspaceId)!;
+      h.bindings.remap(scope.workspaceId, scope.bindingGeneration,
+        { repositoryId: scope.repositoryId, nativeWorkspaceId: binding.nativeWorkspaceId });
+      return claimed;
+    } };
+    expect(await session.deliverQueuedPrompt(raced, scope, () => scope)).toMatchObject({ ok: false });
+    expect(h.db.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(draft.operationId)).toBeUndefined();
+    expect(h.db.prepare("SELECT 1 FROM host_transcript WHERE chat_id = ?").get(scope.chatId)).toBeUndefined();
+    expect(await queue.list(scope)).toEqual([{ ...draft, state: "uncertain" }]);
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope, draft.operationId))
+      .toMatchObject({ ok: false, reason: "binding-changed" });
+    expect(h.db.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(draft.operationId)).toBeUndefined();
+  });
+
+  it.each([false, true])("keeps failed text recoverable after the chat disappears during claim, lost reply %s", async lost => {
+    const { h, s, c, session, scope, draft, queue } = await queued();
+    const later = { operationId: randomUUID(), text: "next" };
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, later);
+    const raced = { ...queue, claimUnsent: async (...args: Parameters<typeof queue.claimUnsent>) => {
+      const claimed = await queue.claimUnsent(...args);
+      h.port.chats.delete(scope.chatId);
+      return claimed;
+    } };
+    if (lost) s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+    const result = await session.deliverQueuedPrompt(raced, scope, () => scope);
+    if (lost) {
+      expect(result).toMatchObject({ ok: false, reason: "outcome-unknown" });
+      expect((await queue.list(scope))[0]).toMatchObject({ ...draft, state: "uncertain" });
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({
+        ok: true, result: { state: "failed", error: { code: "chat-not-in-workspace" } },
+      });
+    } else expect(result).toMatchObject({ ok: false, error: { code: "chat-not-in-workspace" } });
+    expect(h.port.turns.size).toBe(0);
+    const back = createWorkspaceStorage(c.profile.root, c.sealing).queue;
+    expect(await back.list(scope)).toEqual([{ ...later, state: "unsent" }]);
+    expect(await back.failedDrafts(scope)).toEqual([draft]);
+    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([]);
+    expect(await back.dismissFailedDraft(scope, draft.operationId)).toBe(true);
+    expect(await queue.failedDrafts(scope)).toEqual([]);
+  });
+
   it("does not claim an edit another window made after validation", async () => {
     const { s, c, session, scope, draft, queue } = await queued();
     const other = createWorkspaceStorage(c.profile.root, c.sealing).queue;

@@ -113,7 +113,10 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
     type: z.literal("relay-pass"), id: requestId,
     nonce: z.string().regex(/^[A-Za-z0-9_-]{22}$/), signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
   }),
-  z.object({ type: z.literal("operate"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
+  z.strictObject({
+    type: z.literal("operate"), id: requestId, request: z.unknown(), params: z.unknown().optional(),
+    expectedBindingGeneration: z.int().positive().optional(),
+  }),
   /** Read-only: what the host recorded for an operation already sent. Never claims or starts it. */
   z.object({ type: z.literal("status"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
   z.object({ type: z.literal("read"), id: requestId, request: z.unknown() }).strict(),
@@ -881,7 +884,9 @@ export class RemoteHostTransport {
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate": {
         const refused = operationForSession(request.request, session.agentSessions);
-        return refused ? Promise.resolve(refused) : this.deps.adapter.operate(session.principal, request.request, request.params);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
+          session.principal, request.request, request.params, request.expectedBindingGeneration,
+        );
       }
       case "status": {
         const refused = operationForSession(request.request, session.agentSessions);
