@@ -622,13 +622,20 @@ describe("repository layout contracts", () => {
     );
   });
 
-  it("keeps parse5's decoder available to the packaged Electron main process", () => {
+  it("ships the same HTML parser and decoder across the installed desktop, Design and Cloud", () => {
     const rootPackage = JSON.parse(read("package.json")) as {
       dependencies: Record<string, string>;
     };
 
-    expect(rootPackage.dependencies.parse5).toBe("^7.3.0");
-    expect(rootPackage.dependencies.entities).toBe("^6.0.1");
+    expect(rootPackage.dependencies.parse5).toBe("^8.1.1");
+    expect(rootPackage.dependencies.entities).toBe("^9.0.0");
+    for (const dir of ["apps/cloud-worker", "packages/design-runtime", "packages/design-web"]) {
+      expect(JSON.parse(read(`${dir}/package.json`)).dependencies.parse5).toBe(rootPackage.dependencies.parse5);
+    }
+    for (const file of ["pnpm-lock.yaml", "apps/marketing/pnpm-lock.yaml"]) {
+      const versions = [...read(file).matchAll(/^  parse5@(\d+\.\d+\.\d+):$/gm)].map(match => match[1]);
+      expect(new Set(versions), file).toEqual(new Set(["8.1.1"]));
+    }
   });
 
   it("licenses the standalone marketing graph and publishes its notices", () => {

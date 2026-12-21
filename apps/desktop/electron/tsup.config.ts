@@ -137,6 +137,8 @@ export default defineConfig({
   // masks this via type stripping — Electron's does not). Force-bundle them.
   noExternal: [
     "@decimalturn/toml-patch",
+    "parse5",
+    /^entities(?:\/|$)/,
     // jose is ESM-only while Electron main is bundled as CommonJS. It is pure
     // JavaScript, so bundling keeps JWT verification boot-safe.
     "jose",

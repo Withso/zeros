@@ -56,6 +56,8 @@ export default defineConfig([
     // so the engine runs on every supported Node runtime.
     noExternal: [
       "@decimalturn/toml-patch",
+      "parse5",
+      /^entities(?:\/|$)/,
       // The shared S1 verifier (control-plane capability-verifier.ts and
       // capability-contract.ts) runs in the engine. Bundle jose (ESM-only)
       // and zod so each importer keeps the zod it is tested with (the
