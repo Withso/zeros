@@ -84,6 +84,42 @@ describe("a portable read connection", () => {
     expect(transport.close).toHaveBeenCalledTimes(1);
   });
 
+  it("never sends another account's envelope, cursor or operation ID to a new reader", async () => {
+    const { transport, seen } = fixture(cloud);
+    const opened = await openWorkspaceReader(transport, cloud, ["pending", "status"]);
+    assert(opened.ok);
+    const operationId = crypto.randomUUID();
+    const previous: WorkspaceRequest = {
+      scope: { ...cloud, accountId: "other" }, connectionId: crypto.randomUUID(), requestId: crypto.randomUUID(),
+      method: "status", operationId,
+    };
+    for (const retained of [
+      previous, { scope: previous.scope, method: "pending" }, { requestId: previous.requestId, method: "pending" },
+      { connectionId: previous.connectionId, method: "pending" },
+      { ...previous, method: "history", limit: 1, before: "old" },
+    ]) {
+      expect(await opened.value.read(retained as never)).toEqual({ ok: false, code: "invalid-frame" });
+    }
+    expect(seen).toEqual([]);
+    opened.value.close();
+  });
+
+  it("retires immediately even if transport cleanup rejects asynchronously", async () => {
+    const { transport } = fixture(cloud);
+    let closes = 0;
+    transport.close = async () => { closes++; throw new Error("already closed"); };
+    transport.request = () => new Promise(() => {});
+    const life = new AbortController();
+    const opened = await openWorkspaceReader(transport, cloud, ["pending"], life.signal);
+    assert(opened.ok);
+    const held = opened.value.read({ method: "pending" });
+    life.abort();
+    expect(await held).toEqual({ ok: false, code: "stale-connection" });
+    opened.value.close();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(closes).toBe(1);
+  });
+
   it("separates simultaneous reads and a replacement connection for the same chat", async () => {
     const first = fixture(remote);
     const opened = await openWorkspaceReader(first.transport, remote, ["pending"]);

@@ -259,7 +259,8 @@ export function acceptWorkspaceReply(
 
 const reads = ["view", "history", "snapshot", "replay", "pending", "status", "runtime"] as const;
 type Method = typeof reads[number];
-type Read = { [K in Method]: Omit<Extract<WorkspaceRequest, { method: K }>, "scope" | "connectionId" | "requestId"> }[Method];
+type Read = { [K in Method]: Omit<Extract<WorkspaceRequest, { method: K }>, keyof typeof envelope> }[Method] &
+  { [K in keyof typeof envelope]?: never };
 type Result = Extract<WorkspaceReply["result"], { method: Method }>;
 
 export interface WorkspaceReader {
@@ -280,7 +281,7 @@ export async function openWorkspaceReader(
     signal?.removeEventListener("abort", close);
     for (const cancel of waiting) cancel();
     waiting.clear();
-    try { transport.close(); } catch { /* The reader is already retired. */ }
+    try { void Promise.resolve(transport.close()).catch(() => {}); } catch { /* The reader is already retired. */ }
   }
   function exchange(send: () => Promise<unknown>) {
     return new Promise<unknown>((resolve, reject) => {
@@ -322,6 +323,8 @@ export async function openWorkspaceReader(
     capabilities, close,
     async read(input) {
       if (closed) return stale;
+      if (!input || typeof input !== "object" || "scope" in input || "connectionId" in input || "requestId" in input)
+        return { ok: false, code: "invalid-frame" };
       const checked = checkWorkspaceRequest(current, {
         ...input, scope: current.scope, connectionId: current.connectionId, requestId: crypto.randomUUID(),
       }, Date.now());

@@ -75,8 +75,12 @@ it("negotiates a scoped read from Chromium using only the public browser WebSock
         const reader = session.value;
         const reply = await reader.read({ method: "history", limit: 1 });
         const unavailable = await reader.read({ method: "pending" });
+        const retained = await reader.read({
+          scope: { ...target, accountId: "previous" }, requestId: crypto.randomUUID(), connectionId: crypto.randomUUID(),
+          method: "history", before: "previous", limit: 1,
+        } as never);
         reader.close();
-        return { capabilities: reader.capabilities, reply, unavailable };
+        return { capabilities: reader.capabilities, reply, unavailable, retained };
       } finally {
         socket.close();
       }
@@ -84,6 +88,7 @@ it("negotiates a scoped read from Chromium using only the public browser WebSock
     expect(result).toEqual({
       capabilities: ["history"],
       unavailable: { ok: false, code: "unsupported" },
+      retained: { ok: false, code: "invalid-frame" },
       reply: { ok: true, value: { method: "history", messages: [{ id: "item", role: "agent", text: "ready" }], before: null } },
     });
     expect(exchanges).toEqual(["hello", "history"]);
