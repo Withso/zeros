@@ -1,4 +1,5 @@
 import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
+import { subscribeWorkspaceAccessEnded, workspaceAccessEnded } from "../team-sharing-registry";
 import type { CloudHistoryReadOptions } from "../cloud-v2";
 import { WorkspaceScopeSchema, workspaceScopeKey, type WorkspaceScope, type WorkspaceTranscriptWindow } from "@zeros/protocol/workspace-client";
 import type { TranscriptAuthority } from "./workspace-transcript-attachment";
@@ -126,6 +127,7 @@ export interface WorkspaceRuntimeOptions {
   manage?: (target: CloudWorkspaceTarget, op: string, params?: WireRecord) => Promise<WireRecord>;
   /** The mirror returns native rows; apply the same workspace scoping as for worker replies. */
   readHistory?: (target: CloudWorkspaceTarget, op: string, params: WireRecord, options?: CloudHistoryReadOptions) => Promise<WireRecord>;
+  cloudTranscriptScope?: (target: CloudWorkspaceTarget & { id: string }, binding: unknown) => WorkspaceScope | null;
   /** The workspace's native checkout path, used to scope mirror rows before a
    * worker has confirmed it in this session. */
   historyRoot?: (target: CloudWorkspaceTarget) => string | undefined;
@@ -404,13 +406,52 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return response;
   }
 
+  private stopCloudAccess?: () => void;
+  private readonly cloudReadLifetimes = new WeakMap<WireRecord, AbortController>();
+
+  private watchCloudAccess() {
+    if (!this.routing.cloudTranscriptScope || this.stopCloudAccess) return;
+    this.stopCloudAccess = subscribeWorkspaceAccessEnded(target => {
+      if (!workspaceAccessEnded(target)) return;
+      const list = this.history.peekSnapshot(this.historyKey(target, "chats.list", {})).data;
+      if (list) this.cloudReadLifetimes.get(list)?.abort();
+      const key = cloudWorkspaceKey(target);
+      this.historyWorkspaces.delete(key);
+      for (const cached of this.history.keys()) if (cached.startsWith(`${key}\0`)) this.history.forget(cached);
+    });
+  }
+
+  private cloudTranscriptAccess(chatId: string): TranscriptAuthority | "legacy" {
+    const resolve = this.routing.cloudTranscriptScope;
+    const target = resolve && parseCloudScopedId(chatId);
+    if (!target || !resolve) return "legacy";
+    if (workspaceAccessEnded(target)) throw new Error("Cloud transcript access ended");
+    if (!WorkspaceScopeSchema.options.some(schema => schema.shape.placement.value === "cloud" &&
+        schema.shape.chatId.safeParse(target.id).success)) return "legacy";
+    const list = () => this.history.peekSnapshot(this.historyKey(target, "chats.list", {})).data;
+    const contains = (snapshot: WireRecord) => Array.isArray(snapshot.chats) &&
+      snapshot.chats.some(row => record(row).id === chatId) &&
+      !(Array.isArray(snapshot.chatDeletions) && snapshot.chatDeletions.includes(chatId));
+    const initial = list();
+    if (!initial?.transcriptOwner || !contains(initial)) return "legacy";
+    const lifetime = this.cloudReadLifetimes.get(initial) ?? new AbortController();
+    this.cloudReadLifetimes.set(initial, lifetime);
+    return { signal: lifetime.signal, scope: () => {
+      const live = list();
+      if (lifetime.signal.aborted || !live?.transcriptOwner || this.historySource(live) !== "control-plane" || !contains(live)) return null;
+      const peer = this.peers.get(cloudWorkspaceKey(target));
+      if (peer && !peer.retired && peer.ownRead && !contains(peer.snapshot)) return null;
+      return resolve(target, live.transcriptOwner);
+    } };
+  }
+
   transcriptAccess(chatId: string) {
     const signal = this.transcriptLifetime.signal;
     const authority: TranscriptAuthority | "legacy" | null = this.routing.transcriptAuthority
       ? this.routing.transcriptAuthority(chatId)
       : this.localScopes.has(chatId)
         ? { scope: () => this.localScopes.get(chatId) ?? null, signal: this.localLifetime.signal }
-        : "legacy";
+        : this.cloudTranscriptAccess(chatId);
     if (!authority || this.closed || signal.aborted) throw new Error("Transcript access is unavailable");
     return { signal, authority };
   }
@@ -853,6 +894,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   /** `reuseMs`: a passive warm accepts a confirmed snapshot this old (an invalidation still forces a re-read). */
   private async readHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord, reuseMs = 0,
     caller = new HistoryReaders()): Promise<WireRecord> {
+    this.watchCloudAccess();
     const epoch = this.accountEpoch, listGeneration = this.listInvalidations, marks = this.revisionMarks;
     const identity = this.identity(target);
     const assertAccess = () => {
@@ -906,7 +948,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         const native = record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params);
         const known = await this.knownHistoryReady(target, op, params, readers);
         beforeRead();
-        const reply = await (known ? this.routing.readHistory!(target, op, native, known) : this.routing.readHistory!(target, op, native));
+        const options = this.routing.cloudTranscriptScope && readers.scope ? { ...known, beforePublish: beforeRead } : known;
+        const reply = await (options ? this.routing.readHistory!(target, op, native, options) : this.routing.readHistory!(target, op, native));
         return record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
       };
       if (peer) {
@@ -942,7 +985,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (op === "chats.list") {
         const previous = this.history.peekSnapshot(this.historyKey(target, op, params)).data;
         const kept = previous && JSON.stringify(previous) === JSON.stringify(result) ? previous : result;
-        if (!peer) fetched = kept;
+        if (!peer) {
+          // A list refresh must not strand the previous list's readers on revocation.
+          const lifetime = previous && this.cloudReadLifetimes.get(previous);
+          if (lifetime) this.cloudReadLifetimes.set(kept, lifetime);
+          fetched = kept;
+        }
         return kept;
       }
       return result;
@@ -2274,6 +2322,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     this.closed = true;
     for (const entry of this.historyRetries.values()) clearTimeout(entry.timer);
     this.historyRetries.clear();
+    this.stopCloudAccess?.();
     this.stopLocalStatus();
     this.stopLocalChanges();
     this.clearCloudConnections();

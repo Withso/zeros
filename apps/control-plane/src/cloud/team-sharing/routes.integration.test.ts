@@ -237,6 +237,44 @@ database("opt-in cloud team sharing through the real router", () => {
     expect(busy.status).toBe(409); expect(await busy.json()).toMatchObject({ error: { code: "session_busy" } });
   });
 
+  it.each(["personal", "creator", "member"])("binds a stopped workspace list only to its current %s desktop", async role => {
+    if (role === "personal") {
+      await f.sharing.signals.close();
+      f = await teamSharingFixture(pool, { personal: true });
+    }
+    const actor = role === "member" ? f.viewer : f.creator;
+    const deviceId = randomUUID(), registration = randomUUID(), instance = randomUUID(), projectId = randomUUID();
+    await pool.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
+      VALUES($1,$2,$3,$4,$5,gen_random_uuid(),decode(repeat('ab',32),'hex'),'Desktop')`, [actor.id,deviceId,actor.authentication.sessionId,registration,instance]);
+    await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,'chat',$2)", [f.workspace.id,{ id: "chat", title: "Saved" }]);
+    const list = async (transcript = true, registrationId = registration) => {
+      const response = await f.app.request(`${path()}/history`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-test-actor": actor.id,
+          "x-zeros-device-id": deviceId, "x-zeros-device-registration": registrationId, "x-zeros-device-instance": instance,
+          ...(role === "member" ? { "X-Zeros-Team-Sharing": "1" } : {}) },
+        body: JSON.stringify({ op: "chats.list", params: { transcript } }),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()).result;
+    };
+    expect(await list()).not.toHaveProperty("transcriptOwner");
+    await pool.query("INSERT INTO cloud_projects(id,org_id,name,level,created_by) VALUES($1,$2,'Project','organization',$3)", [projectId,f.organizationId,f.creator.id]);
+    await pool.query("UPDATE cloud_v2_workspaces SET project_id=$1 WHERE id=$2", [projectId,f.workspace.id]);
+    await pool.query("UPDATE cloud_v2_workspace_repositories SET repository_id='42' WHERE workspace_id=$1", [f.workspace.id]);
+    const result = await list();
+    expect(result).toMatchObject({ chats: [{ id: "chat" }], transcriptOwner: {
+      accountId: actor.id, deviceId, owner: role === "personal" ? "personal" : "organization",
+      ownerId: f.organizationId, projectId, repositoryId: "42", workspaceId: f.workspace.id, accessRevision: expect.any(String),
+    } });
+    expect(await list(false)).not.toHaveProperty("transcriptOwner");
+    expect(await list(true,randomUUID())).not.toHaveProperty("transcriptOwner");
+    await pool.query("UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1", [f.workspace.id]);
+    expect((await list()).transcriptOwner.accessRevision).not.toBe(result.transcriptOwner.accessRevision);
+    await pool.query("UPDATE local_command_devices SET revoked_at=now() WHERE device_id=$1", [deviceId]);
+    expect(await list()).not.toHaveProperty("transcriptOwner");
+    expect((await f.store.get(f.workspace.id, f.creator.id)).state).toBe("stopped");
+  });
+
   it.each([true,false])("answers a Personal history read that falls through to the creator route (Content-Length %s)", async withLength => {
     await f.sharing.signals.close();
     f = await teamSharingFixture(pool,{ personal: true });

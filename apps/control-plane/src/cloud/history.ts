@@ -1,6 +1,9 @@
 // Native-ID mirror reads. Keep the window rules in parity with the worker's
 // sessions/chat-history.ts; the CP deploys without that package at runtime.
+import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { AuthedUser } from "../auth.js";
+import type { LocalDeviceBinding } from "./local-commands/contract.js";
 import { HttpError } from "../authz.js";
 import type { Tx } from "../db.js";
 import { CloudV2HistoryStateSchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
@@ -135,13 +138,41 @@ const RangeSchema = z.object({ chatId: cacheId, fromIndex: counter, toIndex: cou
 const TailSchema = z.object({ chatId: cacheId, tail: z.number().int().min(1).max(500) }).strict();
 const SinceSchema = z.object({ chatId: cacheId, revision: counter }).strict();
 const SendersSchema = z.object({ chatId: id, userMessageIds: z.array(id).min(1).max(200) }).strict();
+export type HistoryDesktop = { user: AuthedUser; device: LocalDeviceBinding };
+
+// This projection cannot admit a read. Both HTTP routes retain their final
+// session and workspace check after the list and its registration are read.
+export async function mirrorTranscriptOwner(tx: Tx, workspaceId: string, { user, device }: HistoryDesktop) {
+  const { rows: [row] } = await tx.query<{
+    org_id: string; is_personal: boolean; project_id: string; repository_id: string; revision: unknown;
+  }>(`SELECT w.org_id, o.is_personal, w.project_id, r.repository_id,
+      jsonb_build_array(w.access_epoch::text, w.creator_revision::text, m.role, m.created_at,
+        m.authorization_revision::text, o.authorization_revision::text) revision
+    FROM cloud_v2_workspaces w JOIN organizations o ON o.id=w.org_id
+    JOIN organization_members m ON m.org_id=w.org_id AND m.user_id=$2
+    JOIN cloud_v2_workspace_repositories r ON r.workspace_id=w.id AND r.position=0 AND r.repository=w.repository
+    JOIN local_command_devices d ON d.user_id=m.user_id AND d.provider_session_id=$3
+    JOIN auth_sessions s ON s.user_id=d.user_id AND s.provider='workos' AND s.provider_session_id=d.provider_session_id
+    WHERE w.id=$1 AND w.project_id IS NOT NULL AND r.repository_id IS NOT NULL AND w.bot_parent IS NULL
+      AND NOT EXISTS (SELECT 1 FROM cloud_v2_workspace_repositories WHERE workspace_id=w.id AND position>0)
+      AND s.client_kind='desktop' AND s.status='active' AND d.revoked_at IS NULL
+      AND d.device_id=$4 AND d.registration_id=$5 AND d.instance_id=$6`,
+    [workspaceId,user.id,user.authentication.sessionId,device.deviceId,device.registrationId,device.instanceId]);
+  if (!row) return undefined;
+  const accessRevision = createHash("sha256").update(JSON.stringify([
+    row.revision, user.accountRevision, device.registrationId, device.instanceId,
+  ])).digest("hex");
+  return { accountId: user.id, deviceId: device.deviceId, owner: row.is_personal ? "personal" : "organization",
+    ownerId: row.org_id, projectId: row.project_id, repositoryId: row.repository_id, workspaceId, accessRevision };
+}
+
 export type HistoryStore = Pick<CloudV2Store, "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince">
   & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex">>;
 /** `tailRange` (CLOUD_V2_HISTORY_TAIL_RANGE): messages.range also answers `{ chatId, tail }`. Off, that shape is an
  * invalid range, as on older control planes, which desktops treat as "fill with a probe and a page". */
-type HistoryOptions = { includeSenders?: boolean; tailRange?: boolean };
+type HistoryOptions = { includeSenders?: boolean; tailRange?: boolean; desktop?: () => HistoryDesktop | undefined };
 export async function readCloudV2SharingHistory(store: HistoryStore & Pick<CloudV2Store, "messageSenders">,
-  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange"> = {}): Promise<unknown> {
+  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange" | "desktop"> = {}): Promise<unknown> {
   const parsed = SharingHistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -154,7 +185,7 @@ export async function readCloudV2SharingHistory(store: HistoryStore & Pick<Cloud
 }
 
 export async function readCloudV2History(store: HistoryStore,
-  workspaceId: string, request: unknown, options: HistoryOptions = {}): Promise<unknown> {
+  workspaceId: string, request: unknown, { desktop, ...options }: HistoryOptions = {}): Promise<unknown> {
   const parsed = HistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -167,7 +198,11 @@ export async function readCloudV2History(store: HistoryStore,
       throw error;
     }
   }
-  if (op === "chats.list") return store.listChats(workspaceId, !!options.includeSenders, true);
+  if (op === "chats.list") {
+    const binding = params.transcript === true && desktop?.();
+    return binding ? store.listChats(workspaceId, !!options.includeSenders, true, binding)
+      : store.listChats(workspaceId, !!options.includeSenders, true);
+  }
   if (op === "messages.range") {
     const tail = options.tailRange && store.messageTail ? TailSchema.safeParse(params) : undefined;
     if (tail?.success) return store.messageTail!(workspaceId, tail.data.chatId, tail.data.tail, !!options.includeSenders);

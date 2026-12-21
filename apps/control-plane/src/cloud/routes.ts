@@ -45,7 +45,7 @@ import { createCloudEnvironmentRoutes } from "./environment-routes.js";
 import { RUNTIME_CANARY_HEADER, type RuntimeCanaryAuthority, type RuntimeCanaryStatus } from "./runtime-canary.js";
 import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
 import type { RuntimeCapabilities } from "./runtime-capabilities.js";
-import { createCloudLocalDeviceRoutes, type CloudLocalDeviceRoutes } from "./local-commands/routes.js";
+import { createCloudLocalDeviceRoutes, localDeviceHeaders, type CloudLocalDeviceRoutes } from "./local-commands/routes.js";
 import { createCloudDeviceMachineRoutes } from "./local-commands/machine-routes.js";
 import type { CloudDeviceMachines } from "./local-commands/machines.js";
 import type { CloudLocalCommands } from "./local-commands/requests.js";
@@ -502,7 +502,12 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     const workspace = await deps.store.get(id.data, c.get("user").id);
     const tailRange = deps.historyTailRange === true && !!deps.store.messageTail;
-    const result = await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null), { tailRange });
+    const result = await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null), {
+      tailRange, desktop: () => {
+        const device = localDeviceHeaders(c, true);
+        return device && { device, user: c.get("user") };
+      },
+    });
     await deps.store.assertHistoryAccess(workspace.id, workspace.organizationId, c.get("user"));
     return c.json({ result, workspace: { id: workspace.id, organizationId: workspace.organizationId }, ...(tailRange ? { historyTail: 1 } : {}) });
   });

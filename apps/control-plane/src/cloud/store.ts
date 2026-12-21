@@ -32,7 +32,7 @@ import { originalSetupBuild } from "./setup-selection.js";
 import { teamOwnershipRequired } from "./team-sharing/contract.js";
 import type { ArchiveScrubMode, ArchiveScrubResult } from "./archive-scrub.js";
 
-import { mirrorMessageSenders, mirrorMessageWindow, mirrorPromptIndex, type MessageWindow, type WindowOptions } from "./history.js";
+import { mirrorTranscriptOwner, type HistoryDesktop, mirrorMessageSenders, mirrorMessageWindow, mirrorPromptIndex, type MessageWindow, type WindowOptions } from "./history.js";
 import { mirrorMessageSearch, type SearchOptions } from "./history-search.js";
 import { cacheCounter, mirrorMessageDelta, mirrorMessageRange, mirrorMessageTail } from "./history-cache.js";
 import { MESSAGE_SEARCH_DEADLINE_MS } from "./message-search.js";
@@ -3024,7 +3024,7 @@ export class CloudV2Store {
       await acknowledgeCloudChatEdits(tx, workspaceId, input.chatEditAcks ?? []);
   }
 
-  async listChats(workspaceId: string, includeActor = false, includeCache = false): Promise<{ chats: unknown[]; chatDeletions: string[] }> {
+  async listChats(workspaceId: string, includeActor = false, includeCache = false, desktop?: HistoryDesktop) {
     const query = includeActor
       ? `SELECT h.chat_id,h.deleted_at,h.updated_at,(h.row-'actingUser') || CASE WHEN w.execution_mode='active' THEN
           jsonb_build_object('actingUser',CASE WHEN c.state='active' AND c.expires_at>clock_timestamp() THEN
@@ -3039,10 +3039,14 @@ export class CloudV2Store {
       coalesce(s.message_count,(SELECT count(*) FROM cloud_v2_messages m WHERE m.workspace_id=$1 AND m.chat_id=h.chat_id))::text AS message_count
       FROM chats h LEFT JOIN LATERAL (SELECT c.revision,c.message_count FROM cloud_v2_history_cache c
         WHERE c.workspace_id=$1 AND c.chat_id=h.chat_id LIMIT 1) s ON true ORDER BY h.updated_at DESC`;
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ chat_id: string; row: unknown; deleted_at: Date | null; revision: string; message_count: string }>(
-      includeCache ? cached : query, [workspaceId],
-    ));
+    const { rows, transcriptOwner } = await withSystemTx(this.pool, async tx => {
+      const { rows } = await tx.query<{ chat_id: string; row: unknown; deleted_at: Date | null; revision: string; message_count: string }>(
+        includeCache ? cached : query, [workspaceId]);
+      const consistent = desktop && rows.length && rows.every(row => row.deleted_at || (row.row as { id?: unknown } | null)?.id === row.chat_id);
+      return { rows, transcriptOwner: consistent ? await mirrorTranscriptOwner(tx, workspaceId, desktop) : undefined };
+    }, { consistentRead: !!desktop });
     return {
+      ...(transcriptOwner ? { transcriptOwner } : {}),
       chats: rows.filter(row => !row.deleted_at).map(row => includeCache ? { ...row.row as Record<string, unknown>,
         historyCache: { revision: cacheCounter(row.revision), messageCount: cacheCounter(row.message_count) } } : row.row),
       chatDeletions: rows.filter(row => row.deleted_at).map(row => row.chat_id),
