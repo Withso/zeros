@@ -147,7 +147,7 @@ zeros agents use claude /absolute/path/to/claude
 zeros agents use claude --clear
 ```
 
-The host account can run `zeros agents install opencode` on macOS or Linux (arm64 and x64) from an authorized terminal or SSH session. It checks the owner's explicit selection first, then the account's managed installation, then standard CLI locations. When none exists it verifies the pinned platform archive, executable and version before publishing under `~/.zeros-host/agent-runtimes`. Login is separate. A host refresh picks up the installation without changing an existing CLI or login.
+The host account can run `zeros agents install opencode` on macOS or Linux (arm64 and x64), or Windows x64, from an authorized terminal or SSH session. It checks the owner's explicit selection first, then the account's managed installation, then standard CLI locations. When none exists it verifies the pinned platform archive, executable and version before publishing under `~/.zeros-host/agent-runtimes`. Login is separate. A host refresh picks up the installation without changing an existing CLI or login. On Windows the installation is kept in `%USERPROFILE%\.zeros-host\agent-runtimes`, a folder the command creates with an access list that admits only this account; it uses Windows' own `tar.exe`. An existing folder there that isn't private is refused, never changed. Every install, status, login and host refresh checks the folders and `opencode.exe` again, and its SHA-256, and refuses rather than use another OpenCode.
 
 The managed executable must match the exact release even if it reports the expected version. A damaged installation blocks automatic selection of another CLI. Stop the host, move the affected platform directory outside the managed tree and run the install command again, or explicitly select a trusted executable with `zeros agents use opencode <absolute-path>`.
 
@@ -421,6 +421,17 @@ ZEROS_TEST_CLAUDE_SDK=1 ZEROS_TEST_BWRAP=/usr/bin/bwrap pnpm test:git child-work
 ```
 
 `ZEROS_TEST_CLAUDE_SDK=1 pnpm test:git host-claude-plan.test.ts` runs a host chat's plan through the pinned Claude Code in the same way. The test approves the plan and denies the edit that follows it. It checks that Claude itself returns to Default, that the edit still asks, and that the checkout stays unchanged.
+
+### Windows managed OpenCode check
+
+On Windows x64, with a local copy of the `@opencode/cli-windows-x64` 2.4.4 archive checked against the registry's integrity, run from a disposable private worktree:
+
+```powershell
+$env:ZEROS_TEST_OPENCODE_WINDOWS_ARCHIVE = "<absolute path to cli-windows-x64-2.4.4.tgz>"
+pnpm test:git apps/desktop/src/engine/host/__tests__/windows-opencode-install.test.ts
+```
+
+The test serves that archive in place of the registry, then runs the real `tar.exe`, access-list checks and `opencode.exe --version`. It covers install and reuse, a corrupted download, a changed `opencode.exe`, loosened or pre-existing storage, and an older version beside the current one. Check for zero skips.
 
 ### Internal Antigravity check
 
