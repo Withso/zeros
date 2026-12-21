@@ -14,7 +14,7 @@ export * from "./cloud-recovery-quiesce";
 export * from "./cloud-workspace-resources";
 import { MAX_BRIDGE_FRAME_BYTES } from "./schemas";
 import {
-  WorkspaceHistoryStateSchema as CloudV2HistoryStateSchema, WorkspaceMessageRowSchema as CloudV2MessageRowSchema,
+  WorkspaceHistoryStateSchema as CloudV2HistoryStateSchema, WorkspaceMessageRowSchema,
 } from "./workspace-transcript";
 import { CloudV2ChatEditAckSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./cloud-v2-prompts";
 import { RepositorySetupPathSchema } from "./repository-setup";
@@ -193,7 +193,7 @@ export const CloudV2HistoryDigestsReplySchema = z.object({ chats: z.array(z.obje
   .refine(value => { const live = new Set(value.chats.map(chat => chat.chatId)); return !(value.deleted ?? []).some(id => live.has(id)); },
     "A chat cannot be both live and deleted");
 export type CloudV2HistoryDigestsReply = z.infer<typeof CloudV2HistoryDigestsReplySchema>;
-export { CloudV2MessageRowSchema };
+export const CloudV2MessageRowSchema = WorkspaceMessageRowSchema.extend({ payload: z.string().max(1_000_000) });
 export type CloudV2MessageRow = z.infer<typeof CloudV2MessageRowSchema>;
 
 /** A chat row as `chats.list` returns it; validated by its readers. */

@@ -25,20 +25,31 @@ const accept = (window: unknown, input: unknown = read) =>
   acceptWorkspaceReply(session, input, { ...channel, result: { method: "transcript", window } });
 
 describe("existing Local and Cloud transcript windows", () => {
-  it("keeps the deployed Cloud row and replacement boundaries for both readers", () => {
+  it("keeps the deployed Cloud mirror row and replacement boundaries", () => {
     const largest = { ...entry("x".repeat(256)), kind: "k".repeat(64), payload: "p".repeat(1_000_000) };
-    for (const [row, valid] of [
-      [largest, true], [{ ...largest, msgId: "" }, false], [{ ...largest, kind: largest.kind + "x" }, false],
-      [{ ...largest, payload: largest.payload + "x" }, false], [{ ...opening, extra: true }, false],
+    for (const [row, mirror, live] of [
+      [largest, true, true], [{ ...largest, msgId: "" }, false, false], [{ ...largest, kind: largest.kind + "x" }, false, false],
+      [{ ...largest, payload: largest.payload + "x" }, false, true], [{ ...opening, extra: true }, false, false],
     ] as const) {
-      expect(CloudV2MessageRowSchema.safeParse(row).success).toBe(valid);
-      expect(accept({ messages: [row] }).ok).toBe(valid);
+      expect(CloudV2MessageRowSchema.safeParse(row).success).toBe(mirror);
+      expect(accept({ messages: [row] }).ok).toBe(live);
     }
     for (const [beforeEpoch, valid] of [["0", true], ["01", false], ["9\n", false], ["9223372036854775807", false]] as const) {
       const historyState = { revision: 1, beforeEpoch };
       expect(CloudV2HistoryStateSchema.safeParse(historyState).success).toBe(valid);
       expect(accept({ messages: [], historyState }).ok).toBe(valid);
     }
+  });
+
+  it("preserves a live tool result larger than the mirror limit and bounds the total UTF-8 payload", () => {
+    const large = { ...entry("large"), payload: "🌱".repeat(5 * 1024 * 256) };
+    expect(CloudV2MessageRowSchema.safeParse(large).success).toBe(false);
+    const result = accept({ messages: [large] });
+    assert(result.ok && result.value.method === "transcript");
+    expect(result.value.window.messages[0]!.payload).toEqual(large.payload);
+    const messages = [large, { ...large, msgId: "b" }, { ...large, msgId: "c" }];
+    expect(accept({ messages }).ok).toBe(true);
+    expect(accept({ messages, turnOpening: { ...large, msgId: "d" } })).toEqual({ ok: false, code: "invalid-frame" });
   });
 
   it.each([local, cloud] as WorkspaceScope[])("preserves a $placement opening, opaque payload and contiguous page separately", async scope => {

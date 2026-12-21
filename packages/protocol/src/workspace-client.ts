@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { WorkspaceHistoryStateSchema, WorkspaceMessageRowSchema } from "./workspace-transcript";
+import { WorkspaceHistoryStateSchema, WorkspaceMessageRowSchema, transcriptFits } from "./workspace-transcript";
 import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS } from "./remote-agents";
 import {
   RemoteOperationReceiptSchema, RemotePrincipalSchema, RemoteWorkspaceBindingSchema,
@@ -149,7 +149,8 @@ const transcript = z.strictObject({
   messageFeed: z.strictObject({ epoch: z.string().min(1).max(256), sequence: time }).optional(),
 }).refine(({ messages, turnOpening }) =>
   distinct(messages.map(row => row.msgId)) &&
-  (!turnOpening || (messages.length > 0 && messages.every(row => row.msgId !== turnOpening.msgId))));
+  (!turnOpening || (messages.length > 0 && messages.every(row => row.msgId !== turnOpening.msgId))) &&
+  transcriptFits(turnOpening ? [turnOpening, ...messages] : messages));
 export type WorkspaceTranscriptWindow = z.infer<typeof transcript>;
 const view = z.strictObject({ revision: id, state: z.enum(["idle", "working", "needs-answer", "stopped", "error"]) });
 const event = z.strictObject({

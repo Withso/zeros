@@ -70,8 +70,10 @@ A latest window can extend back to the beginning of a turn, up to 1,000
 contiguous rows. A separate `turnOpening` can sit before a gap. To read
 older messages, use the first contiguous row's `msgId` as `beforeMsgId`.
 Older pages cannot exceed the requested limit, repeat the cursor or return
-a separate opening or live feed. An empty page ends pagination. The
-transport still enforces its frame limits before decoding.
+a separate opening or live feed. An empty page ends pagination. The combined
+UTF-8 payload budget is 16 MiB, including the opening. The managed mirror
+keeps its existing per-row limit. The transport still enforces its frame
+limits before decoding.
 
 ## Failure examples
 
