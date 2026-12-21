@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema, type RemoteTranscriptEntry,
-} from "../../platform/bridge/remote-host-bridge";
+  RemoteAgentUpdateSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
+} from "@zeros/protocol/remote-agents";
 
 /**
  * One host's content in the window, built only from what main delivered on
@@ -17,6 +17,24 @@ import {
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const time = z.number().nonnegative().finite();
 const count = z.number().int().nonnegative().safe();
+export const RemoteWorkspaceRowSchema = z.object({
+  workspaceId: uuid,
+  branch: z.string(),
+  title: z.string().nullable(),
+  status: z.string(),
+  repository: z.object({ repositoryId: z.string().min(1), name: z.string() }).strict(),
+}).strict();
+export const RemoteChatRowSchema = z.object({ chatId: uuid, title: z.string().nullable(), agentId: z.string().nullable(), updatedAt: time }).strict();
+const entry = { seq: count, turnId: uuid, recordedAt: time };
+export const RemoteTranscriptEntrySchema = z.discriminatedUnion("kind", [
+  z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
+  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
+  z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
+]);
+export type RemoteTranscriptEntry = z.infer<typeof RemoteTranscriptEntrySchema>;
 const OrderSchema = z.object({ bootId: uuid, sequence: count }).strict();
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
@@ -27,7 +45,8 @@ const PromptSchema = z.discriminatedUnion("kind", [
 const HostEventSchema = z.discriminatedUnion("kind", [
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
-  z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
+  z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
 const SnapshotWorkspaceSchema = RemoteWorkspaceRowSchema.extend({
@@ -65,17 +84,17 @@ export interface RemoteTranscriptView {
 
 export type RemoteRefusalView = { capability: "edit"; reason: "capability-not-granted" };
 
-/**
- * A turn's activity seen live since the snapshot: its text in arrival order,
- * what the host refused it in arrival order (kept like a transcript entry),
- * and how it ended once it did.
- */
+const MAX_LIVE_UPDATES = 64;
+const MAX_COMPLETED_TURNS = 16;
+
 export interface RemoteLiveTurn {
   workspaceId: string;
   chatId: string;
   text: string;
   refusals: readonly RemoteRefusalView[];
-  done: "end_turn" | "cancelled" | null;
+  updates?: readonly RemoteAgentUpdate[];
+  updatesTruncated?: true;
+  done: RemoteStopReason | null;
 }
 
 export interface RemoteHostContent {
@@ -147,7 +166,18 @@ export function applyRemoteStream(
   const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
   const event = data.event;
   const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
+  if (turn.workspaceId !== event.workspaceId || turn.chatId !== event.chatId)
+    return { content, outcome: { kind: "resync", reason: "invalid" } };
   switch (event.kind) {
+    case "update": {
+      const updates = [...(turn.updates ?? []), event.update];
+      const text = turn.text + (remoteUpdateText(event.update) ?? "");
+      const current = updates.length > MAX_LIVE_UPDATES
+        ? { ...turn, text, updates: updates.slice(-MAX_LIVE_UPDATES), updatesTruncated: true as const }
+        : { ...turn, text, updates };
+      next.live = { ...content.live, [event.turnId]: current };
+      break;
+    }
     case "text":
       next.live = { ...content.live, [event.turnId]: { ...turn, text: turn.text + event.text } };
       break;
@@ -161,11 +191,17 @@ export function applyRemoteStream(
         [event.turnId]: { ...turn, refusals: [...turn.refusals, { capability: event.capability, reason: event.reason }] },
       };
       break;
-    case "done":
-      next.live = { ...content.live, [event.turnId]: { ...turn, done: event.stopReason } };
-      // A finished turn waits for nothing more.
+    case "done": {
+      const live = { ...content.live, [event.turnId]: { ...turn, done: event.stopReason } };
+      const completed = Object.keys(live).filter(id => live[id]!.done !== null);
+      if (completed.length > MAX_COMPLETED_TURNS) {
+        delete live[completed[0]!];
+        next.transcriptsTruncated = true;
+      }
+      next.live = live;
       next.prompts = Object.fromEntries(Object.entries(content.prompts).filter(([, waiting]) => waiting.turnId !== event.turnId));
       break;
+    }
   }
   return { content: next, outcome: { kind: "applied" } };
 }

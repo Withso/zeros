@@ -372,7 +372,7 @@ export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
 /**
  * An event as a consumer receives it. Only a connection that announced agent
  * sessions (`ConnectOptions.announce`) can be given an `update` or a stop
- * reason other than `end_turn` and `cancelled`; the app announces nothing.
+ * reason other than `end_turn` and `cancelled`.
  */
 export type RemoteHostEventView = z.infer<typeof RemoteAgentSessionEventSchema>;
 const eventFrame = (event: z.ZodType<RemoteHostEventView>) => z.object({
@@ -445,14 +445,8 @@ const AGENT_SESSION_READ_RESULTS: Readonly<Record<keyof typeof READ_RESULTS, z.Z
 const SIGN_IN_REQUESTS: ReadonlySet<string> = new Set(["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]);
 /** A chat's mode and model, which its real agent turns run with. */
 const AGENT_CHOICES: ReadonlySet<string> = new Set(["AGENT_SET_MODE", "AGENT_SET_MODEL"]);
-/** Operations and reads only a session that negotiated agent sessions may send: refused here otherwise, as the host would. */
 const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([...SIGN_IN_REQUESTS, ...AGENT_CHOICES]);
 
-/**
- * What this app's controller announces after admission
- * (`session.capabilities`): nothing, until its renderer shows agent sessions.
- * Only a development driver announces more, through `ConnectOptions.announce`.
- */
 export const CONTROLLER_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([]);
 
 const PendingResultSchema = z.object({ requests: z.array(PromptSchema) }).strict();
@@ -2064,7 +2058,9 @@ export class RemoteHostSession {
       repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId),
       ...(required ? { required } : {}),
     });
-    return reason ? refuse(reason) : null;
+    if (reason) return refuse(reason);
+    // Status and retry carry the original parameters, but only this connection's acceptance counts.
+    return AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions ? refuse("not-available") : null;
   }
 
   /** A frozen send belongs to this session only under the exact pairing and principal it was sent with. */
@@ -2162,7 +2158,7 @@ export class RemoteHostSession {
   async operate(operation: string, destination: RemoteDestination, params: unknown = {}): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
-    if (!isOperationName(operation) || (AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions)) return refuse("not-available");
+    if (!isOperationName(operation)) return refuse("not-available");
     const frozen = frozenJson(params);
     if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
@@ -2322,7 +2318,7 @@ export class RemoteHostSession {
       refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : operation === "agents.signIn" ? "run-agent" : "read");
     }
     if (refused) return refused;
-    if (!isReadName(operation) || (AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions)) return refuse("not-available");
+    if (!isReadName(operation)) return refuse("not-available");
     if (asked === null || !paramsAdmitted(operation, asked)) return refuse("invalid-params");
     const request = { principal: this.principal, operation, ...(target ? { destination: target } : {}), params: asked };
     const askedAt = this.controller.learnedMark();

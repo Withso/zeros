@@ -202,6 +202,12 @@ describe("remote_hosts_* arguments", () => {
     expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
   });
 
+  it("accepts inventory only as a host read, with admission still required", async () => {
+    const read = { hostId: HOST, operation: "agents.list", params: { refresh: true, models: true } };
+    expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    await expect(async () => remoteHostsRead({ ...read, destination }, from(app))).rejects.toThrow("Invalid remote host request");
+  });
+
   it("accepts well-formed requests in the host's shapes", async () => {
     entitledService();
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });

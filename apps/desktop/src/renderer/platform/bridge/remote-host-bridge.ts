@@ -1,4 +1,9 @@
 import { z } from "zod";
+import { RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema, type RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import {
+  applyRemoteStream, RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema,
+  type RemoteHostContent, type RemoteTranscriptEntry,
+} from "./remote-host-stream";
 import { checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
@@ -48,7 +53,6 @@ export interface RemoteHostView {
 
 export type RemoteHostsMessage =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
-  /** One connection's stream of host content, checked and ordered by applyRemoteStream (remote-host-stream.ts); this bridge ignores it. */
   | { kind: "event"; hostId: string; stream: string; seq: number; order: unknown; event: unknown }
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
@@ -123,22 +127,6 @@ export function remoteRequestTarget(message: RemoteWireRecord): RemoteWorkspaceT
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const time = z.number().nonnegative().finite();
 const count = z.number().int().nonnegative().safe();
-export const RemoteWorkspaceRowSchema = z.object({
-  workspaceId: uuid,
-  branch: z.string(),
-  title: z.string().nullable(),
-  status: z.string(),
-  repository: z.object({ repositoryId: z.string().min(1), name: z.string() }).strict(),
-}).strict();
-export const RemoteChatRowSchema = z.object({ chatId: uuid, title: z.string().nullable(), agentId: z.string().nullable(), updatedAt: time }).strict();
-const entry = { seq: count, turnId: uuid, recordedAt: time };
-export const RemoteTranscriptEntrySchema = z.discriminatedUnion("kind", [
-  z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
-  z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
-  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
-  z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
-  z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
-]);
 export const RemoteDestinationViewSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("repository"), hostId: uuid, repositoryId: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("workspace"), hostId: uuid, workspaceId: uuid }).strict(),
@@ -158,6 +146,7 @@ export type RemoteUncertainStatus = RemoteUncertainSend["status"];
 const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
+  "agents.list": RemoteAgentsListResultSchema,
   "workspace.list": z.object({ workspaces: z.array(RemoteWorkspaceRowSchema) }).strict(),
   "workspace.get": RemoteWorkspaceRowSchema,
   "chats.list": z.object({ chats: z.array(RemoteChatRowSchema) }).strict(),
@@ -206,7 +195,7 @@ export interface RemoteChatView {
   updatedAt: number;
 }
 
-export type RemoteTranscriptEntry = z.infer<typeof RemoteTranscriptEntrySchema>;
+export type { RemoteTranscriptEntry };
 
 /** One page of the host-owned transcript of a chat, newest last. */
 export interface RemoteMessagesWindow {
@@ -259,6 +248,8 @@ const workspaceView = (hostId: string, row: z.infer<typeof RemoteWorkspaceRowSch
 export class RemoteHostBridge implements RemoteRouter {
   private hosts = new Map<string, RemoteHostView>();
   private enabled = false;
+  private readonly streams = new Map<string, RemoteHostContent>();
+  private readonly recovering = new Map<string, Promise<unknown>>();
   /**
    * Moved on whenever main reports the feature off or this bridge is closed:
    * a reply to a request sent before that is dropped, never handed back.
@@ -272,14 +263,43 @@ export class RemoteHostBridge implements RemoteRouter {
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
-  /** Applies main's report. A disabled report drops every host. */
+  content(hostId: string): RemoteHostContent | null {
+    const host = this.hosts.get(hostId);
+    if (!this.live() || !host?.connected ||
+        (host.grant.expiresAt !== undefined && host.grant.expiresAt <= (this.deps.now?.() ?? Date.now()))) return null;
+    return this.streams.get(hostId) ?? null;
+  }
+
+  private receive(message: Extract<RemoteHostsMessage, { kind: "sync" | "event" }>): void {
+    const { hostId } = message;
+    if (!this.live() || !this.hosts.has(hostId)) return;
+    const { content, outcome } = applyRemoteStream(this.streams.get(hostId) ?? null, message);
+    if (outcome.kind === "resync") {
+      this.streams.delete(hostId);
+      if (this.recovering.has(hostId)) return;
+      // Main may still be publishing Connect. It waits for that attempt and never dials a disconnected host.
+      const pending = this.deps.commands.resync(hostId).catch(() => {}).finally(() => {
+        if (this.recovering.get(hostId) === pending) this.recovering.delete(hostId);
+      });
+      this.recovering.set(hostId, pending);
+    } else if (content) this.streams.set(hostId, content);
+  }
+
   apply(message: RemoteHostsMessage): void {
-    if (message.kind !== "hosts" || this.closed) return;
+    if (this.closed || message.kind === "pairing") return;
+    if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) this.epoch += 1;
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
     for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {
-      if (!sameAccess(this.hosts.get(hostId), next.get(hostId))) this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+      const before = this.hosts.get(hostId);
+      const after = next.get(hostId);
+      if (sameAccess(before, after)) continue;
+      this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+      // Main delivers the initial sync before announcing the connected session.
+      if (before && !before.connected && after?.connected && before.pairing === after.pairing && before.carrier === after.carrier) continue;
+      this.streams.delete(hostId);
+      this.recovering.delete(hostId);
     }
     this.enabled = message.enabled;
     this.hosts = next;
@@ -291,6 +311,8 @@ export class RemoteHostBridge implements RemoteRouter {
     this.epoch += 1;
     this.enabled = false;
     this.hosts = new Map();
+    this.streams.clear();
+    this.recovering.clear();
   }
 
   private live(): boolean {
@@ -404,7 +426,12 @@ export class RemoteHostBridge implements RemoteRouter {
     return result;
   }
 
-  /** Every workspace the host shows this Mac. */
+  async agents(hostId: string, params: z.input<typeof RemoteAgentsListParamsSchema> = {}): Promise<RemoteAgentsList> {
+    const query = RemoteAgentsListParamsSchema.safeParse(params);
+    if (!query.success) throw new RemoteRefusedError("invalid-params");
+    return this.read("agents.list", hostId, undefined, query.data);
+  }
+
   async workspaces(hostId: string): Promise<RemoteWorkspaceView[]> {
     const listed = await this.read("workspace.list", hostId, undefined);
     return listed.workspaces.map(row => workspaceView(hostId, row));

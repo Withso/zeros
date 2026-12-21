@@ -1,8 +1,3 @@
-// What a controller announces after admission (`session.capabilities`), and
-// how it carries on whatever the host answers: the app announces nothing and
-// sends exactly what it sent before; a development driver may announce agent
-// sessions, and an earlier host, a refusal or silence leaves nothing accepted.
-
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -36,7 +31,8 @@ async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbou
   harnesses.push(h);
   const sent: Frame[] = [];
   let recording = false;
-  const open = socketCarrier(() => h.socketPath, undefined, {
+  const gate = { dropNext: false };
+  const open = socketCarrier(() => h.socketPath, gate, {
     outbound: frame => { if (recording) sent.push(frame); },
     ...(options.inbound ? { inbound: options.inbound } : {}),
   });
@@ -49,7 +45,7 @@ async function setup(options: { host?: Parameters<typeof startHarness>[1]; inbou
     sessions.push(outcome.session);
     return outcome.session;
   };
-  return { h, c, sent, connect };
+  return { h, c, sent, connect, gate };
 }
 
 const capabilityReads = (sent: Frame[]) =>
@@ -67,7 +63,7 @@ async function failedTurn(h: Harness, session: RemoteHostSession) {
 }
 
 describe("a controller's session capabilities", () => {
-  it("announces nothing from the app, so its frames after admission are exactly the ones it always sent", async () => {
+  it("sends no capability request when the caller omits its announcement", async () => {
     expect(CONTROLLER_SESSION_CAPABILITIES).toEqual([]);
     expect(Object.isFrozen(CONTROLLER_SESSION_CAPABILITIES)).toBe(true);
     const { sent, connect } = await setup();
@@ -219,6 +215,89 @@ describe("a controller's session capabilities", () => {
     expect(events.at(-1)).toMatchObject({ stopReason: "cancelled" });
   });
 
+  it.each([
+    ["AGENT_SIGN_IN", { provider: "codex", cols: 80, rows: 24 }],
+    ["AGENT_SIGN_IN_LINK", { provider: "codex" }],
+    ["AGENT_SIGN_IN_CANCEL", { signInId: crypto.randomUUID() }],
+    ["AGENT_SET_MODE", { chatId: crypto.randomUUID(), modeId: "plan" }],
+    ["AGENT_SET_MODEL", { chatId: crypto.randomUUID(), modelId: null }],
+  ] as const)("keeps an unconfirmed %s local when the next capability reply is lost", async (operation, params) => {
+    let dropAcceptance = false;
+    const { h, c, sent, connect, gate } = await setup({
+      timeoutMs: 400,
+      inbound: frame => dropAcceptance && frame.type === "result" && frame.id === "c1" ? [] : "pass",
+    });
+    Object.assign(h.port, {
+      signIn: async () => ({ terminalId: crypto.randomUUID() }),
+      signInLink: async () => ({ signInId: crypto.randomUUID(), expiresAt: 5 }),
+      cancelSignInLink: () => true,
+      setChatMode: async () => "saved", setChatModel: async () => "saved",
+    });
+    const first = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId);
+    if ("chatId" in params) expect(await first.operate("chats.upsert", destination, { chat: { chatId: params.chatId } })).toMatchObject({ ok: true });
+    gate.dropNext = true;
+    const lost = await first.operate(operation, destination, params);
+    expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+    const id = lost.operationId!;
+    const original = sent.at(-1)!;
+    expect(await first.statusOf(id)).toMatchObject({ ok: true, result: { state: "unconfirmed", operationId: id } });
+    first.close();
+    await first.ended;
+
+    // The host accepted the capability, but this connection did not receive that decision.
+    dropAcceptance = true;
+    const fallback = await connect({ announce: ["agent-sessions"] });
+    expect(fallback.agentSessions).toBe(false);
+    const before = sent.length;
+    expect(await fallback.retry(id)).toEqual({ ok: false, reason: "not-available" });
+    expect(await fallback.statusOf(id)).toEqual({ ok: false, reason: "not-available" });
+    expect(sent).toHaveLength(before);
+    expect(c.controller.uncertainSends(HOST)).toMatchObject([{ operationId: id, status: "unconfirmed" }]);
+    fallback.close();
+    await fallback.ended;
+
+    dropAcceptance = false;
+    const restored = await connect({ announce: ["agent-sessions"] });
+    expect(await restored.retry(id)).toMatchObject({ ok: true, operationId: id });
+    expect(sent.at(-1)).toMatchObject({ type: "operate", request: original.request, params: original.params });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  });
+
+  it("preserves a lost sign-in acknowledgement until a negotiated connection can read the receipt", async () => {
+    let dropReply = false;
+    const { h, c, sent, connect } = await setup({
+      timeoutMs: 400, inbound: frame => dropReply && frame.type === "result" ? [] : "pass",
+    });
+    let starts = 0;
+    const result = { signInId: crypto.randomUUID(), expiresAt: 5 };
+    Object.assign(h.port, { signInLink: async () => { starts++; return result; } });
+    const first = await connect({ announce: ["agent-sessions"] });
+    const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    dropReply = true;
+    const lost = await first.operate("AGENT_SIGN_IN_LINK", workspaceDestination(workspaceId), { provider: "codex" });
+    expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+    expect(starts).toBe(1);
+    first.close();
+    await first.ended;
+
+    dropReply = false;
+    const fallback = await connect();
+    const before = sent.length;
+    expect(await fallback.statusOf(lost.operationId!)).toEqual({ ok: false, reason: "not-available" });
+    expect(await fallback.retry(lost.operationId!)).toEqual({ ok: false, reason: "not-unconfirmed" });
+    expect(sent).toHaveLength(before);
+    expect(c.controller.uncertainSends(HOST)).toMatchObject([{ operationId: lost.operationId, status: "sent" }]);
+    fallback.close();
+    await fallback.ended;
+
+    const restored = await connect({ announce: ["agent-sessions"] });
+    expect(await restored.statusOf(lost.operationId!)).toEqual({ ok: true, result: { state: "succeeded", result } });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(starts).toBe(1);
+  });
+
   it("starts each connection over: nothing accepted is kept past it", async () => {
     const { c, connect } = await setup();
     const first = await connect({ announce: ["agent-sessions"] });
@@ -284,7 +363,7 @@ describe("session capabilities over Relay", () => {
 });
 
 describe("agent sessions are negotiated, never read from a version", () => {
-  it("has no version comparison that stands for them, and only the driver announces them", () => {
+  it("has no version comparison that stands for them, and limits announcements to the service and driver", () => {
     const root = path.join(__dirname, "../../../../..");
     const sources = (...dirs: string[]) => dirs.flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true, encoding: "utf8" })
       .filter(file => file.endsWith(".ts") && !file.includes("__tests__"))
@@ -293,9 +372,9 @@ describe("agent sessions are negotiated, never read from a version", () => {
     expect(remote.length).toBeGreaterThan(50);
     for (const file of remote)
       expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/speaksAgentSessions|AGENT_SESSIONS_VERSION|version\s*>=\s*4\b/);
-    // The app's main process connects with the default (`CONTROLLER_SESSION_CAPABILITIES`): only the controller and the driver name what to announce.
     const app = sources("apps/desktop/electron").filter(file =>
-      !file.endsWith(path.join("remote-hosts", "controller.ts")) && !file.includes(path.join("remote-hosts", "driver")));
+      !file.endsWith(path.join("remote-hosts", "controller.ts"))
+      && !file.endsWith(path.join("remote-hosts", "service.ts")) && !file.includes(path.join("remote-hosts", "driver")));
     expect(app.length).toBeGreaterThan(50);
     for (const file of app) expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/\bannounce\s*:/);
   });

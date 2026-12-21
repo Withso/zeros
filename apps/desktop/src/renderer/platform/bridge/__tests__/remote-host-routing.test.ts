@@ -581,6 +581,66 @@ describe("routing follows the effective gate", () => {
     return { value, fake, report, unlisten, emit: (message: unknown) => listeners.forEach(listener => listener(message as never)) };
   }
 
+  it("requests the selected host inventory without a workspace and rejects extra account data", async () => {
+    const read = vi.fn().mockResolvedValueOnce({ ok: true, result: { agents: [], checkedAt: 100 } })
+      .mockResolvedValueOnce({ ok: true, result: { agents: [], checkedAt: 101, account: "private" } });
+    const { instance } = bridge({ hosts: [hostView({ grant: { repositories: { web: ["read", "run-agent"] } } })], commands: commands({ read }) });
+    expect(await instance.agents(HOST_A, { models: true })).toEqual({ agents: [], checkedAt: 100 });
+    expect(read).toHaveBeenCalledWith(HOST_A, "agents.list", undefined, { models: true });
+    await expect(instance.agents(HOST_A)).rejects.toThrow();
+    await expect(instance.agents(HOST_B)).rejects.toThrow();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("consumes the admitted host stream before the connected report and drops it with access", async () => {
+    const rt = runtime();
+    const stop = startRemoteWorkspaces(rt.value);
+    const routed = activeRemoteHostBridge()!;
+    const order = { bootId: CHAT, sequence: 7 };
+    const snapshot = { order, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false };
+    const stream = { hostId: HOST_A, stream: WS };
+    const sync = { ...stream, kind: "sync", mode: "resynced", seq: 0, snapshot, requests: [] };
+    const chunk = {
+      ...stream, kind: "event", order: { ...order, sequence: 8 }, seq: 1,
+      event: { kind: "update", workspaceId: WS, chatId: CHAT, turnId: CHAT, update: { sessionUpdate: "agent_message_chunk", text: "From host" } },
+    };
+    try {
+      await vi.waitFor(() => expect(routed.host(HOST_A)).toBeDefined());
+      rt.emit({ kind: "hosts", enabled: true, hosts: [hostView({ connected: false })] });
+      rt.emit(sync);
+      rt.emit(chunk);
+      expect(routed.content(HOST_A)).toBeNull();
+      rt.emit({ kind: "hosts", enabled: true, hosts: [hostView()] });
+      expect(routed.content(HOST_A)?.live[CHAT]?.text).toBe("From host");
+      expect(routed.content(HOST_B)).toBeNull();
+      rt.emit({ ...chunk, seq: 3 });
+      rt.emit({ ...chunk, seq: 4 });
+      expect(rt.fake.resync).toHaveBeenCalledTimes(1);
+      expect(routed.content(HOST_A)).toBeNull();
+      rt.emit({ ...sync, stream: CHAT });
+      expect(routed.content(HOST_A)?.stream).toBe(CHAT);
+      rt.emit({ kind: "hosts", enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] });
+      expect(routed.content(HOST_A)).toBeNull();
+      rt.emit(sync);
+      rt.emit({ kind: "hosts", enabled: false, hosts: [] });
+      rt.emit(chunk);
+      expect(routed.content(HOST_A)).toBeNull();
+      expect(rt.fake.resync).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+    expect(routed.content(HOST_A)).toBeNull();
+  });
+
+  it("asks once for a snapshot after a cold replay and never dials an unpaired host", async () => {
+    const { instance, fake } = bridge();
+    const replay = { kind: "sync", stream: CHAT, seq: 0, mode: "replayed", snapshot: null, requests: [] } as const;
+    instance.apply({ ...replay, hostId: HOST_B });
+    expect(fake.resync).not.toHaveBeenCalled();
+    instance.apply({ ...replay, hostId: HOST_A });
+    instance.apply({ ...replay, hostId: HOST_A });
+    expect(fake.resync).toHaveBeenCalledTimes(1);
+    expect(fake.connect).not.toHaveBeenCalled();
+  });
+
   it("installs the router and tells main on, then removes it before telling main off", async () => {
     const rt = runtime();
     const stop = startRemoteWorkspaces(rt.value);
