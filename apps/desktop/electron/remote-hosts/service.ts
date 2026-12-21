@@ -1,4 +1,5 @@
 import { workspaceScopeKey } from "@zeros/protocol/workspace-client";
+import { openHostReader } from "./workspace-reader";
 import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
@@ -190,7 +191,7 @@ const identityKey = (identity: RemoteHostsIdentity) => JSON.stringify([identity.
 /** Entitles nobody. */
 export const denyRemoteHosts: RemoteHostsAuthorizer = { entitled: () => false };
 
-type PromptAttachment = Pick<RemoteScope,
+type ChatAttachment = Pick<RemoteScope,
   "hostId" | "workspaceId" | "chatId" | "accountId" | "owner" | "ownerId" | "projectId" | "repositoryId" | "accessRevision">;
 
 export interface RemoteHostsServiceDeps {
@@ -740,9 +741,9 @@ export class RemoteHostsService {
   }
 
   /** Main supplies the live project membership. Only the paired host supplies the workspace binding. */
-  async openPromptQueue(caller: RemoteHostsCaller, current: () => PromptAttachment | undefined) {
+  private async attachChat(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
     if (this.refusal(caller)) return null;
-    let initial: PromptAttachment | undefined;
+    let initial: ChatAttachment | undefined;
     try { initial = current(); } catch { return null; }
     if (!initial || initial.accountId !== this.owner?.account) return null;
     const attached = { ...initial };
@@ -778,6 +779,33 @@ export class RemoteHostsService {
       if (reading && remoteHostStateBlocksExecution(reading.state)) return;
       if (workspaceScopeKey({ ...selected, ...binding }) === workspaceScopeKey(scope)) return scope;
     };
+    try { return active() ? { scope, active, controller, session } : null; }
+    catch { return null; }
+  }
+
+  async openChatReader(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
+    const suspensions = this.suspensions;
+    const attachment = await this.attachChat(caller, current);
+    if (!attachment) return null;
+    const { scope, active, session } = attachment;
+    const { hostId, workspaceId, chatId, bindingGeneration } = scope;
+    const grants = session.grant.repositories[scope.repositoryId]!;
+    const canRun = session.agentSessions && grants.includes("edit") && grants.includes("terminal");
+    return openHostReader(scope, {
+      current: () => this.suspensions === suspensions && this.sessions.get(hostId) === session && !session.closed ? active() : undefined,
+      confirm: async () => (await this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, {
+        promptTarget: { chatId, bindingGeneration },
+      })).ok,
+      pending: () => this.pending(caller, hostId),
+      ...(canRun ? { agents: () => this.read(caller, hostId, "agents.list", undefined, {}) } : {}),
+      now: () => this.now(),
+    });
+  }
+
+  async openPromptQueue(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
+    const attachment = await this.attachChat(caller, current);
+    if (!attachment) return null;
+    const { scope, active, controller } = attachment;
     try {
       if (!active()) return null;
       const queue = controller.openPromptQueue();

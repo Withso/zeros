@@ -160,6 +160,50 @@ describe("main-process draft attachments", () => {
     expect(sent).toHaveLength(count);
   });
 
+  it("limits the portable permission list to the current chat and refuses a retired binding", async () => {
+    const { service, h, current, view } = await open();
+    const destination = workspaceDestination(view.workspaceId);
+    const ask = async (chatId: string) => {
+      const turn = await service.operate(OWNER, HOST, "AGENT_PROMPT", destination, { chatId, prompt: "edit" });
+      const { turnId } = turn.result as { turnId: string };
+      h.port.permission(turnId);
+      return turnId;
+    };
+    const turnId = await ask(view.chatId);
+    const other = uuid(314);
+    expect(await service.operate(OWNER, HOST, "chats.upsert", destination, { chat: { chatId: other } })).toMatchObject({ ok: true });
+    await ask(other);
+    await expect.poll(async () => ((await service.pending(OWNER, HOST)).result as { requests: unknown[] }).requests.length).toBe(2);
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing portable reader");
+    expect(await reader.read({ method: "pending" })).toEqual({
+      ok: true, value: { method: "pending", permissions: [
+        { turnId, permissionId: expect.any(String), expiresAt: expect.any(Number), resolverEpoch: expect.any(Number) },
+      ] },
+    });
+    expect(await reader.read({ method: "status", operationId: uuid(34) })).toEqual({ ok: false, code: "unsupported" });
+    const old = h.bindings.get(view.workspaceId)!;
+    h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
+    expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "scope-changed" });
+    expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "stale-connection" });
+  });
+
+  it.each(["membership", "suspension"] as const)("drops a late portable read after a %s change", async change => {
+    const { service, carrier, current, view, hold } = await open();
+    const reader = await service.openChatReader(OWNER, current);
+    if (!reader) throw new Error("missing portable reader");
+    hold.type = "pending";
+    const reply = reader.read({ method: "pending" });
+    await until(() => hold.held, "the pending list");
+    if (change === "membership") view.accessRevision = "two";
+    else service.resume(service.suspend()!);
+    hold.type = null;
+    carrier.release();
+    expect(await reply).toMatchObject({ ok: false });
+    expect(await reader.read({ method: "pending" })).toEqual({ ok: false, code: "stale-connection" });
+    expect((await service.pending(OWNER, HOST)).ok).toBe(true);
+  });
+
   it("keeps drafts with the verified binding and retires the previous connection on a fresh sync", async () => {
     const { service, h, drafts, view, current } = await open();
     const old = h.bindings.get(view.workspaceId)!;

@@ -145,6 +145,20 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
         projectId: "project", repositoryId: "web", accessRevision: "v1",
       };
       const current = () => attachment;
+      const reader = await app.openChatReader(caller, current);
+      if (!reader) throw new Error("Could not open the portable host reader");
+      expect(reader.capabilities).toEqual(["pending", "runtime"]);
+      expect(await reader.read({ method: "pending" })).toEqual({ ok: true, value: { method: "pending", permissions: [] } });
+      const inventory = await reader.read({ method: "runtime" });
+      if (!inventory.ok || inventory.value.method !== "runtime") throw new Error("Expected the host runtime inventory");
+      expect(inventory.value.providers.find(row => row.agent.provider === "opencode")).toMatchObject({
+        agent: { provider: "opencode", allowed: true, unavailable: [] }, setup: [], logins: [],
+      });
+      const limitedReader = await limited.app.openChatReader(caller, () => ({ ...attachment, accountId: "Limited" }));
+      if (!limitedReader) throw new Error("Could not open the limited host reader");
+      expect(limitedReader.capabilities).toEqual(["pending"]);
+      expect(await limitedReader.read({ method: "runtime" })).toEqual({ ok: false, code: "unsupported" });
+      limitedReader.close();
       expect(await app.openPromptQueue({ ...caller, document: 2 }, current)).toBeNull();
       expect(await app.openPromptQueue(caller, () => ({ ...attachment, accountId: "Other" }))).toBeNull();
       expect(await app.openPromptQueue(caller, () => ({ ...attachment, repositoryId: "other" }))).toBeNull();
@@ -161,6 +175,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const restarted = await host.start();
       expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
       expect(await history()).toEqual(before);
+      expect(await reader.read({ method: "runtime" })).toMatchObject({ ok: false });
       expect(bridge.content(hostId)?.transcripts[chatId]?.entries).toEqual(before.entries);
       // Host shutdown may append session/close. Reconnecting must not deliver another prompt.
       expect(await prompts()).toEqual(sent);
