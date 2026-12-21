@@ -515,16 +515,17 @@ export class RemoteHostTransport {
     if (!this.admitting) return;
     const approved = this.approvalOnce();
     if (!this.stillApplies(scope, event, routing, approved)) return;
-    // Read after verification, which can take seconds: the clock decides last.
-    const now = this.now();
-    if (!this.promptCurrent(event, now)) return;
+    if (!this.promptCurrent(event, this.now())) return;
     for (const controllerId of this.deps.authority.activeControllerIds()) {
       const grant = this.deps.authority.grant(controllerId);
       if (!grant) continue;
       const principal = principalOf(grant);
-      if (!remoteEventVisible(grant, principal, scope, now).ok) continue;
-      if (this.deps.adapter.eventAllowed?.(principal, scope, routing.workspaceId) === false) continue;
       if (isPrompt(scope) && routing.turnGrantEpoch !== grant.epoch) continue;
+      if (!remoteEventVisible(grant, principal, scope, this.now()).ok) continue;
+      if (this.deps.adapter.eventAllowed?.(principal, scope, routing.workspaceId) === false) continue;
+      const current = this.deps.authority.grant(controllerId);
+      const now = this.now();
+      if (!remoteEventVisible(current, principal, scope, now).ok || !this.promptCurrent(event, now)) continue;
       const stream = this.stream(controllerId, grant.epoch);
       const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope, event, routing };
       stream.entries.push(entry);
@@ -1090,10 +1091,10 @@ export class RemoteHostTransport {
     if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, this.now()).ok) return false;
     if (!this.stillApplies(entry.scope, entry.event, entry.routing, approved)) return false;
-    // Grant and prompt expiry are read after verification, immediately before the send, never once per pass.
-    const now = this.now();
     if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
-    if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, now).ok) return false;
+    const grant = this.deps.authority.grant(principal.controllerId);
+    const now = this.now();
+    if (!remoteEventVisible(grant, principal, entry.scope, now).ok) return false;
     if (!this.promptCurrent(entry.event, now)) return false;
     // A content-free hint can overtake a stalled read. Only the ordered
     // event carries prompt details or advances the owner's cursor.

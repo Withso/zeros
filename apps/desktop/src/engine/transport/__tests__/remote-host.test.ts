@@ -930,7 +930,17 @@ describe("remote host transport: prompts and the clock", () => {
     expect(await A.client.call("read", list)).toMatchObject({ ok: false });
   });
 
-  it("delivers no event whose grant expired while its repository was being verified", async () => {
+  function expireOnFinalDeviceCheck(h: Harness, expiry: number) {
+    const allowed = h.adapter.eventAllowed.bind(h.adapter);
+    let checks = 0;
+    h.adapter.eventAllowed = (...args) => {
+      const result = allowed(...args);
+      if (++checks === 2) h.clock.now = expiry;
+      return result;
+    };
+  }
+
+  it.each(["repository", "device"])("delivers no event whose grant expired while checking %s access", async step => {
     const clock = { now: 1_800_000_000_000 };
     const h = await host({ clock });
     const expiresAt = clock.now + 60 * 60_000;
@@ -944,14 +954,15 @@ describe("remote host transport: prompts and the clock", () => {
     h.port.text(turn.turnId, "buffered");
 
     const again = await admit(h, a.controllerId, a.secret);
-    slowVerification(h, () => expiresAt).arm();
+    if (step === "repository") slowVerification(h, () => expiresAt).arm();
+    else expireOnFinalDeviceCheck(h, expiresAt);
     // The grant stood when the replay began; it expired during verification, so nothing is sent.
     await again.client.call("resume", { bootId: h.bootId, cursor: first.cursor }).catch(() => undefined);
     await settle();
     expect(again.client.events()).toEqual([]);
   });
 
-  it("replays no prompt whose deadline passed while its repository was being verified", async () => {
+  it.each(["repository", "device"])("replays no prompt whose deadline passed while checking %s access", async step => {
     const clock = { now: 1_800_000_000_000 };
     const h = await host({ clock });
     const a = h.controllers.issue({ repositories: { web: FULL } });
@@ -965,7 +976,8 @@ describe("remote host transport: prompts and the clock", () => {
     h.port.permission(turn.turnId, "Soon", deadline);
 
     const again = await admit(h, a.controllerId, a.secret);
-    slowVerification(h, () => deadline).arm();
+    if (step === "repository") slowVerification(h, () => deadline).arm();
+    else expireOnFinalDeviceCheck(h, deadline);
     // Live when the replay began; past its deadline once verified, so it is not sent.
     expect(await again.client.call("resume", { bootId: h.bootId, cursor: first.cursor })).toMatchObject({ ok: true, result: { replayed: 0 } });
     await settle();
