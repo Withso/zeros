@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { hostProfileLayout } from "../../../src/engine/host/profile";
+import { inspectProfileOwner } from "../../../src/engine/profile-owner";
 import { hostServiceLabel, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
 import { accountControllerProfile } from "../controller-identity";
 import { internalController } from "../internal-controller";
@@ -10,7 +12,7 @@ import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { waitConfirmed } from "./journey";
 
-it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches a second desktop to a running registered profile without importing the workspace", async () => {
+it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches desktops to a CLI-owned profile and recovers its workspaces after an unexpected exit", async () => {
   const fixture = await installedDirectHost();
   const { folder, staging, node, profile, script, cli, terminal, git, repo } = fixture;
   const caller = { contents: 1, document: 1, appWindow: true };
@@ -141,8 +143,64 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches a second desk
     expect(await resumed.app.read(caller, hostId, "workspace.list", undefined, {}))
       .toMatchObject({ ok: true, result: { workspaces: [{ workspaceId: ownId }] } });
     expect(JSON.stringify(resumed.events)).not.toContain(workspaceId);
+
+    const { dataDir, lockFile } = hostProfileLayout(profile);
+    const owner = () => inspectProfileOwner(dataDir);
+    const before = status();
+    expect(before).toMatchObject({ hostId, profileId, pid: restarted.pid });
+    const writer = owner();
+    expect(writer).toMatchObject({ mode: "host", pid: restarted.pid });
+    const contender = fixture.competingStart();
+    await expect.poll(contender.busy, { timeout: 15_000 }).toBe(true);
+    expect(await contender.exit).toBe(1);
+    expect(contender.ready()).toBe(false);
+    expect(status()).toMatchObject({ bootId: before.bootId, pid: restarted.pid });
+    expect(owner()).toEqual(writer);
+
+    const pairing = regular.app.hosts(caller).hosts[0]!.pairing;
+    const bindings = cli("host", "workspaces", "list");
+    const worktrees = git("worktree", "list", "--porcelain");
+    const roots = worktrees.split("\n").filter(line => line.startsWith("worktree ")).map(line => line.slice("worktree ".length));
+    expect(roots).toHaveLength(3);
+    const renamed = { ...chat, title: randomUUID() };
+    expect(await regular.app.operate(caller, hostId, "chats.upsert", dest, { chat: renamed }))
+      .toMatchObject({ ok: true, result: { chat: renamed } });
+    await restarted.crash();
+    await expect.poll(() => regular.app.hosts(caller).hosts[0]?.connected).toBe(false);
+    expect(await regular.app.connect(caller, hostId)).toMatchObject({ ok: false, reason: "not-connected" });
+    expect(regular.app.hosts(caller).hosts).toMatchObject([{ hostId, pairing, carrier: "local", state: "host-not-running" }]);
+    expect(await regular.app.operate(caller, hostId, "checkout.create", dest, { path: "offline.txt", text }))
+      .toMatchObject({ ok: false, reason: "not-connected" });
+    expect(owner()).toBeNull();
+
+    regular.events.length = 0;
+    const recovered = await fixture.start();
+    const after = status();
+    expect(after).toMatchObject({ hostId, profileId, pid: recovered.pid });
+    expect(after.bootId).not.toBe(before.bootId);
+    const nextWriter = owner();
+    expect(nextWriter).toMatchObject({ mode: "host", pid: recovered.pid });
+    expect(nextWriter?.bootId).not.toBe(writer?.bootId);
+    expect(regular.app.hosts(caller).hosts[0]?.connected).toBe(false);
+    expect(await regular.app.connect(caller, hostId)).toMatchObject({ ok: true });
+    expect(regular.app.hosts(caller).hosts).toMatchObject([{ hostId, pairing, carrier: "local", connected: true }]);
+    expect(regular.events.filter(event => event.kind === "sync")).toMatchObject([{
+      hostId, mode: "resynced", snapshot: { workspaces: expect.arrayContaining([
+        expect.objectContaining({ workspaceId, chats: [expect.objectContaining(renamed)] }),
+        expect.objectContaining({ workspaceId: ownId }),
+      ]) },
+    }]);
+    expect(await regular.app.read(caller, hostId, "chats.list", dest, {}))
+      .toMatchObject({ ok: true, result: { chats: [renamed] } });
+    expect(await regular.app.read(caller, hostId, "checkout.read", dest, { path: "preserved.txt" }))
+      .toMatchObject({ ok: true, result: { text } });
+    expect(cli("host", "workspaces", "list")).toBe(bindings);
+    expect(git("worktree", "list", "--porcelain")).toBe(worktrees);
+    for (const root of [...roots, regular.home]) expect(existsSync(join(root, "offline.txt"))).toBe(false);
     cli("host", "stop");
-    expect(await restarted.exit).toBe(0);
+    expect(await recovered.exit).toBe(0);
+    expect(existsSync(lockFile)).toBe(false);
+    expect(owner()).toBeNull();
   } finally {
     for (const service of services) service.contentsEnded(caller.contents);
     vi.unstubAllEnvs();

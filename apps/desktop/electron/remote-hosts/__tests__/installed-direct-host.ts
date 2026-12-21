@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { constants } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node-pty";
 import { expect } from "vitest";
@@ -19,19 +20,29 @@ export async function installedDirectHost() {
   const phrase = randomBytes(32).toString("hex");
   const cli = (...args: string[]) => execFileSync(node, ["--no-global-search-paths", script, ...args, ...profileArgs], options);
   const procs = new Set<ReturnType<typeof spawn>>();
-  function terminal(args: string[], answers: [string, string][]) {
-    const child = spawn(node, ["--no-global-search-paths", script, ...args, ...profileArgs], { cwd: folder, env, cols: 200 });
+  function terminal(args: string[], answers: [string, string][], launcher = script) {
+    const child = spawn(node, ["--no-global-search-paths", launcher, ...args, ...profileArgs], { cwd: folder, env, cols: 200 });
     procs.add(child);
     let log = "";
     child.onData(chunk => {
       log += chunk;
       if (answers.length && log.includes(answers[0]![0])) child.write(answers.shift()![1] + "\r");
     });
-    const exit = new Promise<number>(resolve => child.onExit(event => {
+    const exited = new Promise<{ exitCode: number; signal?: number }>(resolve => child.onExit(event => {
       procs.delete(child);
-      resolve(event.exitCode);
+      resolve(event);
     }));
-    return { exit, ready: () => log.includes("Zeros host is running") };
+    return {
+      pid: child.pid,
+      exit: exited.then(event => event.exitCode),
+      ready: () => log.includes("Zeros host is running"),
+      busy: () => log.includes("in use by another host process"),
+      async crash() {
+        if (!procs.has(child)) throw new Error("Fixture process already exited");
+        child.kill("SIGKILL");
+        expect((await exited).signal).toBe(constants.signals.SIGKILL);
+      },
+    };
   }
   function cleanup() {
     for (const child of procs) child.kill();
@@ -41,7 +52,16 @@ export async function installedDirectHost() {
     const release = join(folder, "release");
     const input = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });
     execFileSync(node, ["scripts/build-internal-release.mjs", "1", release], { input, env, timeout: 60000 });
-    execFileSync(node, ["--no-global-search-paths", join(release, "manager.cjs"), "install", pkg, release], options);
+    const install = (dir: string) => execFileSync(node, [
+      "--no-global-search-paths", join(release, "manager.cjs"), "install", dir, release,
+    ], options);
+    install(pkg);
+    // A second installation reaches the profile lock even while the first launcher holds run.lock.
+    const competingStart = () => {
+      const other = join(folder, "other");
+      install(other);
+      return terminal(["host", "start"], [["Host unlock phrase", phrase]], join(other, "zeros.cjs"));
+    };
     const repo = join(folder, "repo");
     mkdirSync(repo);
     const git = (...args: string[]) => execFileSync("git", args, { ...options, cwd: repo });
@@ -57,7 +77,7 @@ export async function installedDirectHost() {
     };
     const host = await start();
     cli("host", "repositories", "approve", "web", repo);
-    return { staging, folder, profile, node, script, profileArgs, cli, terminal, git, repo, host, start, cleanup };
+    return { staging, folder, profile, node, script, profileArgs, cli, terminal, git, repo, host, start, competingStart, cleanup };
   } catch (error) {
     cleanup();
     throw error;
