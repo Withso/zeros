@@ -20,6 +20,9 @@ import * as identity from "../controller-identity";
 import { internalController } from "../internal-controller";
 import { startGitFixture } from "./git-http-fixture";
 import { fixtureSealing } from "./controller-fixtures";
+import { RemoteHostsService, type RemoteHostsEvent } from "../service";
+import { installOpenCode } from "./installed-opencode";
+import { offlineOpenCode } from "./installed-direct-host";
 
 // The Windows guest hosts the real package. Its loopback peer has no Mac keychain or POSIX directory sync.
 function fixturePeer(root: string) {
@@ -66,7 +69,13 @@ function fixturePeer(root: string) {
   });
 }
 
-it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay, resumes without a controller socket and takes owner commands while running", async () => {
+it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay, resumes without a controller socket and takes owner commands while running",
+  () => exerciseHost(), 200_000);
+
+const archive = process.env.ZEROS_TEST_RELAY_OPENCODE_ARCHIVE;
+it.runIf(!!archive)("resumes managed OpenCode over Relay and edits only the approved worktree", () => exerciseHost(archive), 300_000);
+
+async function exerciseHost(openCodeArchive?: string) {
   const signer = generateDeviceKey().signer;
   const peer = generateDeviceKey().signer;
   const run = { ...provision("free"), participants: { host: signer.publicKey, controller: peer.publicKey } };
@@ -83,25 +92,27 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
   const root = join(dir, "private");
   const pkg = join(dir, "portable");
   const repo = join(dir, "repo");
-  const env = { HOME: dir, USERPROFILE: dir, TMP: dir, TEMP: dir, TMPDIR: dir, PATH: process.env.PATH,
+  const env = { ...(openCodeArchive && offlineOpenCode), HOME: dir, USERPROFILE: dir, TMP: dir, TEMP: dir, TMPDIR: dir, PATH: process.env.PATH,
     ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, APPDATA: join(dir, "Roaming"), LOCALAPPDATA: join(dir, "Local") }) };
   const profile = { userData: join(dir, "owner"), account: "owner", installation: randomUUID(),
     environment: "staging" as const, sealing: fixtureSealing() };
   let publishing: Record<string, unknown> | undefined;
   let upstream: Awaited<ReturnType<typeof startGitFixture>> | undefined;
+  let provider: Awaited<ReturnType<typeof installOpenCode>> | undefined;
   let cleanup: (() => Promise<void>) | undefined;
   let remove: (() => Promise<unknown>) | undefined;
   let client: ReturnType<typeof internalController> | undefined;
   try {
     const { origin } = await runtime.ready;
     execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60000 });
+    if (openCodeArchive) provider = await installOpenCode({ folder: dir, profile: root, repo }, { archive: openCodeArchive });
     mkdirSync(repo);
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, env, stdio: "ignore" });
     git("init", "-b", "main");
     // Host Git reads no global config: commits and merges take the repository's own identity.
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.invalid");
-    writeFileSync(join(repo, "README.md"), "initial");
+    writeFileSync(join(repo, "README.md"), provider ? "original" : "initial");
     git("add", "README.md");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "seed");
     mkdirSync(profile.userData, { mode: 0o700 });
@@ -183,6 +194,46 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     const created = await initial.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
     expect(created.ok).toBe(true);
     const dest = { kind: "workspace" as const, hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
+    if (provider) {
+      const path = "README.md", text = "before approval";
+      const original = await initial.session.read("checkout.read", dest, { path });
+      expect(original).toMatchObject({ ok: true, result: { text: "original" } });
+      const { digest } = original.result as { digest: string };
+      expect(await initial.session.operate("checkout.write", dest, { path, text, expectedDigest: digest })).toMatchObject({ ok: true });
+      client.shutdown();
+      const trees = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repo, env, encoding: "utf8" })
+        .split(/\r?\n/).filter(line => line.startsWith("worktree "));
+      expect(trees).toHaveLength(2);
+      const caller = { contents: 7, document: 1, appWindow: true };
+      const events: RemoteHostsEvent[] = [];
+      const open = () => {
+        const current = controller();
+        client = current;
+        const app = new RemoteHostsService({
+          controller: () => current, identity: () => ({ account: "peer", session: "test" }),
+          authorizer: { entitled: identity => identity.account === "peer" }, emit: (_, event) => events.push(event),
+        });
+        expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
+        return app;
+      };
+      let app = open();
+      const context = { hostId, caller, events, reopen: () => app = open(), home: peerDir, text,
+        workspaceId: dest.workspaceId, edited: trees[1]!.slice("worktree ".length) };
+      expect(await app.connect(caller, hostId)).toMatchObject({ ok: true });
+      await provider.run(app, context, "deny");
+      app.contentsEnded(caller.contents);
+      await cleanup!();
+      cleanup = undefined;
+      const resumed = await start("resume");
+      app = open();
+      expect(await app.connect(caller, hostId)).toMatchObject({ ok: true });
+      await provider.run(app, context, "cancel");
+      await provider.run(app, context, "allow");
+      await resumed.admin("revoke", { controllerId });
+      await expect.poll(() => app.hosts(caller).hosts[0]?.state).toBe("access-revoked");
+      app.contentsEnded(caller.contents);
+      return;
+    }
     for (const [operation, capability] of Object.entries(REMOTE_OPERATIONS)) {
       if (Object.hasOwn(HOST_OPERATION_PARAMS, operation) || Object.hasOwn(HOST_READ_PARAMS, operation)) continue;
       const destination = capability === "create-workspace" ? { kind: "repository" as const, hostId, repositoryId: "web" } : dest;
@@ -434,6 +485,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
     await last.admin("revoke", { controllerId: approval.controllerId });
     expect(await session.ended).toMatchObject({ state: "access-revoked" });
   } finally {
+    provider?.close();
     client?.shutdown();
     vi.restoreAllMocks();
     try { await cleanup?.(); } finally {
@@ -441,8 +493,9 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed hos
         await upstream?.close();
         await runtime.dispose();
         worker.dispose();
+        if (openCodeArchive && process.platform !== "win32") execFileSync("chmod", ["-R", "u+rwX", dir]);
         rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
       }
     }
   }
-}, 200000);
+}

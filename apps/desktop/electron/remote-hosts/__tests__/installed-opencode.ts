@@ -4,23 +4,45 @@ import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { expect } from "vitest";
-import { openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
+import { expect, vi } from "vitest";
+import { agentCli, managedOpenCode } from "../../../src/engine/host/agent-cli";
+import { windowsProviderEnvironment } from "../../../src/engine/host/windows-provider-env";
+import { openCodeHostRuntime as openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
 import type { RemoteHostPrompt } from "../controller";
 import type { RemoteHostsCaller, RemoteHostsEvent, RemoteHostsService } from "../service";
 import { offlineOpenCode, type installedDirectHost } from "./installed-direct-host";
 
-type Fixture = Awaited<ReturnType<typeof installedDirectHost>>;
+type Fixture = Pick<Awaited<ReturnType<typeof installedDirectHost>>, "folder" | "profile" | "repo">;
 
-export async function installOpenCode(fixture: Fixture, binary: string) {
+async function installArchive(home: string, archive: string) {
+  const managed = managedOpenCode(home);
+  if (!managed) throw new Error("Missing host target");
+  const target = openCodeRuntime.targets[process.platform + "-" + process.arch]!;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    expect(String(input)).toBe(target.archiveUrl);
+    return new Response(new Uint8Array(readFileSync(archive)));
+  });
+  try {
+    for (let i = 0; i < 2; i++)
+      expect(await agentCli(["install", "opencode"], { home, interactive: false, out() {} })).toBe(0);
+    expect(fetch).toHaveBeenCalledOnce();
+    return managed.executable;
+  } finally {
+    fetch.mockRestore();
+  }
+}
+
+export async function installOpenCode(fixture: Fixture, binary: string | { archive: string }) {
   const { folder, profile } = fixture;
   const bin = join(folder, ".local", "bin");
   mkdirSync(bin, { recursive: true, mode: 0o700 });
-  const executable = join(bin, "opencode");
-  copyFileSync(binary, executable);
+  const executable = typeof binary === "string" ? join(bin, "opencode") : await installArchive(folder, binary.archive);
+  if (typeof binary === "string") {
+    copyFileSync(binary, executable);
+    chmodSync(executable, 0o700);
+  }
   const hash = createHash("sha256").update(readFileSync(executable)).digest("hex");
   expect(hash).toBe(openCodeRuntime.targets[`${process.platform}-${process.arch}`]?.executableSha256);
-  chmodSync(executable, 0o700);
   for (const name of ["claude", "codex", "cursor-agent", "agy"])
     writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { flag: "wx", mode: 0o700 });
 
@@ -28,7 +50,11 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
   const path = "README.md";
   const steps = ["deny", "cancel", "allow", "revoke"] as const;
   const contextSeen: string[][] = [];
-  const approved = `${marker}-${steps.indexOf("allow") + 1}`;
+  const windows = process.platform === "win32";
+  const commandFor = (n: number) => windows
+    ? `cmd.exe /d /c ">${path} echo ${marker}-${n}"`
+    : `printf %s ${marker}-${n} > ${path}`;
+  const approved = `${marker}-${steps.indexOf("allow") + 1}${windows ? "\r\n" : ""}`;
   let modelSelected = true;
   // The model each agent request must name; titles always use the small model.
   let expectedModel = "qwenlocal";
@@ -47,7 +73,7 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     if (body.tools?.length && body.messages.at(-1)?.role !== "tool") {
       const messages = JSON.stringify(body.messages.filter(message => message.role === "user"));
       contextSeen.push(steps.filter(step => messages.includes(`Run local check ${step}`)));
-      const command = `printf %s ${marker}-${contextSeen.length} > ${path}`;
+      const command = commandFor(contextSeen.length);
       send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${contextSeen.length}`, type: "function",
         function: { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
       send({}, "tool_calls");
@@ -81,8 +107,11 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
         options: { baseURL: `http://127.0.0.1:${address.port}/v1` },
         models: { qwenlocal: { name: "Local Qwen" }, qwenalt: { name: "Local Qwen Alt" } } } },
     }), { flag: "wx", mode: 0o600 });
+    const paths = windows ? windowsProviderEnvironment(folder, folder, process.env.SystemRoot) : { PATH: "/usr/bin:/bin" };
+    if (!paths) throw new Error("Missing private provider environment");
     execFileSync(executable, ["auth", "import", "--standalone"], {
-      cwd: folder, env: { PATH: "/usr/bin:/bin", HOME: folder, ...offlineOpenCode }, timeout: 15_000, stdio: ["pipe", "ignore", "ignore"],
+      cwd: folder, env: { ...paths, HOME: folder, CLAUDE_CONFIG_DIR: join(folder, ".claude"), ...offlineOpenCode },
+      timeout: 15_000, windowsHide: true, stdio: ["pipe", "ignore", "ignore"],
       input: JSON.stringify([{ integrationID: "localtest", id: "local-fixture", label: "test", active: true, value: { type: "key", key: "local-only" } }]),
     });
   } catch (error) {
@@ -100,7 +129,9 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     const inventory = await app.read(caller, hostId, "agents.list", undefined, { refresh: true });
     const agents = (inventory.result as { agents: { provider: string }[] }).agents;
     expect(agents.find(row => row.provider === "opencode")).toMatchObject({
-      installed: { version: openCodeRuntime.version, supported: true }, signIn: "configured", allowed: true, unavailable: [],
+      ...(typeof binary === "string" && { installed: { version: openCodeRuntime.version, supported: true } }),
+      runtime: { version: openCodeRuntime.version, source: typeof binary === "string" ? "installed" : "managed", supported: true },
+      signIn: "configured", allowed: true, unavailable: [],
     });
     if (decision === "deny") {
       expect(await app.operate(caller, hostId, "chats.upsert", dest, { chat: { chatId, title: "Local test", agentId: "opencode" } }))
@@ -133,7 +164,7 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     const ordinal = steps.indexOf(decision) + 1;
     expect(modelSelected, "selected loopback model").toBe(true);
     expect(accountSelected, "selected test account").toBe(true);
-    expect(permission.title.includes(`printf %s ${marker}-${ordinal} > ${path}`), "command shown for approval").toBe(true);
+    expect(permission.title.includes(commandFor(ordinal)), "command shown for approval").toBe(true);
     const answer = { destination: { hostId, workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId, kind: "permission" };
     if (decision === "deny") {
       app.contentsEnded(caller.contents);
@@ -172,7 +203,7 @@ export async function installOpenCode(fixture: Fixture, binary: string) {
     const expected = decision === "allow" ? approved : text;
     expect(readFileSync(join(edited, path), "utf8")).toBe(expected);
     expect(await app.read(caller, hostId, "git.diff", dest, {}))
-      .toMatchObject({ ok: true, result: { patch: expect.stringContaining("+" + expected) } });
+      .toMatchObject({ ok: true, result: { patch: expect.stringContaining("+" + expected.replace(/\r\n$/, "")) } });
     expect(existsSync(join(home, path))).toBe(false);
     expect(readFileSync(join(fixture.repo, path), "utf8")).toBe("original");
     const history = await app.read(caller, hostId, "messages.window", dest, { chatId });
