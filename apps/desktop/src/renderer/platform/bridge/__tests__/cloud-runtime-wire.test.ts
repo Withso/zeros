@@ -189,6 +189,25 @@ describe("cloud runtime wire routing", () => {
       }).result,
     ).toEqual({ messages: [{ payload }] });
   });
+  it.each(["", "-chat"])("does not collapse chat IDs matching a run terminal%s", suffix => {
+    const native = [runSessionId(key) + suffix, runSessionId(scope.root) + suffix];
+    const ids = native.map(id => cloudScopedId(scope, id));
+    const list = cloudIncoming(scope, {
+      type: "WORKSPACE_RESPONSE", op: "chats.list",
+      result: { chats: native.map(id => ({ id, folder: scope.root })), chatDeletions: native, messageResets: native },
+    });
+    expect(list.result).toEqual({ chats: ids.map(id => ({ id, folder: key })), chatDeletions: ids, messageResets: ids });
+    for (const [index, chatId] of ids.entries()) {
+      expect(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId } }).params)
+        .toEqual({ chatId: native[index] });
+      expect(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op: "chats.delete", params: { id: chatId } }).params)
+        .toEqual({ id: native[index] });
+      expect(cloudIncoming(scope, { type: "DB_CHANGED", chatId: native[index] }).chatId).toBe(chatId);
+    }
+    expect(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op: "chats.titleSeeds", params: { chatIds: ids } }).params)
+      .toEqual({ chatIds: native });
+  });
+
   it("maps notification and run-terminal envelopes while preserving their content", () => {
     const update = { sessionUpdate: "tool_call", toolCallId: "native" };
     expect(
