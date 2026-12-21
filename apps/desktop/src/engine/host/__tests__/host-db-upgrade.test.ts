@@ -36,6 +36,16 @@ function hostDbAt(target: string, version: number): void {
   db.close();
 }
 
+function legacyDevice(db: Database.Database) {
+  const identity = { hostId: randomUUID(), profileId: randomUUID() };
+  const controllerId = randomUUID();
+  const key = generateDeviceKey().signer.publicKey;
+  db.prepare(`INSERT INTO host_controllers
+    (controller_id, host_id, profile_id, credential_kind, device_key, display_name, grant_epoch, repositories, issued_at)
+    VALUES (?, ?, ?, 'device', ?, 'Mac', 1, '{"web":["read"]}', 1)`).run(controllerId, identity.hostId, identity.profileId, key);
+  return { identity, controllerId, key };
+}
+
 function schema(db: Database.Database): Array<{ type: string; name: string; sql: string | null }> {
   return db.prepare("SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations' ORDER BY type, name").all() as never;
 }
@@ -72,12 +82,32 @@ describe("host.db upgrades from every schema version", () => {
     expect(schema(db)).toEqual(fresh);
   });
 
+  it("keeps a paired device and its repository access after an interrupted schema 17 upgrade", () => {
+    const target = file();
+    hostDbAt(target, 17);
+    const previous = openSqlite(target);
+    const { identity, controllerId, key } = legacyDevice(previous);
+    previous.exec(`CREATE TRIGGER interrupt_scope BEFORE INSERT ON schema_migrations WHEN NEW.version = 18
+      BEGIN SELECT RAISE(ABORT, 'interrupted scope'); END;`);
+    previous.close();
+    expect(() => openHostStateDb(target, { bootId: randomUUID() })).toThrow("interrupted scope");
+    const old = openSqlite(target);
+    try {
+      expect(old.prepare("SELECT * FROM host_controllers").get()).not.toHaveProperty("workspace_scope");
+      old.exec("DROP TRIGGER interrupt_scope");
+    } finally { old.close(); }
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    const upgraded = new HostControllers(db, identity);
+    expect(upgraded.byDeviceKey(key)).toMatchObject({ controllerId, epoch: 1, repositories: { web: ["read"] } });
+    expect(upgraded.workspaceScope(controllerId)).toBe("repository");
+  });
+
   it("keeps schema 9 routes usable until a new pass is presented and never changes their generation", () => {
     const target = file();
     hostDbAt(target, 9);
     const old = openSqlite(target);
-    const { controllerId } = new HostControllers(old, { hostId: randomUUID(), profileId: randomUUID() })
-      .register({ repositories: { web: ["read"] }, displayName: "Mac", deviceKey: generateDeviceKey().signer.publicKey });
+    const { controllerId } = legacyDevice(old);
     const insert = old.prepare(`INSERT INTO host_relay_routes (room_id, pass_id, scope, expires_at, controller_id)
       VALUES ('room', ?, ?, 500, ?)`);
     for (const scope of ["session", "reentry"]) insert.run(scope, scope, controllerId);

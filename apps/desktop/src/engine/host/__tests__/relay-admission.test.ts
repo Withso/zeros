@@ -152,7 +152,7 @@ it("preserves only the claim and deadline across restart, requires a new confirm
   expect(second.approve).toThrow();
   second.decide(second.confirm.frame);
   expect(() => current.auth.approve(second.confirm.frame.pairingId, "0000000", input)).toThrow();
-  second.approve();
+  current.auth.approve(second.confirm.frame.pairingId, second.confirm.code, { ...input, ownWorkspaces: true });
   second.close(); // The verdict was lost.
   restart();
   const recovery = requestPair(inv, key);
@@ -161,6 +161,7 @@ it("preserves only the claim and deadline across restart, requires a new confirm
   if (body.type !== "pair-verdict") throw new Error("missing registration");
   expect(current.controllers.list()).toHaveLength(1);
   expect(current.controllers.deviceKey(body.controllerId)).toBe(key.publicKey);
+  expect(current.controllers.workspaceScope(body.controllerId)).toBe("created");
   expect(() => admit(body.session, device(), body.controllerId)).toThrow("no-challenge");
   const conn = admit(body.session, key, body.controllerId);
   const admitted = await conn.authenticate();

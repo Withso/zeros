@@ -749,6 +749,17 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         END;
     `,
   },
+  {
+    version: 18,
+    name: "device workspace visibility",
+    sql: `
+      ALTER TABLE host_controllers ADD COLUMN workspace_scope TEXT NOT NULL DEFAULT 'repository'
+        CHECK (workspace_scope IN ('repository', 'created'));
+      CREATE TRIGGER host_controller_workspace_scope_fixed BEFORE UPDATE OF workspace_scope ON host_controllers
+        WHEN NEW.workspace_scope IS NOT OLD.workspace_scope
+        BEGIN SELECT RAISE(ABORT, 'A paired device cannot change workspace scope'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

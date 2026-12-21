@@ -30,6 +30,26 @@ function setup() {
 }
 
 describe("host controller credentials", () => {
+  it("keeps device workspace scope through regrant and refuses to widen it in storage", () => {
+    const { db, controllers } = setup();
+    const repositories: RemoteGrant["repositories"] = { web: ["create-workspace", "read"] };
+    const pair = (n: number, ownWorkspaces?: true) => controllers.register({
+      deviceKey: Buffer.alloc(32, n).toString("base64url"), displayName: "Tablet", repositories, ownWorkspaces,
+    }).controllerId;
+    const restricted = pair(1, true);
+    const regular = pair(2);
+    expect(controllers.workspaceScope(regular)).toBe("repository");
+    expect(controllers.workspaceScope(uuid(99))).toBeUndefined();
+    expect(new HostControllers(db, { hostId: HOST, profileId: OTHER_PROFILE }).workspaceScope(regular)).toBeUndefined();
+    expect(controllers.workspaceScope(restricted)).toBe("created");
+    expect(controllers.regrant(restricted, { repositories })).toMatchObject({ epoch: 2 });
+    expect(() => db.prepare("UPDATE host_controllers SET workspace_scope = 'repository', grant_epoch = 3 WHERE controller_id = ?")
+      .run(restricted)).toThrow(/workspace scope/);
+    expect(controllers.workspaceScope(restricted)).toBe("created");
+    expect(controllers.revoke(restricted)).toMatchObject({ epoch: 3 });
+    expect(controllers.workspaceScope(restricted)).toBeUndefined();
+  });
+
   it("issues a random secret once and stores only a hash bound to the host, profile and controller", () => {
     const { db, controllers } = setup();
     const a = controllers.issue({ repositories: { web: ["read", "run-agent"] } });

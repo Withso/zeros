@@ -1,5 +1,3 @@
-// Internal builds only. The owner's terminal is this host's only admin
-// channel: the child opens no socket, and no controller can approve itself.
 import { fork, type ChildProcess } from "node:child_process";
 import { createCipheriv, createDecipheriv, createPrivateKey, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
@@ -14,6 +12,7 @@ import { relayEndpoint, relayHeaders, type TestRelayTarget } from "../../../elec
 import { CliLoginEnded, CliLoginPending, runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "../../cli-account";
 import { hiddenLine } from "../../cli-vault";
 import { RelayChildLink } from "../transport/relay-child";
+import { OWN_WORKSPACES_NOTICE } from "./approval-args";
 import { deviceSigner, generateDeviceKey } from "./device-keys";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { normalizeCode } from "./cli";
@@ -33,7 +32,7 @@ import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
 
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
-  "[--repository <id>=<folder>]... [--grant <capability,...>] [--terminal] [--stored-unlock]";
+  "[--repository <id>=<folder>]... [--grant <capability,...>] [--own-workspaces] [--terminal] [--stored-unlock]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
 export const RELAY_INVITE_USAGE = "Expected host invite --reentry --profile <folder>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
@@ -80,7 +79,7 @@ export type RelayHostDeps = {
 };
 type Options = {
   target: TestRelayTarget; origin: string; root: string; lease?: string; terminal: boolean; storedUnlock: boolean;
-  repositories: Map<string, string>; grant: string[];
+  repositories: Map<string, string>; grant: string[]; ownWorkspaces?: true;
 };
 /** A refusal the owner reads, with the exit code a service manager acts on. */
 class Refused extends Error {
@@ -92,6 +91,11 @@ function parse(args: readonly string[]): Options | null {
   const options: Partial<Options> = { terminal: false, storedUnlock: false, repositories: new Map(), grant: ["read"] };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
+    if (flag === "--own-workspaces") {
+      if (options.ownWorkspaces) return null;
+      options.ownWorkspaces = true;
+      continue;
+    }
     if (flag === "--terminal" || flag === "--stored-unlock") {
       const name = flag === "--terminal" ? "terminal" : "storedUnlock";
       if (options[name]) return null;
@@ -425,7 +429,8 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const admin = childAdmin(child);
     const link = new RelayChildLink(child);
     const started = await admin.send("start", { mode: "resume", root: options.root, unlock, token, environment,
-      roomId: saved.roomId, roomKey: signer.publicKey, terminal: options.terminal });
+      roomId: saved.roomId, roomKey: signer.publicKey, terminal: options.terminal,
+      ...(options.ownWorkspaces && { ownWorkspaces: true }) });
     unlock.fill(0);
     unlock = undefined;
     const hostId = String((started.identity as { hostId?: unknown } | undefined)?.hostId ?? "");
@@ -488,6 +493,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const summary = [...options.repositories.keys()].map(id => `${id} (${options.grant.join(", ")})`).join("; ");
     const decide = async (offer: Offer) => {
       out(`Pairing request from "${offer.name}", device key ${deviceKeyFingerprint(String(offer.controllerKey))}, for ${summary}.`);
+      if (options.ownWorkspaces) out(OWN_WORKSPACES_NOTICE);
       out("Type the 6-character code shown on that device to approve it, or press Enter to refuse.");
       // `zeros host` in another terminal can answer the same request through the admin channel.
       const asked = new AbortController();

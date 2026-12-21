@@ -272,6 +272,7 @@ export function composeHostServices(
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     ...(options.access ? { access: options.access } : {}),
     grant: controllerId => controllers.grant(controllerId),
+    workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now),

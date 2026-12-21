@@ -103,7 +103,11 @@ zeros host stop --profile <host-directory>
 
 The six characters compare a single pending signed pairing. They cannot locate a host, establish transport or grant access alone. The owner still selects the permissions for each repository and approves explicitly. `zeros connect <comparison-code> --profile <host-directory>` remains as the older name of `zeros host pair`. Use `zeros host pairing review` to enter the comparison code at a prompt instead of on the command line.
 
-The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
+To limit a new pairing, run `zeros host pair <comparison-code> --profile <host-directory> --own-workspaces` or use the same flag with `zeros connect`. The device can list and open only workspaces it creates with that pairing. Grant Read and Create workspace on the intended repositories. A new pairing has a new identity. Revoking and pairing again does not recover the old pairing's workspaces. Existing pairings keep their original repository access.
+
+For a foreground Relay host, `zeros host start --relay <origin> --profile <host-directory> --own-workspaces` applies this limit to every new pairing approved during that run, including approvals from another terminal. Restarting preserves the limit on those pairings. The option limits workspace visibility in the host protocol. Git history remains shared, and approved commands and agents still run as the host user. Only grant those capabilities to trusted devices.
+
+The devices and grants lists mark a restricted pairing as `own workspaces only` and include `ownWorkspaces: true` in its JSON entry. The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
 
 ## Retire and remove one workspace on an installed host
 

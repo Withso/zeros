@@ -237,7 +237,7 @@ it("needs host init, the profile's phrase, a preview login and a staff account b
   expect(await w.run(["--relay", w.origin]).done).toBe(2);
   expect(w.errors.pop()).toBe(RELAY_HOST_USAGE);
   for (const args of [["--relay", "https://example.com"], ["--relay", "http://localhost:1"], ["--grant", "everything"],
-    ["--repository", "web=relative"], ["--preview", "zd-1/short"], ["--terminal", "--terminal"]])
+    ["--repository", "web=relative"], ["--preview", "zd-1/short"], ["--terminal", "--terminal"], ["--own-workspaces", "--own-workspaces"]])
     expect(await w.run([...w.base, ...args]).done).toBe(2);
   expect(await w.run([...w.base.slice(0, 2), "--profile", join(w.dir, "missing")]).done).toBe(1);
   expect(await w.run(w.base, { phrase: "not the host phrase" }).done).toBe(1);
@@ -584,7 +584,7 @@ it("lets a paired device back in through its recovery pass once the room is regi
 it("takes pairing, workspace and stop commands from another terminal while the Relay host runs", async () => {
   const w = await setup();
   const owner = terminal();
-  const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo], { lines: owner.lines });
+  const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo, "--own-workspaces"], { lines: owner.lines });
   onTestFinished(async () => { await run.stop(); });
   await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
   const status = await callHostAdmin(w.root, { op: "status" });
@@ -602,7 +602,7 @@ it("takes pairing, workspace and stop commands from another terminal while the R
     let code = "";
     const paired = controller.pairRelay({ invitation, label: "Host", source: "copied-text", controllerName: name,
       confirmCode: async view => { code = view.code; return true; } });
-    return { paired, code: () => code };
+    return { paired, code: () => code, controller };
   };
   const offer = async () => {
     const reviewed = await callHostAdmin(w.root, { op: "relay.review" });
@@ -612,7 +612,9 @@ it("takes pairing, workspace and stop commands from another terminal while the R
   await expect.poll(offer, { timeout: 15_000 }).toBeTruthy();
   const { pairingId } = (await offer())!;
   await expect.poll(() => w.output.some(line => line.startsWith('Pairing request from "Peer"')), { timeout: 15_000 }).toBe(true);
-  const approve = (code: string, id = pairingId) => callHostAdmin(w.root, { op: "relay.approve", pairingId: id, code, repositories: { web: ["read"] } });
+  const approve = (code: string, id = pairingId) => callHostAdmin(w.root, {
+    op: "relay.approve", pairingId: id, code, repositories: { web: ["read", "create-workspace"] },
+  });
   expect(await callHostAdmin(w.root, { op: "relay.approve", pairingId: randomUUID(), code: peer.code(), repositories: { web: ["read"] } }))
     .toEqual({ ok: false, reason: "not-confirmed" });
   expect(await approve(peer.code())).toMatchObject({ ok: true, paired: { controllerId: expect.any(String) } });
@@ -631,6 +633,24 @@ it("takes pairing, workspace and stop commands from another terminal while the R
   const listed: string[] = [];
   expect(await runInternalHost(["workspaces", "list", "--profile", w.root], { io: { out: line => listed.push(line), err: () => {} } })).toBe(0);
   expect(JSON.parse(listed[0]!)).toEqual({ workspaces: [] });
+
+  const paired = await peer.paired;
+  if (!paired.ok) throw Error(paired.reason);
+  const { hostId } = paired.host;
+  const connection = await peer.controller.connect(hostId);
+  if (!connection.ok) throw Error(connection.reading.state);
+  const owned = await connection.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
+  expect(owned.ok).toBe(true);
+  const reader = await pair("Reader");
+  await expect.poll(offer, { timeout: 15_000 }).toBeTruthy();
+  expect(await approve(reader.code(), (await offer())!.pairingId)).toMatchObject({ ok: true });
+  expect(await reader.paired).toMatchObject({ ok: true });
+  const restricted = await reader.controller.connect(hostId);
+  if (!restricted.ok) throw Error(restricted.reading.state);
+  expect(await restricted.session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [] } });
+  expect(await connection.session.read("workspace.list")).toMatchObject({
+    ok: true, result: { workspaces: [{ workspaceId: (owned.result as { workspaceId: string }).workspaceId }] },
+  });
 
   expect(await callHostAdmin(w.root, { op: "stop" })).toEqual({ ok: true, stopping: true });
   expect(await run.done).toBe(0);

@@ -8,6 +8,7 @@ import { RelayIngress } from "../transport/relay-ingress";
 import type { RelayPairingAdmin } from "./admin";
 import { describeHost, HostAdminChannel } from "./admin-channel";
 import { cloudGrant, requestCloudText } from "./cloud-text";
+import type { DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
@@ -32,6 +33,7 @@ const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !p
 const repo = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/);
 /** What the private parent starts a Relay host with, over the inherited channel. */
 export const installedRelayStart = request.extend({
+  ownWorkspaces: z.literal(true).optional(),
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
   terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
@@ -48,6 +50,7 @@ const command = z.discriminatedUnion("action", [
   request.extend({
     action: z.literal("approve"), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(repo, z.array(RemoteCapabilitySchema).min(1).max(16)),
+    ownWorkspaces: z.literal(true).optional(),
     expiresAt: z.int().positive().optional(),
   }),
 ]);
@@ -147,6 +150,10 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const reply = (id: string, data: Record<string, unknown>) => {
     if (process.connected) process.send!({ channel: "host-admin", id, ...data });
   };
+  const approve = (pairingId: string, code: string, input: DeviceApproval) =>
+    ingress.authority.approve(pairingId, code, {
+      repositories: input.repositories, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
+    });
   const execute = async (message: z.infer<typeof command>) => {
     switch (message.action) {
       case "publish": await ingress.publish(); break;
@@ -156,10 +163,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       case "approve-repository": admin.approveRepository(message.repositoryId, message.root); break;
       case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
       case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };
-      case "approve":
-        return ingress.authority.approve(message.pairingId, message.code, {
-          repositories: message.repositories, ...(message.expiresAt && { expiresAt: message.expiresAt }),
-        });
+      case "approve": return approve(message.pairingId, message.code, message);
     }
     return {};
   };
@@ -169,7 +173,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     approve(pairingId, code, input) {
       const offer = ingress.authority.review();
       if (offer?.state !== "connected" || offer.pairingId !== pairingId || !offer.confirmed) return "not-confirmed";
-      try { return ingress.authority.approve(pairingId, code, input); }
+      try { return approve(pairingId, code, input); }
       catch {
         ingress.authority.cancel(offer.invitationId);
         return "refused";

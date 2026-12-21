@@ -44,13 +44,19 @@ export interface ControllerAuthority {
   byDeviceKey(deviceKey: string): RemoteGrant | undefined;
 }
 
-/** A device key registration: the pairing's approval, written in one transaction with its first grant. */
-export interface DeviceRegistration {
-  deviceKey: string;
-  displayName: string;
+export interface DeviceApproval {
   repositories: RemoteGrant["repositories"];
   expiresAt?: number;
+  ownWorkspaces?: true;
 }
+
+export interface DeviceRegistration extends DeviceApproval {
+  deviceKey: string;
+  displayName: string;
+}
+
+export type WorkspaceScope = "repository" | "created";
+export type ListedController = RemoteGrant & { ownWorkspaces?: true };
 
 export interface IssuedController {
   controllerId: string;
@@ -64,6 +70,7 @@ type Row = {
   host_id: string;
   profile_id: string;
   credential_kind: "fixture" | "device";
+  workspace_scope: WorkspaceScope;
   secret_hash: string | null;
   device_key: string | null;
   display_name: string | null;
@@ -146,9 +153,10 @@ export class HostControllers implements ControllerAuthority {
       if (this.db.prepare("SELECT 1 FROM host_controllers WHERE device_key = ?").get(input.deviceKey))
         throw new HostControllerError("That device key is already registered. Re-pairing needs a fresh device key.");
       this.db.prepare(`INSERT INTO host_controllers
-        (controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name, grant_epoch, repositories, issued_at, expires_at, revoked_at)
-        VALUES (?, ?, ?, 'device', NULL, ?, ?, 1, ?, ?, ?, NULL)`)
-        .run(controllerId, grant.hostId, grant.profileId, input.deviceKey, input.displayName, JSON.stringify(grant.repositories), grant.issuedAt, grant.expiresAt ?? null);
+        (controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name, grant_epoch, repositories, issued_at, expires_at, revoked_at, workspace_scope)
+        VALUES (?, ?, ?, 'device', NULL, ?, ?, 1, ?, ?, ?, NULL, ?)`)
+        .run(controllerId, grant.hostId, grant.profileId, input.deviceKey, input.displayName, JSON.stringify(grant.repositories),
+          grant.issuedAt, grant.expiresAt ?? null, input.ownWorkspaces ? "created" : "repository");
       commit(grant);
       // Last, right before the transaction completes: the repository checks
       // and the pairing's own commit check may have taken long enough for a
@@ -156,6 +164,11 @@ export class HostControllers implements ControllerAuthority {
       this.unexpired(grant);
     });
     return grant;
+  }
+
+  workspaceScope(controllerId: string): WorkspaceScope | undefined {
+    const row = this.row(controllerId);
+    return row?.revoked_at === null ? row.workspace_scope : undefined;
   }
 
   deviceKey(controllerId: string): string | undefined {
@@ -206,10 +219,14 @@ export class HostControllers implements ControllerAuthority {
   }
 
   /** Admin only. Every controller this profile admitted, revoked ones included. */
-  list(): RemoteGrant[] {
+  list(): ListedController[] {
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
-    return rows.flatMap(row => this.fromRow(row) ?? []);
+    return rows.flatMap<ListedController>(row => {
+      const grant = this.fromRow(row);
+      if (!grant) return [];
+      return row.workspace_scope === "created" ? { ...grant, ownWorkspaces: true } : grant;
+    });
   }
 
   /** Admin only. The stored grant, revoked or not. */
