@@ -11,14 +11,15 @@ let listener: Server;
 let origin: string;
 
 beforeAll(async () => {
+  listener = createHttpServer();
   server = await createServer({
     mode: "ui-smoke",
     logLevel: "error",
     cacheDir: path.resolve("node_modules/.vite-changes-markdown-preview-test"),
     define: { "import.meta.env.VITE_CONTROL_PLANE_URL": JSON.stringify("https://api.example.test") },
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, watch: null, hmr: { server: listener } },
   });
-  listener = createHttpServer(server.middlewares);
+  listener.on("request", server.middlewares);
   await new Promise<void>((resolve, reject) => {
     listener.once("error", reject);
     listener.listen(0, "127.0.0.1", () => { listener.off("error", reject); resolve(); });
