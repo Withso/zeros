@@ -139,6 +139,21 @@ describe("provider sign-in commands", () => {
     expect(withoutEscapes("\u001b[31mdevice code\u001b[0m request failed\u001b(B")).toBe("device code request failed");
   });
 
+  it("checks a managed Windows runtime's private storage before preparing its sign-in", async () => {
+    const { inventory } = fakeInventory({});
+    const found = inventory.signInTarget("opencode")!;
+    const target = { ...found, runtime: { ...found.runtime, windowsStore: "C:\\Users\\ada\\.zeros-host" } };
+    const refused = fakeSpawn();
+    const storage = vi.fn(async () => { throw new Error("not private"); });
+    expect(await prepareHostSignIn("opencode", target, { spawn: refused.spawn, platform: "linux", verify: () => {}, windowsStorage: storage })).toBeNull();
+    expect(storage).toHaveBeenCalledWith("C:\\Users\\ada\\.zeros-host", found.runtime.executable);
+    expect(refused.started).toHaveLength(0);
+    const passed = fakeSpawn();
+    const signIn = await prepareHostSignIn("opencode", target, { spawn: passed.spawn, platform: "linux", verify: () => {}, windowsStorage: async () => {} });
+    expect(signIn).not.toBeNull();
+    if (signIn && signIn !== "unsupported") await signIn.cleanup();
+  });
+
   it("refuses an OpenCode other than the version whose login command the host knows", async () => {
     const { inventory } = fakeInventory({}, { opencode: "2.4.3" });
     const target = inventory.signInTarget("opencode")!;

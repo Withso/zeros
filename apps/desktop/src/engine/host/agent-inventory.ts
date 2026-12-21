@@ -26,7 +26,7 @@ import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import type { HostRepositories } from "./repositories";
 import { isHostSessionProvider } from "./operation-params";
-import { assertWindowsManagedFile } from "./windows-managed-runtime";
+import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 
 type Provider = RemoteAgentProvider;
@@ -56,6 +56,8 @@ export type HostAgentRuntime = {
   provider: Provider; source: Source; executable: string; sha256: string; version: string | null;
   /** The interpreter a script runs under, pinned with it. */
   interpreter?: { executable: string; sha256: string };
+  /** For a managed Windows runtime, the host folder whose private storage must still hold it when it starts. */
+  windowsStore?: string;
 };
 
 /** What a sign-in runs, for the host only: the pinned runtime, the PATH a session gets, and where its logins are kept. */
@@ -86,8 +88,8 @@ export type HostAgentInventoryOptions = {
   trusted?: (filename: string, name: string) => Promise<boolean>;
   version?: (provider: Provider, executable: string) => Promise<string | null>;
   signIn?: (provider: Provider, executable: string, version: string | null) => Promise<RemoteAgentSignIn>;
-  /** On Windows, throws unless a managed file's storage under `base` is this account's alone. */
-  windowsStorage?: (base: string, file: string) => void;
+  /** On Windows, rejects unless a managed file's storage under `base` is this account's alone. */
+  windowsStorage?: (base: string, file: string) => Promise<void>;
 };
 
 type Pin = { identity: string; sha256: string; interpreterSha256?: string; version: string | null };
@@ -202,6 +204,11 @@ export class HostAgentInventory {
   private cursorPin: { path: string; identity: string; sha256: string } | null = null;
   private inflight: Promise<RemoteAgentsList> | null = null;
   private readonly now: () => number;
+
+  /** Where a Windows host keeps its managed runtimes, whose access lists are checked rather than its mode bits. */
+  private get windowsStore() {
+    return (this.options.platform ?? process.platform) === "win32" ? dirname(hostAgentSettingsFile(this.options.home)) : undefined;
+  }
 
   constructor(private readonly options: HostAgentInventoryOptions) {
     this.now = options.now ?? Date.now;
@@ -396,6 +403,8 @@ export class HostAgentInventory {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
+      ...(provider === "opencode" && this.windowsStore && observed.launch.executable === managedOpenCode(options.home)?.executable
+        ? { windowsStore: this.windowsStore } : {}),
     });
     else if (cursorSha256) runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
 
@@ -467,8 +476,8 @@ export class HostAgentInventory {
     const pinned = this.pins.get(key);
     const managed = provider === "opencode" ? managedOpenCode(this.options.home) : undefined;
     const fixed = managed?.executable === filename;
-    if (fixed && (this.options.platform ?? process.platform) === "win32") {
-      try { (this.options.windowsStorage ?? assertWindowsManagedFile)(dirname(hostAgentSettingsFile(this.options.home)), filename); }
+    if (fixed && this.windowsStore) {
+      try { await (this.options.windowsStorage ?? inspectWindowsManagedFile)(this.windowsStore, filename); }
       catch { return before ? { changed: true } : { refused: "untrusted-location" }; }
     }
     if (pinned && identity === pinned.identity) {
