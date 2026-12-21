@@ -14,7 +14,8 @@
 // user's Stop and waits stay current without polling providers.
 // ──────────────────────────────────────────────────────────
 
-import { WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { createWorkspaceDelegation, WORKSPACE_TASK_TEXT_MAX, WorkspaceToolError, workspaceOperations, type WorkspaceStatus } from "@zeros/protocol/workspace-tools";
+import { localPromptState, localTaskDestination, localTaskScope } from "./delegation";
 import { localTools, localPage, workspaceInfo, sessionInfo, sessionMessages, waitForSessionEvent } from "./workspace-tools";
 import { sessionRecord } from "../db/session-records";
 import { EventEmitter } from "node:events";
@@ -372,10 +373,13 @@ export class LocalOrchestrationService {
           case "message.get":
             return sessionMessages(this.visibleChat(current, input.sessionId).chat.id, input);
           case "message.send": {
-            this.visibleChat(current, input.sessionId);
+            const { chat } = this.visibleChat(current, input.sessionId);
             const args: LocalArgs<"message.send"> = { chat: input.sessionId, message: input.text,
               delivery: input.delivery === "steer" ? "steer" : input.delivery === "new_turn" ? "new-turn" : "auto" };
-            const row = await this.withReceipt(current, operation, args, requestId, rid => this.messageSend(current, args, rid));
+            // Local messages and forwards may exceed a shared task's text bound.
+            const row = args.message.length > WORKSPACE_TASK_TEXT_MAX
+              ? await this.withReceipt(current, operation, args, requestId, rid => this.messageSend(current, args, rid))
+              : await this.delegatedSend(current, chat.id, args, requestId, signal);
             return { ...row, sessionId: input.sessionId };
           }
           case "artifact.share":
@@ -402,6 +406,69 @@ export class LocalOrchestrationService {
       throw new LocalOrchestrationError(result.error.code, result.error.message, { retryable: result.error.retryable });
     }
     return result;
+  }
+
+  /** A shared-tool prompt to another Local session through the workspace task
+   * contract. Without an account the task stays on this engine, reserves no
+   * spend and is rechecked against the origin and target at the effect. */
+  private async delegatedSend(ctx: CallContext, chatId: string, args: LocalArgs<"message.send">, requestId: string, signal?: AbortSignal) {
+    const scope = { ...ctx.scope, explicitSharesOnly: true };
+    const engineId = this.ports.engineId();
+    const connectionId = randomUUID();
+    const target = () => {
+      const current = this.context(scope);
+      const { chat, visibleAs } = this.visibleChat(current, chatId);
+      return localTaskDestination(engineId, connectionId, chat, requireLocalOwner(current.index, chat.folder), visibleAs, isHumanStopped(chat.id));
+    };
+    const ended = new AbortController();
+    let sent: Awaited<ReturnType<typeof this.messageSend>> | undefined;
+    let refusal: LocalOrchestrationError | undefined;
+    const delegate = createWorkspaceDelegation({
+      source: localTaskScope(engineId, ctx.caller, ctx.owner, [ctx.callerLevel, ctx.scope.executionId]),
+      sessionKey: ctx.caller.id, parentTaskId: randomUUID(), deadline: Date.now() + LOCAL_WAIT_MAX_TOOL_MS,
+      maxTasks: 1, maxConcurrent: 1, maxDepth: 1, budgetMicros: 0,
+    }, {
+      signal: signal ? AbortSignal.any([signal, ended.signal]) : ended.signal,
+      active: () => {
+        const current = this.context(scope);
+        return current.callerLevel !== "plan" && this.hasActiveTurn(current);
+      },
+      destination: (destination, source) => destination.placement === "local" && source.placement === "local" ? target() : null,
+      approve: async () => false,
+      send: async job => {
+        const message = { ...args, message: job.request.text };
+        try {
+          sent = await this.withReceipt(ctx, "message.send", message, requestId, rid =>
+            this.messageSend(ctx, message, rid, () => { if (!job.authorized()) this.refuseChangedSend(scope, chatId); }));
+        } catch (error) {
+          if (!(error instanceof LocalOrchestrationError)) throw error;
+          refusal = error;
+        }
+        const { connectionId: connection, scope: destination, requestId: id, operationId } = job.request;
+        return { connectionId: connection, scope: destination, requestId: id,
+          result: { method: "prompt", operationId, state: sent ? localPromptState(sent) : "failed" } };
+      },
+    });
+    try {
+      const receipt = await delegate({ destination: target().session.scope, operationId: randomUUID(), budgetMicros: 0, text: args.message });
+      if (refusal) throw refusal;
+      // Authority that changes after the effect leaves the receipt unknown.
+      // The durable Local request record is its status.
+      if (sent) return sent;
+      if (receipt.state === "denied") this.refuseChangedSend(scope, chatId);
+      throw new LocalOrchestrationError("OUTCOME_UNKNOWN", "Could not confirm delivery. Check the session before sending again.");
+    } finally {
+      ended.abort();
+    }
+  }
+
+  private refuseChangedSend(scope: LocalCallerScope, chatId: string): never {
+    const current = this.context(scope);
+    this.assertCanMutate(current);
+    const { chat } = this.visibleChat(current, chatId);
+    if (chat.archived) throw new LocalOrchestrationError("NOT_READY", "That chat is archived.");
+    this.assertNotStopped(chat.id);
+    throw new LocalOrchestrationError("STALE", "That chat changed before delivery. Check it, then send again.", { retryable: true });
   }
 
   private assertCanMutate(ctx: CallContext): void {
@@ -1389,7 +1456,7 @@ export class LocalOrchestrationService {
     return { workspace, chat: publicChat, requestId: rid };
   }
 
-  private async messageSend(ctx: CallContext, args: LocalArgs<"message.send">, requestId: string) {
+  private async messageSend(ctx: CallContext, args: LocalArgs<"message.send">, requestId: string, admit?: () => void) {
     const { chat } = this.visibleChat(ctx, args.chat);
     if (chat.id === ctx.scope.chatId) throw new LocalOrchestrationError("USAGE", "A chat cannot message itself.");
     if (chat.archived) throw new LocalOrchestrationError("NOT_READY", "That chat is archived.");
@@ -1401,7 +1468,7 @@ export class LocalOrchestrationService {
     const live = this.ports.liveChat(chat.id);
     const recipientOwner = ctx.index.ownerOfFolder(chat.folder);
     const messageId = newTurnId();
-    const result = (extra: Record<string, unknown>) => ({
+    const result = <T extends { delivery: string }>(extra: T) => ({
       chatId: chat.id,
       link: this.chatLink(chat.id),
       messageId,
@@ -1415,6 +1482,7 @@ export class LocalOrchestrationService {
           details: { turnId: live.activeTurn.turnId },
         });
       }
+      admit?.();
       recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
       const turnId = live.activeTurn.turnId;
       updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId });
@@ -1479,6 +1547,7 @@ export class LocalOrchestrationService {
       throw new LocalOrchestrationError("STALE", "That chat has no running turn to steer. Send without --steer to start one.");
     }
     const settings = this.settingsFor(ctx, chat, { message: args.message }, true);
+    admit?.();
     recordLocalMessageOrigin({ chatId: chat.id, messageId, kind: "agent", senderChatId: ctx.scope.chatId });
     updateLocalRequest(ctx.scope.chatId, requestId, { state: "dispatching", targetChatId: chat.id, turnId: messageId });
     if (args.notify) {

@@ -13,8 +13,9 @@ const origin = z.strictObject({
   maxTasks: z.int().min(1).max(256), maxConcurrent: z.int().min(1).max(32), maxDepth: z.int().min(1).max(16),
   budgetMicros,
 });
+export const WORKSPACE_TASK_TEXT_MAX = 16_384;
 const task = z.strictObject({
-  destination: WorkspaceScopeSchema, operationId, budgetMicros, text: z.string().min(1).max(16_384).regex(/\S/),
+  destination: WorkspaceScopeSchema, operationId, budgetMicros, text: z.string().min(1).max(WORKSPACE_TASK_TEXT_MAX).regex(/\S/),
 });
 const destination = z.strictObject({
   session: WorkspaceSessionSchema, sessionKey: key, workspaceOwner: key, providerOwner: key,
@@ -29,7 +30,7 @@ type Proposal = {
   source: WorkspaceScope;
   request: Extract<WorkspaceRequest, { method: "prompt" }>;
   actor: {
-    accountId: string; deviceId: string; gitActor: string; workspaceOwner: string; providerOwner: string;
+    accountId: string | null; deviceId: string; gitActor: string | null; workspaceOwner: string; providerOwner: string;
     providerRevision: string; parentTaskId: string; budgetMicros: number; deadline: number;
   };
 };
@@ -57,6 +58,10 @@ const denied = { state: "denied" } as const;
 export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: Ports): Delegate {
   const root = origin.parse(input);
   const { accountId, deviceId } = root.source;
+  // Local Personal needs no account. Without one, the actor is the person at
+  // this engine, so the task may only reach a session on the same engine.
+  const reachable = (scope: WorkspaceScope) => !!accountId || (root.source.placement === "local" &&
+    scope.placement === "local" && scope.deviceId === deviceId && scope.profileId === root.source.profileId);
   const attempts = new Set([root.parentTaskId]);
   let remaining = root.budgetMicros;
   let running = 0;
@@ -74,7 +79,7 @@ export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: 
   ): Delegate {
     return async input => {
       const parsed = task.safeParse(input);
-      if (!parsed.success || !accountId || parents.length > root.maxDepth || running >= root.maxConcurrent ||
+      if (!parsed.success || !reachable(parsed.data.destination) || parents.length > root.maxDepth || running >= root.maxConcurrent ||
           attempts.size > root.maxTasks || remaining < parsed.data.budgetMicros || attempts.has(parsed.data.operationId))
         return denied;
       const next = parsed.data;

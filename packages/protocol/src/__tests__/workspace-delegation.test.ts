@@ -11,8 +11,10 @@ const scope = (placement: WorkspaceScope["placement"]): WorkspaceScope => {
   return { ...base, placement, hostId: randomUUID(), profileId: randomUUID(), pairingId: "paired", grantEpoch: 1, bindingGeneration: 1 };
 };
 
-function fixture(from: WorkspaceScope["placement"] = "local", to: WorkspaceScope["placement"] = "remote", capacity = 2) {
+function fixture(from: WorkspaceScope["placement"] = "local", to: WorkspaceScope["placement"] = "remote", capacity = 2,
+  prepare?: (source: WorkspaceScope, target: WorkspaceScope) => void) {
   const source = scope(from), target = scope(to);
+  prepare?.(source, target);
   const session: WorkspaceSession = { protocol: "zeros.workspace", version: 1, scope: target,
     connectionId: randomUUID(), capabilities: ["prompt", "status"] };
   const destination: TaskDestination = { session, sessionKey: "destination", workspaceOwner: "owner",
@@ -237,4 +239,35 @@ it("keeps a lost receipt counted and stops downstream delegation", async () => {
   expect((await h.dispatch(h.task())).state).toBe("unknown");
   expect(h.send.mock.calls[0]![0].authorized()).toBe(false);
   expect((await h.dispatch(h.task())).state).toBe("denied");
+});
+
+describe("Local Personal without a signed-in account", () => {
+  const signedOut = (to: WorkspaceScope["placement"], same = true) => fixture("local", to, 2, (source, target) => {
+    Object.assign(source, { accountId: null });
+    Object.assign(target, { accountId: null });
+    if (same && target.placement === "local" && source.placement === "local")
+      Object.assign(target, { deviceId: source.deviceId, profileId: source.profileId });
+  });
+
+  it("delivers to a session on the same Local engine without inventing an actor", async () => {
+    const h = signedOut("local");
+    const task = h.task();
+    expect(await h.dispatch(task)).toMatchObject({ state: "succeeded", operationId: task.operationId });
+    expect(h.send.mock.calls[0]![0].actor).toMatchObject({ accountId: null, gitActor: null, deviceId: h.source.deviceId });
+  });
+
+  it.each(["remote", "cloud"] as const)("refuses %s before approval or provider spend", async to => {
+    const h = signedOut(to);
+    expect((await h.dispatch(h.task())).state).toBe("denied");
+    expect(h.approve).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses another Local engine or profile", async () => {
+    const h = signedOut("local", false);
+    expect((await h.dispatch(h.task())).state).toBe("denied");
+    Object.assign(h.target, { deviceId: h.source.deviceId });
+    expect((await h.dispatch(h.task())).state).toBe("denied");
+    expect(h.send).not.toHaveBeenCalled();
+  });
 });

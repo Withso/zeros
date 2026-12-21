@@ -1297,3 +1297,81 @@ it("forwards only selected text without granting access to incidental links", as
   expect(ok(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "p" }))).toBeTruthy();
   expect(code(await call({ ...parent, chatId: "x", executionId: "exec-x" }, "chat.status", { chat: "s" }))).toBe("NOT_FOUND");
 });
+
+describe("Local prompts under the workspace task contract", () => {
+  const send = (text = "Review the diff", requestId = "task-1", signal?: AbortSignal, sessionId = "s") =>
+    service.call(parent, { protocol: 1, command: "tools", args: { operation: "message.send", input: { sessionId, text } }, requestId }, signal);
+  const between = (change: () => void) => {
+    ports.userSettings = () => {
+      change();
+      return {};
+    };
+  };
+
+  it("starts one turn, returns its receipt and replays a duplicate without another turn", async () => {
+    expect(ok(await send())).toMatchObject({ ok: true, requestId: "task-1", data: { sessionId: "s", delivery: "new_turn" } });
+    expect(ports.started).toEqual([expect.objectContaining({ chatId: "s", text: expect.stringContaining("Review the diff") })]);
+    expect(ok(await send())).toMatchObject({ data: { sessionId: "s", delivery: "new_turn" } });
+    expect(code(await send("Something else"))).toBe("REQUEST_CONFLICT");
+    expect(ports.started).toHaveLength(1);
+  });
+
+  it.each([
+    ["moves to an organization workspace", () => ports.upsertChat(chat("s", WS_ORG)), "NOT_FOUND"],
+    ["moves to an unshared workspace", () => ports.upsertChat(chat("s", WS_B)), "NOT_FOUND"],
+    ["is archived", () => ports.upsertChat(chat("s", WS_A, { archived: true })), "NOT_READY"],
+    ["changes provider", () => ports.upsertChat(chat("s", WS_A, { agentId: "codex" })), "STALE"],
+    ["is stopped by the user", () => service.onHumanStop("s"), "STOPPED_BY_USER"],
+  ])("refuses at the effect when the target %s, durably and without a provider turn", async (_change, change, failure) => {
+    between(change);
+    expect(code(await send())).toBe(failure);
+    ports.userSettings = () => ({});
+    expect(code(await send())).toBe(failure);
+    expect(ports.started).toHaveLength(0);
+  });
+
+  it.each([
+    ["switches to Plan", () => ports.setLive("p", "turn-p", "plan"), "MODE_FORBIDS"],
+    ["ends its turn", () => ports.setLive("p", null), "NO_CAPABILITY"],
+    ["leaves Local ownership", () => ports.upsertChat(chat("p", WS_ORG)), "NOT_LOCAL"],
+    ["loses the feature", () => { ports.open = false; }, "UNAVAILABLE"],
+  ])("refuses at the effect when the origin %s", async (_change, change, failure) => {
+    between(change);
+    expect(code(await send())).toBe(failure);
+    expect(ports.started).toHaveLength(0);
+  });
+
+  it("does not start a provider turn once the call is cancelled", async () => {
+    const cancel = new AbortController();
+    between(() => cancel.abort());
+    expect(code(await send(undefined, undefined, cancel.signal))).toBe("STALE");
+    expect(ports.started).toHaveLength(0);
+  });
+
+  it("revokes a steer whose origin turn ends before delivery", async () => {
+    ports.setLive("s", "turn-s");
+    const live = ports.liveChat;
+    ports.liveChat = (chatId) => {
+      const row = live(chatId);
+      if (chatId === "s" && row.activeTurn) ports.setLive("p", null);
+      return row;
+    };
+    expect(code(await send())).toBe("NO_CAPABILITY");
+    expect(ports.steered).toHaveLength(0);
+  });
+
+  it("charges no provider without existing Local authority", async () => {
+    ports.setLive("p", "turn-p", "plan");
+    expect(code(await send())).toBe("MODE_FORBIDS");
+    ports.setLive("p", "turn-p");
+    expect(code(await send(undefined, "other", undefined, "x"))).toBe("NOT_FOUND");
+    expect(code(await send(undefined, "org", undefined, "o"))).toBe("NOT_FOUND");
+    expect(ports.started).toHaveLength(0);
+    expect(ports.steered).toHaveLength(0);
+  });
+
+  it("keeps the Local message bound for text longer than a shared task", async () => {
+    expect(ok(await send("a".repeat(16_385)))).toMatchObject({ data: { delivery: "new_turn" } });
+    expect(ports.started).toHaveLength(1);
+  });
+});
