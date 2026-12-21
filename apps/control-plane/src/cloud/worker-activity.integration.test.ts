@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -58,6 +59,28 @@ suite("worker activity report", () => {
       try { await run(); return query.mock.calls.filter(call => String(call[0]).includes("cloud_v2_prompt_outbox")).length; }
       finally { query.mockRestore(); }
     };
+    const relayBinding = async () => {
+      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
+      return { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
+    };
+    // The execution listener can read the same workspace during the report. Count every
+    // query in the report's async context, including reads of other tables.
+    const relayStatements = async (run: () => Promise<unknown>) => {
+      const scope = new AsyncLocalStorage<boolean>();
+      const query = pg.Client.prototype.query;
+      let count = 0;
+      const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+        if (scope.getStore()) count++;
+        return Reflect.apply(query, this, args);
+      } as typeof query);
+      try {
+        expect(await scope.run(true, run)).not.toBeNull();
+        return count;
+      } finally {
+        spy.mockRestore();
+        scope.disable();
+      }
+    };
     const live = async () => {
       await f.close();
       f = await executionFixture(pool, { teamOwnership: true, live: true });
@@ -114,13 +137,8 @@ suite("worker activity report", () => {
       await http(3, []);
       const confirmed = await stored();
       expect(confirmed.state).toBe("working");
-      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
-      const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
-      const query = vi.spyOn(pg.Client.prototype, "query");
-      let statements = 0;
-      try { expect(await f.cp.store.relayActivity(binding, true, { seq: 2, chats: ["a"] })).not.toBeNull(); statements = query.mock.calls.length; }
-      finally { query.mockRestore(); }
-      expect(statements).toBe(1);
+      const binding = await relayBinding();
+      expect(await relayStatements(() => f.cp.store.relayActivity(binding, true, { seq: 2, chats: ["a"] }))).toBe(1);
       expect(await stored()).toEqual(confirmed);
       expect(await waiting()).toEqual([["one", false]]);
       // The same set again is acknowledged without a write.
@@ -176,6 +194,18 @@ suite("worker activity report", () => {
       expect(await kept()).toEqual([]);
     });
 
+    it("counts a relay report's extra read but not a concurrent read of the same workspace", async () => {
+      const binding = await relayBinding();
+      const report = () => f.cp.store.relayActivity(binding, true);
+      const client = await pool.connect();
+      const read = () => client.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id]);
+      try {
+        const [count] = await Promise.all([relayStatements(report), read()]);
+        expect(count).toBe(1);
+        expect(await relayStatements(async () => { await read(); return report(); })).toBe(2);
+      } finally { client.release(); }
+    });
+
     it("clears an older workspace's kept servers on the relay's idle report too, with the same waiting guard (D87, D94)", async () => {
       await live();
       await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
@@ -185,33 +215,23 @@ suite("worker activity report", () => {
       const keep = () => pool.query(`INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id,delivered,kept) VALUES($1,'{}',ARRAY[$2::uuid])
         ON CONFLICT (workspace_id) DO UPDATE SET kept=EXCLUDED.kept`, [f.workspace.id, server]);
       const kept = async () => (await pool.query("SELECT kept::text[] AS kept FROM cloud_v2_workspace_mcp_servers WHERE workspace_id=$1", [f.workspace.id])).rows[0].kept;
-      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
-      const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
-      /** Statements the report sends that read the workspace or its servers (a background drain of this workspace's
-       * execution invalidations may run meanwhile; it touches neither). */
-      const statements = async (run: () => Promise<unknown>) => {
-        const query = vi.spyOn(pg.Client.prototype, "query");
-        try {
-          expect(await run()).not.toBeNull();
-          return query.mock.calls.filter(([text]) => /cloud_v2_workspace(s|_mcp_servers)\b/.test(typeof text === "string" ? text : String((text as { text?: unknown })?.text))).length;
-        } finally { query.mockRestore(); }
-      };
+      const binding = await relayBinding();
       await keep();
       // A turn waits for a person: neither the report naming it nor a later pulse without the set drops the server.
-      expect(await statements(() => f.cp.store.relayActivity(binding, true, { seq: 1, chats: ["a"] }))).toBe(1);
+      expect(await relayStatements(() => f.cp.store.relayActivity(binding, true, { seq: 1, chats: ["a"] }))).toBe(1);
       expect(await kept()).toEqual([server]);
-      expect(await statements(() => f.cp.store.relayActivity(binding, true))).toBe(1);
+      expect(await relayStatements(() => f.cp.store.relayActivity(binding, true))).toBe(1);
       expect(await kept()).toEqual([server]);
       // A busy report never clears, and another boot's report changes nothing.
       expect(await f.cp.store.relayActivity(binding, false)).not.toBeNull();
       expect(await f.cp.store.relayActivity({ ...binding, bootId: crypto.randomUUID() }, true, { seq: 2, chats: [] })).toBeNull();
       expect(await kept()).toEqual([server]);
       // Answered and finished: an empty set clears at once, in the same one statement.
-      expect(await statements(() => f.cp.store.relayActivity(binding, true, { seq: 2, chats: [] }))).toBe(1);
+      expect(await relayStatements(() => f.cp.store.relayActivity(binding, true, { seq: 2, chats: [] }))).toBe(1);
       expect(await kept()).toEqual([]);
       // Nothing waits any more: the pulse clears a server kept since.
       await keep();
-      expect(await statements(() => f.cp.store.relayActivity(binding, true))).toBe(1);
+      expect(await relayStatements(() => f.cp.store.relayActivity(binding, true))).toBe(1);
       expect(await kept()).toEqual([]);
     });
 
@@ -222,8 +242,7 @@ suite("worker activity report", () => {
       expect(mode).toBe("active");
       const server = crypto.randomUUID();
       await pool.query("INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id,delivered,kept) VALUES($1,'{}',ARRAY[$2::uuid])", [f.workspace.id, server]);
-      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
-      const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
+      const binding = await relayBinding();
       expect(await f.cp.store.relayActivity(binding, true)).not.toBeNull();
       expect((await pool.query("SELECT kept::text[] AS kept FROM cloud_v2_workspace_mcp_servers WHERE workspace_id=$1", [f.workspace.id])).rows[0].kept).toEqual([server]);
     });
@@ -232,13 +251,8 @@ suite("worker activity report", () => {
       await live();
       await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
       await f.dispatch(f.prompt("one", { chatId: "a" }));
-      const epoch = (await pool.query("SELECT access_epoch::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].access_epoch;
-      const binding = { workspaceId: f.workspace.id, bootId: f.boot, accessEpoch: epoch, workerTokenHash: hashCloudV2Token(f.token).toString("hex") };
-      const query = vi.spyOn(pg.Client.prototype, "query");
-      let statements = 0;
-      try { expect(await f.cp.store.relayActivity(binding, true, { seq: 1, chats: ["a"] })).not.toBeNull(); statements = query.mock.calls.length; }
-      finally { query.mockRestore(); }
-      expect(statements).toBe(1);
+      const binding = await relayBinding();
+      expect(await relayStatements(() => f.cp.store.relayActivity(binding, true, { seq: 1, chats: ["a"] }))).toBe(1);
       expect(await waiting()).toEqual([["one", true]]);
       expect(await f.cp.store.relayActivity({ ...binding, bootId: crypto.randomUUID() }, true, { seq: 2, chats: [] })).toBeNull();
       expect(await waiting()).toEqual([["one", true]]);
