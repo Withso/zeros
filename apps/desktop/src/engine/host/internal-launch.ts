@@ -249,7 +249,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       if (phrase.length < 12 || phrase.length > 1024) throw new Error();
       unlockFor = profileId => hostUnlockKey(phrase, profileId);
     }
-    // The host serves meanwhile; only its owner reads why terminals can't start.
+    // Confirmed once the host holds its profile; only its owner reads why terminals can't start.
     const bubblewrap = terminal && process.platform === "linux" ? await linuxBubblewrap(root, err, deps.bubblewrap) : undefined;
     return await runHostCli(args.slice(0, 3), {
       ...deps,
@@ -270,7 +270,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
         },
         createPort(repos, emit) {
           const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell()
-            : bubblewrap ? linuxWorkspaceShell(bubblewrap) : undefined);
+            : bubblewrap ? linuxWorkspaceShell(bubblewrap.confirm()) : undefined);
           if (terminal && !shell) throw new Error();
           const agents = hostAgentInventory(hostPrivateRoots(repos));
           return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,

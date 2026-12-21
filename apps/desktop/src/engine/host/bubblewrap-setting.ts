@@ -23,6 +23,10 @@ type Setting = z.infer<typeof Setting>;
 const UNTIL_FIXED = "Isolated terminals stay unavailable until you run zeros host bubblewrap set with its current digest, " +
   `or zeros host bubblewrap clear to use ${DEFAULT_BUBBLEWRAP}.`;
 const DAMAGED = `This profile's Bubblewrap setting can't be read. ${UNTIL_FIXED}`;
+const KEEPS_WORKING = "Files, Git and chats keep working.";
+const CHANGED = "This profile's Bubblewrap setting changed while the host was starting. Isolated terminals stay unavailable " +
+  `until the host restarts. ${KEEPS_WORKING}`;
+const SETTING_BYTES = 4096;
 
 /** Why an executable can't be used: `now` describes one that was set earlier and has since changed. */
 class Refused extends Error {
@@ -31,7 +35,7 @@ class Refused extends Error {
 
 function readSetting(root: string): Setting | null {
   let text: string | null;
-  try { text = readPrivateFile(root, BUBBLEWRAP_FILE, 4096); } catch { throw new Refused(DAMAGED, DAMAGED); }
+  try { text = readPrivateFile(root, BUBBLEWRAP_FILE, SETTING_BYTES); } catch { throw new Refused(DAMAGED, DAMAGED); }
   if (text === null) return null;
   let parsed;
   try { parsed = Setting.safeParse(JSON.parse(text)); } catch { throw new Refused(DAMAGED, DAMAGED); }
@@ -56,21 +60,50 @@ export async function verifiedBubblewrap({ executable, sha256 }: Omit<Setting, "
 
 const unavailable = () => { throw new Error("terminal-unavailable"); };
 
-/**
- * What a Linux host's terminals run: the profile's verified Bubblewrap, else `fallback`. A setting that no
- * longer verifies leaves terminals unavailable rather than falling back. Only the owner is told why.
- */
-export async function linuxBubblewrap(root: string, report: (line: string) => void, fallback = DEFAULT_BUBBLEWRAP): Promise<() => string> {
-  let binary: () => string;
-  try {
-    const setting = readSetting(root);
-    binary = setting ? await verifiedBubblewrap(setting) : () => fallback;
-  } catch (error) {
-    report(`${error instanceof Refused ? error.now : DAMAGED} Files, Git and chats keep working.`);
-    return unavailable;
-  }
+export interface LinuxBubblewrap {
+  /** Called with the profile lock held, so no set or clear can follow; gives what terminals run. */
+  confirm(): () => string;
+}
+
+/** Starts the one isolation check, whose failure only the owner reads. */
+export function checkedBubblewrap(binary: () => string, report: (line: string) => void): () => string {
   void linuxTerminalReadiness(binary).then(message => { if (message) report(message); });
   return binary;
+}
+
+/**
+ * What a Linux host's terminals run: the profile's verified Bubblewrap, else `fallback`. Resolved before the
+ * host holds its profile, so `confirm` fails closed if the setting changed meanwhile. A setting that no longer
+ * verifies leaves terminals unavailable rather than falling back.
+ */
+export async function linuxBubblewrap(root: string, report: (line: string) => void, fallback = DEFAULT_BUBBLEWRAP): Promise<LinuxBubblewrap> {
+  let setting: Setting | null, binary: () => string;
+  try {
+    setting = readSetting(root);
+    binary = setting ? await verifiedBubblewrap(setting) : () => fallback;
+  } catch (error) {
+    const reason = `${error instanceof Refused ? error.now : DAMAGED} ${KEEPS_WORKING}`;
+    return {
+      confirm() {
+        report(reason);
+        return unavailable;
+      },
+    };
+  }
+  return {
+    confirm() {
+      let held: Setting | null;
+      try { held = readSetting(root); } catch {
+        report(`${DAMAGED} ${KEEPS_WORKING}`);
+        return unavailable;
+      }
+      if (held?.executable !== setting?.executable || held?.sha256 !== setting?.sha256) {
+        report(CHANGED);
+        return unavailable;
+      }
+      return checkedBubblewrap(binary, report);
+    },
+  };
 }
 
 type Command = { verb: "set"; root: string; executable: string; sha256: string } | { verb: "status"; root: string } | { verb: "clear"; root: string };
@@ -139,6 +172,7 @@ export async function manageBubblewrap(args: readonly string[], deps: { io?: { o
     if (!isAbsolute(executable) || executable.includes("\0")) return refuse("Give the Bubblewrap executable's absolute path.");
     if (!/^[a-f0-9]{64}$/.test(sha256)) return refuse("Give the executable's SHA-256 digest as 64 hexadecimal characters.");
     const setting = Setting.parse({ version: 1, executable, sha256 });
+    if (Buffer.byteLength(JSON.stringify(setting)) > SETTING_BYTES) return refuse("The executable's path is too long to record. Use a shorter path.");
     let binary: () => string;
     try { binary = await verifiedBubblewrap(setting); } catch (error) {
       if (error instanceof Refused) return refuse(error.set);

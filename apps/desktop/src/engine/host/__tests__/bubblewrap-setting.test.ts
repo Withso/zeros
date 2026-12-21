@@ -14,6 +14,21 @@ import { manageUnlockKey } from "../unlock-cli";
 import { HostTerminals } from "../terminals";
 import type { HostUnlockStoreDeps } from "../unlock-store";
 
+// Runs once just before the next host takes its profile lock, as a concurrent set or clear would.
+const beforeLock = vi.hoisted(() => ({ run: undefined as (() => void) | undefined }));
+vi.mock("../start", async original => {
+  const start = await original<typeof import("../start")>();
+  return {
+    ...start,
+    openHostProfile: (...args: Parameters<typeof start.openHostProfile>) => {
+      const run = beforeLock.run;
+      beforeLock.run = undefined;
+      run?.();
+      return start.openHostProfile(...args);
+    },
+  };
+});
+
 const linux = process.platform === "linux" && process.getuid?.() !== 0;
 // Runs what follows the sandbox options unsandboxed, so the isolation check passes without a real Bubblewrap.
 const working = 'while [ $# -gt 0 ] && [ "$1" != /usr/bin/python3 ]; do shift; done; touch "$0.ran"; "$@"; code=$?; touch "$0.done"; exit $code';
@@ -33,6 +48,8 @@ function standIn(dir: string, body: string, name = "bwrap") {
   return file;
 }
 
+const changed = "This profile's Bubblewrap setting changed while the host was starting. Isolated terminals stay unavailable " +
+  "until the host restarts. Files, Git and chats keep working.";
 const digest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 async function profile() {
@@ -104,6 +121,21 @@ describe.runIf(linux)("zeros host bubblewrap", () => {
       "require (bwrap: Unknown option --disable-userns). Install Bubblewrap 0.8 or later, then restart the host. Files, Git and chats keep working.");
   });
 
+  it("refuses a path too long to record, keeping the setting it had", async () => {
+    const host = await profile();
+    const good = standIn(join(folder(), "opt"), working);
+    expect((await host.run("set", "@", "--executable", good, "--sha256", digest(good))).code).toBe(0);
+    const before = host.stored();
+    // A legal path whose JSON escaping takes more than the setting's 4096 bytes.
+    const long = standIn(join(folder(), ...Array.from({ length: 11 }, () => '"'.repeat(200))), working);
+    rmSync(`${long}.ran`, { force: true });
+    expect(await host.run("set", "@", "--executable", long, "--sha256", digest(long))).toEqual({ code: 1,
+      said: "The executable's path is too long to record. Use a shorter path. Nothing was changed." });
+    expect(existsSync(`${long}.ran`)).toBe(false);
+    expect(host.stored()).toBe(before);
+    expect(await host.run("status", "@")).toEqual({ code: 0, said: `Linux terminals use ${good} (SHA-256 ${digest(good)}), verified now.` });
+  });
+
   it("refuses an executable that belongs to another account", async () => {
     const bwrap = standIn(join(folder(), "opt"), working);
     vi.spyOn(process, "getuid").mockReturnValue(4242);
@@ -164,7 +196,7 @@ describe.runIf(linux)("the Bubblewrap a Linux host starts terminals with", () =>
     expect((await host.run("set", "@", "--executable", bwrap, "--sha256", digest(bwrap))).code).toBe(0);
     rmSync(`${bwrap}.ran`);
     const reported: string[] = [];
-    const start = () => linuxBubblewrap(host.root, line => reported.push(line), fallback);
+    const start = async () => (await linuxBubblewrap(host.root, line => reported.push(line), fallback)).confirm();
     return { host, fallback, bwrap, reported, start };
   }
   // After the stand-in's last step, its exit reaches the check within the next turns of the event loop.
@@ -177,7 +209,7 @@ describe.runIf(linux)("the Bubblewrap a Linux host starts terminals with", () =>
     const host = await profile();
     const fallback = standIn(join(folder(), "usr"), tooOld);
     const reported: string[] = [];
-    const binary = await linuxBubblewrap(host.root, line => reported.push(line), fallback);
+    const binary = (await linuxBubblewrap(host.root, line => reported.push(line), fallback)).confirm();
     expect(binary()).toBe(fallback);
     await vi.waitFor(() => expect(reported).toEqual([expect.stringContaining(`Bubblewrap at ${fallback} is older than 0.8`)]));
   });
@@ -220,14 +252,53 @@ describe.runIf(linux)("the Bubblewrap a Linux host starts terminals with", () =>
     expect(existsSync(`${fallback}.ran`)).toBe(false);
   });
 
+  for (const [name, between] of [
+    ["set to another executable", async (host: Awaited<ReturnType<typeof profile>>) => {
+      const other = standIn(join(folder(), "other"), working);
+      expect((await host.run("set", "@", "--executable", other, "--sha256", digest(other))).code).toBe(0);
+    }],
+    ["cleared", async (host: Awaited<ReturnType<typeof profile>>) => expect((await host.run("clear", "@")).code).toBe(0)],
+  ] as const) {
+    it(`keeps terminals unavailable when the setting was ${name} before the host held its profile`, async () => {
+      const { host, bwrap, fallback, reported } = await configured();
+      const resolved = await linuxBubblewrap(host.root, line => reported.push(line), fallback);
+      await between(host);
+      const binary = resolved.confirm();
+      expect(() => binary()).toThrow("terminal-unavailable");
+      expect(reported).toEqual([changed]);
+      expect(existsSync(`${bwrap}.ran`)).toBe(false);
+      expect(existsSync(`${fallback}.ran`)).toBe(false);
+    });
+  }
+
+  it("keeps terminals unavailable when a setting appeared before the host held its profile", async () => {
+    const host = await profile();
+    const fallback = standIn(join(folder(), "usr"), working);
+    const bwrap = standIn(join(folder(), "opt"), working);
+    const reported: string[] = [];
+    const resolved = await linuxBubblewrap(host.root, line => reported.push(line), fallback);
+    expect((await host.run("set", "@", "--executable", bwrap, "--sha256", digest(bwrap))).code).toBe(0);
+    rmSync(`${bwrap}.ran`);
+    expect(() => resolved.confirm()()).toThrow("terminal-unavailable");
+    expect(reported).toEqual([changed]);
+    expect(existsSync(`${fallback}.ran`)).toBe(false);
+  });
+
   it("is what a Relay host uses unless its parent passes one", async () => {
     const { host, bwrap, fallback, reported } = await configured();
     const own = standIn(join(folder(), "test"), working);
     const report = (line: string) => reported.push(line);
-    expect((await relayBubblewrap(host.root, undefined, report, fallback))()).toBe(bwrap);
-    expect((await relayBubblewrap(host.root, { executable: own, sha256: digest(own) }, report, fallback))()).toBe(own);
+    const resolved = await relayBubblewrap(host.root, undefined, report, fallback);
+    const pinned = await relayBubblewrap(host.root, { executable: own, sha256: digest(own) }, report, fallback);
+    // The parent's own pinned executable stays as given, whatever the profile says meanwhile.
+    expect((await host.run("clear", "@")).code).toBe(0);
+    expect(pinned.confirm()()).toBe(own);
+    expect(() => resolved.confirm()()).toThrow("terminal-unavailable");
+    expect(reported).toEqual([changed]);
+    expect((await host.run("set", "@", "--executable", bwrap, "--sha256", digest(bwrap))).code).toBe(0);
+    expect((await relayBubblewrap(host.root, undefined, report, fallback)).confirm()()).toBe(bwrap);
     appendFileSync(bwrap, "# changed\n");
-    await expect(relayBubblewrap(host.root, undefined, report, fallback).then(binary => binary())).rejects.toThrow("terminal-unavailable");
+    await expect(relayBubblewrap(host.root, undefined, report, fallback).then(choice => choice.confirm()())).rejects.toThrow("terminal-unavailable");
     expect(existsSync(`${fallback}.ran`)).toBe(false);
   });
 
@@ -258,6 +329,18 @@ describe.runIf(linux)("the Bubblewrap a Linux host starts terminals with", () =>
     })).toBe(0);
     expect(existsSync(`${bwrap}.ran`)).toBe(false);
     expect(existsSync(`${fallback}.ran`)).toBe(false);
+
+    // Cleared after the start read the setting but before it held the profile: neither the old setting nor the default runs.
+    expect((await host.run("set", "@", "--executable", bwrap, "--sha256", digest(bwrap))).code).toBe(0);
+    rmSync(`${bwrap}.ran`);
+    beforeLock.run = () => { rmSync(join(host.root, BUBBLEWRAP_FILE)); };
+    host.lines.length = 0;
+    expect(await start([], async () => {
+      expect(host.lines).toContain(changed);
+    })).toBe(0);
+    expect(beforeLock.run).toBeUndefined();
+    expect(existsSync(`${bwrap}.ran`)).toBe(false);
+    expect(existsSync(`${fallback}.ran`)).toBe(false);
   }, 30_000);
 });
 
@@ -276,7 +359,7 @@ describe.runIf(linux)("a private copy of a real Bubblewrap", () => {
     const bwrap = privateCopy(process.env.ZEROS_TEST_BWRAP!);
     expect((await host.run("set", "@", "--executable", bwrap, "--sha256", digest(bwrap))).code).toBe(0);
     const reported: string[] = [];
-    const binary = await linuxBubblewrap(host.root, line => reported.push(line), join(folder(), "none"));
+    const binary = (await linuxBubblewrap(host.root, line => reported.push(line), join(folder(), "none"))).confirm();
     const checkout = join(folder(), "checkout");
     mkdirSync(checkout);
     writeFileSync(join(checkout, ".git"), "gitdir: private");
