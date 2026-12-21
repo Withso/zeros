@@ -2,7 +2,7 @@ import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import {
-  RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
+  REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
   RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
 } from "@zeros/protocol/remote-agents";
 
@@ -85,18 +85,22 @@ export const HOST_OPERATION_PARAMS = {
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
 
+const historyChatIds = z.array(uuid).max(REMOTE_HISTORY_CHAT_LIMIT).refine(ids => new Set(ids).size === ids.length);
 export const HOST_READ_PARAMS = {
   ...checkoutReads,
   PTY_LIST: terminalQuery,
   "workspace.get": z.strictObject({
     promptTarget: z.strictObject({ chatId: uuid, bindingGeneration: z.int().positive().optional() }).optional(),
-  }),
+    historyTarget: z.strictObject({ bindingGeneration: z.int().positive(), chatIds: historyChatIds }).optional(),
+  }).refine(input => !input.promptTarget || !input.historyTarget),
   "workspace.list": EmptyParams,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,
   /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
   "agents.signIn": RemoteAgentSignInReadParamsSchema,
   "chats.list": EmptyParams,
+  "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),
+  "chats.summariesForFolder": z.strictObject({ excludeChatId: uuid.optional() }),
   "messages.search": RemoteMessageSearchParamsSchema,
   /** The workspace's uncommitted changes against HEAD, bounded in files and bytes. */
   "git.diff": EmptyParams,

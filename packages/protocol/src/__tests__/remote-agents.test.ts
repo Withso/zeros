@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   acceptedSessionCapabilities, authorizeRemoteAgent, REMOTE_AGENT_CAPABILITIES, REMOTE_AGENT_UPDATE_MAX_BYTES, REMOTE_RELAY_RECOVERY_PASS_READ, REMOTE_SESSION_CAPABILITIES_READ,
   RemoteSessionCapabilitiesParamsSchema, RemoteSessionCapabilitiesResultSchema,
-  RemoteMessageSearchResultSchema, answersRemoteSearch,
+  RemoteMessageSearchResultSchema, answersRemoteSearch, answersRemoteHistory, remoteHistoryResults,
   RemoteAgentPathSchema, RemoteAgentRowSchema, RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema,
   RemoteAgentUpdateSchema, RemoteOptionAnswerSchema, RemotePermissionOptionsSchema, RemoteToolKindSchema,
   remoteDecisionOption, remoteRepositoriesWith, remoteStopReasonFor, remoteUpdateText,
@@ -56,6 +56,19 @@ describe('session capabilities', () => {
   it('registers agents.list under Run agent', () => {
     expect(remoteOperationCapability('agents.list')).toBe('run-agent');
   });
+});
+
+it('matches chat metadata to the exact workspace and requested rows within the encoded budget', () => {
+  const workspaceId = uuid(8), chatId = uuid(9);
+  const seed = { chatId, seq: 1, prompt: 'first', answered: false };
+  const result = { workspaceId, bindingGeneration: 1, seeds: [seed] };
+  const schema = remoteHistoryResults['chats.titleSeeds'];
+  expect(schema.parse(result)).toEqual(result);
+  expect(answersRemoteHistory(result, workspaceId, { chatIds: [chatId] })).toBe(true);
+  expect(answersRemoteHistory(result, workspaceId, { chatIds: [uuid(10)] })).toBe(false);
+  expect(answersRemoteHistory({ ...result, seeds: [seed, seed] }, workspaceId, { chatIds: [chatId] })).toBe(false);
+  for (const extra of [{ path: '/native' }, { seq: 0 }, { prompt: '\u0001'.repeat(50_000) }])
+    expect(schema.safeParse({ ...result, seeds: [{ ...seed, ...extra }] }).success).toBe(false);
 });
 
 it('bounds search results on the wire and identifies each hit by chat and sequence', () => {

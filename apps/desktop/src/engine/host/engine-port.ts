@@ -55,6 +55,7 @@ const FIXTURE_AGENT = "fixture";
 
 const chatView = (row: ChatRow): HostChatView => ({
   chatId: row.id,
+  createdAt: row.createdAt,
   title: row.title || null,
   agentId: row.agentId,
   updatedAt: row.updatedAt,

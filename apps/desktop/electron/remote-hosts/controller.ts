@@ -37,6 +37,7 @@ import {
   type RemotePinnedHost,
 } from "@zeros/protocol/remote-pairing";
 import {
+  answersRemoteHistory, remoteHistoryResults, type RemoteHistoryResult,
   REMOTE_RELAY_RECOVERY_PASS_READ,
   REMOTE_SESSION_CAPABILITIES_READ,
   REMOTE_SESSION_CAPABILITIES_WAIT_MS,
@@ -431,6 +432,7 @@ const isOperationName = (name: string): name is RemoteOperationName => Object.ha
 
 /** The results of the reads this controller sends. */
 const READ_RESULTS = {
+  ...remoteHistoryResults,
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
@@ -1738,6 +1740,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return isDeepStrictEqual((result as { paths: string[] }).paths, (params as { paths: string[] }).paths);
     case "workspace.get":
       return destination?.kind === "workspace" && (result as { workspaceId: string }).workspaceId === destination.workspaceId;
+    case "chats.titleSeeds":
+    case "chats.summariesForFolder":
+      return destination?.kind === "workspace" && answersRemoteHistory(result as RemoteHistoryResult, destination.workspaceId,
+        params as { chatIds?: string[]; excludeChatId?: string });
     case "messages.search":
       return destination?.kind === "workspace" &&
         answersRemoteSearch(result as RemoteMessageSearchResult, destination.workspaceId, (params as { limit?: number }).limit);
@@ -2417,6 +2423,14 @@ export class RemoteHostSession {
     const parsed = schema.safeParse(result.result);
     if (!parsed.success || (discover && (parsed.data as z.infer<typeof PromptWorkspaceSchema>).promptTarget.chatId !== prompt.chatId) ||
         !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
+    if (operation === "chats.titleSeeds" || operation === "chats.summariesForFolder") {
+      const page = parsed.data as RemoteHistoryResult;
+      const rows = "seeds" in page ? page.seeds : page.summaries;
+      const confirmed = await this.read("workspace.get", target, {
+        historyTarget: { bindingGeneration: page.bindingGeneration, chatIds: rows.map(row => row.chatId) },
+      });
+      if (!confirmed.ok) return confirmed;
+    }
     if (this.options.alive()) {
       if (operation === "workspace.list") {
         const { workspaces } = parsed.data as RemoteWorkspaceList;

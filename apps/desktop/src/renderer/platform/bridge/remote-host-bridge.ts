@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  answersRemoteHistory, REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults, remoteTranscriptPrefix,
   RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema, type RemoteAgentsList,
   RemoteMessageSearchParamsSchema, RemoteMessageSearchResultSchema, answersRemoteSearch,
 } from "@zeros/protocol/remote-agents";
@@ -18,12 +19,9 @@ import { remoteUnavailableError } from "./remote-unavailable";
 import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
 /**
- * The window's side of remote workspaces. Installed as the remote router, it
- * claims every request naming a remote host and refuses it: generic
- * workspace calls expect Local shapes a host does not return, so nothing
- * remote reaches Local or Cloud and nothing is translated. Remote-aware
- * callers use the typed reads instead, which return remote result types
- * under qualified identities. Each dispatches only while the internal
+ * The remote router claims every request naming a remote host. Only chat
+ * metadata has a shared desktop response shape. All other supported reads
+ * use typed, qualified identities. Each dispatches only while the internal
  * feature is active, for a host main reports as paired, connected and
  * granted; a reply that lands after main turned the feature off or this
  * bridge closed is dropped. A read is also bound to the host's connection
@@ -147,6 +145,7 @@ export type RemoteUncertainSend = z.infer<typeof UncertainSendSchema>;
 export type RemoteUncertainStatus = RemoteUncertainSend["status"];
 
 const READ_RESULTS = {
+  ...remoteHistoryResults,
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
@@ -248,6 +247,17 @@ const workspaceView = (hostId: string, row: z.infer<typeof RemoteWorkspaceRowSch
   hostId, workspaceId: row.workspaceId, branch: row.branch, title: row.title, status: row.status,
   repository: { repositoryId: row.repository.repositoryId, name: row.repository.name },
 });
+
+const historyRequest = z.discriminatedUnion("op", [
+  z.strictObject({
+    type: z.literal("WORKSPACE_REQUEST"), op: z.literal("chats.titleSeeds"),
+    params: z.strictObject({ chatIds: z.array(z.string()).min(1).max(REMOTE_HISTORY_CHAT_LIMIT), workspaceId: z.string().optional() }),
+  }),
+  z.strictObject({
+    type: z.literal("WORKSPACE_REQUEST"), op: z.literal("chats.summariesForFolder"),
+    params: z.strictObject({ folder: z.string(), excludeChatId: z.string().optional() }),
+  }),
+]);
 
 export class RemoteHostBridge implements RemoteRouter {
   private hosts = new Map<string, RemoteHostView>();
@@ -381,14 +391,39 @@ export class RemoteHostBridge implements RemoteRouter {
     return deliver();
   }
 
-  /**
-   * Generic workspace requests stay refused for remote ids: their callers
-   * expect Local shapes (native paths, hunks) a host does not return. Remote
-   * callers use the typed reads below. Claiming them here keeps every one
-   * away from Local and Cloud.
-   */
-  async request(_message: RemoteWireRecord): Promise<RemoteWireRecord> {
-    throw remoteUnavailableError();
+  async request(message: RemoteWireRecord): Promise<RemoteWireRecord> {
+    const parsed = historyRequest.safeParse(message);
+    if (!parsed.success) throw remoteUnavailableError();
+    const { type, op, params } = parsed.data;
+    const target = remoteRequestTarget({ type, op, params });
+    const folder = remoteWorkspaceKey(target);
+    const destination = { kind: "workspace" as const, ...target };
+    const chatId = (key: string) => {
+      const chat = parseRemoteScopedId(key);
+      if (!chat || !uuid.safeParse(chat.id).success || remoteScopedId(target, chat.id) !== key) throw remoteUnavailableError();
+      return chat.id;
+    };
+    if (op === "chats.titleSeeds") {
+      if (params.workspaceId !== undefined && params.workspaceId !== folder) throw remoteUnavailableError();
+      const request = { chatIds: [...new Set(params.chatIds.map(chatId))] };
+      const deliver = await this.prepareRead(op, target.hostId, destination, request);
+      const result = deliver();
+      if (!answersRemoteHistory(result, target.workspaceId, request)) throw new RemoteRefusedError("invalid-response");
+      const seeds = result.seeds.map(row => ({
+        chatId: remoteScopedId(target, row.chatId), prompt: row.prompt, answered: row.answered,
+        messageId: remoteTranscriptPrefix(target.hostId, target.workspaceId, result.bindingGeneration, row.chatId) + row.seq,
+      }));
+      return { type: "WORKSPACE_RESPONSE", op, result: { seeds } };
+    }
+    if (params.folder !== folder) throw remoteUnavailableError();
+    const request = params.excludeChatId === undefined ? {} : { excludeChatId: chatId(params.excludeChatId) };
+    const deliver = await this.prepareRead(op, target.hostId, destination, request);
+    const result = deliver();
+    if (!answersRemoteHistory(result, target.workspaceId, request)) throw new RemoteRefusedError("invalid-response");
+    const summaries = result.summaries.map(row => ({
+      ...row, chatId: remoteScopedId(target, row.chatId), folder, agentName: null, summaryAt: 0,
+    }));
+    return { type: "WORKSPACE_RESPONSE", op, result: { summaries } };
   }
 
   private async prepareRead<R extends RemoteRead>(

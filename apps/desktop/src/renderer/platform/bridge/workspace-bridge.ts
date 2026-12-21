@@ -763,6 +763,8 @@ export async function bridgeChatTitleSeeds(
   workspaceId?: string,
 ): Promise<ChatTitleSeedWire[]> {
   if (chatIds.length === 0) return [];
+  if (chatIds.length > 50 && (isRemoteDestinationValue(workspaceId) || chatIds.some(isRemoteDestinationValue)))
+    throw remoteUnavailableError();
   const r = (await workspaceOp(bridge, "chats.titleSeeds", {
     chatIds: chatIds.slice(0, 50), ...(workspaceId ? { workspaceId } : {}),
   })) as

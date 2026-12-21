@@ -1,10 +1,3 @@
-// Gate 2.5: with the internal feature on, generic workspace requests naming
-// a remote host stay refused (their callers expect Local shapes) and never
-// reach Local or Cloud; typed remote reads go to Electron main for a paired,
-// connected and granted host and return remote result types under qualified
-// identities. With it off, the gate 0 refusal stands. Local and Cloud
-// routing are unchanged.
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RuntimeClient } from "../ws-client";
@@ -12,7 +5,7 @@ import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-cli
 import { REMOTE_UNAVAILABLE_MESSAGE } from "../cloud-runtime-wire";
 import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../cloud-workspace-key";
 import { activeRemoteHostBridge, RemoteHostBridge, RemoteRefusedError, remoteRequestTarget, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
-import { bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
+import { bridgeChatSummaries, bridgeChatTitleSeeds, bridgeChatTitleSeedsByOwner, bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
 import { remoteRouter, setRemoteRouter } from "../remote-router";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import type { BridgeMessage } from "../messages";
@@ -157,7 +150,7 @@ describe("a typed remote call dispatches only for a paired, connected and grante
     for (const call of [fake.read, fake.operate, fake.answer, fake.pending, fake.connect]) expect(call).not.toHaveBeenCalled();
   });
 
-  it("refuses every generic request naming a remote host, whatever its op or params", async () => {
+  it("refuses generic requests without a supported remote shape", async () => {
     const { instance, fake } = bridge();
     for (const message of [
       { type: "WORKSPACE_REQUEST", op: "git.status", params: { workspaceId: remoteKey } },
@@ -575,6 +568,48 @@ describe("typed remote reads", () => {
     expect(await instance.connect(HOST_A)).toEqual({ ok: true });
     expect(fake.list).toHaveBeenCalledTimes(1);
     expect((await instance.workspace(remoteKey)).key).toBe(remoteKey);
+  });
+});
+
+describe("shared workspace chat reads", () => {
+  it("qualifies host history and refuses mixed destinations before dispatch", async () => {
+    const { runtime, untouched } = client();
+    const read = vi.fn<RemoteHostCommands["read"]>();
+    const { instance } = bridge({ commands: commands({ read }) });
+    setRemoteRouter(instance);
+    const scope = { workspaceId: WS, bindingGeneration: 3 };
+    const seed = { chatId: CHAT, seq: 7, prompt: "first", answered: true };
+    const row = { chatId: CHAT, title: "Title", summary: "first", agentId: null, userMessageCount: 2, lastMessageAt: 5 };
+    try {
+      for (const id of ["local", remoteScopedId({ hostId: HOST_B, workspaceId: WS }, CHAT), remoteScopedId({ hostId: HOST_A, workspaceId: WS2 }, CHAT)]) {
+        await expect(bridgeChatTitleSeeds(runtime, [chatKey, id], remoteKey)).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+        await expect(bridgeChatSummaries(runtime, remoteKey, id)).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      }
+      await expect(bridgeChatTitleSeeds(runtime, [...Array(50).fill(chatKey), "local"])).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      await expect(bridgeChatTitleSeeds(runtime, [...Array(50).fill("local"), chatKey])).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      await expect(bridgeChatTitleSeedsByOwner(runtime, [chatKey])).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      await expect(bridgeChatSummaries(runtime, remoteKey + "/sub")).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      expect(read).not.toHaveBeenCalled();
+      read.mockResolvedValueOnce({ ok: true, result: { ...scope, seeds: [seed] } });
+      expect(await bridgeChatTitleSeeds(runtime, [chatKey], remoteKey)).toEqual([
+        { chatId: chatKey, messageId: [HOST_A, WS, 3, CHAT, 7].join(":"), prompt: "first", answered: true },
+      ]);
+      read.mockResolvedValueOnce({ ok: true, result: { ...scope, summaries: [row] } });
+      expect(await bridgeChatSummaries(runtime, remoteKey)).toEqual([
+        { ...row, chatId: chatKey, folder: remoteKey, summaryAt: 0, agentName: null },
+      ]);
+      expect(read.mock.calls).toEqual([
+        [HOST_A, "chats.titleSeeds", destination, { chatIds: [CHAT] }],
+        [HOST_A, "chats.summariesForFolder", destination, {}],
+      ]);
+      read.mockResolvedValueOnce({ ok: true, result: { ...scope, workspaceId: WS2, seeds: [seed] } });
+      await expect(bridgeChatTitleSeeds(runtime, [chatKey])).rejects.toMatchObject({ reason: "invalid-response" });
+      read.mockResolvedValueOnce({ ok: true, result: { ...scope, summaries: [row] } });
+      await expect(bridgeChatSummaries(runtime, remoteKey, chatKey)).rejects.toMatchObject({ reason: "invalid-response" });
+      read.mockResolvedValueOnce({ ok: false, reason: "not-available" });
+      await expect(bridgeChatSummaries(runtime, remoteKey)).rejects.toMatchObject({ reason: "not-available" });
+      untouched();
+    } finally { runtime.dispose(); }
   });
 });
 

@@ -263,7 +263,7 @@ describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "agents.list", "agents.signIn", "chats.list", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
+      "agents.list", "agents.signIn", "chats.list", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
@@ -1752,6 +1752,59 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(host.port.provider.invocations).toBe(0);
     expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
     expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+  });
+
+  it("reads the first prompt and activity only for current chats in this generation", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ["read"] }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const foreign = await createChat(host, await createWorkspace(host));
+    const read = (operation: string, params = {}) => host.adapter.read(other, {
+      principal: other, operation, destination: ws(workspaceId), params,
+    });
+    const prompt = { workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user" as const, text: "First" };
+    host.transcript.append(prompt);
+    host.transcript.append({ ...prompt, kind: "update", update: { sessionUpdate: "agent_thought_chunk", text: "private" } });
+    const seeds = () => read("chats.titleSeeds", { chatIds: [chatId] });
+    const seed = { chatId, seq: 1, prompt: "First", answered: false };
+    expect(await seeds()).toEqual({ ok: true, result: { workspaceId, bindingGeneration: 1, seeds: [seed] } });
+    host.transcript.append({ ...prompt, kind: "done", stopReason: "cancelled" });
+    host.transcript.append({ ...prompt, turnId: randomUUID(), text: "Second" });
+    host.transcript.append({ ...prompt, bindingGeneration: 2, text: "hidden" });
+    expect(await seeds()).toMatchObject({ result: { seeds: [{ ...seed, answered: true }] } });
+    expect(await read("chats.summariesForFolder")).toEqual({ ok: true, result: {
+      workspaceId, bindingGeneration: 1, summaries: [
+        { chatId, title: "Hello", agentId: "fixture", summary: "First", userMessageCount: 2, lastMessageAt: NOW },
+      ],
+    } });
+    expect(await read("chats.summariesForFolder", { excludeChatId: chatId })).toMatchObject({ result: { summaries: [] } });
+    expect(await read("chats.titleSeeds", { chatIds: [chatId, foreign] })).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await read("chats.summariesForFolder", { folder: "/tmp" })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(await read("chats.titleSeeds", { chatIds: Array.from({ length: 51 }, () => randomUUID()) }))
+      .toEqual({ ok: false, reason: "invalid-params" });
+    host.grants[OTHER] = grantFor(OTHER, { web: ["create-workspace"] });
+    expect(await seeds()).toEqual({ ok: false, reason: "capability-not-granted" });
+    host.grants[OTHER] = grantFor(OTHER, { web: ["read"] });
+    host.transcript.append(prompt, { missingBefore: 1 });
+    expect(await read("chats.summariesForFolder")).toEqual({ ok: false, reason: "not-available" });
+    host.port.chats.delete(chatId);
+    expect(await seeds()).toEqual({ ok: false, reason: "invalid-request" });
+  });
+
+  it("refuses oversized history without dropping a chat or truncating its prompt", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }) });
+    const workspaceId = await createWorkspace(host);
+    const chatIds = [];
+    for (let index = 0; index < 3; index++) {
+      const chatId = await createChat(host, workspaceId);
+      chatIds.push(chatId);
+      host.transcript.append({ workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user", text: "x".repeat(100_000) });
+    }
+    for (const operation of ["chats.titleSeeds", "chats.summariesForFolder"]) {
+      const params = operation === "chats.titleSeeds" ? { chatIds } : {};
+      expect(await host.adapter.read(me, { principal: me, operation, destination: ws(workspaceId), params }))
+        .toEqual({ ok: false, reason: "not-available" });
+    }
   });
 
   it("searches only current chats in this binding, including streamed replies but no private updates", async () => {

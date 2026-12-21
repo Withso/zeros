@@ -3,6 +3,7 @@ import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
 import { TRANSCRIPT_ENTRY_MAX_BYTES, TRANSCRIPT_WINDOW_LIMIT } from "./operation-params";
 import {
+  REMOTE_HISTORY_REPLY_BYTES,
   RemoteAgentUpdateSchema, remoteUpdateText, REMOTE_SEARCH_DEFAULT_LIMIT, REMOTE_SEARCH_MAX_BYTES,
   type RemoteAgentUpdate, type RemoteMessageSearchResult,
 } from "@zeros/protocol/remote-agents";
@@ -124,6 +125,39 @@ export class HostTranscript {
       if (input.kind === "done") this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(input.turnId);
       return seq;
     });
+  }
+
+  previews(workspaceId: string, generation: number, chatIds: readonly string[]) {
+    const rows = this.db.prepare<[string, string, number], Row>(`SELECT seq, turn_id, kind, body, recorded_at
+      FROM host_transcript WHERE workspace_id = ? AND chat_id = ? AND binding_generation = ? ORDER BY seq`);
+    let scanned = 0, bytes = 0, promptBytes = 0;
+    const previews = [];
+    for (const chatId of chatIds) {
+      let first: Extract<HostTranscriptEntry, { kind: "user" }> | undefined;
+      let answered = false, userMessageCount = 0, lastMessageAt = 0;
+      for (const row of rows.iterate(workspaceId, chatId, generation)) {
+        // A missing prompt changes both the seed and the count. Never report a partial scan as complete.
+        bytes += Buffer.byteLength(row.body);
+        if (++scanned > 10_000 || bytes > 8 * 1024 * 1024) return null;
+        const entry = entryOf(row);
+        if (entry.kind === "gap") return null;
+        lastMessageAt = Math.max(lastMessageAt, entry.recordedAt);
+        if (entry.kind === "user") {
+          userMessageCount++;
+          first ??= entry;
+        } else if (first && !answered) {
+          answered = (entry.kind === "done" && entry.turnId === first.turnId) ||
+            (entry.kind === "text" && !!entry.text.trim()) ||
+            (entry.kind === "update" && (!!remoteUpdateText(entry.update)?.trim() ||
+              (entry.update.sessionUpdate === "tool_call" && !entry.update.parentToolId)));
+        }
+      }
+      if (!first) continue;
+      promptBytes += Buffer.byteLength(first.text);
+      if (promptBytes > REMOTE_HISTORY_REPLY_BYTES) return null;
+      previews.push({ chatId, seq: first.seq, prompt: first.text, answered, userMessageCount, lastMessageAt });
+    }
+    return previews;
   }
 
   search(input: {
