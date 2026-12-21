@@ -55,6 +55,7 @@ const WINDOW_READ_MS = 60_000;
 
 /** The relay could not serve a bounded read (the worker is between connections): read the mirror over HTTP. */
 class BoundedHistoryUnavailable extends Error {}
+class HistoryOperationMismatch extends Error {}
 
 export interface CloudPeer {
   client: RuntimeClient;
@@ -869,7 +870,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         // Bounded like a window part: a larger delta resets, and the window is then read in parts.
         params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, maxBytes: WINDOW_PART_BYTES,
           ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
-    } catch { return undefined; }
+    } catch (error) {
+      if (error instanceof HistoryOperationMismatch) throw error;
+      return undefined;
+    }
     this.assertCurrent(peer);
     if (response.type !== "WORKSPACE_RESPONSE") return undefined;
     const changes = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
@@ -1737,6 +1741,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
 
   /** `until`: an absolute deadline (performance.now) that also bounds conflict retries and their backoff. */
   private async readNativeOnce(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000, until = Number.POSITIVE_INFINITY): Promise<BridgeMessage> {
+    const op = (message as WireRecord).op;
     const deadline = Math.min(performance.now() + 8_000, until);
     const requestOptions = typeof options === "number" ? { timeoutMs: options } : options;
     const current = () => {
@@ -1754,7 +1759,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         timeoutMs: Math.max(1, Math.min(perAttemptMs, remainingMs)),
       });
       current();
-      if (response.type !== "WORKSPACE_ERROR" || response.op !== (message as WireRecord).op || response.code !== "command_conflict") return response;
+      // Older replies can omit the operation. Assembly replaces it with the requested one, so check each part here.
+      if ((response.type === "WORKSPACE_RESPONSE" || response.type === "WORKSPACE_ERROR") &&
+          response.op !== undefined && response.op !== op)
+        throw new HistoryOperationMismatch("Cloud history reply named a different operation.");
+      if (response.type !== "WORKSPACE_ERROR" || response.op !== op || response.code !== "command_conflict") return response;
       const delay = (1000 + 500 * attempt) * (0.9 + Math.random() * 0.2);
       if (attempt === 4 || performance.now() + delay >= deadline) return response;
       await new Promise<void>((resolve, reject) => {
