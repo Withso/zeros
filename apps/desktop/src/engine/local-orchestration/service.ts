@@ -376,10 +376,7 @@ export class LocalOrchestrationService {
             const { chat } = this.visibleChat(current, input.sessionId);
             const args: LocalArgs<"message.send"> = { chat: input.sessionId, message: input.text,
               delivery: input.delivery === "steer" ? "steer" : input.delivery === "new_turn" ? "new-turn" : "auto" };
-            // Local messages and forwards may exceed a shared task's text bound.
-            const row = args.message.length > WORKSPACE_TASK_TEXT_MAX
-              ? await this.withReceipt(current, operation, args, requestId, rid => this.messageSend(current, args, rid))
-              : await this.delegatedSend(current, chat.id, args, requestId, signal);
+            const row = await this.delegatedSend(current, chat.id, args, requestId, signal);
             return { ...row, sessionId: input.sessionId };
           }
           case "artifact.share":
@@ -423,6 +420,10 @@ export class LocalOrchestrationService {
     const ended = new AbortController();
     let sent: Awaited<ReturnType<typeof this.messageSend>> | undefined;
     let refusal: LocalOrchestrationError | undefined;
+    // A Local message may exceed a shared task's text bound. The full text
+    // never leaves this engine, so a digest binds it to the task instead.
+    const text = args.message.length <= WORKSPACE_TASK_TEXT_MAX ? args.message
+      : `[Zeros] Local message, ${args.message.length} characters, sha256 ${localPayloadHash("message.send", args.message)}`;
     const delegate = createWorkspaceDelegation({
       source: localTaskScope(engineId, ctx.caller, ctx.owner, [ctx.callerLevel, ctx.scope.executionId]),
       sessionKey: ctx.caller.id, parentTaskId: randomUUID(), deadline: Date.now() + LOCAL_WAIT_MAX_TOOL_MS,
@@ -436,10 +437,10 @@ export class LocalOrchestrationService {
       destination: (destination, source) => destination.placement === "local" && source.placement === "local" ? target() : null,
       approve: async () => false,
       send: async job => {
-        const message = { ...args, message: job.request.text };
         try {
-          sent = await this.withReceipt(ctx, "message.send", message, requestId, rid =>
-            this.messageSend(ctx, message, rid, () => { if (!job.authorized()) this.refuseChangedSend(scope, chatId); }));
+          if (job.request.text !== text) throw new LocalOrchestrationError("USAGE", "The message changed before delivery.");
+          sent = await this.withReceipt(ctx, "message.send", args, requestId, rid =>
+            this.messageSend(ctx, args, rid, () => { if (!job.authorized()) this.refuseChangedSend(scope, chatId); }));
         } catch (error) {
           if (!(error instanceof LocalOrchestrationError)) throw error;
           refusal = error;
@@ -450,7 +451,7 @@ export class LocalOrchestrationService {
       },
     });
     try {
-      const receipt = await delegate({ destination: target().session.scope, operationId: randomUUID(), budgetMicros: 0, text: args.message });
+      const receipt = await delegate({ destination: target().session.scope, operationId: randomUUID(), budgetMicros: 0, text });
       if (refusal) throw refusal;
       // Authority that changes after the effect leaves the receipt unknown.
       // The durable Local request record is its status.

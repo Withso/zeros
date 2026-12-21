@@ -59,9 +59,12 @@ export function createWorkspaceDelegation(input: z.input<typeof origin>, ports: 
   const root = origin.parse(input);
   const { accountId, deviceId } = root.source;
   // Local Personal needs no account. Without one, the actor is the person at
-  // this engine, so the task may only reach a session on the same engine.
-  const reachable = (scope: WorkspaceScope) => !!accountId || (root.source.placement === "local" &&
-    scope.placement === "local" && scope.deviceId === deviceId && scope.profileId === root.source.profileId);
+  // this engine and profile, who holds no authority over a signed-in or
+  // organization session, or over another owner's.
+  const local = root.source.placement === "local" && root.source.owner === "personal" ? root.source : null;
+  const reachable = (scope: WorkspaceScope) => !!accountId || (!!local && scope.placement === "local" &&
+    scope.accountId === null && scope.owner === "personal" && scope.ownerId === local.ownerId &&
+    scope.deviceId === local.deviceId && scope.profileId === local.profileId);
   const attempts = new Set([root.parentTaskId]);
   let remaining = root.budgetMicros;
   let running = 0;
