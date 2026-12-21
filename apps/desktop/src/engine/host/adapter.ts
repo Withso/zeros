@@ -109,7 +109,7 @@ export interface HostEnginePort {
   getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null>;
   /** The native workspace a chat belongs to, or null for an unknown or unbound chat. */
   chatWorkspace(chatId: string): Promise<string | null>;
-  listChats(nativeWorkspaceId: string): Promise<HostChatView[]>;
+  listChats(nativeWorkspaceId: string, order?: "updated" | "created"): Promise<HostChatView[]>;
   /** One atomic write: saves the chat only when it already lives in this workspace or never existed. */
   upsertChatIfOwnedOrAbsent(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string }): Promise<HostChatClaim>;
   /**
@@ -205,7 +205,6 @@ export interface HostWorkspaceView {
 }
 
 export interface HostChatView {
-  createdAt?: number;
   chatId: string;
   title: string | null;
   agentId: string | null;
@@ -1351,13 +1350,12 @@ export class HostAdapter {
     }
     if (operation === "chats.titleSeeds" || operation === "chats.summariesForFolder") {
       if (!this.deps.transcript) return refuse("not-available");
-      const chats = await this.deps.port.listChats(binding.nativeWorkspaceId);
+      const chats = await this.deps.port.listChats(binding.nativeWorkspaceId, operation === "chats.summariesForFolder" ? "created" : "updated");
       const current = this.recheck(session, "read", target, binding.workspaceId);
       if (!current.ok) return refuse(current.reason);
       const byId = new Map(chats.map(chat => [chat.chatId, chat]));
       const { chatIds, excludeChatId } = params as { chatIds?: string[]; excludeChatId?: string };
-      const ids = chatIds ?? chats.filter(chat => chat.chatId !== excludeChatId)
-        .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).map(chat => chat.chatId);
+      const ids = chatIds ?? chats.filter(chat => chat.chatId !== excludeChatId).map(chat => chat.chatId);
       if (ids.length > REMOTE_HISTORY_CHAT_LIMIT) return refuse("not-available");
       if (ids.some(id => !byId.has(id))) return refuse("invalid-request");
       if (ids.some(id => this.unrecordedOf(binding.workspaceId, binding.generation, id).unrecorded)) return refuse("not-available");

@@ -54,6 +54,7 @@ import type { ProviderBinding } from "@zeros/protocol/identities";
 import { HostControllers } from "../controllers";
 import { devAgentLogin } from "../dev-agent-login";
 import { generateDeviceKey } from "../device-keys";
+import { HostTranscript } from "../transcript";
 import { HostTextTurns } from "../text-turns";
 import { HostTerminals } from "../terminals";
 import type { LinkDriver } from "../agent-link-sign-in";
@@ -1880,6 +1881,46 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     if (!running.services.admin.listRepositories().some(row => row.repositoryId === "repo-1")) running.services.admin.approveRepository("repo-1", w.repo);
     return { running, fake, runtime };
   }
+
+  it.each([42, null])("keeps host summaries in creation order across a rename with created_at = %s", async createdAt => {
+    const { running } = await served(world());
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      expect(await a.client.call("snapshot", {})).toMatchObject({ ok: true });
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const transcript = new HostTranscript(hostDbOf(running));
+      const db = openZerosDb();
+      const create = async (time: number | null, updated: number) => {
+        const chatId = randomUUID();
+        await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+        db.prepare("UPDATE chats SET created_at = ?, updated_at = ? WHERE id = ?").run(time, updated, chatId);
+        transcript.append({ workspaceId, bindingGeneration: 1, chatId, turnId: randomUUID(), kind: "user", text: "hello" });
+        return chatId;
+      };
+      const summaries = async (excludeChatId?: string) => {
+        const result = await a.read("chats.summariesForFolder", workspaceId, excludeChatId ? { excludeChatId } : {});
+        expect(result.ok).toBe(true);
+        return (result.result as { summaries: { chatId: string }[] }).summaries.map(row => row.chatId);
+      };
+      expect(await summaries()).toEqual([]);
+      const older = await create(createdAt, 1);
+      expect(await summaries(older)).toEqual([]);
+      const newer = await create(createdAt, 2);
+      expect(await summaries()).toEqual([newer, older]);
+      await a.operate("chats.upsert", destination, { chat: { chatId: older, title: "Renamed" } });
+      expect(await a.read("chats.list", workspaceId)).toMatchObject({ result: { chats: [{ chatId: older }, { chatId: newer }] } });
+      expect(await summaries()).toEqual([newer, older]);
+      const zero = await create(0, 3);
+      expect(await summaries()).toEqual(createdAt === null ? [zero, newer, older] : [newer, older, zero]);
+      db.prepare("UPDATE chats SET archived = 1 WHERE id = ?").run(newer);
+      expect(await summaries(zero)).toEqual([older]);
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
 
   it("runs a chat's provider in the managed checkout, with prompts answered by the turn's owner", async () => {
     const w = world();

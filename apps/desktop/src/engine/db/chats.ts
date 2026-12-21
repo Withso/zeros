@@ -396,11 +396,12 @@ const CHAT_COLUMNS = `id, composer_mode, composer_mode_revision, folder, agent_i
               created_at, updated_at, session_id, provider_binding, provider_metadata,
               pinned, archived, source_chat_id, kind`;
 
-/** The unarchived chats that live in exactly one workspace folder, newest first. */
-export function listChatsForFolder(folder: string): ChatRow[] {
+export function listChatsForFolder(folder: string, order: "updated" | "created" = "updated"): ChatRow[] {
   if (!folder) return [];
+  // Match CHAT_SUMMARIES_SQL before toChatRow turns a missing creation time into zero.
+  const orderBy = order === "created" ? "created_at DESC, rowid DESC" : "updated_at DESC";
   const rows = openZerosDb()
-    .prepare(`SELECT ${CHAT_COLUMNS} FROM chats WHERE folder = ? ORDER BY updated_at DESC`)
+    .prepare(`SELECT ${CHAT_COLUMNS} FROM chats WHERE folder = ? ORDER BY ${orderBy}`)
     .all(folder) as ChatDbRow[];
   return rows.map(toChatRow).filter(row => !row.archived);
 }
