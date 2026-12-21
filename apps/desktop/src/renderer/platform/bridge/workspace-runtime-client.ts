@@ -1,6 +1,6 @@
 import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
 import type { CloudHistoryReadOptions } from "../cloud-v2";
-import { workspaceScopeKey, type WorkspaceTranscriptWindow } from "@zeros/protocol/workspace-client";
+import { WorkspaceScopeSchema, workspaceScopeKey, type WorkspaceScope, type WorkspaceTranscriptWindow } from "@zeros/protocol/workspace-client";
 import type { TranscriptAuthority } from "./workspace-transcript-attachment";
 import type { BridgeMessage } from "./messages";
 import type { CloudPromptReceiptFrame, CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
@@ -363,14 +363,60 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     finally { if (this.localPages.get(key)?.page === page) this.localPages.delete(key); }
   }
 
+  private readonly localScopes = new Map<string, WorkspaceScope>();
+  private localLifetime = new AbortController();
+
+  private retireLocalScopes() {
+    this.localScopes.clear();
+    const old = this.localLifetime;
+    this.localLifetime = new AbortController();
+    old.abort();
+  }
+
+  private localMetadata(message: Message) {
+    const { op, params } = message as WireRecord;
+    if (this.executionIdentity.kind !== "local" || (op !== "chats.list" && op !== "chats.upsert" && op !== "chats.bulkUpsert")) return message;
+    return { ...message, params: { ...record(params), localTranscript: true } } as Message;
+  }
+
+  private acceptLocalScopes(response: BridgeMessage, op: string, chats?: unknown[]) {
+    if (this.routing.transcriptAuthority || response.type !== "WORKSPACE_RESPONSE" || response.op !== op) return;
+    const { localTranscripts, chats: listed } = record(response.result);
+    const rows = chats ?? listed;
+    // A missing receipt cannot downgrade an already scoped read after writer loss.
+    if (!Array.isArray(localTranscripts) || !Array.isArray(rows)) return;
+    const expected = new Set(rows.map(row => record(row).id));
+    const accepted = new Map<string, WorkspaceScope>();
+    for (const value of localTranscripts) {
+      const scope = WorkspaceScopeSchema.safeParse(value).data;
+      if (scope?.placement !== "local" || !expected.has(scope.chatId) || accepted.has(scope.chatId)) return;
+      accepted.set(scope.chatId, scope);
+    }
+    if (!chats) this.localScopes.clear();
+    else for (const id of expected) if (typeof id === "string") this.localScopes.delete(id);
+    for (const [id, scope] of accepted) this.localScopes.set(id, scope);
+  }
+
+  private async localChatWrite(message: Message, options: number | RequestOptions, chats: unknown[]) {
+    const signal = this.localLifetime.signal;
+    const response = await super.request(this.localMetadata(message), options);
+    if (!signal.aborted) this.acceptLocalScopes(response, String((message as WireRecord).op), chats);
+    return response;
+  }
+
   transcriptAccess(chatId: string) {
     const signal = this.transcriptLifetime.signal;
-    const authority = this.routing.transcriptAuthority ? this.routing.transcriptAuthority(chatId) : "legacy";
+    const authority: TranscriptAuthority | "legacy" | null = this.routing.transcriptAuthority
+      ? this.routing.transcriptAuthority(chatId)
+      : this.localScopes.has(chatId)
+        ? { scope: () => this.localScopes.get(chatId) ?? null, signal: this.localLifetime.signal }
+        : "legacy";
     if (!authority || this.closed || signal.aborted) throw new Error("Transcript access is unavailable");
     return { signal, authority };
   }
 
   retireTranscriptReads(): void {
+    this.retireLocalScopes();
     this.localPages.clear();
     const previous = this.transcriptLifetime;
     this.transcriptLifetime = new AbortController();
@@ -386,7 +432,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
 
   constructor(private readonly routing: WorkspaceRuntimeOptions) {
     super({ kind: "local" });
-    this.stopLocalStatus = super.onStatusChange(() => { this.localEpoch++; });
+    this.stopLocalStatus = super.onStatusChange(() => { this.localEpoch++; this.retireLocalScopes(); });
     // Only transport events invalidate Local lists; renderer publications must not invalidate themselves.
     this.stopLocalChanges = super.on("DB_CHANGED", message => {
       const { kinds } = message as unknown as WireRecord;
@@ -401,7 +447,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (this.executionIdentity.kind !== "local") {
       throw new Error("Local navigation requires the Local engine.");
     }
-    const response = await super.request({ type: "WORKSPACE_REQUEST", op } as Message, 10_000);
+    const signal = this.localLifetime.signal;
+    const response = await super.request(this.localMetadata({ type: "WORKSPACE_REQUEST", op }), 10_000);
+    if (op === "chats.list" && !signal.aborted) this.acceptLocalScopes(response, op);
     if (response.type !== "WORKSPACE_RESPONSE") return response;
     const wire = response as unknown as WireRecord;
     return { ...response, result: withoutRemoteRows(record(wire.result)) } as unknown as BridgeMessage;
@@ -455,12 +503,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       while (epoch === this.localEpoch && !this.closed) {
         const mutation = entry.mutation;
         try {
-          const response = await super.request(message, options);
+          const signal = this.localLifetime.signal;
+          const response = await super.request(this.localMetadata(message), options);
           if (epoch !== this.localEpoch || this.closed) return;
           if (mutation !== entry.mutation) continue;
-          const result = record((response as unknown as WireRecord).result);
+          const { localTranscripts: _scopes, ...result } = record((response as unknown as WireRecord).result);
           if (response.type !== "WORKSPACE_RESPONSE" || !Array.isArray(result[entry.kind]))
             throw new Error("Could not read the Local workspace snapshot");
+          if (!signal.aborted && entry.kind === "chats") this.acceptLocalScopes(response, "chats.list");
           const changed = JSON.stringify(entry.result) !== JSON.stringify(result);
           if (changed) entry.result = result;
           const becameReady = entry.epoch !== epoch || entry.error !== undefined || entry.confirmedMutation !== mutation;
@@ -2005,7 +2055,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           } as Message;
           const response = target
             ? await this.cloudRequest(target, batch, options)
-            : await super.request(batch, options);
+            : await this.localChatWrite(batch, options, rows);
           if (response.type === "WORKSPACE_ERROR")
             throw new Error("Could not save workspace conversations");
         }),
@@ -2063,6 +2113,20 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       const response = await super.request<T>(message, options);
       if (response.type !== "WORKSPACE_RESPONSE") return response;
       return { ...response, result: withoutRemoteRows(record((response as unknown as WireRecord).result)) } as unknown as T;
+    }
+    if (wire.type === "WORKSPACE_REQUEST" && wire.op === "chats.upsert")
+      return await this.localChatWrite(message, options, [params.chat]) as T;
+    if (this.localScopes.has(String(params.chatId)) && typeof options !== "number" && options.historyScope &&
+        (wire.op === "messages.window" || wire.op === "messages.windowOlder")) {
+      const scope = this.localScopes.get(String(params.chatId));
+      if (!scope || workspaceScopeKey(scope) !== options.historyScope || !options.historyCurrent?.())
+        throw new Error("Local transcript access changed");
+      const response = await super.request<T>({ ...message, params: { ...params, localTranscript: scope.accessRevision } } as Message, options);
+      if (response.type !== "WORKSPACE_RESPONSE" || response.op !== wire.op || !options.historyCurrent())
+        throw new Error("Local transcript access changed");
+      const { localTranscript, ...result } = record(response.result);
+      if (localTranscript !== scope.accessRevision) throw new Error("Local transcript access changed");
+      return { ...response, result };
     }
     return super.request<T>(message, options);
   }

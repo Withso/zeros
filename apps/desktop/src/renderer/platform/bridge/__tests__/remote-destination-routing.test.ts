@@ -229,10 +229,14 @@ describe("batch envelopes are checked whole before grouping", () => {
     localRequest.mockResolvedValue({ type: "WORKSPACE_RESPONSE", op: "chats.bulkUpsert", result: { ok: true } } as unknown as BridgeMessage);
     try {
       await client.request({ type: "WORKSPACE_REQUEST", op: "chats.bulkUpsert", params: { chats: [localRow, cloudRow] } } as never);
-      expect(localRequest).toHaveBeenCalledWith(expect.objectContaining({ params: { chats: [localRow] } }), 5000);
+      expect(localRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: "chats.bulkUpsert",
+        params: { chats: [localRow], localTranscript: true } }), 5000);
       expect(open).toHaveBeenCalledTimes(1);
-      expect(request).toHaveBeenCalledWith(expect.objectContaining({ op: "chats.bulkUpsert",
-        params: { chats: [{ id: "cloud-chat", folder: "/workspace/repo", updatedAt: 1 }] } }), 5000);
+      const writes = request.mock.calls.filter(([message]) => message.op === "chats.bulkUpsert");
+      expect(writes).toEqual([[expect.objectContaining({
+        params: { chats: [{ id: "cloud-chat", folder: "/workspace/repo", updatedAt: 1 }] },
+      }), 5000]]);
+      for (const [message] of request.mock.calls) expect(message).not.toHaveProperty("params.localTranscript");
     } finally { client.dispose(); }
   });
 });

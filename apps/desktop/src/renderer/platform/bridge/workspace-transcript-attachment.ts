@@ -103,8 +103,7 @@ export function transcriptAttachment({ client, scope, signal, timeoutMs = TRANSC
       const wire = route(client, sent.accepted.scope, request);
       if (!wire) return refuse("unsupported");
       const response = await settled(client.request(wire as Parameters<WorkspaceRuntimeClient["request"]>[0],
-        { timeoutMs, signal: lifetime.signal,
-          ...(sent.accepted.scope.placement === "cloud" ? { historyCurrent: sent.current, historyScope: workspaceScopeKey(sent.accepted.scope) } : {}) }), lifetime.signal);
+        { timeoutMs, signal: lifetime.signal, historyCurrent: sent.current, historyScope: workspaceScopeKey(sent.accepted.scope) }), lifetime.signal);
       if (lifetime.signal.aborted || session !== sent) return refuse("stale-connection");
       if (!sent.current()) return refuse("scope-changed");
       const body = response as unknown as WireRecord | undefined;

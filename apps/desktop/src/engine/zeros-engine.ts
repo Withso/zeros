@@ -107,6 +107,7 @@ import {
 } from "./auth/verify-jwt";
 import { appendSecurityAudit } from "./auth/audit-log";
 import type { MessageRouter } from "./transport/router";
+import { localScopes, localWriter } from "./workspace/local-chat-binding";
 import { LOCAL_MAIN_WORKSPACE_ID, type WorkspaceService } from "./workspace/service";
 import {
   designDirectoryEntry,
@@ -8511,6 +8512,18 @@ export class ZerosEngine {
         this.workspace.lifecycleMutationWorkspaceId(op, params);
       const isTranscriptWindow =
         op === "messages.window" || op === "messages.windowOlder";
+      const metadata = params.localTranscript === true &&
+        (op === "chats.list" || op === "chats.bulkUpsert" || op === "chats.upsert");
+      const pinned = isTranscriptWindow && typeof params.localTranscript === "string";
+      const writer = () => !hostRelay && client.kind === "local" && this.router.getClient(client.id) === client
+        ? localWriter(this.ownerBootId, this.clientAccount.get(client.id) ?? this.ownerAccountSub,
+          JSON.stringify([client.id, client.authorityEpoch, this.localCatalogBindingEpoch])) : null;
+      const assertPageScope = () => {
+        const live = writer();
+        const scopes = live && typeof params.chatId === "string" ? localScopes(live, [params.chatId]) : [];
+        if (scopes.length !== 1 || scopes[0]?.accessRevision !== params.localTranscript)
+          throw new Error("Local transcript access changed.");
+      };
       if (
         lifecycleMutationWorkspaceId &&
         this.globalDesignTerritoryTransitionCount > 0 &&
@@ -8550,7 +8563,9 @@ export class ZerosEngine {
           (op === "design.preview" || op === "design.preview.cancel" || op === "design.thumbnails.render" || op === "design.recordings.render");
         const catalogAuthority = op === DESIGN_CATALOG_READ_OPERATION || previewOperation
           ? JSON.stringify([client.kind, client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub : undefined), client.authorityEpoch, client.kind === "local" ? this.localCatalogBindingEpoch ?? 0 : undefined]) : "";
+        if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
+          ...(metadata ? { transcriptWriter: writer } : {}),
           ...(op === "turns.reset" || op === "turns.undoReset"
             ? { withConversationMutation: this.withConversationMutation.bind(this) }
             : {}),
@@ -8824,6 +8839,19 @@ export class ZerosEngine {
       if (changed?.includes("workspaces")) {
         invalidateWorkspaceChangeProbes(workspaceIds);
       }
+      let reply = result;
+      if (pinned) {
+        assertPageScope();
+        reply = { ...result as object, localTranscript: params.localTranscript };
+      } else if (metadata) {
+        const live = writer();
+        if (live) {
+          const rows = op === "chats.bulkUpsert" && Array.isArray(params.chats) ? params.chats : [params.chat];
+          const ids = op === "chats.list" ? undefined : rows.flatMap(row =>
+            row && typeof row === "object" && "id" in row && typeof row.id === "string" ? [row.id] : []);
+          reply = { ...result as object, localTranscripts: localScopes(live, ids) };
+        }
+      }
       const elapsedMs = Date.now() - startedAt;
       this.slowWorkspaceOperations.observe(op, elapsedMs, finishLoopObservation?.());
       client.send(
@@ -8832,7 +8860,7 @@ export class ZerosEngine {
           source: "engine",
           requestId: msg.id,
           op,
-          result,
+          result: reply,
         }),
       );
       // Kick off BACKGROUND setup for a freshly-created workspace: the
