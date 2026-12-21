@@ -5,6 +5,7 @@ import { RELAY_SHARED_RATE_SHARE, RELAY_SOCKET_RATES } from "../../transport/rel
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PermissionOption, QuestionRequest, RequestPermissionRequest, SessionUpdate, StopReason } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
+import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
 import {
   HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
@@ -152,7 +153,7 @@ function choiceStore(initial: Record<string, { modeId?: string | null; modelId?:
   return store;
 }
 
-function harness(options: { runtime?: boolean; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
+function harness(options: { runtime?: false | HostAgentRuntime; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
   tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway; choices?: HostChatChoices } = {}) {
   const gateway = options.gateway ?? new FakeGateway();
   const events: HostAgentEvent[] = [];
@@ -161,7 +162,7 @@ function harness(options: { runtime?: boolean; verify?: (file: { executable: str
   const created = vi.fn();
   const sessions = new HostAgentSessions(
     events => { created(); gateway.events = events; return gateway; },
-    provider => options.runtime === false ? undefined : { ...RUNTIME, provider, ...(options.interpreter ? { interpreter: options.interpreter } : {}) },
+    provider => options.runtime === false ? undefined : { ...(options.runtime ?? RUNTIME), provider, ...(options.interpreter ? { interpreter: options.interpreter } : {}) },
     event => events.push(event),
     options.verify ?? (() => {}),
     "/home/ada",
@@ -1149,6 +1150,115 @@ describe("host session modes and models", () => {
     await h.done(turnId);
     return { turnId, sessionId };
   }
+
+  const interpreter = { executable: "/opt/node", sha256: "b".repeat(64) };
+  it.each([
+    ["executable path", { executable: "/opt/other/claude" }],
+    ["executable digest", { sha256: "c".repeat(64) }],
+    ["interpreter path", { interpreter: { ...interpreter, executable: "/opt/other/node" } }],
+    ["interpreter digest", { interpreter: { ...interpreter, sha256: "d".repeat(64) } }],
+    ["interpreter removal", { interpreter: undefined }],
+  ] as const)("resumes the same chat on the next turn after a change of %s", async (_, change) => {
+    const runtime: HostAgentRuntime = { ...RUNTIME, interpreter };
+    const options = { runtime, bindings: bindingStore(), choices: choiceStore(), verify: vi.fn() };
+    const h = harness(options);
+    h.gateway.newBinding = () => binding("native-1");
+    h.gateway.advertised = [{ value: "haiku" }];
+    h.gateway.modes = opened;
+    const first = h.start();
+    const old = await h.session();
+    options.runtime = { ...runtime, ...change };
+    options.choices.set("chat-1", { modeId: "plan", modelId: "haiku" });
+    expect(h.start().started).toBe(false);
+    h.gateway.finish(old);
+    expect((await h.done(first.turnId)).stopReason).toBe("end_turn");
+    expect(h.gateway.calls).toEqual([`prompt:${old}:${first.turnId}`]);
+
+    options.verify.mockClear();
+    const next = await turn(h);
+    expect(next.sessionId).not.toBe(old);
+    expect(h.gateway.calls.slice(1)).toEqual([`end:${old}`, "load:native-1", `prompt:${next.sessionId}:${next.turnId}`]);
+    expect(h.gateway.sessions[1]).toMatchObject({
+      agentId: "claude", loaded: binding("native-1"),
+      opts: { cwd: "/checkout", workspaceId: "ws-1", cliBinary: options.runtime.executable,
+        env: { ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "haiku" } },
+    });
+    expect(options.verify.mock.calls.map(([file]) => file)).toEqual(
+      options.runtime.interpreter ? [options.runtime, options.runtime.interpreter] : [options.runtime]);
+    expect((await turn(h)).sessionId).toBe(next.sessionId);
+  });
+
+  it.each(["cancel", "revoke", "reselect"])("waits for idle runtime shutdown and rechecks before resume on %s", async action => {
+    const options = { runtime: { ...RUNTIME } as HostAgentRuntime, bindings: bindingStore() };
+    const h = harness(options);
+    h.gateway.newBinding = () => binding("original");
+    const first = await turn(h);
+    options.runtime = { ...RUNTIME, executable: "/opt/other/claude" };
+    let release!: () => void;
+    const closing = new Promise<void>(resolve => { release = resolve; });
+    const end = vi.spyOn(h.gateway, "endSession").mockReturnValueOnce(closing);
+    const next = h.start();
+    await vi.waitFor(() => expect(end).toHaveBeenCalledOnce());
+    expect(h.gateway.sessions).toHaveLength(1);
+    h.gateway.update(first.sessionId, { sessionUpdate: "provider_binding_update", providerBinding: binding("stale") });
+    if (action === "cancel") expect(h.sessions.cancel("chat-1", next.turnId)).toBe(true);
+    if (action === "revoke") h.revoke();
+    if (action === "reselect") options.runtime = RUNTIME;
+    release();
+    expect((await h.done(next.turnId)).stopReason).toBe("cancelled");
+    expect(h.gateway.calls).toEqual([`prompt:${first.sessionId}:${first.turnId}`]);
+    expect(options.bindings.rows.get("chat-1")?.binding).toEqual(binding("original"));
+  });
+
+  it("keeps the original interpreter pin when the inventory refreshes in place", async () => {
+    const runtime: HostAgentRuntime = { ...RUNTIME, provider: "opencode", interpreter: { ...interpreter } };
+    const h = harness({ runtime, bindings: bindingStore() });
+    h.gateway.newBinding = () => binding("original", "opencode");
+    const first = await turn(h, { provider: "opencode" });
+    runtime.source = "override";
+    expect((await turn(h, { provider: "opencode" })).sessionId).toBe(first.sessionId);
+    runtime.interpreter!.sha256 = "f".repeat(64);
+    expect((await turn(h, { provider: "opencode" })).sessionId).not.toBe(first.sessionId);
+    expect(h.gateway.sessions[1]?.loaded).toEqual(binding("original", "opencode"));
+  });
+
+  it("waits for a timeout already closing the old runtime before loading its binding", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const options = { runtime: RUNTIME as HostAgentRuntime, bindings: bindingStore() };
+    const h = harness(options);
+    h.gateway.newBinding = () => binding("original");
+    await turn(h);
+    let release!: () => void;
+    const closing = new Promise<void>(resolve => { release = resolve; });
+    const end = vi.spyOn(h.gateway, "endSession").mockReturnValueOnce(closing);
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS);
+    expect(end).toHaveBeenCalledOnce();
+    options.runtime = { ...RUNTIME, executable: "/opt/other/claude" };
+    const next = h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.gateway.sessions).toHaveLength(1);
+    release();
+    h.gateway.finish(await h.session(1));
+    expect((await h.done(next.turnId)).stopReason).toBe("end_turn");
+    expect(h.gateway.sessions[1]?.loaded).toEqual(binding("original"));
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it("retries an unconfirmed shutdown before allowing another turn on the binding", async () => {
+    const options = { runtime: RUNTIME as HostAgentRuntime, bindings: bindingStore() };
+    const h = harness(options);
+    h.gateway.newBinding = () => binding("original");
+    const first = await turn(h);
+    const end = vi.spyOn(h.gateway, "endSession").mockRejectedValueOnce(new Error("shutdown unconfirmed"));
+    options.runtime = { ...RUNTIME, executable: "/opt/other/claude" };
+    expect((await h.done(h.start().turnId)).stopReason).toBe("failed");
+    expect(h.gateway.sessions).toHaveLength(1);
+    options.runtime = RUNTIME;
+    const next = await turn(h);
+    expect(end).toHaveBeenCalledTimes(2);
+    expect(end).toHaveBeenLastCalledWith("claude", first.sessionId, { failClosed: true });
+    expect(h.gateway.calls.slice(1)).toEqual([`end:${first.sessionId}`, "load:original", `prompt:${next.sessionId}:${next.turnId}`]);
+  });
 
   it("checks access after listing models before saving a choice or resetting one for a turn", async () => {
     const choices = choiceStore({ "chat-1": { modelId: "previous" } });
