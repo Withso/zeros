@@ -28,7 +28,14 @@ import type {
 
 type Provider = Pick<AcpProviderDescriptor, "id" | "runtime">;
 type RuntimeContext = Pick<AcpLaunchContext, "cwd" | "executionBoundary"> & {
-  hostInstall?: { trusted(file: string): Promise<boolean> };
+  hostInstall?: HostInstall;
+};
+type HostInstall = {
+  trusted(file: string): Promise<boolean>;
+  /** The extractor and its whole environment; by default `tar` on /usr/bin:/bin. */
+  tar?: { command: string; env: Record<string, string> };
+  /** An access list, not mode bits, keeps the installation unchanged, so modes are left as extracted. */
+  protectedBy?: "access-list";
 };
 const installs = new Map<string, Promise<void>>();
 const execute = promisify(execFile);
@@ -139,10 +146,11 @@ async function install(
       throw new Error("ACP runtime checksum mismatch");
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     // Extract one pinned member to stdout. Archive paths and links never select a host destination.
-    const tar = spawn("tar", ["-xzOf", archive, target.executablePath], {
+    const tool = context?.hostInstall?.tar;
+    const tar = spawn(tool?.command ?? "tar", ["-xzOf", archive, target.executablePath], {
       stdio: ["ignore", "pipe", "ignore"],
       // Host installation must not honor checkout-supplied tools or archive options.
-      ...(context?.hostInstall && { env: { PATH: "/usr/bin:/bin" }, cwd: scratch }),
+      ...(context?.hostInstall && { env: tool?.env ?? { PATH: "/usr/bin:/bin" }, cwd: scratch }),
     });
     await Promise.all([
       pipeline(
@@ -184,9 +192,10 @@ async function install(
         file,
       ]);
     }
-    await chmod(file, 0o555);
+    const modes = context?.hostInstall?.protectedBy !== "access-list";
+    if (modes) await chmod(file, 0o555);
     await probeVersion(provider, file, true, context);
-    for (let folder = dirname(file); ; folder = dirname(folder)) {
+    for (let folder = dirname(file); modes; folder = dirname(folder)) {
       await chmod(folder, 0o555);
       locked.push(folder);
       if (folder === stage) break;
@@ -214,7 +223,7 @@ export async function resolveAcpRuntime(
   provider: Provider,
   override?: string,
   launch?: AcpLaunchContext,
-  host?: { dataDir: string; cwd: string; trusted(file: string): Promise<boolean> },
+  host?: HostInstall & { dataDir: string; cwd: string },
 ) {
   const context: RuntimeContext | undefined = host ? { cwd: host.cwd, hostInstall: host } : launch;
   let executable = override;
