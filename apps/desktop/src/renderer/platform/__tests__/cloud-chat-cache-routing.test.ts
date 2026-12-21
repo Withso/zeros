@@ -74,6 +74,43 @@ describe("cloud history reader native cache integration", () => {
     expect(io.invoke.mock.calls.some(([, input]) => input.op === "refresh")).toBe(false);
   });
 
+  it.each(["workspace", "organization", "malformed", "matching", "legacy"])(
+    "checks the identity named by the history server (%s)", async kind => {
+      const workspace = {
+        id: kind === "workspace" ? target.organizationId : target.workspaceId,
+        organizationId: kind === "organization" ? target.workspaceId : target.organizationId,
+      };
+      const result = { chats: [{ id: "saved" }] };
+      const reply = kind === "legacy" ? { result } : { result, workspace: kind === "malformed" ? {} : workspace };
+      io.request.mockImplementationOnce(async (_, schema) => schema.parse(reply));
+      const reading = readCloudV2History(target, "chats.list", {});
+      if (kind === "matching" || kind === "legacy") await expect(reading).resolves.toEqual(result);
+      else await expect(reading).rejects.toThrow();
+      expect(io.request).toHaveBeenCalledOnce();
+    });
+
+  it("drops a mirror reply across a session change even when the original account returns", async () => {
+    io.request.mockImplementationOnce(async () => {
+      nativeCloudChatCache.bindOwner(owner, "session-b");
+      nativeCloudChatCache.bindOwner(owner, "session-a");
+      return { result: { messages: [row] } };
+    });
+    await expect(readCloudV2History(target, "messages.window", { chatId: "chat", limit: 1000 }))
+      .rejects.toMatchObject({ reason: "owner_changed" });
+    expect(io.request).toHaveBeenCalledOnce();
+  });
+
+  it("retains the requested workspace and chat when the calling view changes its selection", async () => {
+    const selected = { ...target };
+    const params = { chatId: "current", limit: 1000 };
+    const reading = readCloudV2History(selected, "messages.window", params);
+    selected.workspaceId = target.organizationId;
+    params.chatId = "next";
+    await reading;
+    expect(io.request).toHaveBeenCalledWith(`/v1/cloud-v2/workspaces/${target.workspaceId}/history`, expect.anything(),
+      expect.objectContaining({ body: { op: "messages.window", params: { chatId: "current", limit: 1000 } } }), expect.anything());
+  });
+
   it.each([
     ["metadata", "chats.list", {}],
     ["timestamp window", "messages.window", { chatId: "chat", limit: 200, before: 1 }],

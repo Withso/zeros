@@ -410,22 +410,31 @@ export async function connectCloudV2Workspace(target: CloudWorkspaceTarget, opti
       ...(options.presentedTokenExpiry ? { presentedTokenExpiry: options.presentedTokenExpiry } : {}) });
 }
 
-/** Only use cache skip or continuation from a chats.list snapshot that proved access. */
-/** `atLeast`: a revision the account stream announced; the cache answers from a stored or in-flight read reaching it. */
+/** Only a confirmed list can prove `known`. The account stream supplies the minimum revision in `atLeast`. */
 export interface CloudHistoryReadOptions { known?: CloudCacheKnown; atLeast?: number }
+
+const historyReply = z.object({
+  result: z.record(z.string(), z.unknown()),
+  workspace: z.object({ id: uuid, organizationId: uuid }).optional(),
+});
 
 /** Mirrored history stays readable while the worker is stopped. */
 export async function readCloudV2History(target: CloudWorkspaceTarget, op: string, params: Record<string, unknown>,
   options?: CloudHistoryReadOptions): Promise<Record<string, unknown>> {
   const epoch = nativeCloudChatCache.epoch;
-  const native = await readNativeCloudHistory(nativeCloudChatCache, target, op, params, options?.known, options?.atLeast);
+  const { workspaceId, organizationId } = target;
+  const request = { op, params: { ...params } };
+  const native = await readNativeCloudHistory(nativeCloudChatCache, target, op, request.params, options?.known, options?.atLeast);
   if (epoch !== nativeCloudChatCache.epoch) throw new NativeCloudCacheError("owner_changed");
   if (native) return native;
   cloudRequestCensus.history(op);
-  const { result } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/history`,
-    z.object({ result: z.record(z.string(), z.unknown()) }), { body: { op, params }, idempotencyKey: key() },
+  const { result, workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(workspaceId)}/history`,
+    historyReply, { body: request, idempotencyKey: key() },
     // The server requires sharing opt-in for sender reads, even for the Creator.
-    op === "messages.senders" ? { teamSharing: true } : sharingFor(target.workspaceId));
+    op === "messages.senders" ? { teamSharing: true } : sharingFor(workspaceId));
+  if (epoch !== nativeCloudChatCache.epoch) throw new NativeCloudCacheError("owner_changed");
+  if (workspace && (workspace.id !== workspaceId || workspace.organizationId !== organizationId))
+    throw new Error("Cloud workspace response changed identity");
   return result;
 }
 
