@@ -58,9 +58,6 @@ it("negotiates a scoped read from Chromium using only the public browser WebSock
     const result = await page.evaluate(async target => {
       const api = (window as unknown as { workspaceClient: typeof import("@zeros/protocol/workspace-client") }).workspaceClient;
       const socket = new WebSocket(`ws://${location.host}/fixture`, api.WORKSPACE_CLIENT_PROTOCOL);
-      const channel = { scope: target, connectionId: crypto.randomUUID() };
-      const hello = { ...channel, protocol: api.WORKSPACE_CLIENT_PROTOCOL, versions: [1], capabilities: ["history", "prompt"] };
-      const read = { ...channel, requestId: crypto.randomUUID(), method: "history", limit: 1 };
       const exchange = (value: unknown) => new Promise<unknown>((resolve, reject) => {
         socket.onclose = () => reject(new Error("Fixture closed before reply"));
         socket.onmessage = event => resolve(JSON.parse(event.data));
@@ -71,18 +68,27 @@ it("negotiates a scoped read from Chromium using only the public browser WebSock
           socket.onopen = () => resolve();
           socket.onerror = () => reject(new Error("Fixture unavailable"));
         });
-        const session = api.acceptWorkspaceSession(hello, await exchange(hello));
+        const session = await api.openWorkspaceReader(
+          { connect: exchange, request: exchange, close: () => socket.close() }, target, ["history", "pending"],
+        );
         if (!session.ok) throw new Error(session.code);
-        return {
-          capabilities: session.value.capabilities,
-          reply: api.acceptWorkspaceReply(session.value, read, await exchange(read)),
-        };
+        const reader = session.value;
+        const reply = await reader.read({ method: "history", limit: 1 });
+        const unavailable = await reader.read({ method: "pending" });
+        const retained = await reader.read({
+          scope: { ...target, accountId: "previous" }, requestId: crypto.randomUUID(), connectionId: crypto.randomUUID(),
+          method: "history", before: "previous", limit: 1,
+        } as never);
+        reader.close();
+        return { capabilities: reader.capabilities, reply, unavailable, retained };
       } finally {
         socket.close();
       }
     }, scope);
     expect(result).toEqual({
       capabilities: ["history"],
+      unavailable: { ok: false, code: "unsupported" },
+      retained: { ok: false, code: "invalid-frame" },
       reply: { ok: true, value: { method: "history", messages: [{ id: "item", role: "agent", text: "ready" }], before: null } },
     });
     expect(exchanges).toEqual(["hello", "history"]);

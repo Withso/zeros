@@ -256,3 +256,90 @@ export function acceptWorkspaceReply(
   }
   return success(body);
 }
+
+const reads = ["view", "history", "snapshot", "replay", "pending", "status", "runtime"] as const;
+type Method = typeof reads[number];
+type Read = { [K in Method]: Omit<Extract<WorkspaceRequest, { method: K }>, keyof typeof envelope> }[Method] &
+  { [K in keyof typeof envelope]?: never };
+type Result = Extract<WorkspaceReply["result"], { method: Method }>;
+
+export interface WorkspaceReader {
+  readonly capabilities: readonly Method[];
+  read(input: Read): Promise<WorkspaceClientResult<Result>>;
+  close(): void;
+}
+
+/** One authenticated transport per attachment. Abort the attachment on suspension or loss of access. */
+export async function openWorkspaceReader(
+  transport: WorkspaceClientTransport, scope: WorkspaceScope, offer: readonly Method[], signal?: AbortSignal,
+): Promise<WorkspaceClientResult<WorkspaceReader>> {
+  let closed = false;
+  const waiting = new Set<() => void>();
+  function close() {
+    if (closed) return;
+    closed = true;
+    signal?.removeEventListener("abort", close);
+    for (const cancel of waiting) cancel();
+    waiting.clear();
+    try { void Promise.resolve(transport.close()).catch(() => {}); } catch { /* The reader is already retired. */ }
+  }
+  function exchange(send: () => Promise<unknown>) {
+    return new Promise<unknown>((resolve, reject) => {
+      const cancel = () => resolve(undefined);
+      waiting.add(cancel);
+      send().then(resolve, reject).finally(() => waiting.delete(cancel));
+    });
+  }
+  const stale = { ok: false, code: "stale-connection" } as const;
+  function disconnected() {
+    if (closed) return stale;
+    close();
+    return { ok: false, code: "offline" } as const;
+  }
+
+  if (signal?.aborted) {
+    close();
+    return stale;
+  }
+  const hello = WorkspaceHelloSchema.safeParse({
+    protocol: WORKSPACE_CLIENT_PROTOCOL, versions: [version.value], connectionId: crypto.randomUUID(), scope, capabilities: offer,
+  });
+  if (!hello.success || !hello.data.capabilities.every(name => reads.some(method => method === name))) {
+    close();
+    return { ok: false, code: "invalid-frame" };
+  }
+  signal?.addEventListener("abort", close, { once: true });
+  let response: unknown;
+  try { response = await exchange(() => transport.connect(structuredClone(hello.data))); }
+  catch { return disconnected(); }
+  const session = acceptWorkspaceSession(closed ? null : hello.data, response);
+  if (!session.ok) {
+    close();
+    return session;
+  }
+  const current = session.value;
+  const capabilities = Object.freeze(reads.filter(method => current.capabilities.includes(method)));
+  return { ok: true, value: {
+    capabilities, close,
+    async read(input) {
+      if (closed) return stale;
+      if (!input || typeof input !== "object" || "scope" in input || "connectionId" in input || "requestId" in input)
+        return { ok: false, code: "invalid-frame" };
+      const checked = checkWorkspaceRequest(current, {
+        ...input, scope: current.scope, connectionId: current.connectionId, requestId: crypto.randomUUID(),
+      }, Date.now());
+      if (!checked.ok) return checked;
+      let reply: unknown;
+      try { reply = await exchange(() => transport.request(structuredClone(checked.value))); }
+      catch { return disconnected(); }
+      const accepted = acceptWorkspaceReply(closed ? null : current, checked.value, reply);
+      if (!accepted.ok) {
+        if (["scope-changed", "stale-connection", "revoked", "expired", "offline"].includes(accepted.code)) close();
+        return accepted;
+      }
+      const result = accepted.value;
+      if (result.method === "answer" || result.method === "prompt") return { ok: false, code: "unsupported" };
+      return { ok: true, value: result };
+    },
+  } };
+}
