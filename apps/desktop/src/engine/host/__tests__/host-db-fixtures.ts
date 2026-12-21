@@ -21,8 +21,12 @@ export function hostDbAtVersion1(file: string, ledgerId = randomUUID(), createdA
 export function downgradeHostDbToVersion7(db: Database.Database): void {
   const refused = db.prepare("SELECT COUNT(*) AS n FROM host_transcript WHERE kind = 'refused'").get() as { n: number };
   if (refused.n) throw new Error("A schema 7 host.db holds no transcript refusals.");
+  const scoped = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 18").get();
+  if (scoped && db.prepare("SELECT 1 FROM host_controllers WHERE workspace_scope <> 'repository'").get())
+    throw new Error("A schema 7 host cannot preserve device workspace scope.");
   db.exec(`
     BEGIN IMMEDIATE;
+    ${scoped ? "DROP TRIGGER host_controller_workspace_scope_fixed; ALTER TABLE host_controllers DROP COLUMN workspace_scope;" : ""}
     DROP TABLE IF EXISTS remote_workspace_removals;
     DROP VIEW IF EXISTS active_remote_workspace_bindings;
     DROP TRIGGER IF EXISTS retired_binding_fixed;

@@ -13,10 +13,9 @@ import type { Pass } from "@zeros/protocol/relay/passes";
 import { BODY } from "@zeros/protocol/relay/records";
 import { comparisonCode, signReply, verifyDecision, type SignedReply } from "@zeros/protocol/relay/replies";
 import type { EngineStream } from "../transport/relay-sockets";
-import { HostControllers, principalOf } from "./controllers";
+import { type DeviceApproval, HostControllers, principalOf } from "./controllers";
 import { RECOVERY_ISSUE_INTERVAL_MS, RECOVERY_PASS_MS, RelayRoutes, type RelayBroker } from "./relay-routes";
 
-type Approval = Pick<RemoteGrant, "repositories" | "expiresAt">;
 interface Options {
   environment?: "dev" | "staging";
   enabled: boolean;
@@ -91,13 +90,13 @@ export class HostRelayAdmission {
     };
   }
 
-  approve(pairingId: string, code: string, input: Approval) {
+  approve(pairingId: string, code: string, input: DeviceApproval) {
     const a = this.attempt;
     check(a && a.live() && a.confirmed && a.pairingId === pairingId);
     check(comparisonCode(a.request.transcript, pairingId) === code);
     const { controllerName, controllerKey } = a.request;
     const grant = this.options.controllers.register({
-      repositories: input.repositories, expiresAt: input.expiresAt, displayName: controllerName, deviceKey: controllerKey,
+      ...input, displayName: controllerName, deviceKey: controllerKey,
     }, registered => {
       check(this.attempt === a && a.live());
       this.assertGrant(registered);

@@ -298,6 +298,7 @@ export interface HostAdapterDeps {
   /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
   access?: HostAccessDirectory;
+  workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
     creator?(binding: RemoteWorkspaceBinding): string | undefined;
     get(workspaceId: string): RemoteWorkspaceBinding | undefined;
@@ -521,10 +522,15 @@ export class HostAdapter {
 
   /** Account policy can only narrow the existing paired grant. */
   private permits(session: RemotePrincipal, repository: string, capability: RemoteCapability, binding?: RemoteWorkspaceBinding): boolean {
-    if (!this.deps.access) return true;
     try {
-      return permitsHostAccess(this.deps.access, session, repository, capability, binding,
-        binding && this.deps.bindings.creator?.(binding));
+      let creator: string | undefined;
+      if (binding) {
+        const scope = this.deps.workspaceScope ? this.deps.workspaceScope(session.controllerId) : "repository";
+        if (scope !== "created" && scope !== "repository") return false;
+        if (scope === "created" || this.deps.access) creator = this.deps.bindings.creator?.(binding);
+        if (scope === "created" && creator !== session.controllerId) return false;
+      }
+      return !this.deps.access || permitsHostAccess(this.deps.access, session, repository, capability, binding, creator);
     } catch {
       return false;
     }
@@ -536,7 +542,7 @@ export class HostAdapter {
   }
 
   eventAllowed(session: RemotePrincipal, scope: RemoteEventScope, workspaceId: string): boolean {
-    if (!this.deps.access) return true;
+    if (!this.deps.access && !this.deps.workspaceScope) return true;
     const binding = this.visibleBinding(session, workspaceId);
     if (!binding || binding.repositoryId !== scope.repositoryId) return false;
     if (scope.kind === "permission" || scope.kind === "question")

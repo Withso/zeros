@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { REMOTE_PAIRING_TTL_MS, type RemoteGrantSummary } from "@zeros/protocol/remote-pairing";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
-import type { HostControllers } from "./controllers";
+import type { DeviceApproval, HostControllers } from "./controllers";
 
 /**
  * Pairing requests waiting for the host owner, for this boot only. Nothing
@@ -122,7 +122,7 @@ export class HostPairings {
    * whose last step re-checks that this pairing is still the confirmed one; if
    * anything fails, nothing is registered and the pairing stays confirmed.
    */
-  approve(pairingId: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): PairingApproval {
+  approve(pairingId: string, input: DeviceApproval): PairingApproval {
     this.expireIfDue();
     const pairing = this.current?.view.pairingId === pairingId ? this.current : null;
     if (!pairing) return { ok: false, reason: "unknown" };

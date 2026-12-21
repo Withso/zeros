@@ -3,7 +3,7 @@ import path from "node:path";
 import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
-import { hostApprovalCode } from "./approval-args";
+import { hostApprovalCode, OWN_WORKSPACES_NOTICE } from "./approval-args";
 import type { PairingView } from "./pairing";
 import { HostControllers } from "./controllers";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
@@ -38,7 +38,7 @@ const USAGE = `Usage:
   zeros host status --profile <dir> [--json]
   zeros host grants list --profile <dir> [--json]
   zeros host grants revoke <controller-id> --profile <dir>
-  zeros host pair <comparison-code> --profile <dir>
+  zeros host pair <comparison-code> --profile <dir> [--own-workspaces]
   zeros host pairing review --profile <dir>
   zeros host repositories list --profile <dir> [--json]
   zeros host repositories approve <repository-id> <folder> --profile <dir>
@@ -116,7 +116,7 @@ const consoleIo: HostCliIo = {
 };
 
 const DEVICE_USAGE = `Usage:
-  zeros host pair <comparison-code> --profile <dir>   (also: zeros connect <comparison-code> --profile <dir>)
+  zeros host pair <comparison-code> --profile <dir> [--own-workspaces]   (also: zeros connect <comparison-code> --profile <dir> [--own-workspaces])
   zeros connect zc-<code> --preview <slot>/<lease> [--name <name>]
   zeros connect --cloud <workspace-id> --preview <slot>/<lease> --folder <new-absolute-folder> [--once]
   zeros disconnect --cloud <workspace-id> --preview <slot>/<lease>
@@ -140,7 +140,8 @@ export async function runDeviceCli(args: readonly string[], deps: HostCliDeps = 
     try {
       const code = hostApprovalCode(args);
       if (code) {
-        return await pairingReview(root, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined), normalizeCode(code));
+        return await pairingReview(root, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined),
+          normalizeCode(code), rest.includes("--own-workspaces"));
       }
       if (command === "devices" && (!rest.length || (rest.length === 1 && rest[0] === "--json")))
         return await grantsList(root, rest.length === 1, io, true);
@@ -390,7 +391,7 @@ function parseCapabilities(typed: string): RemoteCapability[] | null {
  * starting empty. An empty or wrong code, an unknown capability, no
  * repository chosen, or anything but "yes" at the end refuses the pairing.
  */
-async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps["prompt"], suppliedCode?: string): Promise<number> {
+async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps["prompt"], suppliedCode?: string, ownWorkspaces = false): Promise<number> {
   if (!prompt) {
     io.err("Pairing review needs an interactive terminal.");
     return HOST_CLI_EXIT.usage;
@@ -449,7 +450,7 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   const active = reposResult.repositories.filter(row => !row.retired && row.state === "approved");
   if (!active.length) return refuse("this host has no approved repositories. Approve one with `zeros host repositories approve`.");
   io.out(`Capabilities: ${RemoteCapabilitySchema.options.join(", ")}. Each is separate; none is implied by another.`);
-  io.out(REMOTE_READ_SCOPE_NOTICE);
+  io.out(ownWorkspaces ? OWN_WORKSPACES_NOTICE : REMOTE_READ_SCOPE_NOTICE);
   const repositories: RemoteGrant["repositories"] = {};
   for (const row of active) {
     const typed = await prompt(`Capabilities for ${row.repositoryId} (Enter for none): `);
@@ -463,7 +464,9 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   const summary = Object.entries(repositories).map(([id, caps]) => `${id} (${caps.join(", ")})`).join("; ");
   const answer = await prompt(`Allow "${pairing.controllerName}": ${summary}? Type yes to approve: `);
   if (answer.trim() !== "yes") return refuse("not confirmed.");
-  const approved = await callHostAdmin(layout.root, { op: "pairing.approve", pairingId: pairing.pairingId, repositories });
+  const approved = await callHostAdmin(layout.root, {
+    op: "pairing.approve", pairingId: pairing.pairingId, repositories, ...(ownWorkspaces && { ownWorkspaces: true }),
+  });
   if (!approved.ok) {
     io.err(`The pairing was not approved (${approved.reason}${approved.message ? `: ${approved.message}` : ""}).`);
     return HOST_CLI_EXIT.failed;

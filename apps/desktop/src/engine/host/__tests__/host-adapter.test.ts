@@ -210,6 +210,7 @@ function setup(
   reuse?: { dir: string; port: FakePort; sink: { adapter?: HostAdapter } },
   script?: readonly FixtureStep[],
   access?: HostAccessDirectory,
+  workspaceScope?: (id: string) => "created" | "repository" | undefined,
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -225,7 +226,7 @@ function setup(
   const edits = new HostFixtureEdits(db, () => NOW);
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
-    hostId: HOST, profileId: PROFILE, ledger, bindings, port, ...(access ? { access } : {}),
+    hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
     diagnostic: entry => diagnostics.push(entry),
@@ -2039,6 +2040,37 @@ describe("host adapter step 2.2b proof operations", () => {
 });
 
 describe("account-bound host access", () => {
+  it("checks immutable device creation receipts for reads, effects, status and every event kind", async () => {
+    const grants = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
+    let failed = false;
+    const host = setup(grants, undefined, undefined, undefined, id => {
+      if (failed) throw new Error("unavailable");
+      return id === ME || id === OTHER ? "created" : undefined;
+    });
+    const id = await createWorkspace(host);
+    const chatId = await createChat(host, id);
+    host.port.calls = [];
+    const hidden = { ok: false, reason: "unknown-workspace" };
+    const send = request("AGENT_PROMPT", ws(id), { chatId, prompt: "test" }, other);
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual(hidden);
+    expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
+    expect(await host.adapter.read(other, { principal: other, operation: "workspace.get", destination: ws(id) })).toEqual(hidden);
+    for (const kind of ["transcript", "files", "git", "permission", "terminal", "metadata", "question", "error"] as const) {
+      const scope = { kind, hostId: HOST, profileId: PROFILE, repositoryId: "web" };
+      expect(host.adapter.eventAllowed(other, scope, id)).toBe(false);
+      expect(host.adapter.eventAllowed(me, scope, id)).toBe(true);
+    }
+    expect(host.port.calls).toEqual([]);
+    failed = true;
+    expect(await host.adapter.read(me, { principal: me, operation: "workspace.get", destination: ws(id) })).toEqual(hidden);
+    expect(host.adapter.eventAllowed(me, { hostId: HOST, profileId: PROFILE, repositoryId: "web", kind: "files" }, id)).toBe(false);
+    failed = false;
+    const binding = host.bindings.get(id)!;
+    host.bindings.remap(id, binding.generation, { nativeWorkspaceId: "ws_def456-elsewhere", repositoryId: "web" });
+    expect(await host.adapter.read(me, { principal: me, operation: "workspace.get", destination: ws(id) })).toEqual(hidden);
+    expect(host.port.calls).toEqual([]);
+  });
+
   function paired() {
     const grants = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
     const member = { accountId: "Priya", epoch: 1, projectId: "p", otherWorkspaces: false,

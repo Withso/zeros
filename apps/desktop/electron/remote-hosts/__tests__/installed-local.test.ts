@@ -43,7 +43,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches a second desk
       expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
       return { home, app, controller, events };
     };
-    const pair = async ({ app, events }: ReturnType<typeof open>, grants: string) => {
+    const pair = async ({ app, events }: ReturnType<typeof open>, grants: string, ...args: string[]) => {
       const { pairingId } = app.startPairing(caller, { carrier: "local", profileId, controllerName: "Desktop" });
       const step = () => events.find(e => e.kind === "pairing" && e.pairingId === pairingId && e.progress.step !== "connecting");
       await expect.poll(step, { timeout: 5000 }).toBeDefined();
@@ -52,7 +52,7 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches a second desk
       if (shown?.kind !== "pairing" || shown.progress.step !== "confirm-code") throw new Error("No pairing code");
       expect(app.answerPairing(caller, pairingId!, true)).toEqual({ ok: true });
       await waitConfirmed(profile);
-      const approve = terminal(["connect", shown.progress.code.code], [["Capabilities for web", grants], ["Type yes to approve", "yes"]]);
+      const approve = terminal(["connect", shown.progress.code.code, ...args], [["Capabilities for web", grants], ["Type yes to approve", "yes"]]);
       expect(await approve.exit).toBe(0);
       await expect.poll(() => app.hosts(caller).hosts).toMatchObject([{ hostId, carrier: "local", sshKeyFingerprint: null }]);
       expect(await app.connect(caller, hostId)).toMatchObject({ ok: true });
@@ -99,8 +99,32 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")("attaches a second desk
     expect(await reopened.app.connect(caller, hostId)).toMatchObject({ ok: true });
     cli("disconnect", reopened.controller.paired()[0]!.controllerId);
     await expect.poll(() => reopened.app.hosts(caller).hosts[0]?.state).toBe("access-revoked");
+    const limited = open("limited");
+    await pair(limited, "read edit create-workspace", "--own-workspaces");
+    expect(limited.events).toContainEqual(expect.objectContaining({
+      kind: "sync", snapshot: expect.objectContaining({ workspaces: [] }),
+    }));
+    expect(await limited.app.read(caller, hostId, "checkout.read", dest, { path: "preserved.txt" }))
+      .toMatchObject({ ok: false, reason: "unknown-workspace" });
+    expect(await limited.app.operate(caller, hostId, "checkout.create", dest, { path: "hidden.txt", text }))
+      .toMatchObject({ ok: false, reason: "unknown-workspace" });
+    const owned = await limited.app.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+    expect(owned.ok).toBe(true);
+    const ownId = (owned.result as { workspaceId: string }).workspaceId;
+    expect(ownId).not.toBe(workspaceId);
+    expect(JSON.stringify(limited.events)).not.toContain(workspaceId);
+    limited.app.contentsEnded(caller.contents);
     cli("host", "stop");
     expect(await fixture.host.exit).toBe(0);
+
+    const restarted = await fixture.start();
+    const resumed = open("limited");
+    expect(await resumed.app.connect(caller, hostId)).toMatchObject({ ok: true });
+    expect(await resumed.app.read(caller, hostId, "workspace.list", undefined, {}))
+      .toMatchObject({ ok: true, result: { workspaces: [{ workspaceId: ownId }] } });
+    expect(JSON.stringify(resumed.events)).not.toContain(workspaceId);
+    cli("host", "stop");
+    expect(await restarted.exit).toBe(0);
   } finally {
     for (const service of services) service.contentsEnded(caller.contents);
     vi.unstubAllEnvs();

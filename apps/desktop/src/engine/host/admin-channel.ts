@@ -109,6 +109,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({
     ...envelope, op: z.literal("pairing.approve"), pairingId: uuid,
     repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
+    ownWorkspaces: z.literal(true).optional(),
     expiresAt: z.number().int().positive().safe().optional(),
   }).strict(),
   z.object({ ...envelope, op: z.literal("pairing.refuse"), pairingId: uuid }).strict(),
@@ -126,6 +127,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({
     ...envelope, op: z.literal("relay.approve"), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
+    ownWorkspaces: z.literal(true).optional(),
     expiresAt: z.number().int().positive().safe().optional(),
   }).strict(),
   z.object({ ...envelope, op: z.literal("relay.refuse"), invitationId: encoded(16) }).strict(),
@@ -374,7 +376,8 @@ export class HostAdminChannel {
           return { ok: true, pairings: this.deps.admin.pendingPairings() };
         case "pairing.approve": {
           const approval = this.deps.admin.approvePairing(request.pairingId, {
-            repositories: request.repositories, ...(request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt }),
+            repositories: request.repositories, ...(request.ownWorkspaces && { ownWorkspaces: true }),
+            ...(request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt }),
           });
           if (approval.ok) return { ok: true, approved: { controllerId: approval.controllerId, grant: approval.grant } };
           return { ok: false, reason: approval.reason === "unknown" ? "unknown-pairing" : approval.reason, ...(approval.message ? { message: approval.message } : {}) };
@@ -411,8 +414,10 @@ export class HostAdminChannel {
           return this.deps.admin.relay ? { ok: true, offer: this.deps.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
         case "relay.approve": {
           if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
-          const { pairingId, code, repositories, expiresAt } = request;
-          const paired = this.deps.admin.relay.approve(pairingId, code, { repositories, ...(expiresAt === undefined ? {} : { expiresAt }) });
+          const { pairingId, code, repositories, expiresAt, ownWorkspaces } = request;
+          const paired = this.deps.admin.relay.approve(pairingId, code, {
+            repositories, ...(expiresAt === undefined ? {} : { expiresAt }), ...(ownWorkspaces && { ownWorkspaces }),
+          });
           if (paired === "not-confirmed") return { ok: false, reason: "not-confirmed" };
           return paired === "refused" ? { ok: false, reason: "pairing-refused" } : { ok: true, paired };
         }

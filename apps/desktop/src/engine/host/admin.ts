@@ -1,5 +1,5 @@
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
-import type { HostControllers, IssuedController } from "./controllers";
+import type { DeviceApproval, HostControllers, IssuedController } from "./controllers";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
 import type { HostRelayAdmission } from "./relay-admission";
 import type { HostRepositories, RepositoryState } from "./repositories";
@@ -24,7 +24,7 @@ export interface HostAdmin {
   /** Pairings waiting for the owner; empty when device admission is off. */
   pendingPairings(): PairingView[];
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
-  approvePairing(pairingId: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): PairingApproval;
+  approvePairing(pairingId: string, input: DeviceApproval): PairingApproval;
   refusePairing(pairingId: string): boolean;
   /** Absent when the host's engine cannot remove checkouts. */
   workspaces?: Pick<HostWorkspaceAdmin, "list" | "retire" | "remove">;
@@ -42,7 +42,7 @@ export interface RelayPairingAdmin {
   invite(mode: "pair" | "reentry"): Promise<unknown>;
   review(): RelayOffer | undefined;
   /** Only for the device waiting with a confirmed request. A code that does not match refuses it, as at the terminal. */
-  approve(pairingId: string, code: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }):
+  approve(pairingId: string, code: string, input: DeviceApproval):
     { controllerId: string; grantEpoch: number } | "not-confirmed" | "refused";
   refuse(invitationId: string): void;
 }
