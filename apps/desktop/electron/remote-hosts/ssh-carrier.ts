@@ -5,7 +5,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Duplex, type Readable, type Writable } from "node:stream";
+import { Duplex, type Readable, Writable } from "node:stream";
 import { HOST_ATTACH_EXIT, HOST_ATTACH_NOT_RUNNING_LINE } from "../../src/engine/host/attach-contract";
 
 /**
@@ -512,7 +512,21 @@ export function openSshCarrier(
       resolve(classifySshExit(code, signal, stderr));
     });
   });
-  const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
+  // Node destroys stdin on child exit. Passing it directly to Duplex.from would
+  // destroy stdout too, before a final pairing verdict has drained.
+  const input = new Writable({
+    write(chunk, encoding, done) { child.stdin.write(chunk, encoding, done); },
+    final(done) {
+      if (child.stdin.writable) child.stdin.end(done);
+      else done();
+    },
+    destroy(error, done) {
+      child.stdin.destroy();
+      done(error);
+    },
+  });
+  const stream = Duplex.from({ readable: child.stdout, writable: input });
+  child.stdin.once("close", () => stream.end());
   stream.on("error", () => undefined);
   let closing = false;
   const close = () => {
