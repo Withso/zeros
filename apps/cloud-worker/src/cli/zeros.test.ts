@@ -284,7 +284,7 @@ it.each([
   const input = { workspaceId: WORKSPACE, agent: "claude", model: "default", text: "Test" };
   await run(["cloud", "tools", "session.create", "--request-id", "attempt", "--input", JSON.stringify(input)], t.io);
   expect(JSON.parse(t.out())).toMatchObject({ ok: false, error: { code, retryable } });
-  if (reason === "workspace_creator_required" && status === 409) expect(JSON.parse(t.out()).error.message).toMatch(/creator.*nothing was sent/i);
+  if (reason === "workspace_creator_required" && status === 409) expect(JSON.parse(t.out()).error.message).toBe("This workspace needs an eligible creator. Check workspace ownership with an organization admin.");
   expect(t.out()).not.toContain("private response");
 });
 

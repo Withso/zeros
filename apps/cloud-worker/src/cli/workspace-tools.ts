@@ -29,7 +29,7 @@ export function cloudWorkspaceTool(api: Api, env: Readonly<Record<string, string
       if (status === 503 && reason === "api_prompts_unavailable")
         throw new WorkspaceToolError("UNAVAILABLE", "Cloud prompt delivery is disabled on this deployment.");
       if (status === 409 && reason === "workspace_creator_required")
-        throw new WorkspaceToolError("UNAVAILABLE", "This workspace has no eligible creator, so it cannot start messages. An organization admin must restore its creator; nothing was sent.");
+        throw new WorkspaceToolError("UNAVAILABLE", "This workspace needs an eligible creator. Check workspace ownership with an organization admin.");
       const code = status === 401 || status === 403 || status === 409 && reason === "agent_login_required" ? "AUTH_REQUIRED" : status === 404 ? "NOT_FOUND"
         : reason === "already_settled" ? "ALREADY_SETTLED" : ["request_conflict", "prompt_conflict", "session_conflict", "idempotency_conflict"].includes(reason ?? "") ? "REQUEST_CONFLICT"
         : reason === "record_limit" ? "UNAVAILABLE" : status === 429 || status === 409 ? "BUSY"
