@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { REMOTE_OPERATIONS } from "../../packages/protocol/src/remote-host";
 import { diffRevisions, inventory, SURFACES } from "./route-inventory.mjs";
 
 type Row = { surface: string; key: string; files: string[]; attrs?: Record<string, unknown> };
@@ -32,6 +33,7 @@ const base = {
   ].join("\n"),
   "apps/cloud-worker/src/worker-features.ts": "export const CLOUD_WORKER_FEATURES = [\"sync-v1\", /** note [x] */ BOT_FEATURE];\n",
   "apps/control-plane/src/cloud/bot-routes.ts": [
+    "const app = new Hono();",
     "const root = \"/v1/organizations/:org/bots\";",
     "const messages = `${root}/:id/messages`;",
     "app.get(messages, read, handler);",
@@ -41,7 +43,57 @@ const base = {
   "apps/control-plane/src/__tests__/bot-routes.test.ts": "app.get(\"/test-only\", handler);\n",
 };
 
+function rowsOf(files: Record<string, string>, surface: string) {
+  repo = mkdtempSync(join(tmpdir(), "route-inventory-"));
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  const { rows } = inventory({ cwd: repo, rev: commit(files) }) as { rows: Row[] };
+  return rows.filter(row => row.surface === surface).map(({ key, attrs }) => attrs ? { key, attrs } : { key });
+}
+
 describe("route inventory", () => {
+  it("reports renderer reachability as unknown without a preload allowlist", () => {
+    expect(rowsOf({ "apps/desktop/electron/ipc/router.ts": base["apps/desktop/electron/ipc/router.ts"] }, "electron.command"))
+      .toEqual([{ key: "app_info", attrs: { renderer: null, table: true } }, { key: "keychain_get", attrs: { renderer: null, table: true } }]);
+  });
+
+  it("reads quoted and uppercase paired-host operations and agrees with the committed catalog", () => {
+    const catalog = "export const REMOTE_OPERATIONS = Object.freeze(Object.assign(Object.create(null), {\n" +
+      "  'git.status': 'read',\n  // comment: 'not.this': 'read'\n  AGENT_PROMPT: 'run-agent', PTY_LIST: 'terminal',\n}));\n";
+    expect(rowsOf({ "packages/protocol/src/remote-host.ts": catalog }, "host.operation")).toEqual([
+      { key: "AGENT_PROMPT", attrs: { capability: "run-agent" } },
+      { key: "PTY_LIST", attrs: { capability: "terminal" } },
+      { key: "git.status", attrs: { capability: "read" } },
+    ]);
+    const committed = (inventory({ rev: "HEAD" }) as { rows: Row[] }).rows.filter(row => row.surface === "host.operation");
+    expect(Object.fromEntries(committed.map(row => [row.key, row.attrs?.capability]))).toEqual({ ...REMOTE_OPERATIONS });
+  });
+
+  it("lists only Hono registrations and marks paths it cannot resolve", () => {
+    const routes = [
+      "const app = new Hono(), listed = \"/v1/approvals\", decided = `${listed}/:id`;",
+      "app.get(listed, read, handler);",
+      "app.post(decided, write, handler);",
+      "const owner = boundary(false);",
+      "owner.post(\"/v1/remote/revoke\", handler);",
+      "for (const action of names) owner.post(\"/v1/remote/\" + action, handler);",
+      "export function mount(app: Hono, path: string) { app.post(`${path}/stop`, handler); }",
+      "const cached = store.get(key, fallback), pr = await api.get(canonical, number);",
+      "limits.get(`${bucket}:${identity}`, now);",
+      "const base = \"/v1/ios\";",
+      "app.put(base + \"/installations\", handler);",
+      "app.post(PATHS[operation], handler);",
+    ].join("\n");
+    expect(rowsOf({ "apps/control-plane/src/cloud/routes.ts": routes }, "control-plane.route")).toEqual([
+      { key: "GET /v1/approvals" },
+      { key: "POST ${path}/stop", attrs: { unresolved: true } },
+      { key: "POST /v1/approvals/:id" },
+      { key: "POST /v1/remote/revoke" },
+      { key: "POST /v1/remote/{action}", attrs: { unresolved: true } },
+      { key: "POST {PATHS[operation]}", attrs: { unresolved: true } },
+      { key: "PUT /v1/ios/installations" },
+    ]);
+  });
+
   it("reads registrations and their restrictions from a committed revision", () => {
     repo = mkdtempSync(join(tmpdir(), "route-inventory-"));
     execFileSync("git", ["init", "-q"], { cwd: repo });

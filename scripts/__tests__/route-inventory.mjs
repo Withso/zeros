@@ -2,7 +2,10 @@
 // Static registration inventory for Local, Cloud and paired-host entry points.
 // It reads committed git objects only, so any revision can be inventoried
 // without a checkout. Patterns are lexical: a row proves a registration exists,
-// not that a route is reachable, enabled or authorized at runtime.
+// not that a route is reachable, enabled or authorized at runtime. Control-plane
+// paths built from loop variables, parameters or imported constants are marked
+// `unresolved`; `app.on` loops keep their expression as `dynamic`; mount
+// prefixes are listed separately and not joined to route paths.
 //
 //   node scripts/__tests__/route-inventory.mjs [--rev <rev>]          rows as JSON
 //   node scripts/__tests__/route-inventory.mjs --diff <base> [<head>] added, removed, changed rows and touched owners
@@ -33,7 +36,8 @@ const literals = text => new Set(all(text.replace(/\/\/.*$/gm, ""), /["']([^"'\s
 
 function constants(source) {
   const raw = new Map();
-  for (const m of source.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*(["'`])([^"'`]*)\2\s*[;,\n]/g)) raw.set(m[1], m[3]);
+  const declarators = /(?:\bconst\s+|,\s*)([A-Za-z_$][\w$]*)\s*=\s*(["'`])([^"'`]*)\2(?=\s*[;,\n])/g;
+  for (const m of source.matchAll(declarators)) raw.set(m[1], m[3]);
   const values = new Map();
   const resolve = (name, seen = new Set()) => {
     if (values.has(name)) return values.get(name);
@@ -47,10 +51,15 @@ function constants(source) {
   return values;
 }
 
+const TERM = String.raw`(?:["'${"`"}][^"'${"`"}]*["'${"`"}]|[A-Za-z_$][\w$.]*(?:\[[\w$.]+\])?)`;
+const PATH_ARGUMENT = `${TERM}(?:\\s*\\+\\s*${TERM})*`;
+
 function routePath(expression, values) {
-  const quoted = /^(["'`])([\s\S]*)\1$/.exec(expression);
-  if (!quoted) return values.has(expression) ? values.get(expression) : `{${expression}}`;
-  return quoted[2].replace(/\$\{([A-Za-z_$][\w$]*)\}/g, (whole, name) => values.get(name) ?? whole);
+  return expression.split(/\s*\+\s*/).map(term => {
+    const quoted = /^(["'`])([\s\S]*)\1$/.exec(term);
+    if (!quoted) return values.get(term) ?? `{${term}}`;
+    return quoted[2].replace(/\$\{([A-Za-z_$][\w$]*)\}/g, (whole, part) => values.get(part) ?? whole);
+  }).join("");
 }
 
 /** Each extractor owns a set of files and returns { key, attrs? } rows per file. */
@@ -60,10 +69,11 @@ export const SURFACES = [
     owns: path => path.startsWith("apps/desktop/electron/") && SOURCE.test(path) && !TEST_FILE.test(path),
     rows(source, read, path) {
       const router = "apps/desktop/electron/ipc/router.ts";
-      const preload = literals(block(read("apps/desktop/electron/preload.ts"), "ALLOWED_COMMANDS"));
+      const allowlist = read("apps/desktop/electron/preload.ts");
+      const preload = allowlist ? literals(block(allowlist, "ALLOWED_COMMANDS")) : null;
       const table = new Set(all(read(router), /^\s+([a-z][a-z0-9_]*): notImpl\(/gm).map(m => m[1]));
       const names = path === router ? [...table] : all(source, /\bsetCommand\(\s*"([^"]+)"/g).map(m => m[1]);
-      return names.map(key => ({ key, attrs: { renderer: preload.has(key), table: table.has(key) } }));
+      return names.map(key => ({ key, attrs: { renderer: preload ? preload.has(key) : null, table: table.has(key) } }));
     },
   },
   {
@@ -96,7 +106,8 @@ export const SURFACES = [
     rows(source) {
       const start = source.indexOf("const REMOTE_OPERATIONS");
       const body = start < 0 ? "" : source.slice(start, source.indexOf("}", source.indexOf("{", source.indexOf("Object.assign", start) + 1) + 1));
-      return all(body, /'([a-z][\w.]*)':\s*'([a-z-]+)'/g).map(m => ({ key: m[1], attrs: { capability: m[2] } }));
+      return all(body.replace(/\/\/.*$/gm, ""), /(?:'([a-z][\w.]*)'|\b([A-Z][A-Z0-9_]*)):\s*'([a-z-]+)'/g)
+        .map(m => ({ key: m[1] ?? m[2], attrs: { capability: m[3] } }));
     },
   },
   {
@@ -147,10 +158,16 @@ export const SURFACES = [
     owns: path => path.startsWith("apps/control-plane/src/") && SOURCE.test(path) && !TEST_FILE.test(path),
     rows(source) {
       const values = constants(source);
-      return all(source, /\b[A-Za-z_$][\w$]*\.(get|post|put|patch|delete|all)\(\s*(["'`][^"'`]*["'`]|[A-Za-z_$][\w$]*)\s*,/g)
-        .map(m => ({ method: m[1].toUpperCase(), path: routePath(m[2], values) }))
-        .filter(route => route.path.startsWith("/") || route.path.startsWith("{") || route.path.startsWith("${"))
-        .map(route => ({ key: `${route.method} ${route.path}` }))
+      const calls = all(source, new RegExp(String.raw`\b([A-Za-z_$][\w$]*)\.(get|post|put|patch|delete|all)\(\s*(${PATH_ARGUMENT})\s*,`, "g"));
+      // Map, cache and client lookups share these method names. A receiver counts only
+      // when the file declares it as Hono or registers a literal path on it.
+      const hono = new Set([
+        ...all(source, /\b([A-Za-z_$][\w$]*)\s*(?:=\s*new Hono\b|:\s*Hono\b)/g).map(m => m[1]),
+        ...calls.filter(m => /^["'`]\//.test(m[3])).map(m => m[1]),
+      ]);
+      return calls.filter(m => hono.has(m[1]))
+        .map(m => ({ method: m[2].toUpperCase(), path: routePath(m[3], values) }))
+        .map(route => ({ key: `${route.method} ${route.path}`, ...(/\{/.test(route.path) ? { attrs: { unresolved: true } } : {}) }))
         // Hono `on(method, path)` registrations are often generated in loops; keep their expressions.
         .concat(all(source, /\b[A-Za-z_$][\w$]*\.on\(\s*(\[[^\]]*\]|(?:[^,()[\]]|\([^()]*\))+),\s*((?:[^,()]|\([^()]*\))+),/g)
           .filter(m => /GET|POST|PUT|PATCH|DELETE/.test(m[1]))
@@ -216,7 +233,8 @@ export function inventory({ cwd = process.cwd(), rev = "HEAD" } = {}) {
       }
     }
   }
-  rows.sort((a, b) => a.surface.localeCompare(b.surface) || a.key.localeCompare(b.key));
+  const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  rows.sort((a, b) => order(a.surface, b.surface) || order(a.key, b.key));
   return { schema: "zeros.route-inventory/v1", revision, rows };
 }
 
