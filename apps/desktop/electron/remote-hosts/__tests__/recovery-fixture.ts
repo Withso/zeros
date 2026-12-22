@@ -81,17 +81,18 @@ function contents(root: string): Record<string, string> {
 }
 
 /** The staging Relay behind a port that stays the same, so it can go away and come back as one address. */
-async function localRelay() {
+export async function localRelay({ minutes = 10, answering = true } = {}) {
   const issuer = relayIssuer(randomBytes(32), "staging");
   const boot = async () => {
     await mf.dispose();
-    await startRelay("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket, RUN_UNTIL: String(Date.now() + 10 * 60_000) });
+    await startRelay("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket, RUN_UNTIL: String(Date.now() + minutes * 60_000) });
     return Number((await mf.ready).port);
   };
-  let port: number | null = await boot();
+  let port: number | null = answering ? await boot() : null;
   const open = new Set<Socket>();
+  let patchyUntil = 0, turn = 0;
   const front = createServer(client => {
-    if (port === null) return client.destroy();
+    if (port === null || (Date.now() < patchyUntil && turn++ % 2)) return client.destroy();
     const upstream = tcp(port, "127.0.0.1");
     for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
       open.add(from);
@@ -108,7 +109,8 @@ async function localRelay() {
       for (const socket of open) socket.destroy();
       await mf.dispose();
     },
-    async start() { port = await boot(); },
+    /** `patchyMs`: at first only every other connection is answered, as while a deployment spreads. */
+    async start(patchyMs = 0) { port = await boot(); patchyUntil = Date.now() + patchyMs; },
   };
 }
 

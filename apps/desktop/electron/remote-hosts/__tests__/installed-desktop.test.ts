@@ -3,11 +3,13 @@
 // through the app window's own commands. scripts/smoke-installed-engine.mjs
 // covers the app's own engine. The same journey also runs without the app,
 // over the service its main process uses, so only the window is Mac-only.
+// With ZEROS_TEST_RELAY_HOSTS the same app works instead on hosts on other
+// machines through Relay; relay-journey.test.ts rehearses that without a Mac.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
 import { expect, it, vi } from "vitest";
@@ -21,6 +23,8 @@ import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } fro
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { installOpenCode } from "./installed-opencode";
+import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
+import { handover } from "./relay-journey-handover";
 
 /** The repository's own untyped scripts. */
 const script = <T>(name: string) => import(pathToFileURL(resolve("scripts", name)).href) as Promise<T>;
@@ -32,19 +36,15 @@ interface Installed {
 }
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
+/** The names the hosts were started with, such as `linux,windows`. */
+const relayHosts = process.env.ZEROS_TEST_RELAY_HOSTS?.split(",") ?? [];
+const step = (name: string) => console.log(`[installed-desktop] ${name}`);
 const caller: RemoteHostsCaller = { contents: 1, document: 1, appWindow: true };
 const HOSTED_SIGN_IN = ["dev-app.zeros.build", "api.workos.com", "forwarder.workos.com", ".authkit.app"];
 
 /** A private file the runner writes once and this test removes as it reads it. */
-async function handedOver<T>(name: string, waitMs: number): Promise<T> {
-  const file = join(process.env.ZEROS_TEST_HANDOVER!, name);
-  await expect.poll(() => existsSync(file), { timeout: waitMs, interval: 1000 }).toBe(true);
-  const stat = lstatSync(file);
-  expect(stat.isFile() && stat.uid === process.getuid!() && (stat.mode & 0o077) === 0).toBe(true);
-  const value = JSON.parse(readFileSync(file, "utf8")) as T;
-  unlinkSync(file);
-  return value;
-}
+const handedOver = <T>(name: string, waitMs: number) =>
+  handover(process.env.ZEROS_TEST_HANDOVER!).take<T>(name, AbortSignal.timeout(waitMs), step);
 
 /** The packaged app under its own profile, and the window commands a person's clicks would send. */
 function desktop(executablePath: string, env: Record<string, string>, cwd: string) {
@@ -196,7 +196,6 @@ function mainService(home: string, account = randomUUID()): Desktop {
 }
 
 const archive = process.env.ZEROS_TEST_OPENCODE_ARCHIVE;
-const step = (name: string) => console.log(`[installed-desktop] ${name}`);
 
 type Host = Awaited<ReturnType<typeof installedDirectHost>>;
 /** `open` brings a freshly installed app to the point where it may attach; `relist` follows a host restart. */
@@ -300,7 +299,9 @@ it.runIf(!bundle && !!archive)("opens a headless host's earlier work over the ap
   }
 }, 10 * 60_000);
 
-it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in installed app", async () => {
+type InstalledApp = ReturnType<typeof desktop>;
+/** The signed-in installed app under a profile of its own, both gone again afterwards. */
+async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<void> }) => Promise<void>) {
   expect(process.platform).toBe("darwin");
   const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
@@ -308,32 +309,28 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
   assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
   const releaseStorage = reserveSafeStorage();
-  const host = await installedDirectHost({ localModel: true, terminals: true });
   const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
   const { engineBase } = await pickLocalPorts(randomUUID());
   const fixture = isolatedEnvironment(root, engineBase);
   const release = reserveMacProfile(fixture);
   const { ZEROS_CHANNEL: _, ...env } = fixture.env;
   const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
-  // The host keeps its own HOME so its provider settings stay disposable. The
-  // app looks in the real one, where a host of this user would have listed itself.
-  const listed = join(host.folder, ".zeros-host", "running");
-  const running = join(homedir(), ".zeros-host", "running");
-  const [registration] = readdirSync(listed);
-  const list = () => cpSync(join(listed, registration!), join(running, registration!));
+  const workspaces = join(homedir(), `zeros-dev-_installed.${basename(root).toLowerCase()}`);
   try {
-    await journey(host, app, fixture.data, async () => {
-      mkdirSync(running, { recursive: true, mode: 0o700 });
-      list();
-      step("install, launch and sign in");
-      await app.launch();
-      await app.signIn(await handedOver("account.json", 15 * 60_000));
-      step("waiting for the staff role");
-      await handedOver("role.json", 10 * 60_000);
-      await app.quit();
-      await app.launch();
-      await app.turnOnRemote();
-    }, list);
+    await work({
+      app, root, data: fixture.data, project: fixture.project, workspaces,
+      owned: [fixture.data, dirname(fixture.project), workspaces, join(homedir(), "Library", "Logs", basename(fixture.data))],
+      async open() {
+        step("install, launch and sign in");
+        await app.launch();
+        await app.signIn(await handedOver("account.json", 15 * 60_000));
+        step("waiting for the staff role");
+        await handedOver("role.json", 10 * 60_000);
+        await app.quit();
+        await app.launch();
+        await app.turnOnRemote();
+      },
+    });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
@@ -341,8 +338,6 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
     throw error;
   } finally {
     if (app.application) await app.quit().catch(() => {});
-    host.cleanup();
-    rmSync(join(running, registration!), { force: true });
     const engine = join(contents, "Resources", "zeros-engine");
     const control = { ...env, ZEROS_CHANNEL: "dev" };
     try { execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, timeout: 45_000 }); } catch { /* it never started */ }
@@ -351,4 +346,56 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
     rmSync(root, { recursive: true, force: true });
     expect(basename(root)).toMatch(/^zeros-installed-/);
   }
-}, 45 * 60_000);
+}
+
+it.runIf(!!bundle && !relayHosts.length)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
+  const host = await installedDirectHost({ localModel: true, terminals: true });
+  // The host keeps its own HOME so its provider settings stay disposable. The
+  // app looks in the real one, where a host of this user would have listed itself.
+  const listed = join(host.folder, ".zeros-host", "running");
+  const running = join(homedir(), ".zeros-host", "running");
+  const [registration] = readdirSync(listed);
+  const list = () => cpSync(join(listed, registration!), join(running, registration!));
+  try {
+    await journey(host, app, data, async () => {
+      mkdirSync(running, { recursive: true, mode: 0o700 });
+      list();
+      await open();
+    }, list);
+  } finally {
+    host.cleanup();
+    rmSync(join(running, registration!), { force: true });
+  }
+}), 45 * 60_000);
+
+it.runIf(!!bundle && relayHosts.length > 0)("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async ({ app, root, data, project, workspaces, owned, open }) => {
+  // What an app that confused machines would edit: the same repository, here.
+  const lookalike = join(root, "repo");
+  mkdirSync(lookalike);
+  writeFileSync(join(lookalike, "README.md"), "original");
+  const home = realpathSync(homedir());
+  const inHome = (folder: string, keep: (name: string) => boolean) => readdirSync(join(home, folder)).filter(keep).map(name => join(home, folder, name));
+  const personal = new Set(["Library", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public", ".Trash"]);
+  const checkout = realpathSync(process.cwd());
+  await open();
+  // Its own engine puts workspaces in the first and would work in `project`.
+  const local = [workspaces, lookalike];
+  const before = local.map(contentsOf), engine = engineRows(data), since = Date.now();
+  step(`ready for ${relayHosts.join(" and ")}`);
+  const { hosts, secrets } = await relayJourney({
+    events: app.events, invoke: app.invoke, wire: input => app.application!.evaluate(relayWire, input),
+  }, relayHosts, { handover: process.env.ZEROS_TEST_HANDOVER!, waitMs: 40 * 60_000, say: step });
+  for (const host of hosts) console.log(`[relay-journey] ${JSON.stringify(host)}`);
+  await app.quit();
+  step("nothing landed on this Mac");
+  expect(local.map(contentsOf)).toEqual(before);
+  const now = engineRows(data);
+  expect(now.workspaces).toEqual(engine.workspaces);
+  expect(now.chats.filter(id => secrets.includes(id))).toEqual([]);
+  const outside = [root, project, ...inHome("", name => !personal.has(name)),
+    ...["Library/Application Support", "Library/Logs", "Library/Caches", "Library/Preferences"].flatMap(folder => inHome(folder, name => /zeros/i.test(name)))]
+    .filter(path => !owned.includes(path) && path !== checkout);
+  expect(filesHolding(outside, since, secrets)).toEqual([]);
+  expect(hosts.map(({ name, ok, step, reason }) => ({ name, ok, step, reason }))).toEqual(relayHosts.map(name => ({ name, ok: true, step: "done", reason: undefined })));
+  step("PASS");
+}), 90 * 60_000);

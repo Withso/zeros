@@ -22,7 +22,7 @@ import { startGitFixture } from "./git-http-fixture";
 import { fixtureSealing } from "./controller-fixtures";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { installOpenCode } from "./installed-opencode";
-import { offlineOpenCode } from "./installed-direct-host";
+import { offlineOpenCode } from "./scripted-opencode-model";
 
 // The Windows guest hosts the real package. Its loopback peer has no Mac keychain or POSIX directory sync.
 function fixturePeer(root: string) {
