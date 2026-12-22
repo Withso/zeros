@@ -283,6 +283,31 @@ it("pairs a controller with an empty host through Relay, which brings a reposito
   expect(await run.stop()).toBe(0);
 }, 120_000);
 
+it.runIf(process.platform === "linux")("serves from an installed release, whose own lock its Relay process meets", async () => {
+  const w = await setup();
+  const reserved = w.run([...w.base, "--preview", LEASE]);
+  onTestFinished(async () => { await reserved.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("is online through Relay")), { timeout: 30_000 }).toBe(true);
+  expect(await reserved.stop()).toBe(0);
+  await w.storeUnlock();
+  const release = join(w.dir, "release"), installed = join(w.dir, "installed"), home = join(w.dir, "installed-home");
+  mkdirSync(home, { mode: 0o700 });
+  const env = { PATH: process.env.PATH, HOME: home };
+  execFileSync(process.execPath, ["scripts/build-internal-release.mjs", "1", release], { env, timeout: 60_000, stdio: ["pipe", "ignore", "inherit"],
+    input: generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }) });
+  execFileSync(process.execPath, [join(release, "manager.cjs"), "install", installed, release], { env, timeout: 60_000, stdio: "ignore" });
+  const host = spawn(process.execPath, ["--no-global-search-paths", join(installed, "zeros.cjs"), "host", "start", ...w.base, "--stored-unlock"],
+    { env, stdio: ["ignore", "pipe", "pipe"] });
+  let said = "";
+  for (const stream of [host.stdout, host.stderr]) stream.on("data", chunk => { said += String(chunk); });
+  const exited = new Promise<number | null>(resolve => host.once("exit", resolve));
+  onTestFinished(() => { host.kill("SIGKILL"); });
+  await Promise.race([exited, expect.poll(() => said, { timeout: 30_000 }).toContain("is online through Relay")]);
+  expect(said).toContain("is online through Relay");
+  host.kill("SIGTERM");
+  expect(await exited).toBe(0);
+}, 180_000);
+
 it("needs host init, the profile's phrase, a preview login and a staff account before reserving", async () => {
   const w = await setup();
   expect(await w.run(["--relay", w.origin]).done).toBe(2);
