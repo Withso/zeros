@@ -18,6 +18,7 @@ import {
 import { suppressPointerRefocus } from "@/renderer/shared/ui/overlay-focus";
 import { useOverlayEscape } from "@/renderer/shared/ui/overlay-escape";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
+import { Tooltip } from "./tooltip";
 import {
   createMenuAnchor,
   isMenuAnchorAvailable,
@@ -356,13 +357,15 @@ const ContextMenuItem = React.forwardRef<
     /** destructive: red-text text and icon; place it last, after a
      *  separator. */
     variant?: "default" | "destructive";
+    /** Why the row can't run right now, as in DropdownMenuItem. */
+    disabledReason?: string | null;
   }
->(({ className, inset, variant = "default", ...props }, ref) => (
-  <ContextMenuPrimitive.Item
+>(({ className, inset, variant = "default", disabledReason, ...props }, ref) => {
+  const row = <ContextMenuPrimitive.Item
     ref={ref}
     data-variant={variant}
     className={cn(
-      "focus:bg-bg3-hover focus:text-fg1 focus:[&_.text-fg3]:text-fg3 relative flex cursor-default items-center transition-colors outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+      "focus:bg-bg3-hover focus:text-fg1 focus:[&_.text-fg3]:text-fg3 relative flex cursor-default items-center transition-colors outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 aria-disabled:opacity-50",
       MENU_ITEM_BOX,
       MENU_ITEM_RADIUS,
       MENU_ITEM_ICON,
@@ -371,8 +374,10 @@ const ContextMenuItem = React.forwardRef<
       className,
     )}
     {...props}
-  />
-));
+    {...(disabledReason ? { "aria-disabled": true, "data-unavailable": "", onClick: undefined, onSelect: (event: Event) => event.preventDefault() } : {})}
+  />;
+  return disabledReason ? <Tooltip label={disabledReason} side="left">{row}</Tooltip> : row;
+});
 ContextMenuItem.displayName = ContextMenuPrimitive.Item.displayName;
 
 const ContextMenuLabel = React.forwardRef<

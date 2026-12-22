@@ -58,6 +58,7 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
   const setLevel = (person: MachinePerson, level: Level) => { if (level !== levelOf(person)) void setPerson(person, withLevel(person, level)); };
   const projectNames = new Map(organization?.projects.map(project => [project.projectId, project.name]));
   const twins = sameNames(people);
+  const noProjects = organization?.projects.length ? null : "This organization has no projects yet.";
   const others = organization?.members.filter(member => !people.some(person => person.accountId === member.accountId)) ?? [];
 
   return (
@@ -82,7 +83,7 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
                       {Object.entries(LEVELS).map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}
                     </DropdownMenuRadioGroup>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={() => setDialog({ kind: "projects", person })}>Projects…</DropdownMenuItem>
+                    <DropdownMenuItem disabledReason={noProjects} onSelect={() => setDialog({ kind: "projects", person })}>Projects…</DropdownMenuItem>
                     <DropdownMenuItem variant="destructive" onSelect={() => setDialog({ kind: "remove", person })}>Remove</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -90,7 +91,8 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
             </SettingsRow>
           );
         })}
-        <SettingsAddRow label="Add person" disabled={busy !== null || !others.length} onClick={() => setDialog({ kind: "add" })} />
+        <SettingsAddRow label="Add person" disabled={busy !== null} onClick={() => setDialog({ kind: "add" })}
+          disabledReason={noProjects ?? (others.length ? null : "Everyone in this organization is already here.")} />
       </SettingsGroup>
       <SettingsGroup title="Rules">
         <SettingsRow label="Works offline for" htmlFor={offline} hint="Then it stops until it can check who has access.">
@@ -189,7 +191,6 @@ function PersonDialog({ organization, others = [], person, members, onSave, onCl
           )}
           <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
             <legend className="text-fg1 mb-2 p-0 text-xs leading-4.5 font-medium">Projects</legend>
-            {!organization.projects.length && <SettingsEmpty title="This organization has no projects yet." />}
             <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
               {organization.projects.map(({ projectId, name }) => (
                 <Checkbox key={projectId} label={name} checked={chosen.includes(projectId)} disabled={saving}

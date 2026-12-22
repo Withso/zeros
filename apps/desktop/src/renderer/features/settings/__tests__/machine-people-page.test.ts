@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, cloneElement, createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteMachine, RemoteMachineDetail } from "@zeros/protocol/remote-machines";
@@ -11,6 +11,8 @@ let generation = 0;
 vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => generation }));
 
 const said = vi.hoisted(() => vi.fn());
+vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
+  Tooltip: ({ label, children }: { label: string; children: ReactElement }) => cloneElement(children, { "data-reason": label }) }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: said } }));
 
 import { ControlPlaneError } from "../../team/control-plane";
@@ -150,6 +152,22 @@ it("adds someone with at least one project, as Limited, and keeps the choices wh
   expect(api.setMachinePerson).toHaveBeenLastCalledWith("m", "sam", { trusted: false, fullTerminal: false, expected: null,
     projects: [{ projectId: "web", capabilities: ["read", "edit", "create-workspace", "commit-local", "push-publish"], otherWorkspaces: true, workspaceLimit: null }] });
   await vi.waitFor(async () => { await settle(); expect(document.querySelector("[role=dialog]")).toBeNull(); });
+});
+
+it("says why nobody can be added", async () => {
+  const add = () => byText("Add person")!;
+  const reason = () => add().getAttribute("data-reason");
+  detail.organization!.members = detail.organization!.members.slice(0, 2);
+  await open();
+  expect(add().getAttribute("aria-disabled")).toBe("true");
+  expect(reason()).toBe("Everyone in this organization is already here.");
+  await click(add());
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+  document.body.innerHTML = "";
+  detail.organization!.projects = [];
+  generation++;
+  await open();
+  expect(reason()).toBe("This organization has no projects yet.");
 });
 
 it("lets nobody choose between two who look the same while their emails are unknown", async () => {
