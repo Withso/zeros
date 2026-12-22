@@ -8,10 +8,16 @@ import {
   type OperationCatalog, type UnsupportedOperation,
 } from "./remote-operation-catalog";
 
-/** Reads whose capability is not `read`. */
-const OTHER_READS = new Set(["agents.list", "agents.signIn", "PTY_LIST", "AGENT_BACKGROUND_TASK_OUTPUT"]);
+// The capability an operation needs doesn't say whether it changes anything.
+/** Reads that need more than `read`. */
+const OTHER_READS = new Set([
+  "agents.list", "agents.signIn", "PTY_LIST", "AGENT_BACKGROUND_TASK_OUTPUT", "workspace.runLog", "mcp.resolveComposed", "mcp.gateway.status",
+]);
+/** Changes that need only `read`. */
+const OTHER_CHANGES = new Set(["workspace.share", "workspace.reassign", "workspace.stopSetup", "workspace.stopRun"]);
 /** Undefined for an operation newer than this client's table, which its caller names correctly or the peer refuses. */
-const isRead = (operation: string) => OTHER_READS.has(operation) ? true
+export const isWorkspaceRead = (operation: string): boolean | undefined => OTHER_READS.has(operation) ? true
+  : OTHER_CHANGES.has(operation) ? false
   : Object.hasOwn(REMOTE_OPERATIONS, operation) ? REMOTE_OPERATIONS[operation] === "read" : undefined;
 
 const BASE: OperationCatalog = { operations: [
@@ -153,7 +159,7 @@ export async function openWorkspaceOperations(
   }
   function blocked(operation: string, read: boolean, revision?: number): Failure | undefined {
     if (closed) return stale;
-    if (!RemoteOperationNameSchema.safeParse(operation).success || isRead(operation) === !read) return invalid;
+    if (!RemoteOperationNameSchema.safeParse(operation).success || isWorkspaceRead(operation) === !read) return invalid;
     const unsupported = supports(operation, revision);
     return unsupported && { ok: false, code: "unsupported", unsupported };
   }
