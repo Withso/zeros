@@ -49,7 +49,7 @@ export const RepositoryCancelPrepareResultSchema = z.object({ cancelled: z.boole
 /** Why a preparation ended without a repository, as a failed operation's error code. Nothing was kept. */
 export const REPOSITORY_PREPARE_FAILURES = {
   'repository-source-not-allowed': "This host's owner has not allowed that repository address.",
-  'repository-ssh-not-supported': "This host can't clone over SSH. Use the repository's HTTPS address, or ask the host's owner to approve a checkout.",
+  'repository-ssh-not-supported': "This host can't clone over SSH. Use the repository's HTTPS address, or ask the host's owner to clone it there and approve the folder.",
   'repository-credentials-required': "That repository needs a sign-in this host doesn't have. The host's owner can add one to the host's own Git configuration.",
   'repository-not-available': "The host couldn't find that repository, or it moved to another address.",
   'repository-unreachable': "The host couldn't reach that repository's server.",

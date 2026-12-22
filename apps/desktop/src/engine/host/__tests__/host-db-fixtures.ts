@@ -24,8 +24,14 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   const scoped = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 18").get();
   if (scoped && db.prepare("SELECT 1 FROM host_controllers WHERE workspace_scope <> 'repository'").get())
     throw new Error("A schema 7 host cannot preserve device workspace scope.");
+  const preparing = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 19").get();
+  if (preparing && db.prepare("SELECT 1 FROM host_controllers WHERE preparation IS NOT NULL").get())
+    throw new Error("A schema 7 host cannot preserve the preparation permission.");
   db.exec(`
     BEGIN IMMEDIATE;
+    ${preparing ? `DROP TABLE host_repository_preparations; DROP TABLE host_repository_choices; DROP TABLE host_preparation_folder;
+      DROP TRIGGER host_prepared_repositories_follow; DROP TABLE host_prepared_repositories;
+      ALTER TABLE host_controllers DROP COLUMN preparation;` : ""}
     ${scoped ? "DROP TRIGGER host_controller_workspace_scope_fixed; ALTER TABLE host_controllers DROP COLUMN workspace_scope;" : ""}
     DROP TABLE IF EXISTS remote_workspace_removals;
     DROP VIEW IF EXISTS active_remote_workspace_bindings;

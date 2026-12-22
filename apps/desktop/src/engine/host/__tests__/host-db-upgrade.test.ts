@@ -5,9 +5,11 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { classifyDatabaseSchema } from "../../db/migration-backup";
 import { openSqlite } from "../../db/sqlite";
 import { hostDeviceSigner, readHostDeviceKey, readHostDeviceKeyIntent, type HostKeyStore } from "../device-key-store";
 import { HostControllers } from "../controllers";
+import { HostReceiptLedger } from "../receipt-ledger";
 import { RelayRoutes } from "../relay-routes";
 import { generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb, reserveRelayGeneration } from "../host-db";
@@ -101,6 +103,34 @@ describe("host.db upgrades from every schema version", () => {
     const upgraded = new HostControllers(db, identity);
     expect(upgraded.byDeviceKey(key)).toMatchObject({ controllerId, epoch: 1, repositories: { web: ["read"] } });
     expect(upgraded.workspaceScope(controllerId)).toBe("repository");
+  });
+
+  it("gives no schema 18 grant the preparation permission, and keeps its receipts replayable", () => {
+    const target = file();
+    hostDbAt(target, 18);
+    const previous = openSqlite(target);
+    const { identity, controllerId, key } = legacyDevice(previous);
+    const receipt = { operation: randomUUID(), boot: randomUUID() };
+    previous.prepare(`INSERT INTO remote_receipts (operation_id, controller_id, host_id, profile_id, payload_digest, target_kind, repository_id,
+      state, boot_id, accepted_at, recorded_at) VALUES (?, ?, ?, ?, ?, 'repository', 'web', 'accepted', ?, 1, 1)`)
+      .run(receipt.operation, controllerId, identity.hostId, identity.profileId, "a".repeat(64), receipt.boot);
+    previous.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    const upgraded = new HostControllers(db, identity);
+    expect(upgraded.byDeviceKey(key)).toEqual({ ...identity, controllerId, epoch: 1, repositories: { web: ["read"] }, issuedAt: 1 });
+    expect(upgraded.list()[0]).not.toHaveProperty("preparation");
+    expect(new HostReceiptLedger(db, randomUUID()).get(receipt.operation)).toMatchObject({ state: "unknown", target: { kind: "repository", repositoryId: "web" } });
+    expect(db.prepare("SELECT folder FROM host_preparation_folder").all()).toEqual([]);
+  });
+
+  it("is refused, unchanged, by a host whose newest schema is 18", () => {
+    const target = file();
+    openHostStateDb(target, { bootId: randomUUID() }).close();
+    const db = openSqlite(target, { readonly: true });
+    handles.push(db);
+    expect(latestHostSchemaVersion()).toBe(19);
+    expect(classifyDatabaseSchema(db, 18)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 19 });
   });
 
   it("keeps schema 9 routes usable until a new pass is presented and never changes their generation", () => {

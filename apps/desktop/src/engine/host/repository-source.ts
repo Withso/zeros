@@ -1,0 +1,112 @@
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { localWindowsPath } from "./windows-profile";
+import { within } from "./profile";
+
+/**
+ * A Git remote as this host compares it: parsed, never as text, so an allowed
+ * `https://git.example/org` can't admit `org-evil` or `org/../other`.
+ */
+export type RepositorySource =
+  | { kind: "web"; scheme: "https" | "http"; host: string; segments: string[]; url: string }
+  | { kind: "file"; path: string; url: string };
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const SCP = /^(?:[A-Za-z0-9._-]+@)?(?!(?:https?|file|ftp|git):)[A-Za-z0-9][A-Za-z0-9.-]+:(?![:/\\])/;
+
+/** Decoded path segments, or null when any could mean something other than one plain name. */
+function segmentsOf(pathname: string): string[] | null {
+  const parts = pathname.replace(/^\//, "").replace(/\/$/, "").split("/");
+  if (parts.length === 1 && parts[0] === "") return [];
+  const segments: string[] = [];
+  for (const part of parts) {
+    let decoded: string;
+    try { decoded = decodeURIComponent(part); } catch { return null; }
+    if (!decoded || decoded === "." || decoded === ".." || /[/\\\p{Cc}]/u.test(decoded)) return null;
+    segments.push(decoded);
+  }
+  return segments;
+}
+
+function parse(text: string, platform: NodeJS.Platform): RepositorySource | { kind: "ssh" } | null {
+  if (/^(?:ssh|git\+ssh|ssh\+git):\/\//i.test(text) || SCP.test(text)) return { kind: "ssh" };
+  // Read before URL parsing, which would resolve `..` and turn `\` into `/`.
+  const raw = /^(https?|file):\/\/([^/?#\\]*)(\/[^?#|\\]*)?$/i.exec(text);
+  if (!raw || !/^[\x21-\x7e]+$/.test(text)) return null;
+  const segments = segmentsOf(raw[3] ?? "/");
+  if (!segments) return null;
+  let url: URL;
+  try { url = new URL(text); } catch { return null; }
+  if (url.protocol === "file:") {
+    if (raw[2] || !segments.length) return null;
+    let file: string;
+    try { file = fileURLToPath(url, { windows: platform === "win32" }); } catch { return null; }
+    if (platform === "win32" && !localWindowsPath(file.replace(/\\$/, ""))) return null;
+    return { kind: "file", path: file.replace(/[/\\]$/, ""), url: url.href.replace(/\/$/, "") };
+  }
+  if (!raw[2] || raw[2].includes("@") || !url.hostname || url.hostname.endsWith(".")) return null;
+  if (url.protocol === "http:" && !LOOPBACK.has(url.hostname)) return null;
+  return {
+    kind: "web", scheme: url.protocol === "https:" ? "https" : "http", host: url.host,
+    // GitHub serves one repository under every spelling of its name.
+    segments: url.host === "github.com" ? segments.map(part => part.toLowerCase()) : segments,
+    url: url.href.replace(/\/$/, ""),
+  };
+}
+
+/** Null for anything this host never clones from: another transport, a credential, or a path that isn't plain. */
+export function parseRepositorySource(text: string, platform: NodeJS.Platform = process.platform): RepositorySource | { kind: "ssh" } | null {
+  const source = parse(text, platform);
+  return source?.kind === "web" && !source.segments.length ? null : source;
+}
+
+/** An owner's entry: one repository, or a folder, organization or server whose repositories are all allowed. */
+export function parseAllowedSource(text: string, platform: NodeJS.Platform = process.platform): RepositorySource | null {
+  const source = parse(text, platform);
+  return source?.kind === "ssh" ? null : source;
+}
+
+const withoutGit = (name: string) => name.length > 4 && name.endsWith(".git") ? name.slice(0, -4) : name;
+const plainLast = (segments: readonly string[]) => segments.map((part, index) => index === segments.length - 1 ? withoutGit(part) : part);
+
+/** The folder Git would open for a file source, with links resolved, or null when there is none. */
+function realFolder(file: string): string | null {
+  for (const candidate of [file, file + ".git"]) {
+    try { return process.platform === "win32" ? realpathSync.native(candidate) : realpathSync(candidate); } catch { /* not there */ }
+  }
+  return null;
+}
+
+export function allowsSource(entries: readonly RepositorySource[], source: RepositorySource): boolean {
+  if (source.kind === "file") {
+    const folder = realFolder(source.path);
+    return folder !== null && entries.some(entry => {
+      const allowed = entry.kind === "file" ? realFolder(entry.path) : null;
+      return allowed !== null && within(folder, allowed);
+    });
+  }
+  const wanted = plainLast(source.segments);
+  return entries.some(entry => {
+    if (entry.kind !== "web" || entry.scheme !== source.scheme || entry.host !== source.host) return false;
+    const allowed = plainLast(entry.segments);
+    return allowed.length <= wanted.length && allowed.every((part, index) => part === wanted[index]);
+  });
+}
+
+export function sameSource(a: RepositorySource, b: RepositorySource): boolean {
+  return sourceKey(a) === sourceKey(b);
+}
+
+/** One spelling for every address of the same repository. */
+export function sourceKey(source: RepositorySource): string {
+  if (source.kind === "web") return JSON.stringify([source.scheme, source.host, ...plainLast(source.segments)]);
+  const folder = realFolder(source.path) ?? source.path;
+  return JSON.stringify(["file", /^[a-z]:\\/i.test(folder) ? folder.toLowerCase() : folder]);
+}
+
+/** The repository's own name, made safe for a folder and a repository id on every platform. */
+export function sourceName(source: RepositorySource): string {
+  const last = source.kind === "web" ? source.segments.at(-1)! : source.path.split(/[/\\]/).at(-1)!;
+  const name = withoutGit(last).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64).replace(/[^A-Za-z0-9]+$/, "");
+  return name || "repository";
+}
