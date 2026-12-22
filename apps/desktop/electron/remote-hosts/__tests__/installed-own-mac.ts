@@ -5,6 +5,11 @@ import Database from "better-sqlite3";
 import type { Page } from "@playwright/test";
 import { DEV_SESSION_ASSIGNMENT_ENV, takeDevSessionAssignmentPath } from "../../dev-workos-desktop-session";
 
+export function ownMacSignIn(input: NodeJS.ProcessEnv = process.env) {
+  if (input.ZEROS_TEST_HANDOVER) return "account";
+  return input.ZEROS_DEV_SESSION_ASSIGNMENT ? "assignment" : null;
+}
+
 export function assignedLaunch(base: Record<string, string>, input: NodeJS.ProcessEnv = process.env) {
   const path = takeDevSessionAssignmentPath(input);
   if (!path) throw new Error("The installed Mac check requires a Dev fixture assignment");
@@ -18,7 +23,7 @@ const click = { timeout: 30_000 };
 export async function showMachines(page: Page) {
   const settings = page.locator('nav[aria-label="Settings sections"]');
   if (!await settings.isVisible()) await rail(page).getByRole("button", exact("Settings")).click(click);
-  await settings.getByRole("tab", exact("Internal")).click(click);
+  await settings.getByRole("tab", exact("Internal")).click({ timeout: 60_000 });
   const toggle = page.getByRole("switch", exact("Remote workspaces"));
   if (await toggle.getAttribute("aria-checked") === "false") await toggle.click(click);
   await settings.getByRole("tab", exact("Machines")).click(click);

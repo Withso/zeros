@@ -24,7 +24,7 @@ import type { RemoteCallResult } from "../controller";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
-import { assignedLaunch, createPersonalChat, localChatStored, packagedWriter, showMachines } from "./installed-own-mac";
+import { assignedLaunch, createPersonalChat, localChatStored, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { chooseModel, localModel, runOwnMacProof, selectModel, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
@@ -334,7 +334,12 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
       async open() {
         step("install, launch and sign in");
         if (ownMac) {
-          await app.launch(true);
+          if (ownMacSignIn() === "account") {
+            await app.launch();
+            await app.signIn(await handedOver<{ email: string; password: string }>("account.json", 15 * 60_000));
+          } else {
+            await app.launch(true);
+          }
           await app.window.locator("[data-app-rail]").waitFor({ timeout: 15 * 60_000 });
           await app.turnOnRemote();
           return;
@@ -377,8 +382,8 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
 }
 
 it.runIf(ownMac)("sends once through the installed Mac window and keeps Local after the connector exits", async context => {
-  if (!bundle || process.platform !== "darwin" || !process.env.ZEROS_DEV_SESSION_ASSIGNMENT)
-    return context.skip("not available without the packaged Dev app on macOS and a Dev fixture assignment");
+  if (!bundle || process.platform !== "darwin" || !ownMacSignIn())
+    return context.skip("not available without the packaged Dev app on macOS and a Dev account or fixture assignment");
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
   stage("profile");
   const model = await localModel();

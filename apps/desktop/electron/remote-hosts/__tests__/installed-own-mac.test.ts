@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, it } from "vitest";
-import { assignedLaunch, createPersonalChat, showMachines, soleWriter } from "./installed-own-mac";
+import { assignedLaunch, createPersonalChat, ownMacSignIn, showMachines, soleWriter } from "./installed-own-mac";
 
 function windowActions(options: { staff?: boolean; remote?: boolean; publishing?: boolean } = {}) {
   const actions: string[] = [];
@@ -69,4 +69,12 @@ it("passes the one-use Dev assignment only to the app launch and leaves the engi
   expect(base).toEqual({ HOME: "/disposable" });
   expect(() => assignedLaunch(base, input)).toThrow();
   expect(() => assignedLaunch(base, { ZEROS_DEV_SESSION_ASSIGNMENT: "relative" })).toThrow();
+});
+
+it("uses the preview account when handed over and still accepts a one-use assignment", () => {
+  const assigned = { ZEROS_DEV_SESSION_ASSIGNMENT: "/tests/assigned" };
+  expect(ownMacSignIn({})).toBeNull();
+  expect(ownMacSignIn(assigned)).toBe("assignment");
+  expect(ownMacSignIn({ ZEROS_TEST_HANDOVER: "/tests/handover" })).toBe("account");
+  expect(ownMacSignIn({ ...assigned, ZEROS_TEST_HANDOVER: "/tests/handover" })).toBe("account");
 });
