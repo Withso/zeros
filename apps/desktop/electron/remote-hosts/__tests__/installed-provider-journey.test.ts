@@ -212,11 +212,12 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(limited.app.uncertain(caller, hostId)).toMatchObject({ result: { sends: [] } });
       expect(await app.read(caller, hostId, "chats.queue", target, { chatId })).toMatchObject({ ok: true, result: { waiting: [] } });
       expect(await history()).toEqual(before);
-      const prompts = async () => {
+      const audit = async () => {
         const result = await bridge.checkout(key, "checkout.read", { path: "calls.jsonl", encoding: "base64" });
         if (!("base64" in result)) throw new Error("Expected the fixture audit");
-        return Buffer.from(result.base64, "base64").toString("utf8").trim().split("\n").map(line => JSON.parse(line)).filter(entry => entry.method === "session/prompt");
+        return Buffer.from(result.base64, "base64").toString("utf8").trim().split("\n").map(line => JSON.parse(line));
       };
+      const prompts = async () => (await audit()).filter(entry => entry.method === "session/prompt");
       const sent = await prompts();
       expect(sent).toHaveLength(1);
       expect(sent[0].wirePrompt).toContainEqual({ type: "text", text: marker });
@@ -408,15 +409,32 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(3);
       expect((await prompts())[2].wirePrompt).toContainEqual({ type: "text", text: next });
       await expect.poll(async () => (await history()).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
+      expect(await peer.bridge.connect(hostId)).toMatchObject({ ok: true });
+      for (const device of [bridge, peer.bridge]) cleanup.push(device.queues.subscribe(chatKey, () => {}));
+      const chosen = (device: RemoteHostBridge) => device.queues.view(chatKey)?.choice;
+      await expect.poll(() => [chosen(bridge), chosen(peer.bridge)]).toEqual([{ modeId: null, modelId: null }, { modeId: null, modelId: null }]);
+      await bridge.agentLists.refresh(hostId);
+      expect(bridge.agentLists.view(hostId)?.agents.find(agent => agent.provider === "opencode")?.models)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ id: "large", name: "Large" })]));
+      await expect(bridge.queues.choose(chatKey, { modelId: "missing" })).rejects.toMatchObject({ reason: "agent-choice-invalid" });
+      expect(chosen(bridge)).toEqual({ modeId: null, modelId: null });
+      await bridge.queues.choose(chatKey, { modelId: "large" });
+      await expect.poll(() => chosen(peer.bridge)).toEqual({ modeId: null, modelId: "large" });
+      await peer.bridge.queues.choose(chatKey, { modelId: null });
+      await expect.poll(() => chosen(bridge)).toEqual({ modeId: null, modelId: null });
       host.cli("host", "stop");
       expect(await restarted.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
-      const offline = { operationId: randomUUID(), text: randomUUID() }, queued = { hostId, workspaceId, chatId };
+      const offline = { operationId: randomUUID(), text: randomUUID(), modeId: null, modelId: "large" }, queued = { hostId, workspaceId, chatId };
       expect(await app.devicePrompts(caller, queued, { do: "save", ...offline })).toMatchObject({ ok: true, result: { prompts: [{ ...offline, state: "unsent" }] } });
       const again = await host.start();
       expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
       await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(4);
       expect((await prompts())[3].wirePrompt).toContainEqual({ type: "text", text: offline.text });
+      // The message keeps the model it was written with, though the chat's own is another.
+      expect((await audit()).filter(entry => entry.method === "session/prompt" || entry.method === "configured" && entry.value === "large")
+        .map(entry => entry.method)).toEqual([...Array(3).fill("session/prompt"), "configured", "session/prompt"]);
+      expect(await app.read(caller, hostId, "chats.queue", target, { chatId, includeChoice: true })).toMatchObject({ result: { choice: { modelId: null } } });
       await expect.poll(async () => (await app.devicePrompts(caller, queued, { do: "list" })).result).toMatchObject({ prompts: [], failed: [] });
       app.contentsEnded(caller.contents);
       expect(await reopened.list()).toBeNull();

@@ -130,6 +130,17 @@ export type RemoteStreamOutcome =
 const byId = <T, K extends keyof T>(rows: readonly T[], key: K) =>
   Object.fromEntries(rows.map(row => [row[key] as unknown as string, row])) as Record<string, T>;
 
+/** What is left once the host said who may see these workspaces changed. One that is still seen is read again. */
+export function withoutWorkspaces(content: RemoteHostContent, changed: readonly string[], removed: readonly string[]): RemoteHostContent {
+  const moved = new Set([...changed, ...removed]), gone = new Set(removed);
+  const keep = <T extends { workspaceId: string }>(rows: Readonly<Record<string, T>>, left: ReadonlySet<string>) =>
+    Object.fromEntries(Object.entries(rows).filter(([, row]) => !left.has(row.workspaceId)));
+  return {
+    ...content, workspaces: keep(content.workspaces, gone), prompts: keep(content.prompts, gone), live: keep(content.live, gone),
+    transcripts: keep(content.transcripts, moved), transcriptsTruncated: content.transcriptsTruncated || changed.length > 0,
+  };
+}
+
 /**
  * Applies one stream message to a host's content. Pure: returns the next
  * content (the same object when nothing changed) and what happened.

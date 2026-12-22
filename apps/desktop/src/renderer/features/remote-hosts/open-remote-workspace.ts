@@ -1,4 +1,4 @@
-import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteTargetForValue, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteTargetForValue, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge, type RemoteChatView } from "../../platform/bridge/remote-host-bridge";
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
 import { REMOTE_UNAVAILABLE_MESSAGE } from "../../platform/bridge/remote-unavailable";
@@ -59,8 +59,8 @@ export async function openRemoteWorkspace(destination: string): Promise<boolean>
 }
 
 /** Removes from the window what it holds of remote workspaces it may no longer show. */
-export function forgetRemoteWorkspaces(keeps: (hostId: string) => boolean = () => false): void {
-  const folders = openRemoteWorkspaceKeys().filter(key => !keeps(parseRemoteWorkspaceKey(key)!.hostId));
+export function forgetRemoteWorkspaces(keeps: (workspace: RemoteWorkspaceTarget) => boolean = () => false): void {
+  const folders = openRemoteWorkspaceKeys().filter(key => !keeps(parseRemoteWorkspaceKey(key)!));
   if (!folders.length) return;
   const { chats, dispatch } = useWorkspaceStore.getState();
   for (const chat of chats) if (isRemoteDestinationValue(chat.folder) && folders.includes(chat.folder)) useSessionsStore.getState().removeSession(chat.id);

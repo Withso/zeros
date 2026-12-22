@@ -14,6 +14,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   const calls = () => page.evaluate(() => globalThis.remoteDock.calls.filter(call => call !== "list"));
   const drive = (name, ...args) => page.evaluate(([to, values]) => globalThis.remoteDock[to](...values), [name, args]);
 
+  await expect(box).toHaveAttribute("placeholder", "Send follow up");
   await expect(card).toContainText("2 queued messages · Paused by Priya");
   const senders = card.locator("[data-queued-sender]");
   await expect(senders).toHaveText(["Priya", "You"]);
@@ -41,6 +42,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
 
   await drive("connect", false);
   await expect(button("Resume")).toHaveCount(0);
+  await expect(button("Model: Opus 5.6")).toBeDisabled();
   await box.fill("Written offline");
   await box.press("Enter");
   await expect(box).toHaveValue("");
@@ -73,7 +75,47 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await shot("returned");
   await back.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(back).toHaveCount(0);
-  check("A message that came back can be sent again as a new one", (await calls()).slice(-2).join() === "save: Refused by the computer,dismiss");
+  check("A message that came back can be sent again as a new one", (await calls()).slice(-2).join() === "save: Refused by the computer (null, opus),dismiss");
+
+  const mode = name => button(`Permission mode: ${name}`), model = name => button(`Model: ${name}`);
+  await expect(model("Opus 5.6")).toBeVisible();
+  await shot("choices");
+  await mode("Default").click();
+  await expect(mode("Plan")).toBeVisible();
+  await box.press("Shift+Tab");
+  await expect(mode("Default")).toBeVisible();
+  await expect(box).toBeFocused();
+  check("Shift+Tab changes the permission mode as a click does", (await calls()).slice(-2).join() === 'AGENT_SET_MODE: {"modeId":"plan"},AGENT_SET_MODE: {"modeId":"default"}');
+
+  await model("Opus 5.6").click();
+  await expect(page.getByRole("menuitemradio")).toHaveText(["Default model", "Opus 5.6", "Sonnet 5.6"]);
+  await shot("models");
+  await page.getByRole("menuitemradio", { name: "Sonnet 5.6" }).click();
+  await expect(model("Sonnet 5.6")).toBeVisible();
+  await expect(box).toBeFocused();
+  await drive("refuse", true);
+  await mode("Default").click();
+  await expect(page.getByText("That computer doesn’t offer this now. Choose another.")).toBeVisible();
+  await expect(mode("Default")).toBeVisible();
+  check("A refused choice goes back and says why", true);
+  await drive("refuse", false);
+  await drive("elsewhere");
+  await expect(model("Default model")).toBeVisible();
+  await expect(mode("Plan")).toBeVisible();
+  await shot("plan");
+  check("A choice made on another device shows here", true);
+
+  const files = type => box.evaluate((element, kind) => {
+    const data = new DataTransfer();
+    data.items.add(new File(["x"], "notes.txt", { type: "text/plain" }));
+    const event = kind === "paste" ? new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
+      : new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true });
+    return !element.dispatchEvent(event);
+  }, type);
+  const refusal = page.getByText("This isn't available in a workspace on another computer yet.");
+  const taken = [await files("paste"), await files("drop")];
+  await expect(refusal.first()).toBeVisible();
+  check("A pasted or dropped file is refused in words", taken.every(Boolean));
 
   await box.fill("Keep going");
   await drive("ask");
@@ -83,13 +125,17 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await box.press("Enter");
   await expect(box).toHaveValue("");
   await expect(approval).toBeVisible();
-  check("Sending a message never answers the approval above it", (await calls()).at(-1) === "save: Keep going");
+  check("Sending a message never answers the approval above it", (await calls()).at(-1) === "save: Keep going (plan, null)");
   await approval.getByRole("button", { name: /Approve once/ }).click();
   await expect(approval).toHaveCount(0);
   check("The approval is answered by its own button", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
 
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?light`);
   await expect(card).toContainText("Paused by Priya");
+  await expect(button("Model: Opus 5.6")).toBeVisible();
   await shot("light");
+  await drive("empty");
+  await expect(box).toHaveAttribute("placeholder", "Build, Design, / for commands, @ for context");
+  check("The message box invites a first message, then a follow-up", true);
   check("The dock runs without page errors", errors.length === 0, errors.join("; "));
 }

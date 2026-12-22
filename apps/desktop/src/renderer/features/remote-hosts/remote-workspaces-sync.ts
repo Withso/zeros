@@ -123,8 +123,9 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   void runtime.listen(message => {
     if (!live) return;
     bridge.apply(message);
-    // Forgetting a computer takes what it sent out of the window.
-    if (message.kind === "hosts") forgetRemoteWorkspaces(hostId => bridge.host(hostId) !== undefined);
+    // Forgetting a computer, or losing one workspace on it, takes what it sent out of the window.
+    if (message.kind === "hosts") forgetRemoteWorkspaces(({ hostId }) => bridge.host(hostId) !== undefined);
+    if (message.kind === "access") forgetRemoteWorkspaces(({ hostId, workspaceId }) => hostId !== message.hostId || !message.removed.includes(workspaceId));
     pairing.apply(message);
   }).then(stop => {
     if (live) unlisten = stop;

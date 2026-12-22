@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants, copyFileSync, fstatSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, fstatSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -22,9 +22,10 @@ const dirs: string[] = [];
 function fixture(sealing = fixtureSealing()) {
   const dir = tempDir("zws-");
   dirs.push(dir);
-  const open = () => createWorkspaceStorage(dir, sealing);
+  const clock = { now: Date.now() };
+  const open = () => createWorkspaceStorage(dir, sealing, () => clock.now);
   const files = () => readdirSync(dir).map(name => join(dir, name));
-  return { dir, files, open, sealing, ...open() };
+  return { dir, files, open, sealing, clock, ...open() };
 }
 afterEach(() => {
   vi.restoreAllMocks();
@@ -94,10 +95,11 @@ describe("device prompt queue", () => {
   it("edits in order, durably cancels and claims once across competing clients and restart", async () => {
     const { queue, open } = fixture();
     const next = { operationId: randomUUID(), text: "second" };
-    const edited = { ...draft, text: "edited" };
-    await queue.putUnsent(remote, draft);
+    // An edit names no mode or model, and keeps the ones it was written with.
+    const edited = { ...draft, text: "edited", modeId: "plan", modelId: null };
+    await queue.putUnsent(remote, { ...draft, modeId: "plan", modelId: null });
     await queue.putUnsent(remote, next);
-    await queue.putUnsent(remote, edited);
+    await queue.putUnsent(remote, { ...draft, text: "edited" });
     expect(await open().queue.list(remote)).toEqual([{ ...edited, state: "unsent" }, { ...next, state: "unsent" }]);
     expect(await queue.claimUnsent(remote, next.operationId)).toBeNull();
     expect(await queue.cancelUnsent(remote, draft.operationId)).toBe(true);
@@ -374,14 +376,14 @@ describe("encrypted history", () => {
   });
 
   it("keeps a bounded set of pages across Local, historical organization-local, Cloud and Remote scopes", async () => {
-    const { cache, open, files } = fixture();
+    const { cache, open, files, clock } = fixture();
     const local = { ...identity, placement: "local", accountId: null, profileId: remote.profileId } as const;
     const scopes: WorkspaceScope[] = [local, { ...local, owner: "organization", accountId: "member" },
       { ...identity, placement: "cloud", owner: "organization" }, remote];
     for (const scope of scopes) await cache.store(scope, page);
     await cache.purge(local);
     for (const scope of scopes.slice(1)) expect(await cache.read(scope)).toEqual(page);
-    for (let i = 0; i < 34; i++) await cache.store({ ...remote, chatId: "chat" + i }, page);
+    for (let i = 0; i < 34; i++) { clock.now += 1; await cache.store({ ...remote, chatId: "chat" + i }, page); }
     expect(files().length).toBeLessThanOrEqual(32);
     expect(await open().cache.read(remote)).toBeNull();
     expect(await open().cache.read({ ...remote, chatId: "chat33" })).toEqual(page);
@@ -416,6 +418,79 @@ describe("encrypted history", () => {
     cache.clear({ accountId, hostId, workspaceId });
     expect(await cache.read(chat)).toBeNull();
     expect(await cache.read(elsewhere)).toEqual(page);
+  });
+
+  it("stops opening an organization's page at its end, and once the clock is set back, until it is saved again", async () => {
+    const { cache, open, clock } = fixture();
+    const saved = clock.now, openUntil = saved + 1_000;
+    await cache.store(remote, page, { openUntil });
+    clock.now = openUntil - 1;
+    expect(await open().cache.read(remote)).toEqual(page);
+    for (const now of [openUntil, saved - 1]) {
+      clock.now = now;
+      expect(await open().cache.read(remote)).toBeNull();
+      expect(await open().cache.saved({ accountId: remote.accountId, hostId: remote.hostId })).toEqual([remote]);
+    }
+    await cache.store(remote, page, { openUntil: openUntil + 1_000 });
+    clock.now = openUntil;
+    expect(await cache.read(remote)).toEqual(page);
+    const own = { ...remote, chatId: "personal" };
+    await cache.store(own, page);
+    clock.now = saved - 1;
+    expect(await cache.read(own)).toEqual(page);
+  });
+
+  it("removes a page thirty days after it was saved, also one never opened again and with a locked keychain", async () => {
+    const { cache, open, clock, sealing, files } = fixture();
+    const day = 24 * 60 * 60_000;
+    await cache.store(remote, page);
+    clock.now += 30 * day - 1_000;
+    sealing.rotate = true;
+    expect(await cache.read(remote)).toEqual(page);
+    sealing.rotate = false;
+    await cache.store({ ...remote, chatId: "second" }, page);
+    clock.now += 2_000;
+    sealing.setAvailable(false);
+    await open().cache.saved({ accountId: remote.accountId }).catch(() => {});
+    sealing.setAvailable(true);
+    expect(await cache.saved({ accountId: remote.accountId })).toEqual([{ ...remote, chatId: "second" }]);
+    expect(files()).toHaveLength(1);
+    expect(await cache.read(remote)).toBeNull();
+  });
+
+  it("never opens a page older than thirty days whose file looks newer", async () => {
+    const { cache, clock, files } = fixture();
+    await cache.store(remote, page);
+    clock.now += 31 * 24 * 60 * 60_000;
+    utimesSync(files()[0]!, clock.now / 1_000, clock.now / 1_000);
+    expect(await cache.read(remote)).toBeNull();
+    expect(files()).toEqual([]);
+  });
+
+  it("keeps at most eight megabytes of pages, the newest ones", async () => {
+    const { cache, clock, files } = fixture();
+    const messages = Array.from({ length: 6 }, (_, i) => ({ ...page.messages[0]!, id: "m" + i, text: "x".repeat(90_000) }));
+    const chats = Array.from({ length: 16 }, (_, i) => ({ ...remote, chatId: "chat" + i }));
+    for (const scope of chats) { clock.now += 1_000; await cache.store(scope, { ...page, messages }); }
+    const size = files().reduce((sum, file) => sum + statSync(file).size, 0);
+    expect(size).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(await cache.read(chats[0]!)).toBeNull();
+    expect(await cache.read(chats.at(-1)!)).toEqual({ ...page, messages });
+    expect(files().length).toBeGreaterThan(8);
+  });
+
+  it("names what is saved for one owner, leaving out what can't be read", async () => {
+    const { cache, files } = fixture();
+    const { accountId, hostId, workspaceId } = remote;
+    const second = { ...remote, chatId: "second" }, elsewhere = { ...remote, workspaceId: randomUUID() };
+    for (const scope of [remote, second, elsewhere, { ...remote, hostId: randomUUID() }, { ...remote, accountId: "other" }])
+      await cache.store(scope, page);
+    const sorted = (scopes: readonly WorkspaceScope[]) => scopes.map(scope => scope.workspaceId + scope.chatId).sort();
+    expect(sorted(await cache.saved({ accountId, hostId }))).toEqual(sorted([remote, second, elsewhere]));
+    expect(sorted(await cache.saved({ accountId, hostId, workspaceId }))).toEqual(sorted([remote, second]));
+    await cache.purge(second);
+    writeFileSync(files().find(name => name.includes("history"))!, "damaged", { mode: 0o600 });
+    expect((await cache.saved({ accountId })).length + (await cache.saved({ accountId: "other" })).length).toBe(3);
   });
 
   it("blocks a page still being sealed when its host is cleared", async () => {

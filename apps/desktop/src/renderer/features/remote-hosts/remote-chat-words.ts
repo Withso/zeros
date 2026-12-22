@@ -31,8 +31,10 @@ const REFUSALS: Record<string, string> = {
   "storage-locked": "Unlock this Mac’s keychain, then try again.",
   full: "Too many messages are saved on this device. Remove one, then try again.",
   superseded: "That message was already sent.",
+  "agent-choice-invalid": "That computer doesn’t offer this now. Choose another.",
+  "agent-choice-unavailable": "There is nothing to choose for this chat now.",
   uncertain: "No answer came back. The message may have been sent.",
 };
 
 export const TOO_LONG = "That message is too long to send to another computer.";
-export const PLACEHOLDER = "What do you want to work on?";
+export const DEFAULT_MODEL = "Default model";

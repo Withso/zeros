@@ -163,9 +163,13 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
   readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
-  /** Bubblewrap's shell is tested to reach one checkout only. The others wait for the same proof on their own system. */
+  /**
+   * Nobody untrusted, on any system. The shell runs as the account that runs
+   * this host and everyone's agents, with no limit on its processes, memory or
+   * disk, so one person could stop the computer for all of them.
+   */
   get terminalIsolation(): TerminalIsolation {
-    return !this.terminals ? "none" : process.platform === "linux" ? "anyone" : "trusted";
+    return this.terminals ? "trusted" : "none";
   }
   /**
    * Provider sign-ins, on a host with an inventory: terminals that run a

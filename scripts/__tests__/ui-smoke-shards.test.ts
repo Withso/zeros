@@ -39,6 +39,7 @@ const originalOrder = [
   "workbench-status",
   "simulator-tab",
   "context-gauge",
+  "remote-chat-dock",
   "review-checks",
   "claude-runtime-ui",
   "codex-runtime-ui",

@@ -160,9 +160,9 @@ export class RemoteTerminals implements RemoteTerminalPort {
   }
 
   /** The host's connection or grant changed. */
-  accessChanged(hostId: string, listed: boolean): void {
+  accessChanged(hostId: string, listed: boolean, workspaceId?: string): void {
     for (const session of [...this.sessions.values()]) {
-      if (session.target.hostId !== hostId) continue;
+      if (session.target.hostId !== hostId || (workspaceId !== undefined && session.target.workspaceId !== workspaceId)) continue;
       if (listed) this.wake(session.id);
       else this.drop(session);
     }
