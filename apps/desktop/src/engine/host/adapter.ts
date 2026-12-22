@@ -107,10 +107,11 @@ export interface HostEnginePort {
   readonly terminalIsolation?: TerminalIsolation;
   terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
     { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
-  readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
+  /** `seen`: leaves out names that work in any other workspace gave the shared repository. */
+  readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces): Promise<unknown>;
   readonly publishingEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -289,6 +290,8 @@ export interface HostEventRouting {
   bindingGeneration: number;
   turnGrantEpoch: number;
 }
+
+export type SeenWorkspaces = readonly Pick<RemoteWorkspaceBinding, "workspaceId" | "nativeWorkspaceId">[];
 
 export type HostRefusal =
   | RemoteDenial | RemoteAuthorityRefusal | "full-terminal-required" | "not-available" | "invalid-params" | "outcome-unknown" | "failed" | "repository-unavailable";
@@ -679,6 +682,12 @@ export class HostAdapter {
   private accessOf(session: RemotePrincipal, workspaceId: string): { access?: z.infer<typeof RemoteWorkspaceAccessSummarySchema> } {
     const binding = this.deps.access?.summary && this.trustedBinding(workspaceId);
     return binding ? { access: this.deps.access!.summary!(session.controllerId, binding) } : {};
+  }
+
+  /** On an organization machine, the repository's workspaces this person may see. Elsewhere its one owner sees every name in it. */
+  private seenIn(session: RemotePrincipal, repositoryId: string): SeenWorkspaces | undefined {
+    return this.deps.access?.machine?.kind !== "organization" ? undefined
+      : this.deps.bindings.list(this.deps.hostId, this.deps.profileId).filter(row => row.repositoryId === repositoryId && this.visibleBinding(session, row.workspaceId));
   }
 
   /** What a device's saved copy of this workspace is kept under. Null once this session may not read it. */
@@ -1589,7 +1598,7 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutReads, operation)) {
       if (!this.deps.port.readCheckout) return refuse("not-available");
       const request = { operation, params } as CheckoutRead;
-      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request);
+      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId));
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       const result = checkoutReadResults[request.operation].safeParse(value);
@@ -1989,7 +1998,7 @@ export class HostAdapter {
       const scope = { ...session, workspaceId, bindingGeneration: target.bindingGeneration };
       const change = async (current: () => boolean, publishing?: PublishBinding) =>
         this.deps.port.changeCheckout?.(native, target.repositoryId, request, current, {
-          ...scope, ...(this.deps.access && { enrolled: true }), ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
+          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
         });
       let result;
       if (this.deps.access && (request.operation === "git.push" || request.operation === "git.fetch")) {

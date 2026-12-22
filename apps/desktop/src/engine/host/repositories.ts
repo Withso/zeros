@@ -8,6 +8,7 @@ import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
 import { withImmediate } from "./host-db";
 import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform, type IdentityPlatform, type PersistentFolderIdentity } from "./persistent-identity";
 import { canonicalHostPath, within } from "./profile";
+import { HostWorkspaceRefs, type RefKind } from "./workspace-refs";
 import { originSource } from "./repository-source";
 import { HostRepositoryPreparations } from "./repository-preparation";
 
@@ -61,6 +62,7 @@ export class HostRepositories {
   onChange?: () => void;
   /** Repositories a permitted controller brings to this host. */
   readonly preparations: HostRepositoryPreparations;
+  readonly refs: HostWorkspaceRefs;
 
   constructor(
     private readonly db: Database.Database,
@@ -68,7 +70,16 @@ export class HostRepositories {
     private readonly now: () => number = Date.now,
     private readonly identity: IdentityPlatform = systemIdentityPlatform,
   ) {
+    this.refs = new HostWorkspaceRefs(db, now);
     this.preparations = new HostRepositoryPreparations(db, this, protect, now);
+  }
+
+  /** What these workspaces made in their shared repository. */
+  namesMadeBy(repositoryId: string, workspaceIds: readonly string[]): Record<RefKind, Set<string>> {
+    const made: Record<RefKind, Set<string>> = { branch: new Set(), tag: new Set(), stash: new Set() };
+    const rows = this.db.prepare("SELECT kind, name, workspace_id FROM host_workspace_refs WHERE repository_id = ?").all(repositoryId) as { kind: RefKind; name: string; workspace_id: string }[];
+    for (const row of rows) if (workspaceIds.includes(row.workspace_id)) made[row.kind].add(row.name);
+    return made;
   }
 
   /** The host profile these approvals belong to. */
