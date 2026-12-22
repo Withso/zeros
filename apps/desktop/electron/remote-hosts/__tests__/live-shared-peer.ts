@@ -45,5 +45,5 @@ export function peer({ home, lease, login, account, relay, ask }: {
     remote_hosts_pair_answer: args => service.answerPairing(caller, args.pairingId!, args.go!),
   };
   const window: Window = { events, invoke: async <T>(command: string, args = {}) => await commands[command]!(args) as T };
-  return { ...window, request, close() { service.contentsEnded(caller.contents); controller.shutdown(); } };
+  return { ...window, request, token, service, caller, close() { service.contentsEnded(caller.contents); controller.shutdown(); } };
 }
