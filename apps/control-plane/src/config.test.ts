@@ -884,3 +884,23 @@ describe("Railway deployment environment isolation", () => {
     ).toThrow(/separate origins/);
   });
 });
+
+describe("enrolled hosts", () => {
+  const secret = "ab".repeat(32), dev = { ...baseEnv(), REMOTE_MACHINES_ENABLED: "on", REMOTE_DIRECTORY_SECRETS: `1:${secret}, 2:${"cd".repeat(32)}` };
+
+  it("are off unless turned on, in Dev only, with a signing secret", () => {
+    expect(loadConfig(baseEnv()).remoteMachines).toBeUndefined();
+    expect(loadConfig({ ...baseEnv(), REMOTE_DIRECTORY_SECRETS: `1:${secret}` }).remoteMachines).toBeUndefined();
+    expect(loadConfig(dev).remoteMachines?.secrets.map(row => [row.sequence, row.secret.length])).toEqual([[1, 32], [2, 32]]);
+    expect(() => loadConfig({ ...dev, REMOTE_MACHINES_ENABLED: "yes" })).toThrow("REMOTE_MACHINES_ENABLED must be off or on");
+    for (const channel of ["alpha", "production"])
+      expect(() => loadConfig({ ...dev, RAILWAY_ENVIRONMENT_NAME: channel })).toThrow("REMOTE_MACHINES_ENABLED is for Dev only");
+  });
+
+  it.each(["", secret, `0:${secret}`, `1:${secret.slice(2)}`, `1:${secret},`])("refuse a secret that is not one, without repeating it: %#", value => {
+    let message = "";
+    try { loadConfig({ ...dev, REMOTE_DIRECTORY_SECRETS: value }); } catch (error) { message = String(error); }
+    expect(message).toContain("REMOTE_DIRECTORY_SECRETS must be");
+    expect(message).not.toContain(secret.slice(2));
+  });
+});

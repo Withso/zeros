@@ -25,14 +25,17 @@ const SLEPT_MS = 15_000;
 const HELD_MS = 5_000;
 const SPACING_MS = 250;
 
-/** Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit and never follows a redirect. */
-export function askDirectoryAt(origin: string, fetcher: typeof fetch = fetch): AskDirectory {
+/**
+ * Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit
+ * and never follows a redirect. `headers`: a Dev preview names its lease.
+ */
+export function askDirectoryAt(origin: string, options: { headers?: Record<string, string>; fetcher?: typeof fetch } = {}): AskDirectory {
   const url = new URL("/host/v1/directory", origin);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("A directory is only asked for over HTTPS");
   return async (question, signal) => {
-    const response = await fetcher(url, {
-      method: "POST", redirect: "error", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(question),
+    const response = await (options.fetcher ?? fetch)(url, {
+      method: "POST", redirect: "error", signal, headers: { ...options.headers, "content-type": "application/json" }, body: JSON.stringify(question),
     });
     if (response.status !== 200 || !response.body) {
       await response.body?.cancel().catch(() => undefined);
