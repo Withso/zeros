@@ -21,8 +21,8 @@ This file and `B-coverage.md` live on `conductor/b-coverage` only and are not me
 | Workspace owner | account + `ownerRevision` | Host. Starts as the creator, changes only by reassignment | Creator, payer |
 | Sender | account + `controllerId` + `operationId`, on every message and turn | Host, from the authenticated session | Anything in the request |
 | Payer | `{source: "machine" \| "personal" \| "organization", id, provider, revision}`, fixed when the turn starts | Host policy | Sender. Never replaced to make a turn succeed |
-| Git actor | the sender's `{accountId, githubUserId, name, email}` | Directory | The checkout's `user.name`, the workspace owner, the payer |
-| Publisher | the Git actor, checked at GitHub at the moment of the push | Control plane | The right to commit |
+| Git actor | On an organization machine, the sender's `{accountId, githubUserId, name, email}`. On a personal machine, the checkout's own Git identity, as on a host nobody enrolled | Directory; on a personal machine, its owner's Git settings | The workspace owner, the payer. On an organization machine, also never the checkout's `user.name` |
+| Publisher | the sender, checked at GitHub at the moment of the push | Control plane | The right to commit |
 
 `WorkspaceScope` (`workspace-client.ts`) already has the fields C needs: `accountId`, `deviceId` (the controller), `owner`/`ownerId`, `projectId` and `accessRevision`. B fills them. `accessRevision` is `<directory revision>.<workspace access revision>`, opaque to a client.
 
@@ -116,7 +116,8 @@ The schemas are strict, so a session that did not negotiate `authority` is never
 
 - **Payer in B:** the machine's own provider login, recorded on each turn. `personal` and `organization` are in the contract and refused with `payer-unavailable` until D. A's development-only Cloud text consent stays off on enrolled hosts.
 - **Provider sign-in** on an organization machine is for its administrators. Today anyone with Run agent, Edit and Terminal can replace the login everyone uses.
-- **Commits** on an enrolled host take the sender's identity from the directory, in handlers and in agent shells, set again for every turn because a provider session outlives a turn. With none: `git-actor-missing`. It never falls back to the checkout's configured name.
+- **Commits on an organization machine** take the sender's identity from the directory, in handlers and in agent shells, set again for every turn because a provider session outlives a turn. With none: `git-actor-missing`. It never falls back to the checkout's configured name.
+- **Commits on a personal machine** keep the checkout's own Git identity, in handlers and in agent shells. Only its owner uses it, so there is nobody to mistake them for, and they can commit without a GitHub connection, for example with GitLab. `git-actor-missing` never happens there.
 - **Push needs the device's own signature.** The device signs the push, or the prompt whose turn may push. The host sends that to the control plane, which checks the signature, membership, permission and the person's GitHub access now, and returns a token for that one repository, sealed to the host, for at most 10 minutes. A host therefore cannot push as someone who did not ask. The token goes only to the existing bare-repository transport.
 - **Limit:** opening a pull request stays with the person's own app and GitHub connection in B. An agent opening one is D's.
 - **Cloud:** `CLOUD_V2_ACTOR_COMMITS_ENABLED`, off by default. The worker already understands `gitIdentitySource: "actor"`, so I expect a control-plane change only. I will prove that first.
