@@ -12,6 +12,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
     "mcp.resolveComposed": {}, "mcp.gateway.status": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },
     "workspace.get": {}, "workspace.access": {}, "checkout.list": {}, "checkout.read": { path: "README.md" }, "chats.list": {},
+    "chats.history": { chatId, limit: 200 }, "chats.historyChanges": { chatId, since: "X".repeat(32) },
     "chats.queue": { chatId }, "chats.titleSeeds": { chatIds: [chatId] }, "chats.summariesForFolder": {}, "messages.window": { chatId },
     "messages.search": { query: "plan", limit: 5 }, "agents.signIn": { signInId: randomUUID() }, PTY_LIST: {},
     "git.status": {}, "git.hasChanges": {}, "git.changeCounts": {}, "git.changeLineCounts": {}, "git.diff": {}, "git.log": {},
