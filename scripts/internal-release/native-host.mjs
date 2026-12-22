@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,6 +16,10 @@ const windows = process.platform === "win32", mac = process.platform === "darwin
 const home = realpathSync.native(homedir());
 const work = join(home, ".batch-" + id), state = join(work, "state.json");
 const base = join(home, ".local-zeros"), install = join(base, "install"), profile = join(base, "profile");
+const directories = windows ? [] : [
+  ".zeros-host/running", ".zeros-host",
+  ...(mac ? ["Library/LaunchAgents"] : [".config/systemd/user/default.target.wants", ".config/systemd/user", ".config/systemd", ".config"]),
+].map(name => join(home, name));
 const launcher = join(install, windows ? "zeros.ps1" : "zeros");
 const node = join(install, windows ? "node.exe" : "node");
 const script = join(install, "zeros.cjs"), repo = join(work, "repo");
@@ -172,7 +176,7 @@ export async function prepare(enableRelay) {
   assert.match(id, /^[a-f0-9-]{36}$/);
   assert.ok(!lstatSync(base, { throwIfNoEntry: false }));
   mkdirSync(work, { mode: 0o700 });
-  const record = { id };
+  const record = { id, absent: directories.filter(dir => !lstatSync(dir, { throwIfNoEntry: false })) };
   save(record);
   summary.step = "build";
   const first = build();
@@ -272,6 +276,12 @@ export function cleanup() {
     run(windows ? ps : launcher, [...(windows ? [...prefix, launcher] : []), "uninstall"]);
     checkOwner(record);
     rmSync(base, { recursive: true, maxRetries: 3 });
+  }
+  for (const dir of directories) {
+    if (!record.absent.includes(dir) || !existsSync(dir) || realpathSync.native(dir) !== dir) continue;
+    try { rmdirSync(dir); } catch (error) {
+      if (error.code !== "ENOTEMPTY" && error.code !== "ENOENT") throw error;
+    }
   }
   rmSync(work, { recursive: true, maxRetries: 3 });
 }

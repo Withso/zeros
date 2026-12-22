@@ -147,6 +147,7 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
 it.runIf(process.platform === "linux")("exercises the loopback issuer and peer with a disposable foreground host", async () => {
   const work = mkdtempSync(join(realpathSync.native("/tmp"), "loop-"));
   const profile = join(work, "p"), repo = join(work, "r"), secret = random();
+  vi.stubEnv("HOME", work);
   try {
     const release = join(work, "release"), install = join(work, "install");
     const input = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });
@@ -159,5 +160,8 @@ it.runIf(process.platform === "linux")("exercises the loopback issuer and peer w
     execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
     expect(await runInternalHost(["init", "--profile", profile], { secret: async () => secret, io: { out() {}, err() {} } })).toBe(0);
     await provision({ work, profile, repo, secret, script: join(install, "zeros.cjs") });
-  } finally { rmSync(work, { recursive: true, force: true }); }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(work, { recursive: true, force: true });
+  }
 }, 120000);

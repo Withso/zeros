@@ -10,7 +10,7 @@ for (const name of ["ubuntu", "mac"]) {
 console.log("Native entry points refuse an unconfirmed machine.");
 
 if (process.argv[2] === "--foreground") {
-  const { mkdtempSync, realpathSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, readdirSync, realpathSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { randomUUID } = await import("node:crypto");
   assert.equal(process.platform, "linux");
@@ -20,6 +20,7 @@ if (process.argv[2] === "--foreground") {
       { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8", timeout: 300000 });
     assert.equal(child.status, 0, child.stdout || "check did not finish");
     assert.equal(JSON.parse(child.stdout).terminal, true);
+    assert.deepEqual(readdirSync(home), []);
     console.log("Signed foreground host served its approved checkout terminal.");
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
