@@ -26,6 +26,7 @@ export interface HostAdmin {
   suggestedGithub(repositoryId: string): string | null;
   retireRepository(repositoryId: string): boolean;
   listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }>;
+  cloneKey?(file?: string | null): boolean;
   /** Where repositories a controller brings go. No controller may bring one while `folder` is null or not usable. */
   preparationFolder(): { folder: string | null; usable: boolean };
   setPreparationFolder(folder: string | null): { folder: string | null; usable: boolean };
@@ -64,7 +65,7 @@ export interface RelayPairingAdmin {
 
 export function createHostAdmin(stores: {
   controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation">;
-  repositories: Pick<HostRepositories, "approve" | "retire" | "list" | "confirmGithub" | "suggestedGithub"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> };
+  repositories: Pick<HostRepositories, "approve" | "retire" | "list" | "confirmGithub" | "suggestedGithub"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> & Partial<Pick<HostRepositoryPreparations, "cloneKey">> };
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
   attachment?: Pick<DesktopAttachment, "standing" | "attach"> | null;
@@ -82,6 +83,7 @@ export function createHostAdmin(stores: {
     suggestedGithub: repositoryId => repositories.suggestedGithub(repositoryId),
     retireRepository: repositoryId => repositories.retire(repositoryId),
     listRepositories: () => repositories.list(),
+    cloneKey: preparations.cloneKey?.bind(preparations),
     preparationFolder: () => preparations.chosen(),
     setPreparationFolder: folder => {
       preparations.setFolder(folder);

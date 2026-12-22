@@ -234,6 +234,33 @@ describe("a structured refusal reaches the controller", () => {
 });
 
 describe("a reply settles only what was asked", () => {
+  it("accepts a skipped output prefix only for an explicit truncation, never a stale cursor", async () => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "terminal"] });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session);
+    const operationId = randomUUID();
+    const log = (cursor: number, truncated: boolean) => ({ operationId, cursor, nextCursor: cursor + 2, more: false, truncated, log: "ok" });
+    const ask = () => session.read("workspace.runLog", workspaceDestination(workspaceId), { actionId: "run", operationId, cursor: 5 });
+    s.replaceNext("read", () => ({ ok: true, result: log(7, true) }));
+    expect(await ask()).toEqual({ ok: true, result: log(7, true) });
+    s.replaceNext("read", () => ({ ok: true, result: log(0, false) }));
+    expect(await ask()).toEqual({ ok: false, reason: "invalid-response" });
+  });
+
+  it("rejects setup output in a status-only answer", async () => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session);
+    const operationId = randomUUID();
+    const latest = { state: "passed", operationId, mayStop: false };
+    const output = { operationId, cursor: 0, nextCursor: 2, more: false, truncated: false, log: "ok" };
+    s.replaceNext("read", () => ({ ok: true, result: { hasCommand: true, latest, output } }));
+    expect(await session.read("workspace.setupInfo", workspaceDestination(workspaceId), { statusOnly: true }))
+      .toEqual({ ok: false, reason: "invalid-response" });
+  });
+
   it("refuses a well-formed reply about another workspace or chat, and learns nothing from it", async () => {
     const h = await deviceHarness();
     const s = scripted();
