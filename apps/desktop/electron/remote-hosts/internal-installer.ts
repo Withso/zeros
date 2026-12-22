@@ -13,7 +13,10 @@ import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { lockHostInstallation } from "./host-install";
-import { PENDING_UPDATE, UPDATE_ID, recordServiceStop, serviceAwareUpdate, UpdateRefused, type PublishedVersion, type UpdateBuild } from "./internal-service-update";
+import {
+  PENDING_UPDATE, UPDATE_ID, checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
+  UpdateRefused, type PublishedVersion, type UpdateBuild,
+} from "./internal-service-update";
 
 declare const __ZEROS_INTERNAL_ISSUER__: string;
 declare const __ZEROS_INTERNAL_STANDALONE__: boolean;
@@ -179,8 +182,9 @@ function installedVersions(root: string, removing = false) {
   const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, POLICY, READY, ...bootstrapNames];
   const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
     z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && lstatSync(join(root, name)).isFile();
-  const versions = entries.filter(name => !fixed.includes(name) &&
-    (removing || (name !== PENDING_UPDATE && name !== UPDATE_ID && !temporary(name) && !privateStage(root, name)))).map(name => {
+  if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
+  const versions = entries.filter(name => !fixed.includes(name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
+    (removing || (!temporary(name) && !privateStage(root, name)))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -545,13 +549,19 @@ function main(args: string[]) {
     const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
     if (action === "build-version" && args.length === 1) return console.log("Internal host version", latest);
-    if (((action === "host" || action === "mirror") && dest === "service" && source === "stop" ||
-        action === "host" && dest === "stop") && lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) {
-      let parent;
-      try { parent = JSON.parse(read(join(root, UPDATE_LOCK)).toString()).pid; } catch { /* no active updater */ }
-      if (parent !== process.ppid) {
-        const release = updateLock(root);
-        try { recordServiceStop(root, args); } finally { release(); }
+    const stopping = (action === "host" || action === "mirror") && dest === "service" && (source === "stop" || source === "disable");
+    if (stopping || (action === "host" && dest === "stop")) {
+      try {
+        if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) {
+          let parent;
+          try { parent = JSON.parse(read(join(root, UPDATE_LOCK)).toString()).pid; } catch { /* no active updater */ }
+          if (parent !== process.ppid) {
+            const release = updateLock(root);
+            try { recordServiceStop(root, args); } finally { release(); }
+          }
+        }
+      } catch {
+        console.error("Could not record the manual stop. Continuing with the owner command. Check the interrupted update before restarting.");
       }
     }
     // Pairing approval must reach the host that already holds run.lock.
@@ -566,6 +576,7 @@ function main(args: string[]) {
         for (const n of versions) if (inspect(join(root, "build-" + n), true).version !== n) throw unavailable();
         const ready = join(root, READY);
         if (lstatSync(ready, { throwIfNoEntry: false })) removeVersion(ready, inspect(ready, true).version, owned);
+        if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) clearPending(root);
         for (const n of versions) removeVersion(join(root, "build-" + n), n, owned);
         writeRejected(root, null);
         owned();

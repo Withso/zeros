@@ -90,19 +90,23 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const release = z.strictObject({ version: z.int().positive(), digest });
 export type UpdateBuild = z.infer<typeof release>;
 const pendingUpdate = z.strictObject({
-  format: z.literal(1), id: z.uuid(), installation: digest, from: release, to: release,
+  format: z.literal(2), id: z.uuid(), installation: digest, from: release, to: release,
   phase: z.enum(["stopping", "publishing", "rollback"]),
   services: z.array(z.strictObject({
     label: z.string().min(1), identity: digest, copies: z.array(z.string().regex(MIGRATION_BACKUP)), manual: z.boolean(),
   })).min(1),
 });
 type Pending = z.infer<typeof pendingUpdate>;
-const recoveryError = () => new UpdateRefused("Cannot recover the interrupted update. Check the installation, service registrations and profile storage before restarting.", 8);
+const recoveryError = (older = false) => new UpdateRefused(
+  (older ? "An older updater recorded device numbers. " : "") +
+  "Cannot recover the interrupted update. Run zeros build-version and check service registrations, profile storage and migration copies. " +
+  "Stop the affected services and preserve pending-update and pending-update-id outside the installation before manual recovery.", 8);
 
 function identity(file: string, directory: boolean) {
   const info = lstatSync(file, { bigint: true });
   if (!(directory ? info.isDirectory() : info.isFile())) throw recoveryError();
-  return `${info.dev}:${info.ino}`;
+  // A reboot can renumber the volume without changing the registered paths or their inodes.
+  return String(info.ino);
 }
 
 function installation(root: string) {
@@ -113,12 +117,26 @@ function loadPending(root: string) {
   try {
     const text = readPrivateFile(root, PENDING_UPDATE, MAX_RECORD);
     if (text === null) return null;
-    const { record, checksum } = z.strictObject({ record: pendingUpdate, checksum: digest }).parse(JSON.parse(text));
+    const data = JSON.parse(text);
+    if (data?.record?.format === 1) throw recoveryError(true);
+    const { record, checksum } = z.strictObject({ record: pendingUpdate, checksum: digest }).parse(data);
     if (record.id !== readPrivateFile(root, UPDATE_ID, 128) || hash(JSON.stringify(record)) !== checksum || record.installation !== installation(root) ||
         record.from.version >= record.to.version || new Set(record.services.map(item => item.label)).size !== record.services.length)
       throw recoveryError();
     return record;
-  } catch { throw recoveryError(); }
+  } catch (error) { throw error instanceof UpdateRefused ? error : recoveryError(); }
+}
+
+export function clearPending(root: string) {
+  removePrivateFile(root, PENDING_UPDATE);
+  removePrivateFile(root, UPDATE_ID);
+  if (process.platform !== "win32") syncDirectory(root);
+}
+
+export function checkPendingUninstall(root: string) {
+  const pending = loadPending(root);
+  if (!pending || !pending.services.every(service => service.manual))
+    throw new UpdateRefused("Retry the interrupted update or explicitly stop each affected service before uninstalling.", 8);
 }
 
 function savePending(root: string, record: Pending) {
@@ -155,7 +173,11 @@ export function recordServiceStop(root: string, args: string[]) {
       if (config.workspaceId !== flag("--cloud")?.toLowerCase() || (!same(canonicalHostPath(folder)) && !same(resolve(folder)))) continue;
     }
     item.manual = true;
-    savePending(root, pending);
+    try { savePending(root, pending); } catch (error) {
+      // A later retry must not mistake a failed manual-stop write for permission to restart.
+      removePrivateFile(root, UPDATE_ID);
+      throw error;
+    }
   }
 }
 
@@ -285,9 +307,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   let journal = pending;
   const clear = () => {
     if (journal) {
-      removePrivateFile(root, PENDING_UPDATE);
-      removePrivateFile(root, UPDATE_ID);
-      if (process.platform !== "win32") syncDirectory(root);
+      clearPending(root);
       journal = null;
     }
   };
@@ -353,7 +373,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     if (releases && running.length) {
       const from = releases.current(), to = releases.candidate();
       if (to.version <= from.version) throw new UpdateRefused("The update must be newer than the installed version.");
-      journal = { format: 1, id: randomUUID(), installation: installation(root), from, to, phase: "stopping", services: [] };
+      journal = { format: 2, id: randomUUID(), installation: installation(root), from, to, phase: "stopping", services: [] };
       writePrivateFile(root, UPDATE_ID, journal.id, { exclusive: false });
     }
     for (const target of running) {
