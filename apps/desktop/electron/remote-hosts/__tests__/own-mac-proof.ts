@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -270,7 +271,9 @@ export async function runOwnMacProof(input: {
     await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
     await back(page);
     stage("open");
-    const openRemote = () => page.getByRole("button", { name: /^Open workspace .*, / }).first().click({ timeout });
+    // The Mac's own row can hold a comma too, before its line counts. This one ends with the computer.
+    const openRemote = () => page.getByRole("button", { name: /^Open workspace / }).and(page.locator(`[aria-label$=${JSON.stringify(", " + hostname().slice(0, 64))}]`))
+      .first().click({ timeout });
     await openRemote();
     const dock = page.locator("[data-remote-chat-dock]:visible");
     await dock.waitFor({ timeout });
