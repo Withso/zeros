@@ -728,6 +728,12 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  get requiresCommandAccess() { return this.sessions !== null; }
+
+  promptScopeAllowed(scope: Parameters<HostTextTurns["allows"]>[0]) {
+    return this.textTurns?.allows(scope) ?? true;
+  }
+
   async agentAvailable(chatId: string): Promise<boolean> {
     const provider = this.chatProvider(chatId);
     if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);
@@ -745,7 +751,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async steerTurn(chatId: string, turnId: string, prompt: string, authorize: () => boolean) {
-    return this.sessions?.steer(chatId, turnId, prompt, authorize) ?? "queued" as const;
+    return this.sessions ? this.sessions.steer(chatId, turnId, prompt, authorize) : "queued" as const;
   }
 
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {

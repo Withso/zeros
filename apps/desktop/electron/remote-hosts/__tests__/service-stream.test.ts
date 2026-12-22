@@ -51,7 +51,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
   const identity = enrolled ? { ...A, account: uuid(34) } : A;
-  let register: ((controllerKey: string | null) => Promise<void>) | undefined;
+  let register: ((controllerKey: string | null, caps: typeof permissions) => Promise<void>) | undefined;
   const h = await startHarness(dir, { device: {}, sharedTurns: !!options.shared,
     directory: !enrolled ? undefined : async deps => {
       const repo = tempDir();
@@ -60,10 +60,10 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
       new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
       const plane = await enroll(deps.db, { ...deps.identity, hostKey: deps.signer.publicKey }, []);
       const directory = HostDirectory.open(deps)!;
-      register = async controllerKey => {
+      register = async (controllerKey, caps) => {
         plane.publish({ members: controllerKey === null ? [] : [{
           accountId: identity.account, name: "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
-          projects: [{ projectId: plane.facts.projects[0]!.projectId, revision: 1, capabilities: permissions, otherWorkspaces: true, workspaceLimit: null }],
+          projects: [{ projectId: plane.facts.projects[0]!.projectId, revision: plane.facts.revision, capabilities: caps, otherWorkspaces: true, workspaceLimit: null }],
           devices: [controllerKey],
         }] });
         const question = directory.question();
@@ -93,7 +93,8 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   const carrier = socketCarrier(() => h.socketPath, gate, script);
   const c = await testController(carrier, { now: () => h.clock.now, account: identity.account, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
   const paired = await pairWithHarness(h, c, { web: options.shared ? permissions : FULL }, options.expiresIn === undefined ? undefined : h.clock.now + options.expiresIn);
-  await register?.(paired.controllerKey);
+  const update = async (caps: typeof permissions) => register?.(paired.controllerKey, caps);
+  await update(permissions);
   const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
   const service = new RemoteHostsService({
     notices: new RemoteNotices({
@@ -109,7 +110,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   const delivered = () => emitted.filter((event): event is Delivered => event.kind === "event" || event.kind === "sync");
-  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, alerts, open, leave: async () => { await register!(null); for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); } };
+  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, alerts, open, update, leave: async () => { await register!(null, permissions); for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); } };
 }
 
 async function startTurn(service: RemoteHostsService) {
@@ -169,7 +170,7 @@ describe("the window's stream of a host's content", () => {
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
       list: async () => service.hosts(OWNER), connect: unused, operate: unused, answer: unused, pending: unused,
-      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
     let snapshots = 0;
@@ -246,7 +247,7 @@ describe("the window's stream of a host's content", () => {
     const unused = async () => { throw new Error("The window sent this by itself."); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
       list: async () => service.hosts(OWNER), connect: unused, open: unused, operations: unused, read: unused, operate: unused, answer: unused, pending: unused,
-      resync, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      resync, prompts: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     const show = () => { for (const event of emitted.splice(0)) view.apply(event as RemoteHostsMessage); };
     show();
@@ -549,4 +550,30 @@ it.each(["git.push", "git.fetch", "chats.upsert"] as const)("waits 100 seconds o
     vi.useRealTimers();
     carrier.release();
   }
+});
+
+it("settles directory refusals before a claim but keeps the card for a Git write that lost access while running", async () => {
+  const { service, h, update } = await connected({ shared: "enrolled" });
+  const { workspaceId, chatId } = await startTurn(service);
+  const dest = workspaceDestination(workspaceId);
+  const readOnly = permissions.filter(capability => capability === "read");
+  const params = { paths: ["README.md"] };
+  const write = vi.fn(async () => { await update(readOnly); return params; });
+  Object.assign(h.port, { changeCheckout: write });
+  await update(readOnly);
+  for (const [name, body] of [["AGENT_PROMPT", { chatId, prompt: "not allowed" }], ["git.stage", params]] as const) {
+    const reply = await service.operate(OWNER, HOST, name, dest, body);
+    expect.soft(reply).toMatchObject({ ok: false, reason: "capability-not-granted", started: false });
+    expect(h.db.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(reply.operationId)).toBeUndefined();
+  }
+  expect.soft(service.uncertain(OWNER, HOST)).toMatchObject({ result: { sends: [] } });
+  expect(write).not.toHaveBeenCalled();
+  await update(permissions);
+  const after = await service.operate(OWNER, HOST, "git.stage", dest, params);
+  expect(after).toMatchObject({ ok: false, reason: "capability-not-granted" });
+  expect(after).not.toHaveProperty("started");
+  expect(write).toHaveBeenCalledOnce();
+  expect(service.uncertain(OWNER, HOST)).toMatchObject({
+    result: { sends: [{ operationId: after.operationId, status: "may-have-run" }] },
+  });
 });

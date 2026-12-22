@@ -110,6 +110,17 @@ describe("remote create sequence", () => {
     expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
   });
 
+  it("keeps a prompt refused before queue admission out of recovery without losing its text", async () => {
+    const host = fakeHost({ AGENT_PROMPT: s => ({
+      ok: false, operationId: s.operationId, reason: "capability-not-granted",
+      started: false,
+    }) });
+    const flow = new RemoteCreateFlow(host.ops, input);
+    expect(await flow.run()).toMatchObject({ phase: "failed", input: { prompt: input.prompt },
+      steps: { prompt: { status: "failed", reason: "capability-not-granted" } } });
+    expect(flow.stepActions("prompt")).toEqual([]);
+  });
+
   it("recovers an uncertain create by its id, then continues with the chat and prompt", async () => {
     const host = fakeHost({ "workspace.create": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
     const flow = new RemoteCreateFlow(host.ops, input);

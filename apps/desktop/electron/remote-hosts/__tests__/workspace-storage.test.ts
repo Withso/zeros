@@ -127,6 +127,30 @@ describe("device prompt queue", () => {
     expect(await restarted.claimUnsent(remote, later.operationId)).toEqual(later);
   });
 
+  it("keeps what the host queued and lets later prompts follow it, until each starts or is dropped", async () => {
+    const { queue, open } = fixture();
+    const second = { operationId: randomUUID(), text: "second", modeId: "plan", modelId: null }, third = { operationId: randomUUID(), text: "third" };
+    for (const item of [draft, second, third]) await queue.putUnsent(remote, item);
+    await queue.noteWaiting(remote, draft.operationId);
+    expect((await queue.list(remote))[0]).toEqual({ ...draft, state: "unsent" });
+    await queue.claimUnsent(remote, draft.operationId);
+    await queue.noteWaiting(remote, draft.operationId);
+    expect(await open().queue.list(remote)).toEqual([{ ...draft, state: "waiting", receiptHeld: true }, { ...second, state: "unsent" }, { ...third, state: "unsent" }]);
+    expect(await queue.claimUnsent(remote, third.operationId)).toBeNull();
+    expect(await queue.claimUnsent(remote, second.operationId)).toEqual(second);
+    expect(await queue.claimUnsent(remote, third.operationId)).toBeNull();
+    await queue.noteWaiting(remote, second.operationId);
+    // What waits on the host can't be edited, sent again or let go as if it were only here.
+    await expect(queue.putUnsent(remote, { ...second, text: "changed" })).rejects.toThrow();
+    expect(await queue.cancelUnsent(remote, second.operationId)).toBe(false);
+    expect(await queue.dismissUncertain(remote, second.operationId)).toBe(false);
+    expect(await queue.canRetry(remote, second.operationId)).toBe(false);
+    await queue.retainFailedDraft(remote, second.operationId);
+    await queue.settle(remote, draft.operationId);
+    expect(await open().queue.list(remote)).toEqual([{ ...third, state: "unsent" }]);
+    expect(await queue.failedDrafts(remote)).toEqual([{ operationId: second.operationId, text: "second" }]);
+  });
+
   it("never treats an unreadable queue as empty or overwrites it", async () => {
     const { dir, queue, files } = fixture();
     await queue.putUnsent(remote, draft);
@@ -473,4 +497,38 @@ describe("encrypted history", () => {
     chmodSync(dir, 0o755);
     await expect(cache.read(remote)).rejects.toThrow();
   });
+});
+
+it("names the chats one account has prompts for on one computer, and no other's", async () => {
+  const { queue, open, files } = fixture();
+  const here = { accountId: remote.accountId, hostId: remote.hostId, profileId: remote.profileId };
+  expect(await queue.chats(here)).toEqual([]);
+  const other = { ...remote, chatId: "chat-two" };
+  for (const scope of [remote, other, { ...remote, accountId: "account-two" }, { ...remote, hostId: randomUUID() }])
+    await queue.putUnsent(scope, { ...draft, operationId: randomUUID() });
+  const { workspaceId } = remote;
+  const both = [{ workspaceId, chatId: "chat-one" }, { workspaceId, chatId: "chat-two" }];
+  expect([...await open().queue.chats(here)].sort((a, b) => a.chatId.localeCompare(b.chatId))).toEqual(both);
+
+  const before = files();
+  await queue.putUnsent({ ...remote, chatId: "chat-three" }, { ...draft, operationId: randomUUID() });
+  const added = files().find(file => !before.includes(file))!;
+  writeFileSync(added, "not sealed");
+  expect([...await queue.chats(here)].sort((a, b) => a.chatId.localeCompare(b.chatId))).toEqual(both);
+});
+
+it("takes back the send of a prompt the host never started, also behind one that waits there", async () => {
+  const { queue } = fixture();
+  const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()] as const;
+  for (const operationId of [first, second, third]) await queue.putUnsent(remote, { ...draft, operationId });
+  await queue.claimUnsent(remote, first);
+  await queue.noteWaiting(remote, first);
+  await queue.claimUnsent(remote, second);
+  await queue.restoreUnsent(remote, third);
+  await queue.restoreUnsent(remote, second);
+  expect((await queue.list(remote)).map(item => [item.operationId, item.state])).toEqual([[first, "waiting"], [second, "unsent"], [third, "unsent"]]);
+  await queue.claimUnsent(remote, second);
+  await queue.noteReceipt(remote, second);
+  await queue.restoreUnsent(remote, second);
+  expect((await queue.list(remote))[1]).toMatchObject({ state: "uncertain", receiptHeld: true });
 });

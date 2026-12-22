@@ -74,6 +74,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
     checkStatus: vi.fn(async () => ({ ok: true })),
     retry: vi.fn(async () => ({ ok: true })),
     dismiss: vi.fn(async () => ({ ok: true })),
+    prompts: vi.fn(async () => ({ ok: true, result: { prompts: [], failed: [] } })),
     ...change,
   };
   return fake;
@@ -380,6 +381,18 @@ describe("typed remote reads", () => {
     held.instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ connected: false, state: "unreachable" })] });
     release({ ok: false, reason: "uncertain", operationId: CHAT, result: { detail: "host text" } });
     expect(await operated).toEqual({ ok: false, reason: "uncertain", operationId: CHAT });
+  });
+
+  it.each([true, false])("say that a refused operation never started, host still connected: %s", async stays => {
+    const refused = { ok: false, started: false as const, reason: "capability-not-granted", operationId: CHAT };
+    let release: (value: typeof refused) => void = () => {};
+    const operate = vi.fn(() => new Promise<typeof refused>(resolve => { release = resolve; }));
+    const held = bridge({ commands: commands({ operate }) });
+    const operated = held.instance.operate(destination, "AGENT_CANCEL", {});
+    await vi.waitFor(() => expect(operate).toHaveBeenCalledOnce());
+    if (!stays) held.instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ connected: false, state: "unreachable" })] });
+    release(refused);
+    expect(await operated).toEqual(refused);
   });
 
   it("refuse a read or pending reply whose grant lapsed while it was out, with no newer host report", async () => {

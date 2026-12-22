@@ -95,6 +95,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
       pending: id => app.pending(caller, id),
       uncertain: async id => app.uncertain(caller, id),
       dismiss: async (...args) => app.dismiss(caller, ...args),
+      prompts: async (...args) => app.devicePrompts(caller, ...args),
       answer: async () => { throw new Error("Unexpected permission request"); },
     },
   });
@@ -193,10 +194,13 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       }
       expect(await app.read(caller, hostId, "messages.search", target, { query: id, folder: key }))
         .toEqual({ ok: false, reason: "invalid-params" });
+      const first = before.entries[0]!;
+      if (first.kind !== "user") throw new Error("Expected a user message");
+      expect(first.sender).toMatchObject({ accountId: null, controllerId: expect.any(String), operationId: expect.any(String) });
       const found = await bridge.searchMessages(key, id);
       expect(found).toEqual({
         key, bindingGeneration: 1, incomplete: false, truncated: false,
-        hits: [{ key: chatKey, seq: before.entries[0]!.seq, recordedAt: before.entries[0]!.recordedAt, text: marker }],
+        hits: [{ key: chatKey, seq: before.entries[0]!.seq, recordedAt: first.recordedAt, text: marker, sender: first.sender }],
       });
       await expect(limited.bridge.searchMessages(key, "hello")).rejects.toMatchObject({ reason: "unknown-workspace" });
       expect(await limited.bridge.workspaces(hostId)).toMatchObject([{ workspaceId, key }]);
@@ -204,7 +208,9 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
         hits: [{ key: chatKey, seq: before.entries[1]!.seq, text: "Hello" }],
       });
       const denied = await limited.bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: "denied" });
-      expect(denied).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+      expect(denied).toMatchObject({ ok: false, reason: "capability-not-granted" });
+      expect(limited.app.uncertain(caller, hostId)).toMatchObject({ result: { sends: [] } });
+      expect(await app.read(caller, hostId, "chats.queue", target, { chatId })).toMatchObject({ ok: true, result: { waiting: [] } });
       expect(await history()).toEqual(before);
       const prompts = async () => {
         const result = await bridge.checkout(key, "checkout.read", { path: "calls.jsonl", encoding: "base64" });
@@ -356,6 +362,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await queue.putUnsent(draft)).toEqual({ ok: true });
       expect(await queue.deliver()).toMatchObject({ ok: false });
       expect(await queue.list()).toEqual([{ ...draft, state: "unsent" }]);
+      // Left here, it would go out on connect.
+      expect(await queue.cancelUnsent(draft.operationId)).toBe(true);
       const restarted = await host.start();
       expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
       expect(await bridge.searchMessages(key, id)).toEqual(found);
@@ -383,6 +391,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await queue.list()).toBeNull();
       expect(await reopened.deliver()).toMatchObject({ ok: false });
       attachment.accessRevision = "v1";
+      expect(await reopened.putUnsent(draft)).toEqual({ ok: true });
       expect(await reopened.list()).toEqual([{ ...draft, state: "unsent" }]);
       expect(await reopened.deliver()).toMatchObject({ ok: true });
       await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(2);
@@ -390,11 +399,30 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await reopened.list()).toEqual([]);
       expect(await reopened.deliver()).toMatchObject({ ok: false, reason: "unknown-operation" });
       expect(await prompts()).toHaveLength(2);
+      await expect.poll(async () => (await history()).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
+      expect(await limited.bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: "denied again" }))
+        .toMatchObject({ ok: false, reason: "capability-not-granted" });
+      const next = randomUUID();
+      expect(await bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: next }))
+        .toMatchObject({ ok: true, result: { state: "started" } });
+      await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(3);
+      expect((await prompts())[2].wirePrompt).toContainEqual({ type: "text", text: next });
+      await expect.poll(async () => (await history()).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
+      host.cli("host", "stop");
+      expect(await restarted.exit).toBe(0);
+      await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
+      const offline = { operationId: randomUUID(), text: randomUUID() }, queued = { hostId, workspaceId, chatId };
+      expect(await app.devicePrompts(caller, queued, { do: "save", ...offline })).toMatchObject({ ok: true, result: { prompts: [{ ...offline, state: "unsent" }] } });
+      const again = await host.start();
+      expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
+      await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(4);
+      expect((await prompts())[3].wirePrompt).toContainEqual({ type: "text", text: offline.text });
+      await expect.poll(async () => (await app.devicePrompts(caller, queued, { do: "list" })).result).toMatchObject({ prompts: [], failed: [] });
       app.contentsEnded(caller.contents);
       expect(await reopened.list()).toBeNull();
       expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toMatchObject({ ok: false });
       host.cli("host", "stop");
-      expect(await restarted.exit).toBe(0);
+      expect(await again.exit).toBe(0);
     } finally {
       for (const close of cleanup) close();
       // The host installs its permission plugin in a read-only directory, even for a synthetic ACP process.

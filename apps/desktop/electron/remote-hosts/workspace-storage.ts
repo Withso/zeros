@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   WorkspaceReplySchema, WorkspaceRequestSchema, workspaceScopeKey,
-  type RemotePromptQueue, type WorkspaceHistoryCache, type WorkspaceScope,
+  type DevicePrompt, type DevicePromptQueue, type PromptHold, type WorkspaceHistoryCache, type WorkspaceScope,
 } from "@zeros/protocol/workspace-client";
 import { acquireExclusiveLock, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import {
@@ -13,6 +13,7 @@ import {
 } from "./controller-identity";
 
 const HISTORY_LIMIT = 32;
+const queueName = /^workspace-queue-([a-f0-9]{64})\.sealed$/;
 const historyName = /^workspace-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
 const STATE_ROOM = 256;
@@ -36,19 +37,28 @@ function promptFields() {
 const draft = z.strictObject(promptFields());
 type Draft = z.infer<typeof draft>;
 type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
-const target = z.strictObject({ pairingId: z.string(), deviceId: z.string(), bindingGeneration: z.int() });
-const targetOf = ({ pairingId, deviceId, bindingGeneration }: RemoteScope) => ({ pairingId, deviceId, bindingGeneration });
+const target = z.strictObject({
+  pairingId: z.string(), deviceId: z.string(), bindingGeneration: z.int(), workspaceId: z.string(), chatId: z.string(),
+});
+const targetOf = ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId }: RemoteScope) =>
+  ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
-const row = draft.extend({ state: z.enum(["unsent", "uncertain"]), receiptHeld: z.literal(true).optional(), target })
-  .refine(item => !item.receiptHeld || item.state === "uncertain");
+const choice = z.string().min(1).max(128).nullable().optional();
+const prompt = draft.extend({ modeId: choice, modelId: choice });
+type Prompt = z.infer<typeof prompt>;
+const ORDER = ["waiting", "uncertain", "unsent"] as const;
+const row = prompt.extend({ state: z.enum(ORDER), receiptHeld: z.literal(true).optional(), target })
+  .refine(item => item.state === "unsent" ? !item.receiptHeld : item.state === "uncertain" || !!item.receiptHeld);
 type Row = z.infer<typeof row>;
 const rows = z.array(row).refine(items =>
   new Set(items.map(item => item.operationId)).size === items.length &&
-  items.every((item, index) => !index || item.state === "unsent"));
+  items.filter(item => item.state === "uncertain").length <= 1 &&
+  items.every((item, index) => !index || ORDER.indexOf(item.state) >= ORDER.indexOf(items[index - 1]!.state)));
+/** What is sent next, or what must be settled before anything else is sent. */
+const nextOf = (items: Row[]) => items.find(item => item.state !== "waiting");
+const uncertain = (items: Row[], id: string) => items.find(item => item.operationId === id && item.state === "uncertain");
 const history = WorkspaceReplySchema.shape.result;
 
-/** Why a saved prompt waits for the person: it was written for a pairing or workspace binding that is no longer the current one. */
-export type PromptHold = "pairing-changed" | "workspace-changed";
 function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
   if (item.target.pairingId !== scope.pairingId || item.target.deviceId !== scope.deviceId) return "pairing-changed";
   return item.target.bindingGeneration !== scope.bindingGeneration ? "workspace-changed" : undefined;
@@ -58,7 +68,9 @@ function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
  * Names one chat's prompts. Access changes are left out, so they never hide a
  * prompt; delivery checks access itself, and `PromptHold` a changed target.
  */
-export function promptQueueKey({ accountId, hostId, profileId, workspaceId, chatId }: RemoteScope): string {
+export function promptQueueKey(
+  { accountId, hostId, profileId, workspaceId, chatId }: Pick<RemoteScope, "accountId" | "hostId" | "profileId" | "workspaceId" | "chatId">,
+): string {
   return JSON.stringify([accountId, hostId, profileId, workspaceId, chatId]);
 }
 
@@ -145,17 +157,19 @@ export interface StoredHistoryCache extends WorkspaceHistoryCache {
   clear(owner: HistoryOwner): void;
 }
 
-type StoredPrompt = Omit<Row, "target"> & { held?: PromptHold };
+type StoredPrompt = DevicePrompt & { receiptHeld?: true };
 
 /** Host receipt knowledge survives a controller restart and can only advance. */
-export interface StoredPromptQueue extends RemotePromptQueue {
+export interface StoredPromptQueue extends DevicePromptQueue {
+  /** The chats an account has prompts for on one computer. One that can't be read is left out. */
+  chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">): Promise<readonly { workspaceId: string; chatId: string }[]>;
   list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
-  putUnsent(scope: RemoteScope, draft: Draft, writable?: () => boolean): Promise<void>;
+  putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
-  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Draft | null>;
+  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Prompt | null>;
+  restoreUnsent(scope: RemoteScope, operationId: string): Promise<void>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
-  /** The person's own choice to stop following a send that may have run. */
   dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
@@ -168,11 +182,22 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 } {
   const root = realpathSync(ensurePrivateDirectory(dir));
   const initial = lstatSync(root, { bigint: true });
+  const keyOf = (kind: string, owner: string) =>
+    createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, owner])).digest("hex");
+  async function decode(key: string, value: string) {
+    if (!await sealing.available()) throw new WorkspaceStorageError("locked");
+    const bytes = Buffer.from(value, "base64");
+    if (!value || bytes.toString("base64") !== value) throw unavailable();
+    const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
+    const envelope = z.strictObject({ version: z.literal(1), key: z.literal(key), data: z.unknown() })
+      .parse(JSON.parse(plainText));
+    return { data: envelope.data, shouldReEncrypt };
+  }
   function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed") {
     const scopeKey = workspaceScopeKey(scope);
     if (kind !== "history" && scope.placement !== "remote") throw unavailable();
     const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
-    const key = createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, owner])).digest("hex");
+    const key = keyOf(kind, owner);
     const { accountId, workspaceId, chatId } = scope;
     const name = kind === "history"
       ? historyPrefix(root, { accountId, hostId: placeOf(scope), workspaceId, chatId }) + key.slice(0, 32) : `workspace-${kind}-${key}`;
@@ -196,16 +221,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
         throw unavailable();
       return value;
     }
-    async function decode(value: string) {
-      if (!await sealing.available()) throw new WorkspaceStorageError("locked");
-      const bytes = Buffer.from(value, "base64");
-      if (!value || bytes.toString("base64") !== value) throw unavailable();
-      const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
-      const envelope = z.strictObject({ version: z.literal(1), key: z.literal(key), data: z.unknown() })
-        .parse(JSON.parse(plainText));
-      return { data: envelope.data, shouldReEncrypt };
-    }
-    return { file, verify, encode, decode };
+    return { file, verify, encode, decode: (value: string) => decode(key, value) };
   }
 
   async function editList<T, R>(
@@ -240,9 +256,24 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     return editList(scope, "queue", rows, edit, writable, room);
   }
 
-  // Only the head can leave. Its durable uncertain state blocks later
-  // deliveries until the caller reconciles that exact operation ID.
+  // Prompts leave in order. A durable uncertain one blocks later deliveries
+  // until the caller reconciles that exact operation ID.
   const queue: StoredPromptQueue = {
+    chats: host => protect(async () => {
+      const chats: { workspaceId: string; chatId: string }[] = [];
+      for (const name of readdirSync(root)) {
+        const key = queueName.exec(name)?.[1];
+        const value = key && readPrivateFile(path.join(root, name));
+        if (!key || !value) continue;
+        try {
+          const { workspaceId, chatId } = rows.parse((await decode(key, value)).data)[0]!.target;
+          if (keyOf("queue", promptQueueKey({ ...host, workspaceId, chatId })) === key) chats.push({ workspaceId, chatId });
+        } catch (error) {
+          if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
+        }
+      }
+      return chats;
+    }),
     list: scope => protect(async () => {
       const entry = record(scope, "queue");
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -270,11 +301,11 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       throw unavailable();
     }),
     putUnsent: (scope, input, writable) => protect(async () => {
-      const item = draft.parse(input);
+      const item = prompt.parse(input);
       return update(scope, items => {
         const existing = items.find(row => row.operationId === item.operationId);
-        if (existing?.state === "uncertain") throw unavailable();
-        if (existing) Object.assign(existing, { text: item.text, target: targetOf(scope) });
+        if (existing && existing.state !== "unsent") throw unavailable();
+        if (existing) Object.assign(existing, { ...item, target: targetOf(scope) });
         else items.push({ ...item, state: "unsent", target: targetOf(scope) });
       }, writable, STATE_ROOM);
     }),
@@ -285,35 +316,45 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       return true;
     }, writable)),
     claimUnsent: (scope, id, expectedText, writable) => protect(() => update(scope, items => {
-      const head = items[0];
+      const head = nextOf(items);
       if (!head || head.operationId !== id || head.state !== "unsent" || heldFor(head, scope)) return null;
       if (expectedText !== undefined && head.text !== expectedText) return null;
       head.state = "uncertain";
-      return Object.freeze({ operationId: head.operationId, text: head.text });
+      const { state: _, target: _target, receiptHeld: _held, ...claimed } = head;
+      return Object.freeze(claimed);
     }, writable)),
+    restoreUnsent: (scope, id) => protect(() => update(scope, items => {
+      const sent = uncertain(items, id);
+      if (sent && !sent.receiptHeld) sent.state = "unsent";
+    })),
     noteReceipt: (scope, id) => protect(() => update(scope, items => {
-      const head = items[0];
-      if (head?.operationId === id && head.state === "uncertain") head.receiptHeld = true;
+      const sent = uncertain(items, id);
+      if (sent) sent.receiptHeld = true;
+    })),
+    noteWaiting: (scope, id) => protect(() => update(scope, items => {
+      const sent = uncertain(items, id);
+      if (sent) Object.assign(sent, { state: "waiting", receiptHeld: true });
     })),
     canRetry: (scope, id) => protect(() => update(scope, items => {
-      const head = items[0];
-      return head?.operationId === id && head.state === "uncertain" && !head.receiptHeld && !heldFor(head, scope);
+      const sent = uncertain(items, id);
+      return !!sent && !sent.receiptHeld && !heldFor(sent, scope);
     })),
     dismissUncertain: (scope, id, writable) => protect(() => update(scope, items => {
-      if (items[0]?.operationId !== id || items[0].state !== "uncertain") return false;
-      items.shift();
+      const sent = uncertain(items, id);
+      if (!sent) return false;
+      items.splice(items.indexOf(sent), 1);
       return true;
     }, writable)),
     retainFailedDraft: (scope, id) => protect(() => update(scope, async items => {
-      const head = items[0];
-      if (head?.operationId !== id || !head.receiptHeld) return;
+      const sent = items.find(item => item.operationId === id);
+      if (!sent?.receiptHeld) return;
       // Persist first. An interrupted move leaves the original receipt held and can safely finish again.
       await editList(scope, "failed", failed, drafts => {
         const existing = drafts.find(item => item.operationId === id);
-        if (existing && existing.text !== head.text) throw unavailable();
-        if (!existing) drafts.push({ operationId: id, text: head.text });
+        if (existing && existing.text !== sent.text) throw unavailable();
+        if (!existing) drafts.push({ operationId: id, text: sent.text });
       });
-      items.shift();
+      items.splice(items.indexOf(sent), 1);
     })),
     failedDrafts: scope => protect(() => editList(scope, "failed", failed, drafts => drafts)),
     dismissFailedDraft: (scope, id, writable) => protect(() => editList(scope, "failed", failed, drafts => {
@@ -323,7 +364,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       return true;
     }, writable)),
     settle: (scope, id) => protect(() => update(scope, items => {
-      if (items[0]?.operationId === id && items[0].state === "uncertain") items.shift();
+      const index = items.findIndex(item => item.operationId === id && item.state !== "unsent");
+      if (index >= 0) items.splice(index, 1);
     })),
   };
 

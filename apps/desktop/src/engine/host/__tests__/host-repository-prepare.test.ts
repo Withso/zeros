@@ -150,7 +150,7 @@ describeDirectHost("preparing a repository on an empty host", () => {
     expect(await prepare(plain, source)).toEqual({ ok: false, reason: "not-available" });
     // Past the session's own check, the adapter refuses it before any receipt.
     const { request, params } = prepareRequest(plain.principal, source);
-    expect(await running.services.adapter.operate(plain.principal, request, params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(await running.services.adapter.operate(plain.principal, request, params)).toEqual({ ok: false, reason: "capability-not-granted", started: false });
     expect(running.profile.hostDb.prepare("SELECT COUNT(*) AS n FROM remote_receipts").get()).toEqual({ n: 0 });
     expect(left()).toEqual([]);
   });

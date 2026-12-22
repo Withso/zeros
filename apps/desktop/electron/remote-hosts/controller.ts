@@ -1,4 +1,4 @@
-import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
@@ -10,7 +10,7 @@ import {
 } from "@zeros/protocol/remote-authority";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredPromptQueue } from "./workspace-storage";
-import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
+import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
 import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
@@ -225,7 +225,7 @@ export type ConnectOutcome =
   | { ok: true; session: RemoteHostSession; reused?: true }
   | { ok: false; reading: RemoteHostStateReading };
 
-export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
+export type RemoteCallResult = { ok: boolean; started?: false; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
 
 export interface ConnectOptions {
   /**
@@ -336,6 +336,7 @@ const RefusalSchema = z.object({
   ok: z.literal(false),
   reason: z.string().min(1).max(128),
   error: ErrorSchema.optional(),
+  started: z.literal(false).optional(),
 }).strict();
 const ResultSchema = z.union([
   z.object({ ok: z.literal(true), result: z.unknown().optional(), replayed: z.literal(true).optional() }).strict(),
@@ -1878,11 +1879,16 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     }
     case "workspace.stopSetup":
     case "workspace.stopRun":
-    case "workspace.runLog":
       return (params as { operationId: string }).operationId === (result as { operationId: string }).operationId;
+    case "workspace.runLog":
     case "workspace.setupInfo": {
-      const id = (params as { operationId?: string }).operationId;
-      return !id || (result as { latest?: { operationId: string } }).latest?.operationId === id;
+      const { operationId: id, cursor = 0, statusOnly, omitLog } = params as {
+        operationId?: string; cursor?: number; statusOnly?: boolean; omitLog?: boolean;
+      };
+      const page = operation === "workspace.runLog" ? result as RemoteScriptLog : (result as { output?: RemoteScriptLog }).output;
+      if (!page) return !id;
+      return !statusOnly && !omitLog && (!id || page.operationId === id) &&
+        (page.truncated ? page.cursor > cursor : page.cursor === cursor);
     }
     case "AGENT_COMPACT":
     case "AGENT_STOP_BACKGROUND_TASK":
@@ -2473,16 +2479,9 @@ export class RemoteHostSession {
 
   private readonly delivering = new Set<string>();
 
-  /**
-   * Main process only. The current scope comes from the active attachment.
-   * An uncertain head blocks later drafts until a terminal receipt. A retry
-   * names that exact head and performs a fresh status check before sending.
-   */
-  async deliverQueuedPrompt(
-    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
-  ): Promise<RemoteCallResult> {
+  private queuedPrompts(scope: RemoteScope, current: () => RemoteScope | undefined) {
     const key = workspaceScopeKey(scope);
-    const operation = "AGENT_PROMPT";
+    const operation = "AGENT_PROMPT" as const;
     const destination = { kind: "workspace" as const, hostId: scope.hostId, workspaceId: scope.workspaceId };
     const check = () => {
       const active = current();
@@ -2493,37 +2492,79 @@ export class RemoteHostSession {
           scope.repositoryId !== this.controller.repositoryOf(scope.hostId, scope.workspaceId)) return refuse("identity-changed");
       return this.refusal() ?? this.authorizeLocally(operation, destination);
     };
+    return { operation, destination, check };
+  }
+
+  private promptRequest(scope: RemoteScope, { operationId, text, modeId, modelId }: DevicePrompt) {
+    const destination = { kind: "workspace" as const, hostId: scope.hostId, workspaceId: scope.workspaceId };
+    const params = { chatId: scope.chatId, prompt: text, ...(modeId !== undefined && { modeId }), ...(modelId !== undefined && { modelId }) };
+    const unsigned = { operationId, principal: { ...this.principal }, destination, operation: "AGENT_PROMPT" };
+    return { request: { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) }, params };
+  }
+
+  /** Reads what became of one prompt, and records it where the host holds its receipt. */
+  private async promptStatus(
+    queue: StoredPromptQueue, scope: RemoteScope, prompt: DevicePrompt, check: () => RemoteCallResult | null,
+  ): Promise<RemoteCallResult> {
+    const { operationId } = prompt;
+    const reply = await this.call("status", this.promptRequest(scope, prompt));
+    const stale = check();
+    if (stale) return stale;
+    if (!reply?.ok) return reply ?? refuse("uncertain");
+    const status = statusSchema("AGENT_PROMPT").safeParse(reply.result);
+    if (!status.success || (status.data.state === "unconfirmed" && status.data.operationId !== operationId))
+      return this.malformed() ?? refuse("invalid-response");
+    const { state } = status.data;
+    if (state === "unconfirmed") return reply;
+    await queue.noteReceipt(scope, operationId);
+    if (state === "queued") await queue.noteWaiting(scope, operationId);
+    else if (state === "failed" || state === "dropped") await queue.retainFailedDraft(scope, operationId);
+    else if (state === "succeeded" || state === "running") await queue.settle(scope, operationId);
+    return check() ?? reply;
+  }
+
+  /** What became of the prompts the host queued: their events are only sent live. */
+  async followQueuedPrompts(queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined): Promise<RemoteCallResult> {
+    const { check } = this.queuedPrompts(scope, current);
+    for (const prompt of await queue.list(scope)) {
+      if (prompt.state !== "waiting") continue;
+      const refused = check();
+      if (refused) return refused;
+      const reply = await this.promptStatus(queue, scope, prompt, check);
+      if (!reply.ok) return reply;
+      // It has lost its receipt, and with it the prompt.
+      if ((reply.result as { state: string }).state === "unconfirmed") await queue.retainFailedDraft(scope, prompt.operationId);
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Main process only. The current scope comes from the active attachment.
+   * An uncertain prompt blocks later drafts until a terminal receipt. A retry
+   * names that exact prompt and performs a fresh status check before sending.
+   */
+  async deliverQueuedPrompt(
+    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
+  ): Promise<RemoteCallResult> {
+    const { operation, destination, check } = this.queuedPrompts(scope, current);
     const chat = promptQueueKey(scope);
     if (this.delivering.has(chat)) return refuse("superseded");
     this.delivering.add(chat);
     try {
       const blocked = check();
       if (blocked) return blocked;
-      const [head] = await queue.list(scope);
+      const head = (await queue.list(scope)).find(item => item.state !== "waiting");
       const changed = check();
       if (changed) return changed;
       if (!head || (retryId !== undefined && (head.state !== "uncertain" || retryId !== head.operationId)))
         return refuse("unknown-operation");
       if (head.held) return refuse(head.held === "pairing-changed" ? "identity-changed" : "binding-changed");
       const { operationId, text } = head;
-      const params = { chatId: scope.chatId, prompt: text };
+      const { request, params } = this.promptRequest(scope, head);
       if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
-      const unsigned = { operationId, principal: { ...this.principal }, destination, operation };
-      const request = { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) };
       if (head.state === "uncertain") {
-        const reply = await this.call("status", { request, params });
-        const stale = check();
-        if (stale) return stale;
-        if (!reply?.ok) return reply ?? refuse("uncertain");
-        const status = statusSchema(operation).safeParse(reply.result);
-        if (!status.success || (status.data.state === "unconfirmed" && status.data.operationId !== operationId))
-          return this.malformed() ?? refuse("invalid-response");
-        if (status.data.state !== "unconfirmed") {
-          await queue.noteReceipt(scope, operationId);
-          if (status.data.state === "failed" || status.data.state === "dropped") await queue.retainFailedDraft(scope, operationId);
-          if (status.data.state === "succeeded" || status.data.state === "queued" || status.data.state === "running") await queue.settle(scope, operationId);
-          return check() ?? reply;
-        }
+        const reply = await this.promptStatus(queue, scope, head, check);
+        if (!reply.ok || (reply.result as { state: string }).state !== "unconfirmed") return reply;
         if (!await queue.canRetry(scope, operationId)) return refuse("not-unconfirmed");
         const revoked = check();
         if (revoked || retryId === undefined) return revoked ?? reply;
@@ -2543,9 +2584,14 @@ export class RemoteHostSession {
       if (reply.ok && !OPERATION_RESULTS.AGENT_PROMPT.safeParse(reply.result).success)
         return this.malformed() ?? refuse("invalid-response");
       if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
+      if (reply.started === false) {
+        await queue.restoreUnsent(scope, operationId);
+        return check() ?? reply;
+      }
       if (reply.ok || (reply.reason === "failed" && reply.error)) {
         await queue.noteReceipt(scope, operationId);
-        if (reply.ok) await queue.settle(scope, operationId);
+        if (reply.ok && (reply.result as { state?: string }).state === "queued") await queue.noteWaiting(scope, operationId);
+        else if (reply.ok) await queue.settle(scope, operationId);
         else await queue.retainFailedDraft(scope, operationId);
       }
       return check() ?? reply;
@@ -2665,7 +2711,7 @@ export class RemoteHostSession {
       return { ...result, operationId };
     }
     // A failure the host recorded for this operation (it carries the recorded error), or a refusal given before any receipt was claimed.
-    const definitive = (result.reason === "failed" && result.error !== undefined) || NOT_STARTED.has(result.reason ?? "");
+    const definitive = result.started === false || (result.reason === "failed" && result.error !== undefined) || NOT_STARTED.has(result.reason ?? "");
     if (definitive) this.controller.settleSend(operationId);
     else if (send) send.status = "may-have-run";
     return { ...result, operationId };

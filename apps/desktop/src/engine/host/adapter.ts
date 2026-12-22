@@ -159,14 +159,17 @@ export interface HostEnginePort {
   listChats(nativeWorkspaceId: string, order?: "updated" | "created"): Promise<HostChatView[]>;
   /** One atomic write: saves the chat only when it already lives in this workspace or never existed. */
   upsertChatIfOwnedOrAbsent(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string }): Promise<HostChatClaim>;
-  /**
-   * Starts the provider only when `authorize`, which must not run Git, still
-   * holds after the chat's ownership lookup. False: refused, nothing started.
-   */
+  /** Native provider sessions need the device's command grants even before the first prompt. */
+  readonly requiresCommandAccess?: boolean;
+  promptScopeAllowed?(scope: RemotePrincipal & { repositoryId: string }): boolean;
   agentAvailable?(chatId: string): Promise<boolean>;
   chatProvider?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
+  /**
+   * Starts the provider only when `authorize`, which must not run Git, still
+   * holds after the chat's ownership lookup. False: refused, nothing started.
+   */
   startTurn(input: { dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   busyForUpdate?(): boolean;
@@ -311,7 +314,7 @@ export type HostRefusal =
 
 export type HostResult =
   | { ok: true; result: unknown; replayed?: true }
-  | { ok: false; reason: HostRefusal; error?: { code: string; message: string } };
+  | { ok: false; reason: HostRefusal; started?: false; error?: { code: string; message: string } };
 
 /**
  * Why a host operation failed, for the host's own log only: never sent to a
@@ -398,6 +401,7 @@ const FAILURES = {
   "sign-in-administrators-only": "Everyone here uses the same agent sign-ins, so only an administrator of this organization can change them.",
   "sign-in-busy": "Another sign-in to that agent is running on this host. Try again when it finishes.",
   "sign-in-unsupported": "The host can't sign in to this version of that agent. Update it on the host.",
+  "capability-not-granted": "This device does not have the permissions needed to run this agent.",
   "agent-unavailable": "This chat’s agent is not available on this computer. Check its installation and permissions.",
   "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
   "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
@@ -587,11 +591,19 @@ export class HostAdapter {
     return reason === "directory-required" || reason === "directory-expired" || reason === "device-not-listed";
   }
 
+  private senderCanPrompt(session: RemotePrincipal, target: WorkspaceTarget, workspaceId: string): boolean {
+    if (this.deps.port.promptScopeAllowed?.({ ...session, repositoryId: target.repositoryId }) === false) return false;
+    return !this.deps.port.requiresCommandAccess || this.agentAllowed(session, target, workspaceId);
+  }
+
   private promptAllowed(message: HostPrompt): boolean {
     const session = this.originalPrincipal(message);
-    return this.accountCurrent(message.sender, message.target.repositoryId) &&
-      this.finalCheck(session, "run-agent", message.target, message.workspaceId).ok &&
-      this.finalCheck(session, "read", message.target, message.workspaceId).ok;
+    const { target, workspaceId } = message;
+    if (!this.accountCurrent(message.sender, target.repositoryId)) return false;
+    if (!this.senderCanPrompt(session, target, workspaceId)) return false;
+    if (this.deps.port.requiresCommandAccess) return true;
+    return this.finalCheck(session, "run-agent", target, workspaceId).ok &&
+      this.finalCheck(session, "read", target, workspaceId).ok;
   }
 
   private publishMessage(message: HostPrompt, state: "queued" | "running" | "dropped", turnId: string | null) {
@@ -612,7 +624,13 @@ export class HostAdapter {
    */
   async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number, authority = true): Promise<HostResult> {
     try {
-      return await this.operateOnce(session, input, params, expectedBindingGeneration, authority);
+      const result = await this.operateOnce(session, input, params, expectedBindingGeneration, authority);
+      if (!authority || !this.prompts || result.ok || result.reason === "outcome-unknown" || result.error) return result;
+      const parsed = RemoteOperationRequestSchema.safeParse(input);
+      if (!parsed.success || !samePrincipal(parsed.data.principal, session)) return result;
+      // A replay after revocation can be refused before reaching its existing receipt.
+      const receipt = await this.deps.ledger.get(parsed.data.operationId);
+      return receipt?.controllerId === session.controllerId ? result : { ...result, started: false };
     } finally {
       this.recordSignInWrite(input, params);
     }
@@ -784,6 +802,17 @@ export class HostAdapter {
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
     if (expectedBindingGeneration !== undefined && request.operation !== "AGENT_PROMPT") return refuse("invalid-request");
+    if (!this.deps.access && (this.deps.port.requiresCommandAccess || this.deps.port.promptScopeAllowed) &&
+        (request.operation === "AGENT_PROMPT" || request.operation === "AGENT_STEER") &&
+        request.destination.kind === "workspace" && request.destination.hostId === session.hostId && samePrincipal(request.principal, session)) {
+      const binding = this.visibleBinding(session, request.destination.workspaceId);
+      if (binding && this.finalCheck(session, "run-agent", workspaceTarget(binding), binding.workspaceId).ok &&
+          !this.senderCanPrompt(session, workspaceTarget(binding), binding.workspaceId) && !await this.deps.ledger.get(request.operationId)) {
+        // Earlier apps recognize definitive refusals only in a failed result with an error.
+        return authority ? refuse("capability-not-granted") :
+          { ok: false, reason: "failed", error: fixedError("capability-not-granted") };
+      }
+    }
     const login = this.loginTerminal(request.operation, checked.data);
     if ((request.operation === "workspace.startRun" || request.operation === "workspace.rerunSetup") && request.destination.kind === "workspace") {
       const binding = this.visibleBinding(session, request.destination.workspaceId);
@@ -1839,8 +1868,8 @@ export class HostAdapter {
     try {
       prepared = await this.deps.port.prepareRepository({
         operationId, controllerId: session.controllerId, grantEpoch: session.grantEpoch, ...params,
-        usable, reuseOnly: !!this.deps.access,
-        permission: () => allowed().ok ? this.deps.grant(session.controllerId)?.preparation : undefined,
+        usable, reuseOnly: !!this.deps.access, personal: this.deps.access?.machine?.kind === "personal",
+        permission: () => !this.refusedDevice(session) && allowed().ok ? this.deps.grant(session.controllerId)?.preparation : undefined,
       });
     } catch (error) {
       const after = allowed();
@@ -2193,6 +2222,8 @@ export class HostAdapter {
       if (!this.accountCurrent(sender, target.repositoryId)) throw new AccessChanged("identity-changed");
       if (!authority && this.prompts && (this.prompts.busy({ chatId, workspaceId, target }) ||
           [...this.turns.values()].some(turn => turn.chatId === chatId))) throw new HostFailure("host-operation-failed");
+      if (!authority && this.prompts && this.deps.port.agentAvailable && !await this.deps.port.agentAvailable(chatId))
+        throw new HostFailure("agent-unavailable");
       if (!admitted && this.prompts && authority) {
         const saved = this.deps.port.chatChoice?.(chatId);
         const choice = { modeId: modeId === undefined ? saved?.modeId ?? null : modeId,
@@ -2214,6 +2245,7 @@ export class HostAdapter {
             if (outcome === "turn-ended" || !current()) return { state: "turn-ended" };
           }
         }
+        if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
         if (this.deps.port.agentAvailable) {
           if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
           if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
@@ -2250,9 +2282,7 @@ export class HostAdapter {
       }
       // A native agent checks every command with its sender. An interactive
       // shell has a separate consent and isolation decision.
-      const commandAllowed = () => this.deps.access
-        ? this.finalCheck(session, "run-agent", target, workspaceId).ok
-        : this.terminalAllowed(session, target, workspaceId);
+      const commandAllowed = () => this.agentAllowed(session, target, workspaceId);
       const commandAtStart = commandAllowed();
       const editAtStart = this.finalCheck(session, "edit", target, workspaceId).ok;
       // Recorded before the provider starts: a provider may raise its first

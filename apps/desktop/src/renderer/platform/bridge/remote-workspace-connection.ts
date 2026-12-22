@@ -3,7 +3,7 @@ import { openWorkspaceOperations, type WorkspaceOperations, type WorkspaceOperat
 import type { RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import type { RemoteHostCommands } from "./remote-host-bridge";
 
-type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string; error?: { code: string; message: string } };
+type CallResult = { ok: boolean; started?: false; reason?: string; result?: unknown; operationId?: string; error?: { code: string; message: string } };
 type Code = Extract<WorkspaceReply["result"], { method: "error" }>["code"];
 export type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
 
@@ -132,7 +132,7 @@ export class RemoteWorkspaceConnection {
       const ended = (state: string, outcome?: unknown) => reply({ method: "operate", operationId, state, ...(outcome ? { outcome } : {}) });
       if (sent.ok) return ended("succeeded", { result: sent.result });
       const reason = sent.reason ?? "refused";
-      if (sent.operationId === undefined || NOT_STARTED.has(reason)) return error(reason);
+      if (sent.operationId === undefined || sent.started === false || NOT_STARTED.has(reason)) return error(reason);
       return reason === "failed" && sent.error ? ended("failed", { error: sent.error }) : ended("unknown");
     }
     const answer = this.current() ? await this.commands.read(hostId, input.operation, destination, input.params)

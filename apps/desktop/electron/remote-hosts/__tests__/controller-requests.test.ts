@@ -89,29 +89,27 @@ async function startTurn(session: RemoteHostSession) {
 /** Counts the frames the controller sends, by type, and lets a test replace the result of the next request of a type. */
 function scripted(gate?: DropGate) {
   const sent: Record<string, number> = {};
-  const state: { type: string | null; id: string | null; replace: ((result: Frame) => Frame) | null } = { type: null, id: null, replace: null };
+  const frames: Frame[] = [];
+  const pending: Array<{ type: string; id: string | null; replace: (result: Frame) => Frame }> = [];
   const script: CarrierScript = {
     outbound: frame => {
       const type = String(frame.type);
       sent[type] = (sent[type] ?? 0) + 1;
-      if (state.type === type && state.id === null) state.id = String(frame.id);
+      frames.push(frame);
+      const next = pending.find(entry => entry.type === type && entry.id === null);
+      if (next) next.id = String(frame.id);
     },
     inbound: frame => {
-      if (frame.type !== "result" || state.id === null || frame.id !== state.id || !state.replace) return "pass";
-      const replaced = { ...frame, result: state.replace(frame.result as Frame) };
-      state.type = state.id = null;
-      state.replace = null;
-      return [replaced];
+      const at = frame.type === "result" ? pending.findIndex(entry => entry.id !== null && entry.id === frame.id) : -1;
+      return at < 0 ? "pass" : [{ ...frame, result: pending.splice(at, 1)[0]!.replace(frame.result as Frame) }];
     },
   };
   return {
-    sent,
+    sent, frames,
     carrier: socketCarrier(() => harnesses.at(-1)!.socketPath, gate, script),
-    /** The next request of this type gets `replace` applied to its result. */
+    /** The next request of this type, not yet spoken for, gets `replace` applied to its result. */
     replaceNext(type: string, replace: (result: Frame) => Frame) {
-      state.type = type;
-      state.id = null;
-      state.replace = replace;
+      pending.push({ type, id: null, replace });
     },
   };
 }
@@ -236,6 +234,33 @@ describe("a structured refusal reaches the controller", () => {
 });
 
 describe("a reply settles only what was asked", () => {
+  it("accepts a skipped output prefix only for an explicit truncation, never a stale cursor", async () => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "terminal"] });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session);
+    const operationId = randomUUID();
+    const log = (cursor: number, truncated: boolean) => ({ operationId, cursor, nextCursor: cursor + 2, more: false, truncated, log: "ok" });
+    const ask = () => session.read("workspace.runLog", workspaceDestination(workspaceId), { actionId: "run", operationId, cursor: 5 });
+    s.replaceNext("read", () => ({ ok: true, result: log(7, true) }));
+    expect(await ask()).toEqual({ ok: true, result: log(7, true) });
+    s.replaceNext("read", () => ({ ok: true, result: log(0, false) }));
+    expect(await ask()).toEqual({ ok: false, reason: "invalid-response" });
+  });
+
+  it("rejects setup output in a status-only answer", async () => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session);
+    const operationId = randomUUID();
+    const latest = { state: "passed", operationId, mayStop: false };
+    const output = { operationId, cursor: 0, nextCursor: 2, more: false, truncated: false, log: "ok" };
+    s.replaceNext("read", () => ({ ok: true, result: { hasCommand: true, latest, output } }));
+    expect(await session.read("workspace.setupInfo", workspaceDestination(workspaceId), { statusOnly: true }))
+      .toEqual({ ok: false, reason: "invalid-response" });
+  });
+
   it("refuses a well-formed reply about another workspace or chat, and learns nothing from it", async () => {
     const h = await deviceHarness();
     const s = scripted();
@@ -660,8 +685,32 @@ describe("account-bound queued delivery", () => {
     const result = { state, turnId: state === "running" ? randomUUID() : null };
     s.replaceNext("status", () => ({ ok: true, result }));
     expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toEqual({ ok: true, result });
-    expect(await queue.list(scope)).toEqual([]);
+    expect(await queue.list(scope)).toEqual(state === "queued" ? [{ ...draft, state: "waiting", receiptHeld: true }] : []);
     expect(await queue.failedDrafts(scope)).toEqual(state === "dropped" ? [draft] : []);
+  });
+
+  it("sends the next prompt behind one the host queued, with its own mode and model, and follows both by their ids", async () => {
+    const { s, session, scope, draft, queue } = await queued();
+    const next = { operationId: randomUUID(), text: "then this", modeId: "plan", modelId: null };
+    const answer = (type: string, result: unknown) => s.replaceNext(type, () => ({ ok: true, result }));
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, next);
+    for (const ahead of [0, 1]) {
+      answer("operate", { state: "queued", ahead });
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: true });
+    }
+    const prompts = s.frames.filter(frame => frame.type === "operate").slice(-2);
+    expect(prompts).toMatchObject([{ request: { operationId: draft.operationId } }, { request: { operationId: next.operationId } }]);
+    expect(prompts.map(frame => frame.params)).toEqual([{ chatId: scope.chatId, prompt: draft.text },
+      { chatId: scope.chatId, prompt: next.text, modeId: "plan", modelId: null }]);
+    expect((await queue.list(scope)).map(item => item.state)).toEqual(["waiting", "waiting"]);
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false, reason: "unknown-operation" });
+    answer("status", { state: "running", turnId: randomUUID() });
+    answer("status", { state: "unconfirmed", operationId: next.operationId });
+    expect(await session.followQueuedPrompts(queue, scope, () => scope)).toEqual({ ok: true });
+    expect(await queue.list(scope)).toEqual([]);
+    // The host no longer knows it, so it never ran: the person has the text back.
+    expect(await queue.failedDrafts(scope)).toEqual([{ operationId: next.operationId, text: next.text }]);
   });
 
   async function queued() {
@@ -766,6 +815,24 @@ describe("account-bound queued delivery", () => {
     expect(await session.deliverQueuedPrompt(queue, scope, () => scope, draft.operationId))
       .toMatchObject({ ok: false, reason: "binding-changed" });
     expect(h.db.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(draft.operationId)).toBeUndefined();
+  });
+
+  it("returns a pre-claim refusal to the editable device queue and stops before the next prompt", async () => {
+    const { s, session, scope, draft, queue } = await queued();
+    const later = { operationId: randomUUID(), text: "later" };
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, later);
+    const before = s.sent.operate;
+    s.replaceNext("operate", () => ({ ok: false, reason: "capability-not-granted", started: false }));
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({
+      ok: false, reason: "capability-not-granted", started: false,
+    });
+    expect(s.sent.operate).toBe(before + 1);
+    expect(await queue.list(scope)).toEqual([{ ...draft, state: "unsent" }, { ...later, state: "unsent" }]);
+    expect(await queue.failedDrafts(scope)).toEqual([]);
+    await queue.putUnsent(scope, { ...draft, text: "edited" });
+    expect(await queue.cancelUnsent(scope, draft.operationId)).toBe(true);
+    expect(await queue.list(scope)).toEqual([{ ...later, state: "unsent" }]);
   });
 
   it.each([false, true])("keeps failed text recoverable after the chat disappears during claim, lost reply %s", async lost => {

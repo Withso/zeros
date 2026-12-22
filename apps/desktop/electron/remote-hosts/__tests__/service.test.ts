@@ -536,15 +536,16 @@ describe("main-process draft attachments", () => {
     service.contentsEnded(OWNER.contents);
     await send;
     hold.type = null;
+    // The next connection counts its request ids from the start.
+    hold.ids.clear();
     carrier.release();
     expect(await drafts.list()).toBeNull();
     expect(service.setEnabled(RELOADED, true)).toMatchObject({ enabled: true });
     expect(await service.connect(RELOADED, HOST)).toMatchObject({ ok: true });
     const next = await service.openPromptQueue(RELOADED, current);
     if (!next) throw new Error("missing reopened queue");
-    expect(await next.list()).toMatchObject([{ ...draft, state: "uncertain" }]);
-    expect(await next.deliver()).toMatchObject({ ok: true, result: { state: "succeeded" } });
-    expect(await next.list()).toEqual([]);
+    await expect.poll(() => next.list()).toEqual([]);
+    expect(await next.failedDrafts()).toEqual([]);
     expect(sent.filter(f => f.type === "operate" && (f.request as Frame).operationId === draft.operationId)).toHaveLength(1);
     expect(h.port.turns.size).toBe(1);
   });

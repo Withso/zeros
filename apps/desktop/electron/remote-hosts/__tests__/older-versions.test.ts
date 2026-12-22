@@ -26,11 +26,11 @@ type App = Pick<typeof app, "testController" | "socketCarrier" | "pairWithHarnes
 type Host = Awaited<ReturnType<typeof current.startHarness>>;
 
 /** Pairs, connects and works as a person does: the same steps, whichever side is older. */
-async function pairAndConnect(of: App, host: Host) {
+async function pairAndConnect(of: App, host: Host, capabilities = ALL) {
   const sent: Array<Record<string, unknown>> = [];
   const c = await of.testController(of.socketCarrier(() => host.socketPath, { dropNext: false }, { outbound(frame) { sent.push(frame); } }));
   cleanups.push(() => c.controller.shutdown());
-  const paired = await of.pairWithHarness(host, c, { web: ALL });
+  const paired = await of.pairWithHarness(host, c, { web: capabilities });
   const events: Array<Record<string, unknown>> = [];
   const outcome = await c.controller.connect(paired.hostId, { onEvent: event => events.push(event as Record<string, unknown>) });
   return { c, sent, events, paired, outcome };
@@ -78,6 +78,30 @@ describe.runIf(checkout)("beside an older release", () => {
   it("its app works as before with this host while nobody enrolled it", async () => {
     const older = await olderRelease(checkout!);
     await work(older, stopping(await current.startHarness(folder(), { device: {}, sharedTurns: true })));
+  }, 60_000);
+
+  it.each(["capability-not-granted", "agent-unavailable"])("its app keeps the text and shows a refusal for %s", async code => {
+    const older = await olderRelease(checkout!);
+    const host = stopping(await current.startHarness(folder(), { device: {}, sharedTurns: true }));
+    Object.assign(host.port, { requiresCommandAccess: true, agentAvailable: async () => code !== "agent-unavailable" });
+    const caps = code === "agent-unavailable" ? ALL : ALL.filter(cap => cap !== "terminal");
+    const { c, paired, outcome } = await pairAndConnect(older, host, caps);
+    if (!outcome.ok) throw new Error("Connection failed");
+    const { session } = outcome;
+    const prompt = "keep this draft";
+    let refusal: string | undefined;
+    const flow = new older.RemoteCreateFlow({
+      async operate(destination: Parameters<typeof session.operate>[1], name: string, params: object) {
+        const reply = await session.operate(name, destination, params);
+        if (name === "AGENT_PROMPT") refusal = reply.error?.code;
+        return reply;
+      },
+    }, { hostId: paired.hostId, repositoryId: "web", chatId: randomUUID(), prompt });
+    expect(await flow.run()).toMatchObject({ phase: "failed", input: { prompt }, steps: { prompt: { status: "failed" } } });
+    expect(refusal).toBe(code);
+    expect(c.controller.uncertainSends(paired.hostId)).toEqual([]);
+    expect(host.port.starts).toBe(0);
+    expect(host.db.prepare("SELECT count(*) FROM host_turn_payers").pluck().get()).toBe(0);
   }, 60_000);
 
   it("its app is told to update by an enrolled host, changes nothing there, and keeps its pairing", async () => {

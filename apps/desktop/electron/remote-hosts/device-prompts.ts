@@ -1,0 +1,211 @@
+import type { DevicePrompt } from "@zeros/protocol/workspace-client";
+import type { RemoteCallResult, RemoteHostEventView, RemoteScope } from "./controller";
+import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
+
+export interface DevicePromptChat { hostId: string; workspaceId: string; chatId: string }
+export type DevicePromptAction =
+  | { do: "list" }
+  /** A new prompt, or another text for one not sent yet. */
+  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null }
+  /** Takes back one not sent yet, or one that waits on the host. */
+  | { do: "cancel"; operationId: string }
+  /** Sends one again that the host says it never got. */
+  | { do: "retry"; operationId: string }
+  /** Lets go of one that may have run, or that came back. */
+  | { do: "dismiss"; operationId: string };
+
+export interface DevicePromptsView {
+  prompts: DevicePrompt[];
+  /** Refused or dropped by the host. Only the text is left. */
+  failed: { operationId: string; text: string }[];
+  /** Why what is left was not sent, when something was tried. */
+  problem?: string;
+  /** Names this device where the host names a sender's device. */
+  deviceId: string;
+}
+
+interface ChatState {
+  chat: DevicePromptChat;
+  /** The host queued prompts whose end this connection has not asked for yet. */
+  follow: boolean;
+  retry?: string;
+  problem?: string;
+  /** Taken back by the person, so the host's word that it was dropped is no news. */
+  removing: Set<string>;
+  running?: Promise<void>;
+  again: boolean;
+}
+
+export interface DevicePromptsDeps {
+  /** Changes with the window or account the feature is on for: work begun before then ends unseen. */
+  admission(): unknown;
+  /** Connected or not. Null for a workspace this app has not opened, or a host no longer paired. */
+  scope(chat: DevicePromptChat): RemoteScope | null;
+  queue(): StoredPromptQueue | undefined;
+  /** The chats on this host that have saved prompts, after opening their workspaces. */
+  saved(hostId: string): Promise<DevicePromptChat[]>;
+  connected(hostId: string): boolean;
+  attach(chat: DevicePromptChat): Promise<{ follow(): Promise<RemoteCallResult>; deliver(retryId?: string): Promise<RemoteCallResult> } | null>;
+  unqueue(chat: DevicePromptChat, operationId: string): Promise<RemoteCallResult>;
+  changed(chat: DevicePromptChat, view: DevicePromptsView): void;
+}
+
+const refuse = (reason: string): RemoteCallResult => ({ ok: false, reason });
+const keyOf = ({ hostId, workspaceId, chatId }: DevicePromptChat) => `${hostId}/${workspaceId}/${chatId}`;
+
+/**
+ * The prompts this device keeps for chats on other computers: saved, edited
+ * and taken back without a connection, and sent in order whenever there is one.
+ */
+export class DevicePrompts {
+  private readonly chats = new Map<string, ChatState>();
+
+  constructor(private readonly deps: DevicePromptsDeps) {}
+
+  async act(chat: DevicePromptChat, action: DevicePromptAction): Promise<RemoteCallResult> {
+    const admission = this.deps.admission();
+    const live = () => this.deps.admission() === admission;
+    const scope = this.deps.scope(chat), queue = this.deps.queue();
+    if (!scope || !queue) return refuse("not-connected");
+    const known = this.chats.has(keyOf(chat));
+    const state = this.stateOf(chat);
+    try {
+      let done = true;
+      if (action.do === "save") {
+        const { do: _, ...prompt } = action;
+        await queue.putUnsent(scope, prompt, live);
+      } else if (action.do === "cancel") done = await this.cancel(state, scope, queue, action.operationId, live);
+      else if (action.do === "dismiss") done = await queue.dismissUncertain(scope, action.operationId, live) || await queue.dismissFailedDraft(scope, action.operationId, live);
+      else if (action.do === "retry") state.retry = action.operationId;
+      if (!live()) return refuse("host-changed");
+      if (!done) return refuse("superseded");
+      if (action.do !== "list" || !known) void this.send(state);
+      const view = await this.view(state, scope, queue);
+      if (!live()) return refuse("host-changed");
+      if (action.do !== "list") this.deps.changed(chat, view);
+      return { ok: true, result: view };
+    } catch (error) {
+      const code = error instanceof WorkspaceStorageError ? error.code : "unavailable";
+      return refuse(!live() ? "host-changed" : code === "locked" ? "storage-locked" : code);
+    }
+  }
+
+  /** Resolves once everything that could be sent over the present connection was. */
+  async idle(): Promise<void> {
+    await Promise.all([...this.chats.values()].map(state => state.running));
+  }
+
+  async connected(hostId: string): Promise<void> {
+    const admission = this.deps.admission();
+    const begin = (state: ChatState) => {
+      state.follow = true;
+      void this.send(state);
+    };
+    const known = [...this.chats.values()].filter(({ chat }) => chat.hostId === hostId);
+    known.forEach(begin);
+    // Prompts from before the app was opened: nobody has to open their workspace first.
+    const saved = await this.deps.saved(hostId).catch(() => []);
+    if (this.deps.admission() !== admission) return;
+    for (const chat of saved) if (!this.chats.has(keyOf(chat))) begin(this.stateOf(chat));
+  }
+
+  async receive(hostId: string, event: RemoteHostEventView): Promise<void> {
+    if (event.kind !== "message" || event.state === "queued") return;
+    const state = this.chats.get(keyOf({ hostId, workspaceId: event.workspaceId, chatId: event.chatId }));
+    const scope = state && this.deps.scope(state.chat), queue = this.deps.queue();
+    // Anyone's message leaving makes room there.
+    if (state?.problem === "queue-full") void this.send(state);
+    if (!state || !scope || !queue || event.sender.controllerId !== scope.deviceId) return;
+    const { operationId } = event;
+    try {
+      await queue.noteReceipt(scope, operationId);
+      if (event.state === "running" || state.removing.has(operationId)) await queue.settle(scope, operationId);
+      else await queue.retainFailedDraft(scope, operationId);
+    } catch {
+      // Kept as it was. The next connection asks the host again.
+      state.follow = true;
+    }
+    await this.publish(state);
+  }
+
+  private stateOf(chat: DevicePromptChat): ChatState {
+    const key = keyOf(chat);
+    const state = this.chats.get(key) ?? { chat: { ...chat }, follow: true, removing: new Set<string>(), again: false };
+    this.chats.set(key, state);
+    return state;
+  }
+
+  private async cancel(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue, operationId: string, live: () => boolean): Promise<boolean> {
+    if (await queue.cancelUnsent(scope, operationId, live)) return true;
+    if (!live() || !(await queue.list(scope)).some(item => item.operationId === operationId && item.state === "waiting")) return false;
+    state.removing.add(operationId);
+    try {
+      const reply = await this.deps.unqueue(state.chat, operationId);
+      if (!reply.ok || !(reply.result as { removed: boolean }).removed) {
+        // It started meanwhile, or nobody knows: the host's own word decides.
+        state.follow = true;
+        void this.send(state);
+        return false;
+      }
+      await queue.settle(scope, operationId);
+      return true;
+    } finally { state.removing.delete(operationId); }
+  }
+
+  private send(state: ChatState): Promise<void> {
+    state.again = true;
+    return state.running ??= (async () => {
+      while (state.again) {
+        state.again = false;
+        await this.deliver(state);
+      }
+    })().catch(() => {}).finally(() => { state.running = undefined; });
+  }
+
+  private async deliver(state: ChatState): Promise<void> {
+    const { hostId } = state.chat;
+    if (!this.deps.connected(hostId)) return;
+    const stop = (reply: RemoteCallResult) => {
+      state.problem = reply.reason === "failed" ? reply.error?.code ?? "failed" : reply.reason;
+      return this.publish(state);
+    };
+    const attached = await this.deps.attach(state.chat);
+    if (!attached) return this.deps.connected(hostId) ? stop(refuse("not-available")) : undefined;
+    if (state.follow) {
+      const followed = await attached.follow();
+      if (!followed.ok) return stop(followed);
+      state.follow = false;
+      await this.publish(state);
+    }
+    for (;;) {
+      const { retry } = state;
+      state.retry = undefined;
+      const reply = await attached.deliver(retry);
+      if (reply.reason === "unknown-operation" && retry === undefined) break;
+      if (!reply.ok) return stop(reply);
+      state.problem = undefined;
+      await this.publish(state);
+      if ((reply.result as { state?: string }).state === "unconfirmed") return;
+    }
+    state.problem = undefined;
+    await this.publish(state);
+  }
+
+  private async view(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue): Promise<DevicePromptsView> {
+    const [prompts, failed] = [await queue.list(scope), await queue.failedDrafts(scope)];
+    return {
+      prompts: prompts.map(({ receiptHeld: _, ...prompt }) => prompt), failed: [...failed], deviceId: scope.deviceId,
+      ...(state.problem === undefined ? {} : { problem: state.problem }),
+    };
+  }
+
+  private async publish(state: ChatState): Promise<void> {
+    const admission = this.deps.admission();
+    const scope = this.deps.scope(state.chat), queue = this.deps.queue();
+    if (!scope || !queue) return;
+    try {
+      const view = await this.view(state, scope, queue);
+      if (this.deps.admission() === admission) this.deps.changed(state.chat, view);
+    } catch { /* The window reads it again when it needs it. */ }
+  }
+}

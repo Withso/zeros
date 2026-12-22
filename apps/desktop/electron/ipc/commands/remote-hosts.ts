@@ -293,6 +293,12 @@ const ReadArgs = z.object({
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
 const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
+const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
+const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
+  z.strictObject({ do: z.literal("list") }),
+  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId }),
+  z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
+]) });
 const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
 const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
@@ -383,6 +389,10 @@ export const remoteHostsRead: CommandHandler = (args, event) => {
 export const remoteHostsOpenWorkspace: CommandHandler = (args, event) => {
   const { hostId, workspaceId } = parsed(WorkspaceArgs, args);
   return service.openWorkspace(callerOf(event), hostId, workspaceId);
+};
+export const remoteHostsPrompts: CommandHandler = (args, event) => {
+  const { action, ...chat } = parsed(PromptsArgs, args);
+  return service.devicePrompts(callerOf(event), chat, action);
 };
 export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);

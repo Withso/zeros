@@ -1,6 +1,7 @@
 import type { BrowserWindow } from "electron";
 
 import { githubQuestionText } from "../../shared/remote-github-confirmation";
+import { onWindowClosed } from "../window-closed";
 
 export type GithubDialog = (machine: string, repository: string, project: string) => Promise<boolean>;
 
@@ -12,8 +13,7 @@ export function githubDialog(window: BrowserWindow | null, current: () => boolea
     const { dialog } = await import("electron");
     if (window.isDestroyed() || !current()) return false;
     const controller = new AbortController();
-    const close = () => controller.abort();
-    window.once("closed", close);
+    const unsubscribe = onWindowClosed(window, () => controller.abort());
     try {
       const reply = await dialog.showMessageBox(window, {
         type: "question",
@@ -22,7 +22,7 @@ export function githubDialog(window: BrowserWindow | null, current: () => boolea
       });
       return reply.response === 0 && !controller.signal.aborted && !window.isDestroyed() && current();
     } finally {
-      window.removeListener("closed", close);
+      unsubscribe();
     }
   };
 }
