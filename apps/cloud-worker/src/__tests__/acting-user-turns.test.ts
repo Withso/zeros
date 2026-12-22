@@ -14,6 +14,7 @@ import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "../activity";
 import { turnLeaseRetry } from "../agents";
 import { CodexDriver } from "../drivers/codex/driver";
 import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
+import { mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { withTurnFailure } from "../drivers/shared/turn-failure-reason";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
@@ -120,7 +121,7 @@ class ActingRelay extends FakeRelay {
   }
 }
 
-async function setup(options: { interactions?: boolean; identitySource?: "creator" | "actor"; creatorIdentity?: { name: string; email: string }; agentLogins?: Record<string, true>; freshCheckout?: boolean; bootstrapError?: unknown; activated?: boolean; bootstrap?: string; survivors?: number; noSweep?: boolean; beforeStart?: (home: string) => Promise<void>; environment?: unknown; log?: (line: string) => void; setupRunner?: (...args: any[]) => Promise<number>; checkout?: () => void; clone?: (repository: string) => void; several?: boolean; webEnvironment?: boolean; repositoryReports?: unknown[]; codex?: () => CodexDriver } = {}) {
+async function setup(options: { interactions?: boolean; identitySource?: "creator" | "actor"; creatorIdentity?: { name: string; email: string }; agentLogins?: Record<string, true>; freshCheckout?: boolean; bootstrapError?: unknown; activated?: boolean; bootstrap?: string; survivors?: number; noSweep?: boolean; beforeStart?: (home: string) => Promise<void>; environment?: unknown; log?: (line: string) => void; setupRunner?: (...args: any[]) => Promise<number>; checkout?: () => void; clone?: (repository: string) => void; several?: boolean; devFixture?: boolean; webEnvironment?: boolean; repositoryReports?: unknown[]; codex?: () => CodexDriver } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-acting-")); directories.push(directory);
   const root = join(directory, "checkout"); await mkdir(root);
   // An existing checkout (a later process on this boot, or an earlier boot's): nothing to clone without a bootstrap.
@@ -146,6 +147,7 @@ async function setup(options: { interactions?: boolean; identitySource?: "creato
     drivers: { codex: options.codex, claude: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } } });
   workers.push(worker); worker.start();
   await (options.bootstrapError || options.freshCheckout || (options.bootstrap && options.survivors) ? (p: Promise<unknown>) => p.catch(() => {}) : (p: Promise<unknown>) => p)(relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath: root, ...(options.setupRunner ? { setup: "make bootstrap" } : {}),
+      ...(options.devFixture ? { devFixture: { url: "https://dev-api.zeros.build/p/zd-abcdefgh/0123456789ab/v1/github/fixture/git", capability: "c".repeat(64) } } : {}),
       ...(options.several ? { root: directory, repositories: [
         { repository: config.workspace.repository, checkoutPath: root, branch: config.workspace.branch, baseBranch: config.workspace.baseBranch },
         { repository: "withso/web", checkoutPath: join(directory, "web"), branch: config.workspace.branch, baseBranch: config.workspace.baseBranch,
@@ -285,6 +287,25 @@ it("creator-commit-identity-v1: a turn points Git at its context's include (no p
   expect(env).toMatchObject({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "include.path" });
   expect(await readFile(env.GIT_CONFIG_VALUE_0!, "utf8")).toBe("");
   expect(await readFile(join(f.home, ".config", "zeros", "git-identity"), "utf8")).toContain('name = "Creator A"');
+  f.drivers[0]!.complete();
+});
+
+it.each([
+  ["the sender", "actor", null, "Alex <1+person@users.noreply.github.com>"],
+  ["the Creator", "creator", { name: "Creator A", email: "9+creator@users.noreply.github.com" }, "Creator A <9+creator@users.noreply.github.com>"],
+  ["nobody without a Creator's name", "creator", null, null],
+] as const)("commits in a shared Dev fixture workspace as %s, never as the fixture", async (_who, identitySource, creatorIdentity, expected) => {
+  const f = await setup({ identitySource, ...(creatorIdentity && { creatorIdentity }), devFixture: true });
+  f.relay.deliver(delivery(ALEX));
+  await until(() => f.drivers[0]?.prompts.length ?? 0).toBe(1);
+  const git = f.worker as unknown as { workspaceGitEnvironment(repository: string): NodeJS.ProcessEnv };
+  const env = { PATH: process.env.PATH, HOME: f.home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_PARAMETERS: "'user.useConfigOnly=true'",
+    ...mergeGitEnvironment(git.workspaceGitEnvironment("zeros-dev-tester-1/zd-fixture-1"), f.drivers[0]!.opened!.gitEnvironment) };
+  const repository = join(f.directory, "repository"); await mkdir(repository);
+  const run = (...args: string[]) => execFileSync("git", args, { cwd: repository, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  run("init", "-q");
+  const commit = () => { run("commit", "-q", "--allow-empty", "-m", "change"); return run("log", "-1", "--format=%an <%ae>%n%cn <%ce>"); };
+  if (expected) expect(commit()).toBe(`${expected}\n${expected}`); else expect(commit).toThrow();
   f.drivers[0]!.complete();
 });
 

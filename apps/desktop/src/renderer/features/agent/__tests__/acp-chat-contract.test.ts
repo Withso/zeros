@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 import type { AgentMessage, AgentTextMessage, AgentToolMessage } from "@zeros/protocol/agent-messages";
+import { useWorkspaceStore } from "../../../state/workspace-store";
+import { threadToRow } from "../../../state/chat-row-wire";
+import { bindAccountPresentationOwner, isolateAccountPresentationStorageForTests } from "../../../platform/account-presentation-cache";
+import { chatEnvDriftKey, envForChat } from "../model-catalog";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { toolPresentationReady } from "../renderers/tool-readiness";
@@ -9,6 +13,10 @@ import { advertisedSessionModels, changeSessionConfigOption, isSessionPlanMode, 
 import type { RuntimeClient } from "../../../platform/bridge/runtime-client";
 import { createChatRenderSnapshot } from "../local-live-text";
 import { partitionTurn } from "../turn-partition";
+
+vi.mock("../../../state/persist-composer-drafts", async (original) => ({
+  ...(await original<object>()), schedulePersistDrafts: () => {},
+}));
 
 const chatId = "chat";
 const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -130,6 +138,68 @@ describe("ACP chat state", () => {
     const wake: AgentTextMessage = { ...answer, id: "wake", text: "Agent resumed", createdAt: 2,
       wakeupNotice: { source: "provider_activity" } };
     expect(partitionTurn([answer, wake], { live: false })).toEqual({ working: [wake], finalOutput: [answer] });
+  });
+
+  describe("remembers a confirmed model on the chat that will reopen", () => {
+    const getStore = useSessionsStore.getState;
+    const previous = useWorkspaceStore.getState().chats;
+    const saved = (id = chatId) => useWorkspaceStore.getState().chats.find(chat => chat.id === id)!;
+    const stamp = () => getStore().sessions[chatId].appliedChatEnvKey;
+    const open = (agentId: string, model: string | null = "a/one") => {
+      const folder = "/personal/local";
+      const chat = { id: chatId, folder, agentId, agentName: agentId, model,
+        title: "Untitled", permissionMode: "auto" as const, effort: "high" as const, createdAt: 1, updatedAt: 1 };
+      useWorkspaceStore.setState({ chats: [chat, { ...chat, id: "other" }] });
+      getStore().setSession(chatId, { ...BLANK, cwd: folder, agentId, status: "ready", sessionId: "execution",
+        configOptions: options("a/one"), configRevision: 2, appliedChatEnvKey: chatEnvDriftKey(envForChat(chat)) });
+    };
+    const change = (reply: (agentId: string) => unknown, configId = "native:model") => changeSessionConfigOption({
+      request: vi.fn(async () => reply(getStore().sessions[chatId].agentId!)) as unknown as RuntimeClient["request"],
+    }, getStore, chatId, configId, "a/two");
+    const confirmed = (agentId: string) => ({ type: "AGENT_SESSION_UPDATE", agentId, requestId: "config-request",
+      notification: update("execution", 3, "a/two") });
+    afterEach(() => useWorkspaceStore.setState({ chats: previous }));
+
+    it.each(["opencode", "antigravity"])("for %s, without a session restart at the next send", async agentId => {
+      open(agentId);
+      await change(confirmed);
+      expect(getStore().sessions[chatId].configOptions?.[0].currentValue).toBe("a/two");
+      expect(threadToRow(saved()).model).toBe("a/two");
+      expect(saved("other").model).toBe("a/one");
+      expect(stamp()).toBe(chatEnvDriftKey(envForChat(saved())));
+    });
+
+    it("but still restarts for another setting the session never received", async () => {
+      open("opencode");
+      useWorkspaceStore.getState().dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { additionalDirectories: ["/extra"] } });
+      await change(confirmed);
+      expect(saved().model).toBe("a/two");
+      expect(stamp()).not.toBe(chatEnvDriftKey(envForChat(saved())));
+    });
+
+    it.each<[string, (agentId: string) => unknown]>([
+      ["a refusal", () => ({ type: "AGENT_ERROR", message: "Unavailable" })],
+      ["another model than the one chosen", agentId => ({ ...confirmed(agentId), notification: update("execution", 3, "a/one") })],
+      ["a restarted session", agentId => { getStore().patchSession(chatId, { executionId: "replacement" }); return confirmed(agentId); }],
+      ["another agent", agentId => { getStore().patchSession(chatId, { agentId: "claude" }); return confirmed(agentId); }],
+      ["another account", agentId => { bindAccountPresentationOwner("someone-else"); return confirmed(agentId); }],
+    ])("not after %s", async (_name, reply) => {
+      isolateAccountPresentationStorageForTests();
+      open("opencode");
+      const before = saved();
+      await change(reply).catch(() => {});
+      expect(saved()).toBe(before);
+    });
+
+    it("not when a different option is confirmed", async () => {
+      open("opencode");
+      const effort = (value: string) => ({ ...options(value)[0], id: "native:effort", category: "thought_level" });
+      getStore().patchSession(chatId, { configOptions: [...options("a/one"), effort("a/one")] });
+      const before = saved();
+      await change(agentId => ({ ...confirmed(agentId), notification: { ...update("execution", 3, "a/one"),
+        update: { sessionUpdate: "session_config_options_update", configRevision: 3, configOptions: [...options("a/one"), effort("a/two")] } } }), "native:effort");
+      expect(saved()).toBe(before);
+    });
   });
 
   it("writes the observed revision and commits the full confirmed option snapshot", async () => {

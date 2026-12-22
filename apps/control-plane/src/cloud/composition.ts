@@ -318,8 +318,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     sharedBaseSeen.set(name, { at: Date.now(), present });
     return present;
   };
-  const previewBotHomes = !!preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id
-    && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
+  const verifiedPreview = preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id ? preview : undefined;
+  const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
     { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
@@ -464,7 +464,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     config.github?.accountConnection === true);
   workspaceGithubReadTokens.repositories = v2.syncRepositories === true;
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
-  const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx);
+  const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx, verifiedPreview);
   const execution: CloudExecutionContexts = new CloudExecutionContexts(pool, {
     authority: new CloudExecutionAuthority(pool, source, github.connections.store), logins: new CloudExecutionLogins(pool, keys), keys,
     apiUrl: `${v2.apiUrl}/api/v0`, proxyBase, agentConfig: cloudV2AgentConfig,
