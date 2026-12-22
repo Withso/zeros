@@ -25,7 +25,7 @@ import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } fro
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
-import { reportOwnMacFailure } from "./own-mac-diagnostics";
+import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
@@ -365,7 +365,10 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
-    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder, model);
+    if (ownMac) {
+      reportRequests(join(fixture.data, "logs", "main.log"));
+      throw await reportOwnMacFailure(error, app.window, pictureFolder, model);
+    }
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
     step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
     throw error;

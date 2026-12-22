@@ -1,4 +1,4 @@
-import { lstatSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Model } from "./own-mac-proof";
 import type { Page } from "@playwright/test";
@@ -65,6 +65,14 @@ export async function saveWindow(page: Page, folder?: string) {
     writeFileSync(join(folder, "own-mac-window.png"), bytes, { flag: "wx", mode: 0o600 });
     return true;
   } catch { return false; }
+}
+
+/** How often the app asked Zeros, and why a sign-in failed: route names, counts and codes, as the app logs them. */
+export function reportRequests(log: string) {
+  let lines: string[] = [];
+  try { lines = readFileSync(log, "utf8").split("\n"); } catch { /* It never started. */ }
+  const said = lines.map(line => /(?:\[cloud-requests\] window|\[Zeros\] workos-signin) [\w =:,.-]{1,400}$/.exec(line)?.[0]).filter(Boolean).slice(-6);
+  for (const line of said) process.stderr.write("\nzeros-own-mac-log " + line + "\n");
 }
 
 export async function reportOwnMacFailure(error: unknown, page: Page | undefined, folder?: string, state?: Pick<Model, "openCode" | "storedChat">) {
