@@ -1,5 +1,5 @@
 import { ChevronDown, Ellipsis, Server } from "lucide-react";
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
@@ -8,11 +8,16 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { connectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
-import { SettingsAddRow, SettingsGroup, SettingsRow } from "./settings-ui";
+import { MachinePeoplePage } from "./machine-people-page";
+import { useAdministeredMachines } from "./machine-people-store";
+import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
+
+/** `name`: what this Mac calls it. */
+export type OpenMachine = { machine: ComponentProps<typeof MachinePeoplePage>["machine"]; name: string };
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
 
-function MachineRow({ machine }: { machine: RemoteMachine }) {
+function MachineRow({ machine, onOpen }: { machine: RemoteMachine; onOpen?(): void }) {
   const [connecting, setConnecting] = useState(false);
   const connect = async () => {
     setConnecting(true);
@@ -22,31 +27,33 @@ function MachineRow({ machine }: { machine: RemoteMachine }) {
       setConnecting(false);
     }
   };
-  return (
-    <SettingsRow
-      leading={<Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />}
-      label={machine.name}
-      hint={machine.connected ? "Online" : "Offline"}
-    >
-      {!machine.connected && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton size="inline" label={`More actions for ${machine.name}`} disabled={connecting}>
-              <Ellipsis />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => void connect().catch(() => {})}>Connect</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
-    </SettingsRow>
+  const row = {
+    leading: <Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />,
+    label: machine.name, hint: machine.connected ? "Online" : "Offline",
+  };
+  const menu = !machine.connected && (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton size="inline" label={`More actions for ${machine.name}`} disabled={connecting}>
+          <Ellipsis />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => void connect().catch(() => {})}>Connect</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
+  return onOpen ? <SettingsLinkRow {...row} action={menu || undefined} onClick={onOpen} /> : <SettingsRow {...row}>{menu}</SettingsRow>;
 }
 
-export function MachinesPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+/** `openMachine`: whose people and rules show instead of the list. */
+export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpenMachine }: {
+  surfaceActive?: boolean; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine): void;
+}) {
   const { engine, saving } = useQuitConfirmPreference(surfaceActive);
   const machines = useRemoteMachines();
+  const administered = useAdministeredMachines(surfaceActive);
+  if (openMachine) return <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} surfaceActive={surfaceActive} />;
   return (
     <>
       {engine && (
@@ -72,7 +79,10 @@ export function MachinesPanel({ surfaceActive = true }: { surfaceActive?: boolea
         </SettingsGroup>
       )}
       <SettingsGroup title="Machines" aria-label="Machines">
-        {machines.map(machine => <MachineRow key={machine.pairing} machine={machine} />)}
+        {machines.map(row => {
+          const machine = administered.get(row.hostId);
+          return <MachineRow key={row.pairing} machine={row} onOpen={machine && onOpenMachine && (() => onOpenMachine({ machine, name: row.name }))} />;
+        })}
         <SettingsAddRow label="Add machine" disabled onClick={() => {}} />
       </SettingsGroup>
     </>
