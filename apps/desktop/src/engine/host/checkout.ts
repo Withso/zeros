@@ -284,11 +284,12 @@ export async function readCheckout(
       const changes = await read("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=all");
       if (request.operation === "git.hasChanges") return { changed: changes !== "" };
       const rows = changes.split("\0").filter(Boolean);
-      const files = rows.slice(0, MAX_ENTRIES).map(row => ({
+      const { offset = 0, limit = MAX_ENTRIES } = request.params;
+      const files = rows.slice(offset, offset + limit).map(row => ({
         path: row.slice(3), index: row[0], worktree: row[1],
       }));
       if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
-      return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
+      return { indexFingerprint: fingerprint, files, truncated: offset + files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
     }
     case "git.stashList": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;

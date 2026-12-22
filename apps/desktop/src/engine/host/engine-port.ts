@@ -778,10 +778,10 @@ export class RealHostEnginePort implements HostEnginePort {
    * text conversion. File names come from Git, relative to the checkout; the
    * patch stops at a line boundary under the byte cap.
    */
-  async diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null> {
+  async diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }, file?: string): Promise<HostDiffView | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     if (!proof) return null;
-    const read = await this.readDiff(proof.path, limits);
+    const read = await this.readDiff(proof.path, limits, file);
     // Git ran in whatever was at the path: a folder replaced meanwhile delivers nothing.
     return this.stillOwned(proof) ? read : null;
   }
@@ -1015,9 +1015,11 @@ export class RealHostEnginePort implements HostEnginePort {
     });
   }
 
-  private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView> {
+  private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }, file?: string): Promise<HostDiffView> {
     const base = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
-    const { stdout: numstat } = await runGitRead(checkout, [...base, "--numstat", "-z", "HEAD", "--"], { maxBufferBytes: 4 * 1024 * 1024 });
+    // A literal pathspec still includes a directory's descendants, even when HEAD names a file there.
+    const selected = file === undefined ? [] : [":(top,literal)" + file, ":(top,exclude,literal)" + file + "/"];
+    const { stdout: numstat } = await runGitRead(checkout, [...base, "--numstat", "-z", "HEAD", "--", ...selected], { maxBufferBytes: 4 * 1024 * 1024 });
     const entries = numstat.split("\0").filter(Boolean).map(line => {
       const [added, deleted, ...rest] = line.split("\t");
       const count = (value: string | undefined) => (value === undefined || value === "-" ? null : Number(value));
@@ -1029,7 +1031,8 @@ export class RealHostEnginePort implements HostEnginePort {
     let patch = "";
     try {
       // Each batch is a separate diff of the same commit, so the parts join in the order the files are listed.
-      for (const specs of pathspecBatches(files.map(file => `:(literal)${file.path}`))) {
+      const batches = selected.length ? [selected] : pathspecBatches(files.map(file => `:(literal)${file.path}`));
+      for (const specs of batches) {
         patch += (await runGitRead(checkout, [...base, "HEAD", "--", ...specs], { maxBufferBytes: limits.maxBytes * 4 + 64 * 1024 })).stdout;
         if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) break;
       }

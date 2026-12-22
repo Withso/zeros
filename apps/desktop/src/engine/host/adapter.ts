@@ -176,7 +176,7 @@ export interface HostEnginePort {
    * Git runs and again before delivery, to be the managed checkout of
    * `repositoryId` (the binding's trusted repository).
    */
-  diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null>;
+  diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }, file?: string): Promise<HostDiffView | null>;
   /**
    * The turn's one controlled edit: a tracked file in the proven managed
    * checkout of `repositoryId`, with no link on its path, written only if
@@ -1391,10 +1391,12 @@ export class HostAdapter {
       return result.success ? { ok: true, result: result.data } : hostFailed();
     }
     if (operation === "git.diff") {
-      const diff = await this.deps.port.diff(binding.nativeWorkspaceId, binding.repositoryId, HOST_DIFF_LIMITS);
+      const { path } = params as z.infer<(typeof HOST_READ_PARAMS)["git.diff"]>;
+      const diff = await this.deps.port.diff(binding.nativeWorkspaceId, binding.repositoryId, HOST_DIFF_LIMITS, path);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       if (!diff) return refuse("unknown-workspace");
+      if (path !== undefined && diff.files.some(file => file.path !== path)) return hostFailed();
       return {
         ok: true,
         result: {
