@@ -11,6 +11,7 @@ import {
 import { RemoteDeviceKeySchema, RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
 import { personalHost } from "./clone-key";
+import { FULL_TERMINAL_WORDING } from "./full-terminal";
 import { coversSource, parseAllowedSource } from "./repository-source";
 
 /**
@@ -74,8 +75,8 @@ export interface DeviceRegistration extends DeviceApproval {
 }
 
 export type WorkspaceScope = "repository" | "created";
-/** `prepared`: the repositories it may use only because it brought them. */
-export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[] };
+/** `prepared`: the repositories it may use only because it brought them. `fullTerminal`: this host's owner allowed it one. */
+export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true };
 
 export interface IssuedController {
   controllerId: string;
@@ -260,6 +261,17 @@ export class HostControllers implements ControllerAuthority {
     return this.record(controllerId);
   }
 
+  /** The host owner's own yes to a full terminal for this device, or its end. On an organization's computer the directory must allow it too. */
+  setFullTerminal(controllerId: string, allowed: boolean): void {
+    this.changeable(controllerId);
+    if (allowed && !this.db.prepare("SELECT 1 FROM host_directory").get())
+      throw new HostControllerError("This host is not enrolled, so its devices have no full terminal.");
+    if (allowed) this.db.prepare(`INSERT INTO host_device_consents (controller_id, consent, wording, accepted_at) VALUES (?, 'full-terminal', ?, ?)
+      ON CONFLICT (controller_id, consent) DO UPDATE SET wording = excluded.wording, accepted_at = excluded.accepted_at`).run(controllerId, FULL_TERMINAL_WORDING, this.now());
+    else this.db.prepare("DELETE FROM host_device_consents WHERE controller_id = ? AND consent = 'full-terminal'").run(controllerId);
+    this.changed(controllerId);
+  }
+
   private changePreparation(current: RemoteGrant, preparation: RemotePreparation | null): void {
     const { controllerId } = current;
     withImmediate(this.db, () => {
@@ -314,12 +326,14 @@ export class HostControllers implements ControllerAuthority {
   list(): ListedController[] {
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
+    const full = new Set(this.db.prepare("SELECT controller_id FROM host_device_consents WHERE consent = 'full-terminal'").pluck().all());
     return rows.flatMap<ListedController>(row => {
       const grant = this.fromRow(row);
       if (!grant) return [];
       const prepared = this.preparedBy(row);
       return {
         ...grant, ...(row.workspace_scope === "created" ? { ownWorkspaces: true as const } : {}), ...(prepared.length ? { prepared } : {}),
+        ...(full.has(row.controller_id) ? { fullTerminal: true as const } : {}),
       };
     });
   }

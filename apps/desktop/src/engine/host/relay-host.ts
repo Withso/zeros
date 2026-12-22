@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
+import { RemoteCapabilitySchema, type RemoteCapability } from "@zeros/protocol/remote-host";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import { registerDevRoom, RelayConnector, RelayRefusedError } from "../../../electron/remote-hosts/relay-connector";
 import { relayEndpoint, relayHeaders, type TestRelayTarget } from "../../../electron/remote-hosts/relay-target";
@@ -29,6 +29,7 @@ import { recordEnrolledAccount } from "./desktop-attachment";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
 import { parseAllowedSource } from "./repository-source";
 import { SERVICE_EXIT } from "./service-exit";
+import { askFullTerminal } from "./full-terminal";
 import { openHostProfile } from "./start";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
@@ -84,7 +85,7 @@ export type RelayHostDeps = {
 };
 type Options = {
   target: TestRelayTarget; origin: string; root: string; lease?: string; terminal: boolean; storedUnlock: boolean;
-  repositories: Map<string, string>; grant: string[]; ownWorkspaces?: true;
+  repositories: Map<string, string>; grant: RemoteCapability[]; ownWorkspaces?: true;
   /** Addresses a paired device may bring repositories from, and where they go. */
   prepare: string[]; prepareFolder?: string;
 };
@@ -124,8 +125,8 @@ function parse(args: readonly string[]): Options | null {
     else if (flag === "--prepare" && options.prepare!.length < 32 && parseAllowedSource(value)) options.prepare!.push(value);
     else if (flag === "--prepare-folder" && isAbsolute(value)) options.prepareFolder = value;
     else if (flag === "--grant") {
-      const grant = value.split(",");
-      if (new Set(grant).size !== grant.length || !grant.every(c => RemoteCapabilitySchema.safeParse(c).success) ||
+      const grant = value.split(",").filter((name): name is RemoteCapability => RemoteCapabilitySchema.safeParse(name).success);
+      if (new Set(grant).size !== grant.length || grant.length !== value.split(",").length ||
           (grant.includes("run-agent") && !grant.includes("read"))) return null;
       options.grant = grant;
     } else if (flag === "--repository") {
@@ -557,6 +558,14 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
             return;
           }
           out("Approved device " + String(approved.controllerId) + ".");
+          await askFullTerminal({
+            device: `"${offer.name}"`, capabilities: options.grant, enrolled: approved.enrolled === true, out,
+            ask: async question => {
+              out(question);
+              return await Promise.race([reader.next(), stopped]);
+            },
+            allow: () => admin.send("full-terminal", { controllerId: approved.controllerId }).then(() => true),
+          });
           return;
         } catch (error) {
           // Refused below, as a mismatched code must be.

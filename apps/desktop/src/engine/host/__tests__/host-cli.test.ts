@@ -10,6 +10,7 @@ import { setHostGitEnvironment } from "../../git/host-git-environment";
 import type { HostAdmin } from "../admin";
 import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
+import type { ListedController } from "../controllers";
 import { HostDirectoryStore } from "../directory-store";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
@@ -821,6 +822,48 @@ posixOnly("zeros host pairing review and repositories", () => {
       expect.soft(await pairing.verdict()).toMatchObject({ verdict: { kind: extra === " edit terminal" ? "approved" : "refused" } });
       await pairing.client.close();
     }
+  });
+
+  it("asks an enrolled host's owner about a full terminal once the device is paired, and keeps it limited unless told yes", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const opened = openHostProfile({ root: profile });
+    try {
+      new HostDirectoryStore(opened.hostDb).enroll({ machineId: randomUUID(), personalOwner: randomUUID(),
+        origin: "http://127.0.0.1:1", trust: { sequence: 1, key: generateDeviceKey().signer.publicKey } }, Date.now());
+    } finally { opened.release(); }
+    const host = await startHost(profile);
+    const grants = async () => (JSON.parse((await cli("grants", "list", "--profile", profile, "--json")).out) as { grants: ListedController[] }).grants;
+    const pair = async (capabilities: string, answer?: string) => {
+      const pairing = await requestPairing(host.status.controllerSocket!);
+      await confirmed(profile);
+      const reviewed = await review(profile, [pairing.code, capabilities, "yes", ...(answer === undefined ? [] : [answer])]);
+      expect(reviewed.code).toBe(HOST_CLI_EXIT.ok);
+      const verdict = await pairing.verdict();
+      if (!verdict.ok || verdict.verdict.kind !== "approved") throw new Error("Missing approval");
+      await pairing.client.close();
+      const { controllerId } = verdict.verdict;
+      return { ...reviewed, controllerId, listed: (await grants()).find(grant => grant.controllerId === controllerId) };
+    };
+    const computer = process.platform === "darwin" ? "Mac" : "computer";
+    const yes = await pair("read edit terminal", "yes");
+    expect(yes.seen.slice(-4)).toEqual([
+      "Allow a full terminal?", `"Studio Mac" could run any command as you, use the network and read every file on this ${computer}.`,
+      "Type yes to allow a full terminal, or press Enter to keep it limited: ", "Allowed a full terminal.",
+    ]);
+    expect(yes.listed).toMatchObject({ fullTerminal: true });
+    const no = await pair("read edit terminal", "");
+    expect(no.seen.at(-1)).toBe("Kept limited.");
+    expect(no.listed).not.toHaveProperty("fullTerminal");
+    // Without Terminal there is nothing to make full.
+    expect((await pair("read")).seen.join("\n")).not.toContain("full terminal");
+
+    expect((await cli("grants", "full-terminal", "withdraw", yes.controllerId, "--profile", profile)).code).toBe(0);
+    expect((await grants()).some(grant => grant.fullTerminal)).toBe(false);
+    expect(await cli("grants", "full-terminal", "allow", randomUUID(), "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
+    expect((await cli("grants", "full-terminal", yes.controllerId, "--profile", profile)).code).toBe(HOST_CLI_EXIT.usage);
+    expect((await cli("grants", "full-terminal", "allow", no.controllerId, "--profile", profile)).code).toBe(0);
+    expect((await cli("grants", "list", "--profile", profile)).out).toMatch(new RegExp(`${no.controllerId}.*  full terminal`));
   });
 
   it("approves only after the owner types the controller's code and picks capabilities from nothing", async () => {

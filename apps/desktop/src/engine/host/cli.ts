@@ -6,7 +6,8 @@ import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import { hostApprovalCode, OWN_WORKSPACES_NOTICE } from "./approval-args";
 import type { PairingView } from "./pairing";
-import { HostControllers, type ListedController } from "./controllers";
+import { HostControllerError, HostControllers, type ListedController } from "./controllers";
+import { askFullTerminal } from "./full-terminal";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
 import { ensureHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
@@ -44,6 +45,7 @@ const USAGE = `Usage:
   zeros host status --profile <dir> [--json]
   zeros host grants list --profile <dir> [--json]
   zeros host grants revoke <controller-id> --profile <dir>
+  zeros host grants full-terminal (allow | withdraw) <controller-id> --profile <dir>
   zeros host pair <comparison-code> --profile <dir> [--own-workspaces]
   zeros host pairing review --profile <dir>
   zeros host repositories list --profile <dir> [--json]
@@ -67,6 +69,7 @@ type Command =
   | { kind: "status"; profile: string; json: boolean }
   | { kind: "grants-list"; profile: string; json: boolean }
   | { kind: "grants-revoke"; profile: string; controllerId: string }
+  | { kind: "grants-full-terminal"; profile: string; controllerId: string; allowed: boolean }
   | { kind: "pairing-review"; profile: string }
   | { kind: "repositories-list"; profile: string; json: boolean }
   | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string; github?: string }
@@ -147,6 +150,10 @@ export function parseHostArgs(args: readonly string[]): Command {
   if (verb === "grants" && sub === "revoke" && target && rest.length === 0 && !json) {
     if (!UUID.test(target)) throw new UsageError("A controller id is a lowercase UUID.");
     return { kind: "grants-revoke", profile: needProfile(), controllerId: target };
+  }
+  if (verb === "grants" && sub === "full-terminal" && (target === "allow" || target === "withdraw") && rest.length === 1 && !json) {
+    if (!UUID.test(rest[0]!)) throw new UsageError("A controller id is a lowercase UUID.");
+    return { kind: "grants-full-terminal", profile: needProfile(), controllerId: rest[0]!, allowed: target === "allow" };
   }
   if (verb === "pairing" && sub === "review" && positional.length === 2 && !json) return { kind: "pairing-review", profile: needProfile() };
   if (verb === "repositories" && sub === "list" && positional.length === 2) return { kind: "repositories-list", profile: needProfile(), json };
@@ -244,6 +251,8 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return await status(command.profile, command.json, io);
       case "grants-list":
         return await grantsList(command.profile, command.json, io);
+      case "grants-full-terminal":
+        return await grantsFullTerminal(command.profile, command.controllerId, command.allowed, io);
       case "grants-revoke":
         return await grantsRevoke(command.profile, command.controllerId, io);
       case "pairing-review":
@@ -418,7 +427,7 @@ function describeGrant(grant: ListedController): string {
   const access = [repositories, grant.preparation ? describePreparation(grant.preparation) : ""].filter(Boolean).join("  ");
   const state = grant.revokedAt !== undefined ? `revoked ${new Date(grant.revokedAt).toISOString()}`
     : grant.expiresAt !== undefined ? `expires ${new Date(grant.expiresAt).toISOString()}` : "no expiry";
-  const scope = grant.ownWorkspaces ? "  own workspaces only" : "";
+  const scope = `${grant.ownWorkspaces ? "  own workspaces only" : ""}${grant.fullTerminal ? "  full terminal" : ""}`;
   return `${grant.controllerId}  epoch ${grant.epoch}  ${state}${scope}  ${access}`;
 }
 
@@ -431,6 +440,20 @@ async function grantsList(profile: string, json: boolean, io: HostCliIo, devices
   if (devicesOnly) grants = grants.filter(grant => grant.revokedAt === undefined);
   if (json) io.out(JSON.stringify({ grants }));
   else io.out(grants.length ? grants.map(describeGrant).join("\n") : "No controllers have been admitted to this host.");
+  return HOST_CLI_EXIT.ok;
+}
+
+async function grantsFullTerminal(profile: string, controllerId: string, allowed: boolean, io: HostCliIo): Promise<number> {
+  const outcome = await withGrants(profile, dir => callHostAdmin(dir, { op: "grants.full-terminal", controllerId, allowed }), controllers => {
+    try { controllers.setFullTerminal(controllerId, allowed); return null; }
+    catch (error) { if (error instanceof HostControllerError) return error.message; throw error; }
+  });
+  const refused = "offline" in outcome ? outcome.offline : outcome.online.ok ? null : outcome.online.message ?? "Update the running host, or stop it and try again.";
+  if (refused !== null) {
+    io.err(`Not changed: ${refused}`);
+    return HOST_CLI_EXIT.failed;
+  }
+  io.out(allowed ? `${controllerId} may have a full terminal.` : `${controllerId} has no full terminal now. What it was running in one ends.`);
   return HOST_CLI_EXIT.ok;
 }
 
@@ -587,6 +610,12 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   }
   if (!("approved" in approved)) throw new Error("The host answered the approval unexpectedly.");
   io.out(`Approved "${pairing.controllerName}" as controller ${approved.approved.controllerId}: ${summary}.`);
+  const { controllerId } = approved.approved;
+  await askFullTerminal({
+    device: `"${pairing.controllerName}"`, capabilities: [...Object.values(repositories).flat(), ...(preparation?.capabilities ?? [])],
+    enrolled: status.enrollment !== null, ask: prompt, out: io.out,
+    allow: async () => (await callHostAdmin(layout.root, { op: "grants.full-terminal", controllerId, allowed: true })).ok,
+  });
   return HOST_CLI_EXIT.ok;
 }
 
