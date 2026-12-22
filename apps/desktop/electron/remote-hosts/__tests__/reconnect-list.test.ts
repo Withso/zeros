@@ -202,7 +202,9 @@ describe("several computers", () => {
       world.drop();
       for (let n = 0; n < 4; n++) {
         waits.push(await next(world));
-        world.tries.at(-1)!.succeed()();
+        const drop = world.tries.at(-1)!.succeed();
+        await after(5_000);
+        drop();
       }
       expect(waits).toEqual([0, 2, 10, 30]);
     });

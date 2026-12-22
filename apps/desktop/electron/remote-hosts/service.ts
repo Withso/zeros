@@ -808,7 +808,9 @@ export class RemoteHostsService {
           this.trying += 1;
           try {
             if (!wanted()) return;
-            ({ reason } = await this.reach(caller, hostId).catch(() => refuse("not-connected")));
+            const reply = await this.reach(caller, hostId).catch(() => refuse("not-connected"));
+            if (reply.ok) return;
+            ({ reason } = reply);
           } finally {
             this.trying -= 1;
             this.line.shift()?.();
@@ -816,7 +818,7 @@ export class RemoteHostsService {
         }
       }
     };
-    void run();
+    void run().catch(() => undefined);
   }
 
   private setReconnects(hostId: string, on: boolean): boolean {
