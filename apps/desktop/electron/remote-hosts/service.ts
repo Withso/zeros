@@ -355,6 +355,16 @@ export class RemoteHostsService {
     admission: () => this.suspension ?? (this.owner && this.ownerCurrent() ? this.generation : null),
     scope: chat => this.promptScope(chat),
     queue: () => this.current()?.openPromptQueue(),
+    saved: async hostId => {
+      const account = this.owner?.account, caller = this.ownerCaller();
+      const host = this.current()?.paired().find(entry => entry.hostId === hostId);
+      const queue = this.current()?.openPromptQueue();
+      if (!account || !caller || !host || !queue) return [];
+      const chats = await queue.chats({ accountId: account, hostId, profileId: host.profileId });
+      for (const workspaceId of new Set(chats.map(chat => chat.workspaceId)))
+        if (!this.opened.has(`${hostId}/${workspaceId}`)) await this.openWorkspace(caller, hostId, workspaceId);
+      return chats.map(chat => ({ hostId, ...chat }));
+    },
     connected: hostId => !!this.sessions.get(hostId) && !this.sessions.get(hostId)!.closed && !this.suspension,
     attach: async chat => {
       const caller = this.ownerCaller(), scope = this.promptScope(chat), { generation } = this;
@@ -594,7 +604,7 @@ export class RemoteHostsService {
       // Released even when the host list can't be published: each waiter checks the generation and owner itself.
       suspension.release();
     }
-    for (const hostId of this.sessions.keys()) this.prompts.connected(hostId);
+    for (const hostId of this.sessions.keys()) void this.prompts.connected(hostId);
   }
 
   /** Whether the revalidation started with `token` is still the one main is waiting on. */
@@ -890,7 +900,7 @@ export class RemoteHostsService {
       });
     }
     this.publish();
-    this.prompts.connected(hostId);
+    void this.prompts.connected(hostId);
     return { ok: true };
   }
 

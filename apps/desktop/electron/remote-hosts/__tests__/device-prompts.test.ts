@@ -38,11 +38,21 @@ async function world() {
   await pairWithHarness(h, c, { web: FULL });
   const emitted: RemoteHostsEvent[] = [];
   const account = { key: ACCOUNT as RemoteHostsIdentity | null };
-  const service = new RemoteHostsService({
-    controller: () => c.controller, authorizer: { entitled: () => true }, identity: () => account.key,
-    emit: (_owner, event) => emitted.push(event), now: () => h.clock.now,
-  });
-  service.setEnabled(OWNER, true);
+  const start = (controller = c.controller) => {
+    const started = new RemoteHostsService({
+      controller: () => controller, authorizer: { entitled: () => true }, identity: () => account.key,
+      emit: (_owner, event) => emitted.push(event), now: () => h.clock.now,
+    });
+    started.setEnabled(OWNER, true);
+    return started;
+  };
+  const service = start();
+  /** The app was quit, and opened again. */
+  const relaunch = async () => {
+    service.setEnabled(OWNER, false);
+    const again = await testController(carrier, { dir: c.dir, sealing: c.sealing, now: () => h.clock.now, account: ACCOUNT.account });
+    return start(again.controller);
+  };
   const connect = async () => expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   await connect();
   const created = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
@@ -70,7 +80,7 @@ async function world() {
   const prompts = () => (h.db.prepare("SELECT body FROM host_transcript WHERE kind = 'user' ORDER BY seq").pluck().all() as string[]);
   const sends = () => sent.filter(frame => frame.type === "operate" && (frame.request as Frame).operation === "AGENT_PROMPT").map(frame => (frame.request as Frame).operationId);
   const waiting = async () => ((await service.read(OWNER, HOST, "chats.queue", at, { chatId })).result as { waiting: { text: string }[] }).waiting.map(item => item.text);
-  return { h, c, service, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, chatId };
+  return { h, c, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, chatId };
 }
 
 describe("prompts this device keeps for a chat on another computer", () => {
@@ -159,6 +169,23 @@ describe("prompts this device keeps for a chat on another computer", () => {
     w.service.resume(token!);
     await expect.poll(w.running).toHaveLength(1);
     expect(await w.view()).toEqual({ here: [], failed: [] });
+  });
+
+  it("go out after the app was opened again, once its computer connects and with no workspace open", async () => {
+    const w = await world();
+    for (const n of [1, 2]) await w.save(n);
+    await w.view();
+    await w.offline();
+    await w.save(3);
+    expect(w.prompts()).toEqual(["prompt 1"]);
+    const again = await w.relaunch();
+    expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+    await expect.poll(w.sends).toEqual([id(1), id(2), id(3)]);
+    await expect.poll(() => again.read(OWNER, HOST, "chats.queue", w.at, { chatId: w.chatId })).toMatchObject({ result: { waiting: [{ text: "prompt 2" }, { text: "prompt 3" }] } });
+    w.finish();
+    await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2"]);
+    await expect.poll(() => w.emitted.filter(event => event.kind === "prompts").at(-1)).toMatchObject({ prompts: [{ text: "prompt 3", state: "waiting" }] });
+    expect(w.sends()).toEqual([id(1), id(2), id(3)]);
   });
 
   it("belong to the app's own window and account, and to a workspace it opened", async () => {

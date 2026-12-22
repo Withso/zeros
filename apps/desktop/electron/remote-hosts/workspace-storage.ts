@@ -13,6 +13,7 @@ import {
 } from "./controller-identity";
 
 const HISTORY_LIMIT = 32;
+const queueName = /^workspace-queue-([a-f0-9]{64})\.sealed$/;
 const historyName = /^workspace-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
 const STATE_ROOM = 256;
@@ -36,8 +37,11 @@ function promptFields() {
 const draft = z.strictObject(promptFields());
 type Draft = z.infer<typeof draft>;
 type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
-const target = z.strictObject({ pairingId: z.string(), deviceId: z.string(), bindingGeneration: z.int() });
-const targetOf = ({ pairingId, deviceId, bindingGeneration }: RemoteScope) => ({ pairingId, deviceId, bindingGeneration });
+const target = z.strictObject({
+  pairingId: z.string(), deviceId: z.string(), bindingGeneration: z.int(), workspaceId: z.string(), chatId: z.string(),
+});
+const targetOf = ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId }: RemoteScope) =>
+  ({ pairingId, deviceId, bindingGeneration, workspaceId, chatId });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
 const choice = z.string().min(1).max(128).nullable().optional();
 const prompt = draft.extend({ modeId: choice, modelId: choice });
@@ -64,7 +68,9 @@ function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
  * Names one chat's prompts. Access changes are left out, so they never hide a
  * prompt; delivery checks access itself, and `PromptHold` a changed target.
  */
-export function promptQueueKey({ accountId, hostId, profileId, workspaceId, chatId }: RemoteScope): string {
+export function promptQueueKey(
+  { accountId, hostId, profileId, workspaceId, chatId }: Pick<RemoteScope, "accountId" | "hostId" | "profileId" | "workspaceId" | "chatId">,
+): string {
   return JSON.stringify([accountId, hostId, profileId, workspaceId, chatId]);
 }
 
@@ -155,6 +161,8 @@ type StoredPrompt = DevicePrompt & { receiptHeld?: true };
 
 /** Host receipt knowledge survives a controller restart and can only advance. */
 export interface StoredPromptQueue extends DevicePromptQueue {
+  /** The chats an account has prompts for on one computer. One that can't be read is left out. */
+  chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">): Promise<readonly { workspaceId: string; chatId: string }[]>;
   list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
   putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
@@ -173,11 +181,22 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 } {
   const root = realpathSync(ensurePrivateDirectory(dir));
   const initial = lstatSync(root, { bigint: true });
+  const keyOf = (kind: string, owner: string) =>
+    createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, owner])).digest("hex");
+  async function decode(key: string, value: string) {
+    if (!await sealing.available()) throw new WorkspaceStorageError("locked");
+    const bytes = Buffer.from(value, "base64");
+    if (!value || bytes.toString("base64") !== value) throw unavailable();
+    const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
+    const envelope = z.strictObject({ version: z.literal(1), key: z.literal(key), data: z.unknown() })
+      .parse(JSON.parse(plainText));
+    return { data: envelope.data, shouldReEncrypt };
+  }
   function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed") {
     const scopeKey = workspaceScopeKey(scope);
     if (kind !== "history" && scope.placement !== "remote") throw unavailable();
     const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
-    const key = createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, owner])).digest("hex");
+    const key = keyOf(kind, owner);
     const { accountId, workspaceId, chatId } = scope;
     const name = kind === "history"
       ? historyPrefix(root, { accountId, hostId: placeOf(scope), workspaceId, chatId }) + key.slice(0, 32) : `workspace-${kind}-${key}`;
@@ -201,16 +220,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
         throw unavailable();
       return value;
     }
-    async function decode(value: string) {
-      if (!await sealing.available()) throw new WorkspaceStorageError("locked");
-      const bytes = Buffer.from(value, "base64");
-      if (!value || bytes.toString("base64") !== value) throw unavailable();
-      const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
-      const envelope = z.strictObject({ version: z.literal(1), key: z.literal(key), data: z.unknown() })
-        .parse(JSON.parse(plainText));
-      return { data: envelope.data, shouldReEncrypt };
-    }
-    return { file, verify, encode, decode };
+    return { file, verify, encode, decode: (value: string) => decode(key, value) };
   }
 
   async function editList<T, R>(
@@ -248,6 +258,21 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
   // Prompts leave in order. A durable uncertain one blocks later deliveries
   // until the caller reconciles that exact operation ID.
   const queue: StoredPromptQueue = {
+    chats: host => protect(async () => {
+      const chats: { workspaceId: string; chatId: string }[] = [];
+      for (const name of readdirSync(root)) {
+        const key = queueName.exec(name)?.[1];
+        const value = key && readPrivateFile(path.join(root, name));
+        if (!key || !value) continue;
+        try {
+          const { workspaceId, chatId } = rows.parse((await decode(key, value)).data)[0]!.target;
+          if (keyOf("queue", promptQueueKey({ ...host, workspaceId, chatId })) === key) chats.push({ workspaceId, chatId });
+        } catch (error) {
+          if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
+        }
+      }
+      return chats;
+    }),
     list: scope => protect(async () => {
       const entry = record(scope, "queue");
       for (let attempt = 0; attempt < 3; attempt++) {

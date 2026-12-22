@@ -40,6 +40,8 @@ export interface DevicePromptsDeps {
   /** Connected or not. Null for a workspace this app has not opened, or a host no longer paired. */
   scope(chat: DevicePromptChat): RemoteScope | null;
   queue(): StoredPromptQueue | undefined;
+  /** The chats on this host that have saved prompts, after opening their workspaces. */
+  saved(hostId: string): Promise<DevicePromptChat[]>;
   connected(hostId: string): boolean;
   attach(chat: DevicePromptChat): Promise<{ follow(): Promise<RemoteCallResult>; deliver(retryId?: string): Promise<RemoteCallResult> } | null>;
   unqueue(chat: DevicePromptChat, operationId: string): Promise<RemoteCallResult>;
@@ -91,12 +93,18 @@ export class DevicePrompts {
     await Promise.all([...this.chats.values()].map(state => state.running));
   }
 
-  connected(hostId: string): void {
-    for (const state of this.chats.values()) {
-      if (state.chat.hostId !== hostId) continue;
+  async connected(hostId: string): Promise<void> {
+    const admission = this.deps.admission();
+    const begin = (state: ChatState) => {
       state.follow = true;
       void this.send(state);
-    }
+    };
+    const known = [...this.chats.values()].filter(({ chat }) => chat.hostId === hostId);
+    known.forEach(begin);
+    // Prompts from before the app was opened: nobody has to open their workspace first.
+    const saved = await this.deps.saved(hostId).catch(() => []);
+    if (this.deps.admission() !== admission) return;
+    for (const chat of saved) if (!this.chats.has(keyOf(chat))) begin(this.stateOf(chat));
   }
 
   async receive(hostId: string, event: RemoteHostEventView): Promise<void> {

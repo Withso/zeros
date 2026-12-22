@@ -498,3 +498,21 @@ describe("encrypted history", () => {
     await expect(cache.read(remote)).rejects.toThrow();
   });
 });
+
+it("names the chats one account has prompts for on one computer, and no other's", async () => {
+  const { queue, open, files } = fixture();
+  const here = { accountId: remote.accountId, hostId: remote.hostId, profileId: remote.profileId };
+  expect(await queue.chats(here)).toEqual([]);
+  const other = { ...remote, chatId: "chat-two" };
+  for (const scope of [remote, other, { ...remote, accountId: "account-two" }, { ...remote, hostId: randomUUID() }])
+    await queue.putUnsent(scope, { ...draft, operationId: randomUUID() });
+  const { workspaceId } = remote;
+  const both = [{ workspaceId, chatId: "chat-one" }, { workspaceId, chatId: "chat-two" }];
+  expect([...await open().queue.chats(here)].sort((a, b) => a.chatId.localeCompare(b.chatId))).toEqual(both);
+
+  const before = files();
+  await queue.putUnsent({ ...remote, chatId: "chat-three" }, { ...draft, operationId: randomUUID() });
+  const added = files().find(file => !before.includes(file))!;
+  writeFileSync(added, "not sealed");
+  expect([...await queue.chats(here)].sort((a, b) => a.chatId.localeCompare(b.chatId))).toEqual(both);
+});
