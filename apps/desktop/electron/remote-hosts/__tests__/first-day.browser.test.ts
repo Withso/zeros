@@ -270,14 +270,6 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await row().click();
     await tab("Changes");
   });
-  const explain = async (control: ReturnType<typeof button>, reason: string) => {
-    await control.hover();
-    const tooltip = page.getByRole("tooltip").filter({ hasText: reason }).first();
-    await tooltip.waitFor();
-    expect(await control.getAttribute("aria-disabled")).toBe("true");
-    await page.mouse.move(1, 1);
-    await tooltip.waitFor({ state: "hidden" });
-  };
   host.cli("host", "repositories", "github", "web", "acme/web");
   await step("commit with the agent", async () => {
     await button("Commit").click();

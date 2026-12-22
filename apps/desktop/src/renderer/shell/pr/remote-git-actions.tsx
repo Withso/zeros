@@ -1,4 +1,3 @@
-import { showPendingChange } from "./pending-remote-change";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { ArrowDown, ArrowUp, GitCommitVertical, GitMergeConflict } from "lucide-react";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -16,6 +15,7 @@ import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkspaceBranchLabel, renameCheckedOutBranch, useCheckedOutBranch } from "../conversation/workspace-branch-label";
 import { UnavailableCreatePrButton } from "./create-pr-button";
 import { AGENT_WORKING_REASON } from "./use-agent-working";
+import { showPendingChange } from "./pending-remote-change";
 import { buildActionPrompt } from "./pr-action-prompts";
 import { claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim } from "./workspace-git-action-claims";
 
@@ -78,8 +78,8 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
   useEffect(() => {
     if (!live || !bridge) return;
     let current = true;
-    void readCheckout(bridge.panelHost(id)).then(next => { if (current) setCheckout({ ...next, scope }); },
-      () => { if (current) setCheckout(undefined); });
+    // A read that fails changes nothing: the last known action stays, and other access makes it wait for the next answer.
+    void Promise.resolve().then(() => readCheckout(bridge.panelHost(id))).then(next => { if (current) setCheckout({ ...next, scope }); }, () => {});
     return () => { current = false; };
   }, [live, bridge, id, scope, refresh, working]);
   if (!enabled) return null;
@@ -114,8 +114,7 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
       } else if (action === "push") await gitPush({ workspaceId: id });
       else await gitPull({ workspaceId: id });
     } catch (error) {
-      if (action === "push" && showPendingChange(error, id, "Push")) return;
-      if (action === "pull" && showPendingChange(error, id, "Pull")) return;
+      if (showPendingChange(error, id, action === "pull" ? "Pull" : "Push")) return;
       toast.error(error instanceof Error ? error.message : REMOTE_UNSUPPORTED_MESSAGE);
     } finally {
       releaseWorkspaceGitAction(claim);

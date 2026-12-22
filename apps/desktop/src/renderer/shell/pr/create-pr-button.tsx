@@ -11,6 +11,7 @@ import {
 
 import { cn } from "../../shared/ui/cn";
 import {
+  SplitButton,
   Tooltip,
   splitButtonClasses,
 } from "@/renderer/shared/ui/primitives";
@@ -121,23 +122,8 @@ export function CreatePrButton(props: CreatePrButtonProps) {
 }
 
 /** Create PR in a workspace that can't open one: the same control, explaining why. */
-export function UnavailableCreatePrButton({ reason }: { reason?: string }) {
-  const classes = splitButtonClasses();
-  return (
-    <div className={classes.shell}>
-      <Tooltip label={reason}>
-        <button type="button" className={classes.action} aria-disabled aria-label="Create PR">
-          <GitPullRequestCreate />
-          <span>Create PR</span>
-        </button>
-      </Tooltip>
-      <Tooltip label={reason}>
-        <button type="button" className={classes.chevron} aria-disabled aria-label="More PR options">
-          <ChevronDown />
-        </button>
-      </Tooltip>
-    </div>
-  );
+export function UnavailableCreatePrButton({ reason }: { reason: string }) {
+  return <SplitButton menuLabel="More PR options" menu={null} onClick={() => {}} disabledReason={reason}><GitPullRequestCreate /><span>Create PR</span></SplitButton>;
 }
 
 function GithubCreatePrButton({
