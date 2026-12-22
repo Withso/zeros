@@ -1,7 +1,7 @@
 export const phases = [
   "installed", "paired", "cloneAgain", "publication", "files", "hunks", "stash", "refs", "reset",
   "cherryPick", "revert", "merge", "abort", "rebase", "agentBranch", "liveHistory", "paging",
-  "setup", "run", "accessLost", "hostKilled", "noSurvivors", "restart",
+  "terminal", "setup", "run", "accessLost", "hostKilled", "noSurvivors", "restart",
 ];
 
 const steps = new Set([...phases, "runner", "cleanup", "enroll", "resume", "reconnect", "access", "worktree", "open-chat",
@@ -15,7 +15,7 @@ const files = new Set(["native-c.test.mjs", "shared-release.mjs", "shared-peers.
 
 // The parent rereads a file in a home where scripts have run. Only closed vocabularies may reach stdout.
 const operations = new Set(`clone-key.set clone-key.clear preparation.allow repository.prepare workspace.create workspace.access workspace.list chats.summariesForFolder
-chats.upsert messages.window AGENT_PROMPT answer connect workspace.setupInfo workspace.rerunSetup workspace.stopSetup
+chats.upsert messages.window AGENT_PROMPT answer connect PTY_CREATE PTY_WRITE PTY_LIST PTY_KILL workspace.setupInfo workspace.rerunSetup workspace.stopSetup
 workspace.startRun workspace.runInfo workspace.runLog workspace.stopRun git.fetch git.push git.status git.diff git.discard
 git.clean git.commit git.changeCounts git.changeLineCounts git.restore git.hasChanges git.show git.blame git.log git.stage
 git.unstage git.stageHunk git.unstageHunk git.discardHunk git.stashSave git.stashList git.stashApply git.stashPop git.stashDrop

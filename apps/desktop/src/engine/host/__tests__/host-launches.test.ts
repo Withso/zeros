@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, vi } from "vitest";
 import { remoteOperationCapability } from "@zeros/protocol/remote-host";
@@ -86,4 +88,44 @@ itDirectHost("gives the separated terminal, which nothing limits yet, only to so
   expect(opened).toEqual([]);
   expect(await host.operate("arun", "PTY_CREATE", his, size)).toMatchObject({ ok: true });
   expect(opened).toEqual([host.checkout(his)]);
+}, 60_000);
+
+itDirectHost.each([false, true])("opens the account shell only with both approvals and ends it on withdrawal (separated shell %s)", async separated => {
+  const isolated = vi.fn(() => { throw new Error("wrong shell"); });
+  const pool = separated ? new HostTerminals(isolated) : undefined;
+  const host = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), false, {
+    createPort: (repositories, emit) => new RealHostEnginePort(repositories, emit, Date.now, null, pool),
+  });
+  const id = await host.workspace("arun");
+  const controller = host.principals.arun.controllerId;
+  const open = () => host.operate("arun", "PTY_CREATE", id, { cols: 80, rows: 24 });
+  const directory = async (fullTerminal: boolean) => {
+    host.plane.publish({ members: [host.member("arun", { fullTerminal })] });
+    await host.heard();
+  };
+  const shell = join(host.parent, "login-shell");
+  writeFileSync(shell, '#!/bin/sh\nprintf "%s:%s:%s:%s\\n" "$1" "$PWD" "$HOME" "${ZEROS_CONTROL_FD-unset}"\nexec /bin/sh\n', { mode: 0o700 });
+  vi.stubEnv("HOME", host.parent);
+  vi.stubEnv("SHELL", shell);
+  vi.stubEnv("ZEROS_CONTROL_FD", "123");
+  cleanups.push(() => vi.unstubAllEnvs());
+  await directory(true);
+  if (!separated) expect(await open()).toMatchObject({ ok: false, reason: "isolation-unavailable" });
+  const grant = (value: boolean) => host.services.admin.setFullTerminal(controller, value);
+  grant(true);
+  expect(await host.read("arun", "workspace.access", id, {})).toMatchObject({ result: { may: { terminal: "full" } } });
+  for (const withdraw of [() => grant(false), () => directory(false)]) {
+    const { terminalId } = await host.must<{ terminalId: string }>(open());
+    const read = () => host.read("arun", "PTY_LIST", id, { terminalId });
+    await vi.waitFor(async () => {
+      const result = await host.must<{ output: string }>(read());
+      expect(result.output).toContain(`-l:${host.checkout(id)}:${host.parent}:unset`);
+    }, { timeout: 5000 });
+    await withdraw();
+    expect((await read()).ok).toBe(false);
+    grant(true);
+    await directory(true);
+    expect((await read()).ok).toBe(false);
+  }
+  expect(isolated).not.toHaveBeenCalled();
 }, 60_000);

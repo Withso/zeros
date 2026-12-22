@@ -7,16 +7,24 @@ import type { IsolatedShell } from "./terminals";
 // Only a trusted native harness supplies the helper. Neither a controller
 // nor checkout configuration can choose the executable or the directory.
 export function windowsWorkspaceShell(helper: string, diagnostic?: (code: string) => void): IsolatedShell {
+  return windowsShell(helper, undefined, diagnostic);
+}
+
+export function windowsAccountShell(helper: string, env: Record<string, string>): IsolatedShell {
+  return windowsShell(helper, env);
+}
+
+function windowsShell(helper: string, account?: Record<string, string>, diagnostic?: (code: string) => void): IsolatedShell {
   const system = process.env.SystemRoot;
   if (process.platform !== "win32" || !system || !/^[a-z]:\\Windows$/i.test(system) || !localWindowsPath(helper))
     throw new Error("terminal-unavailable");
   const bin = join(system, "System32");
   return (root, size, allowed) => {
     if (!localWindowsPath(root)) throw new Error("terminal-unavailable");
-    checkout(root);
+    if (!account) checkout(root);
     if (!allowed()) throw new Error("terminal-access-changed");
-    const child = spawn(helper, [root, String(size.cols), String(size.rows)], {
-      cwd: bin, env: { SystemRoot: system, WINDIR: system, PATH: bin }, windowsHide: true, stdio: "pipe",
+    const child = spawn(helper, [root, String(size.cols), String(size.rows), ...account ? ["--account"] : []], {
+      cwd: bin, env: account ?? { SystemRoot: system, WINDIR: system, PATH: bin }, windowsHide: true, stdio: "pipe",
     });
     const marker = "ZEROS_READY";
     let start!: () => void;

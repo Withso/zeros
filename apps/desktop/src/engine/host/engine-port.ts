@@ -2,7 +2,8 @@ import { withHostGitActor } from "../git/host-git-environment";
 import type { HostGitActor } from "./git-actor";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
-import type { HostTerminals, HostTerminalScope } from "./terminals";
+import { accountShell } from "./account-shell";
+import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
@@ -169,7 +170,7 @@ export class RealHostEnginePort implements HostEnginePort {
    * disk, so one person could stop the computer for all of them.
    */
   get terminalIsolation(): TerminalIsolation {
-    return this.terminals ? "trusted" : "none";
+    return this.terminals.hasIsolatedShell ? "trusted" : "none";
   }
   /**
    * Provider sign-ins, on a host with an inventory: terminals that run a
@@ -184,7 +185,7 @@ export class RealHostEnginePort implements HostEnginePort {
     private readonly now: () => number = Date.now,
     // Undefined selects the offline fixture. An installed host without a provider passes null.
     private readonly textTurns?: HostTextTurns | null,
-    private readonly terminals?: HostTerminals,
+    private readonly terminals = new HostTerminals(),
     private readonly isolatedCommand?: (root: string, ...args: Parameters<WorkspaceCommand>) => ReturnType<WorkspaceCommand>,
     private readonly publishing?: PublishBinding,
     private readonly agents?: HostAgentInventory,
@@ -554,7 +555,7 @@ export class RealHostEnginePort implements HostEnginePort {
   /** A shell the host started in this workspace's checkout has not exited yet. */
   terminalsIn(nativeWorkspaceId: string): boolean {
     const ws = getWorkspaceById(nativeWorkspaceId);
-    return !!ws && !!this.terminals?.usesDirectory(ws.path);
+    return !!ws && !!this.terminals.usesDirectory(ws.path);
   }
 
   /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */
@@ -820,12 +821,12 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   busyForUpdate(): boolean {
-    return !!this.terminals?.activeForUpdate || !!this.signIns?.activeForUpdate ||
+    return !!this.terminals.activeForUpdate || !!this.signIns?.activeForUpdate ||
       !!this.sessions?.activeForUpdate || !!this.textTurns?.activeForUpdate;
   }
 
   async stopTurns(): Promise<void> {
-    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals?.stop(), this.signIns?.stop()]);
+    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop()]);
   }
 
   /**
@@ -885,11 +886,12 @@ export class RealHostEnginePort implements HostEnginePort {
       if (command.operation !== "PTY_LIST") return this.signIns.control(scope, command);
       return this.signIns.list(scope, command.params as Extract<TerminalQuery, { terminalId: string }>);
     }
-    if (!this.terminals) return null;
+    if (command.operation === "PTY_CREATE" && !scope.fullTerminal && !this.terminals.hasIsolatedShell) return null;
     const proof = command.operation === "PTY_CREATE" ? await this.programCheckout(native, repository) : await this.ownedCheckout(native, repository, true);
     if (!proof || !authorized()) return null;
     const valid = () => this.sameWorktree(proof) && authorized();
-    if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid);
+    if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid,
+      scope.fullTerminal ? { spawn: accountShell } : undefined);
     if (command.operation === "PTY_LIST") return this.terminals.list(scope, command.params);
     return this.terminals.control(scope, command);
   }
@@ -961,7 +963,9 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   get publishingEnabled() { return !!this.publishing; }
-  get terminalsEnabled() { return !!this.terminals; }
+  get terminalsEnabled() { return this.terminals.hasIsolatedShell; }
+  recheckTerminals() { this.terminals.recheck(); }
+  readonly fullTerminalsEnabled = true;
   get signInEnabled() { return !!this.signIns; }
 
   async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }) {

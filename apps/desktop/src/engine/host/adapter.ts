@@ -8,7 +8,7 @@ import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueu
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
-import { decideLaunch, type TerminalIsolation } from "./launch-decision";
+import { decideLaunch, type LaunchDecision, type TerminalIsolation } from "./launch-decision";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -117,6 +117,8 @@ export interface HostEnginePort {
   readonly publishingEnabled?: boolean;
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
+  readonly fullTerminalsEnabled?: boolean;
+  recheckTerminals?(): void;
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }): Promise<unknown>;
@@ -823,7 +825,7 @@ export class HostAdapter {
     if ((request.operation === "workspace.startRun" || request.operation === "workspace.rerunSetup") && request.destination.kind === "workspace") {
       const binding = this.visibleBinding(session, request.destination.workspaceId);
       if (binding) {
-        const decision = this.scriptDecision(session, binding, REMOTE_SCRIPT_CHANGES[request.operation].launch);
+        const decision = this.launchDecision(session, binding, REMOTE_SCRIPT_CHANGES[request.operation].launch);
         if (!decision.ok) return refuse(decision.reason);
       }
     }
@@ -1352,6 +1354,7 @@ export class HostAdapter {
    * with no grant change.
    */
   async endTurnsWithoutAccess(controllerId?: string): Promise<void> {
+    if (controllerId) this.deps.port.recheckTerminals?.();
     this.deps.scripts?.recheck();
     this.prompts?.recheck();
     for (const turn of [...this.turns.values()]) {
@@ -1840,7 +1843,8 @@ export class HostAdapter {
   /** What this host can do. It names no workspace, repository or person, and grants nothing. */
   operationCatalog(): OperationCatalog {
     const { port, transcript } = this.deps;
-    const terminals = !!port.terminal && port.terminalsEnabled !== false, signIn = !!port.signIn && port.signInEnabled !== false;
+    const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
+    const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
       scripts: !!this.deps.scripts, publishing: !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
@@ -1900,7 +1904,7 @@ export class HostAdapter {
     return this.recheck(session, capability, target, workspaceId, () => true);
   }
 
-  private scriptDecision(session: RemotePrincipal, binding: RemoteWorkspaceBinding, launch: "setup" | "run" | "mcp"): Allowed {
+  private launchDecision(session: RemotePrincipal, binding: RemoteWorkspaceBinding, launch: "setup" | "run" | "mcp" | "terminal"): LaunchDecision {
     const { access } = this.deps;
     const person = access?.member(session.controllerId, binding.repositoryId), sharing = access?.sharing(binding);
     if (!person || !sharing || !access) return { ok: false, reason: "capability-not-granted" };
@@ -1920,7 +1924,7 @@ export class HostAdapter {
       access.member(session.controllerId, repositoryId)?.accountId === account;
     const allowed = () => {
       const binding = this.visibleBinding(session, workspaceId);
-      return !!binding && this.scriptDecision(session, binding, launch).ok;
+      return !!binding && this.launchDecision(session, binding, launch).ok;
     };
     if (!current() || (start && !allowed())) return null;
     const checkout = await port.scriptCheckout(native, repositoryId, start);
@@ -2132,11 +2136,19 @@ export class HostAdapter {
       if (capability === "run-agent") this.assertAdministersSignIns(session);
       this.assertAccess(session, "read", target, workspaceId);
       this.assertAccess(session, "edit", target, workspaceId);
+      const fullAllowed = () => {
+        const binding = this.visibleBinding(session, workspaceId);
+        if (!binding) return false;
+        const decision = this.launchDecision(session, binding, "terminal");
+        return decision.ok && decision.shell === "full";
+      };
+      const full = command.operation === "PTY_CREATE" && !!this.deps.access && fullAllowed();
       const result = await this.deps.port.terminal?.(native, target.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
+        ...(full && { fullTerminal: true }),
       }, command, () => capability === "run-agent"
         ? this.loginTerminal(operation, params) && this.signInAllowed(session, target, workspaceId)
-        : this.terminalAllowed(session, target, workspaceId));
+        : this.terminalAllowed(session, target, workspaceId) && (!full || fullAllowed()));
       if (result == null) throw new HostFailure("host-operation-failed");
       const verified = terminalResults[command.operation].safeParse(result);
       if (!verified.success) throw new OutcomeUnknown();
