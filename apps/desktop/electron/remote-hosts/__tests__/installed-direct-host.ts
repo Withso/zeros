@@ -5,11 +5,7 @@ import { constants } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node-pty";
 import { expect } from "vitest";
-
-export const offlineOpenCode = {
-  OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
-  NO_PROXY: "127.0.0.1",
-};
+import { offlineOpenCode } from "./scripted-opencode-model";
 
 export async function installedDirectHost({ localModel = false, terminals = false }: { localModel?: boolean; terminals?: boolean } = {}) {
   const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));

@@ -34,6 +34,39 @@ Use 64-bit Windows PowerShell as an administrator in a persistent controller ses
 
 The required interactive lab driver is external. It receives `-Action SignIn` or `-Action SignOut` and an in-memory `-Credential` PSCredential for the temporary account. It must finish within a bounded interval, throw on failure, leave the controller session running, and never persist or log credentials. The script checks for the actual user desktop, its disappearance, a second logon trigger, a new host boot and an online Relay invitation. The test process stays in the controller session under the standard user's identity so its loopback Relay survives logout. A synthetic account uses the repository’s test issuer. No hosted preview or real provider is contacted. No autologon or machine login policy changes are made.
 
+## The installed app and two hosts through the staging Relay
+
+One signed-in installed app on a disposable Mac works on a Linux and a Windows host at the same time. The staging Relay answers for six minutes, so everything slow happens before it opens, and only two files per host cross machines while it is open. The device tells each host to restart and to revoke it through files in its own workspace.
+
+Every handover is a file in one folder per machine, readable and writable by its account alone (`0600`). Copy each one whole to the same name on the other machine and remove the original.
+
+| File | From | To | When |
+|---|---|---|---|
+| `sign-in-<name>.json` | host | whoever signs in: open `url`, enter `code` | before |
+| `account.json`, `role.json` | operator | Mac | before |
+| `invitation-<name>.json` | host | Mac | while Relay answers |
+| `code-<name>.json` | Mac | host | while Relay answers |
+
+**Each host** needs this checkout with its dependencies installed, Git, the official Node 24 distribution and, on Linux, the [terminal prerequisites](../../apps/desktop/src/engine/host/terminal-proof.md). Use an ordinary account whose Zeros login may reserve Relay rooms on that preview. `<name>` is `linux` or `windows`.
+
+```sh
+node --import tsx apps/desktop/electron/remote-hosts/__tests__/relay-journey-host.ts --name <name> --relay <staging origin> --preview <slot>/<lease> --handover <folder>
+```
+
+It builds, installs and initializes a host in a home of its own, installs OpenCode with a loopback model, writes the sign-in file and waits up to 40 minutes (`--wait-minutes`) for Relay. Its window starts with Relay's first answer and lasts 315 seconds (`--window-seconds`), because the Worker's own six minutes start before its deployment finishes. Progress goes to stderr, and one JSON summary with what is on disk goes to stdout.
+
+**The Mac** needs an app built with `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` for that preview.
+
+```sh
+ZEROS_TEST_INSTALLED_APP='<Zeros Dev.app>' ZEROS_TEST_RELAY_HOSTS=linux,windows ZEROS_TEST_HANDOVER=<folder> pnpm test:git apps/desktop/electron/remote-hosts/__tests__/installed-desktop.test.ts --disable-console-intercept
+```
+
+Open Relay once the Mac says `ready for linux and windows` and both hosts say `wait for Relay`. Compare each `[relay-journey]` line's `files` with the same host's `disk.workspaces[0].files`: only `in-terminal.txt` is the host's alone.
+
+Each side ends by itself when Relay never answers, a host never pairs or the window closes, removes what it made and names the step it reached. A host stops 25 seconds before its window ends to free its Relay room. If it says `left to expire`, the room ends with the Worker's window.
+
+`ZEROS_TEST_RELAY_JOURNEY=1 pnpm test:git apps/desktop/electron/remote-hosts/__tests__/relay-journey.test.ts` rehearses all of it on Linux with two real hosts, the local Relay and the app's main service in place of its window. `ZEROS_JOURNEY_DELAY=45` adds that many seconds to every handover. `ZEROS_TEST_BWRAP=<file>` uses a private Bubblewrap.
+
 ## Local fixture checks
 
 `node scripts/internal-release/check-native.mjs` checks argument refusal and the Mac driver contract. On an isolated Linux user with the terminal prerequisites add `--foreground` to exercise the signed direct host and terminal without enabling a service. Run `pnpm exec vitest run --config scripts/internal-release/native.config.mjs` on Linux to exercise the signed loopback Relay peer, resume and terminal. These fixture checks cannot establish boot or logon behavior.
