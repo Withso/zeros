@@ -11,6 +11,7 @@ import { Button, Tooltip } from "../../shared/ui/primitives";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useWorkspaceStore } from "../../state/store";
+import { useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkspaceBranchLabel, renameCheckedOutBranch, useCheckedOutBranch } from "../conversation/workspace-branch-label";
@@ -28,7 +29,8 @@ export function RemoteGitActions({ workspace, active, hover, onMenuOpenChange }:
   const scope = useSyncExternalStore(onRemoteRouterChange, () => bridge?.accessKey(id), () => undefined);
   const live = enabled && active && id === path && workspace.placement === "remote" && bridge?.connected(id);
   const chat = useWorkspaceStore(s => selectActiveChatForFolder(s, id) ?? selectMostRecentChatForFolder(s, id));
-  const queues = bridge?.queues;
+  const isNew = useIsNewRemoteChat(chat ?? "");
+  const queues = isNew ? undefined : bridge?.queues;
   const working = useSyncExternalStore(
     useCallback(listener => live && chat && queues ? queues.subscribe(chat, listener) : () => {}, [live, chat, queues]),
     () => !!chat && !!queues?.view(chat)?.turnId, () => false,
