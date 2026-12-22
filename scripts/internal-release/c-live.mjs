@@ -30,21 +30,21 @@ export function liveChat({ first, dest, bindingGeneration, read, change, host, c
   }
   async function agent(prompt, command) {
     const file = windows ? "check.cmd" : "check.sh";
-    const launch = windows ? 'cmd.exe /d /c "call check.cmd"' : "sh check.sh";
+    const launch = !windows ? "sh check.sh" : command.startsWith("git checkout ") ? 'cmd.exe /d /c "call check.cmd"' : "./check.cmd";
     const marker = "check-" + randomUUID() + ".txt";
     const script = windows ? [
-      "@echo off", 'cd /d "%~dp0" || exit /b 1', ">" + marker + " echo started",
+      '@echo started>"%~dp0' + marker + '"', "@echo fixture-started", "@echo off", 'cd /d "%~dp0" || exit /b 1',
       '"' + host.gitBin.replaceAll("%", "%%") + '" ' + command.slice(4),
       "if errorlevel 1 (", "  >" + marker + " echo git-failed", "  exit /b 1", ")",
       ">" + marker + " echo git-ok",
       '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command "Start-Sleep -Seconds 2"', "",
-    ].join("\r\n") : `set -e\necho started > ${marker}\n${command} || { echo git-failed > ${marker}; exit 1; }\necho git-ok > ${marker}\nsleep 2\n`;
+    ].join("\r\n") : `set -e\necho started > ${marker}\necho fixture-started\n${command} || { echo git-failed > ${marker}; exit 1; }\necho git-ok > ${marker}\nsleep 2\n`;
     const at = join(host.cwd, file), proof = join(host.cwd, marker);
     const effect = () => existsSync(proof) ? readFileSync(proof, "utf8").trim() : "not-started";
     writeFileSync(at, script, { flag: "wx" });
     try {
       prompts.push(prompt);
-      commands.push({ command: launch, lines: 0 });
+      commands.push({ command: launch, lines: 0, onTool: content => trace.tool(content) });
       const { turnId } = await change("AGENT_PROMPT", { chatId, prompt });
       expect(turnId).toBeTruthy();
       const activity = () => first.events().filter(row => row.chatId === chatId && row.turnId === turnId);
