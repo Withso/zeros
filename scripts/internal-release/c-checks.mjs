@@ -6,6 +6,8 @@ export const phases = [
 
 const steps = new Set([...phases, "runner", "cleanup", "enroll", "resume", "reconnect", "access", "worktree", "open-chat",
   "ssh-keygen", "ssh-key-acl", "ssh-config", "ssh-listen", "ssh-select", "ssh-grant", "ssh-session", "ssh-unknown", "ssh-clone", "ssh-clear"]);
+const commands = new Set(["resolve-conflict", "create-branch", "rename-branch", "switch-branch", "unexpected"]);
+const effects = new Set(["not-started", "started", "git-failed", "git-ok", "conflict-remains", "crlf", "different-text"]);
 const files = new Set(["native-c.test.mjs", "shared-release.mjs", "shared-peers.mjs", "c-git.mjs", "c-ssh.mjs", "c-live.mjs", "c-scripts.mjs"]);
 
 // The parent rereads a file in a home where scripts have run. Only closed vocabularies may reach stdout.
@@ -53,6 +55,9 @@ function diagnostic(value) {
     ...(typeof hostAlive === "boolean" && { hostAlive,
       hostExitCode: Number.isInteger(hostExitCode) && hostExitCode >= 0 && hostExitCode <= 0xffffffff ? hostExitCode : null,
       hostResponding: value.hostResponding === true, relayEnded: value.relayEnded === true, reconnected: reconnected === true }),
+    ...(commands.has(value?.command) && { command: value.command }),
+    ...(effects.has(value?.effect) && { effect: value.effect }),
+    ...(typeof value?.answered === "boolean" && { answered: value.answered, expired: value.expired === true, alreadyAnswered: value.alreadyAnswered === true }),
     ...(operations.has(operation) && { operation }),
     ...(reasons.has(reason) && { reason }),
     ...(files.has(file) && Number.isInteger(line) && line > 0 && line < 10000 && { file, line }),
@@ -61,16 +66,34 @@ function diagnostic(value) {
 
 export function journeyTrace() {
   let current = { step: "installed" };
+  const answered = new Set();
   return {
     step(step) { current = { step }; },
+    command(command) { current.command = command; },
+    effect(effect) { current.effect = effect; },
+    async attempt(step, check) {
+      this.step(step);
+      try { await check(); }
+      catch (error) { return this.failure(error); }
+    },
     watch(peer) {
       const device = { ...peer };
       for (const method of ["read", "operate", "answer", "connect"]) {
         device[method] = async (...args) => {
           const operation = method === "read" || method === "operate" ? args[0] : method;
-          const call = { step: current.step, operation };
+          const call = { step: current.step, operation, command: current.command };
+          if (method === "answer") {
+            call.expired = args[0].expiresAt <= Date.now();
+            call.alreadyAnswered = answered.has(args[0].requestId);
+            call.answered = false;
+          }
           current = call;
           const reply = await peer[method](...args);
+          if (method === "answer") {
+            call.expired ||= reply?.reason === "expired";
+            call.answered = reply?.ok === true && reply.result?.answered === true;
+            if (call.answered) answered.add(args[0].requestId);
+          }
           if (reply?.ok === false) call.reason = reasons.has(reply.error?.code) ? reply.error.code : reply.reason;
           return reply;
         };
@@ -103,8 +126,10 @@ export function journeyTrace() {
 export function report(platform, observed, completed, cleaned) {
   const checks = Object.fromEntries(phases.map(name => [name, observed?.[name] === true]));
   const ssh = observed?.ssh === "not available" ? "not available" : observed?.ssh === true;
-  const passed = completed && cleaned && Object.values(checks).every(Boolean);
+  const failures = Array.isArray(observed?.failures) ? observed.failures.slice(0, phases.length).map(diagnostic) : [];
+  const passed = completed && cleaned && !failures.length && Object.values(checks).every(Boolean);
   const sshFailure = observed?.sshFailure && diagnostic(observed.sshFailure);
   return { platform, ok: passed && !!ssh && !sshFailure, checks, ssh, cleaned,
-    ...(sshFailure && { sshFailure }), ...((!passed || (!ssh && !sshFailure)) && { failure: diagnostic(observed?.failure) }) };
+    ...(sshFailure && { sshFailure }), ...(failures.length && { failures }),
+    ...((!passed || (!ssh && !sshFailure)) && { failure: failures[0] ?? diagnostic(observed?.failure) }) };
 }
