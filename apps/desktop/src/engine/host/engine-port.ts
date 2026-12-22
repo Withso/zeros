@@ -1,3 +1,5 @@
+import { withHostGitActor } from "../git/host-git-environment";
+import type { HostGitActor } from "./git-actor";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
@@ -649,7 +651,7 @@ export class RealHostEnginePort implements HostEnginePort {
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, sender: input.sender, choice: input.choice, controllerId: input.scope?.controllerId,
+      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, choice: input.choice, controllerId: input.scope?.controllerId,
       authorize,
     });
   }
@@ -770,10 +772,10 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor }) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
-    return withWorkspaceGitMutation(proof.path, async () => {
+    return withHostGitActor(scope?.gitActor, () => withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
       if (request.operation === "checkout.write") {
         const { path: name, expectedDigest } = request.params;
@@ -913,7 +915,7 @@ export class RealHostEnginePort implements HostEnginePort {
         if (dispatched) throw new CheckoutUncertain();
         throw error;
       }
-    });
+    }));
   }
 
   private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView> {

@@ -2692,6 +2692,32 @@ describe("shared host turns", () => {
     expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
   });
 
+  it("requires the sender's current Git identity and never trusts a supplied name", async () => {
+    const host = await sharedChat();
+    const capabilities: RemoteGrant["repositories"][string] = [...ALL, "commit-local"];
+    host.grants[OTHER] = grantFor(OTHER, { web: capabilities });
+    const member = host.directory.member;
+    const actor = { name: "Contributor", githubUserId: "42", email: "42+contributor@users.noreply.github.com" };
+    let linked = false;
+    host.directory.member = (id, repo) => {
+      const current = member(id, repo);
+      return current && { ...current, capabilities, git: linked ? actor : null };
+    };
+    const commit = vi.fn(async (..._args: unknown[]) => ({ sha: "a".repeat(40), branch: "main" }));
+    Object.assign(host.port, { changeCheckout: commit });
+    const params = { message: "change", expectedIndexFingerprint: "a".repeat(64) };
+    const missing = request("git.commit", host.destination, params, other);
+    expect(await host.run(missing)).toMatchObject({ ok: false, error: { code: "git-actor-missing" } });
+    expect(await host.run(request("git.commit", host.destination, { ...params, gitActor: actor }, other))).toMatchObject({ ok: false });
+    expect(commit).not.toHaveBeenCalled();
+    linked = true;
+    expect(await host.run(missing)).toMatchObject({ ok: false, error: { code: "git-actor-missing" } });
+    expect(await host.run(request("git.commit", host.destination, params, other))).toMatchObject({ ok: true });
+    expect(commit.mock.calls[0]![4]).toMatchObject({ gitActor: { accountId: ownerId, ...actor } });
+    linked = false;
+    expect((commit.mock.calls[0]![3] as () => boolean)()).toBe(false);
+  });
+
   it("records and publishes the authenticated sender for a started prompt", async () => {
     const host = await sharedChat();
     const { workspaceId, chatId, turnId } = host;

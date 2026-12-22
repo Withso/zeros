@@ -1206,6 +1206,22 @@ describe("host session modes and models", () => {
     return { turnId, sessionId };
   }
 
+  it("reopens the provider under the next sender's Git identity, including an unlinked sender", async () => {
+    const h = harness({ bindings: bindingStore() });
+    h.gateway.newBinding = () => binding("native-1");
+    const actor = { accountId: randomUUID(), githubUserId: "42", name: "First", email: "first@users.noreply.github.com" };
+    const next = { accountId: randomUUID(), githubUserId: "43", name: "Second", email: "second@users.noreply.github.com" };
+    const first = await turn(h, { gitActor: actor });
+    const second = await turn(h, { gitActor: next });
+    await turn(h, { gitActor: null });
+    expect(h.gateway.sessions).toHaveLength(3);
+    expect(h.gateway.calls).toContain("end:" + first.sessionId);
+    expect(h.gateway.calls).toContain("end:" + second.sessionId);
+    expect(h.gateway.sessions.map(({ opts }) => opts.env.GIT_AUTHOR_NAME)).toEqual(["First", "Second", ""]);
+    expect(h.gateway.sessions.map(({ opts }) => opts.env.GIT_COMMITTER_EMAIL)).toEqual([actor.email, next.email, ""]);
+    await h.sessions.stop();
+  });
+
   const interpreter = { executable: "/opt/node", sha256: "b".repeat(64) };
   it.each([
     ["executable path", { executable: "/opt/other/claude" }],

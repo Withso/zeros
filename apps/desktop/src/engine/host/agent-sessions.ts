@@ -1,3 +1,5 @@
+import { gitActorEnvironment } from "../git/host-git-environment";
+import { sameGitActor, type HostGitActor } from "./git-actor";
 import { createHash } from "node:crypto";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -269,6 +271,7 @@ function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undef
 }
 
 type OpenSession = {
+  gitActor?: HostGitActor | null;
   runtime: HostAgentRuntime;
   provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
   /** Ends the session once it has had no turn for `HOST_IDLE_SESSION_MS`. */
@@ -300,6 +303,7 @@ export type HostPromptChoice = ReturnType<HostChatChoices["get"]>;
 export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ended";
 
 export type HostSessionStart = {
+  gitActor?: HostGitActor | null;
   chatId: string; turnId: string; provider: HostSessionProvider; cwd: string; nativeWorkspaceId: string; prompt: string;
   sender?: HostSender;
   choice?: HostPromptChoice;
@@ -903,7 +907,9 @@ export class HostAgentSessions {
     const existing = this.sessions.get(turn.chatId);
     if (existing) {
       this.sessions.delete(turn.chatId);
-      if (existing.provider === turn.provider && existing.nativeWorkspaceId === input.nativeWorkspaceId && sameRuntime(existing.runtime, runtime)) {
+      // A provider process inherits Git identity on launch and can outlive the sender's turn.
+      if (sameGitActor(existing.gitActor, input.gitActor) && existing.provider === turn.provider &&
+          existing.nativeWorkspaceId === input.nativeWorkspaceId && sameRuntime(existing.runtime, runtime)) {
         if (existing.idle) clearTimeout(existing.idle);
         existing.idle = undefined;
         this.sessions.set(turn.chatId, existing);
@@ -932,6 +938,7 @@ export class HostAgentSessions {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        ...gitActorEnvironment(input.gitActor),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
       },
@@ -989,7 +996,7 @@ export class HostAgentSessions {
     // Only a new session reports its default: a resumed one reports the model it was given.
     if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const session: OpenSession = {
-      provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId,
+      provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId,
       ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null, resumeId: bound?.resumeId } : {}),

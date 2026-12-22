@@ -1,3 +1,4 @@
+import { hostGitActor, sameGitActor, type HostGitActor } from "./git-actor";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteQueueEventSchema, type RemoteMessageEventSchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
@@ -93,7 +94,7 @@ export interface HostEnginePort {
   readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
   readonly publishingEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor }): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -136,7 +137,7 @@ export interface HostEnginePort {
   chatProvider?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
-  startTurn(input: { sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   busyForUpdate?(): boolean;
   /**
@@ -352,6 +353,7 @@ export interface HostAdapterDeps {
 /** Fixed, path-free error text for stored outcomes. */
 const FAILURES = {
   "queue-full": REMOTE_AUTHORITY_REFUSALS["queue-full"],
+  "git-actor-missing": REMOTE_AUTHORITY_REFUSALS["git-actor-missing"],
   "payer-unavailable": REMOTE_AUTHORITY_REFUSALS["payer-unavailable"],
   "chat-not-in-workspace": "That chat belongs to another workspace.",
   "chat-unavailable": "That chat id can't be used in this workspace.",
@@ -1834,12 +1836,16 @@ export class HostAdapter {
       const switching = operation === "git.checkoutBranch" || operation === "git.merge" || operation === "git.continue" ||
         operation === "git.abort";
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
+      const writesCommit = operation === "git.commit" || operation === "git.merge" || operation === "git.continue";
+      const actor = writesCommit ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
+      if (actor === null) throw new HostFailure("git-actor-missing");
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
         (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
+        (!actor || sameGitActor(actor, hostGitActor(this.deps.access, session.controllerId, target.repositoryId))) &&
         this.finalCheck(session, "read", target, workspaceId).ok;
       if (switching) this.membershipRevision++;
       const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize, {
-        ...session, workspaceId, bindingGeneration: target.bindingGeneration,
+        ...session, workspaceId, bindingGeneration: target.bindingGeneration, ...(actor && { gitActor: actor }),
       }).finally(() => {
         if (switching) this.membershipRevision++;
       });
@@ -1913,6 +1919,7 @@ export class HostAdapter {
       const turnId = admitted?.turnId ?? this.newId();
       // Durable before the provider starts: if the host stops before the
       // turn's last entry is recorded, the next start shows the gap.
+      const gitActor = hostGitActor(this.deps.access, session.controllerId, target.repositoryId);
       const provider = this.deps.port.chatProvider?.(chatId);
       if (this.prompts && (!provider || !this.deps.transcript)) throw new HostFailure("payer-unavailable");
       if (this.deps.transcript) {
@@ -1954,12 +1961,13 @@ export class HostAdapter {
       try {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
-          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender,
+          nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor,
           mayRunCommand: () => terminalAtStart && this.terminalAllowed(session, target, workspaceId),
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;
-            return last.check.ok && !this.prompts?.stopped(turnId) && this.accountCurrent(sender, target.repositoryId);
+            return last.check.ok && !this.prompts?.stopped(turnId) && this.accountCurrent(sender, target.repositoryId) &&
+              sameGitActor(gitActor, hostGitActor(this.deps.access, session.controllerId, target.repositoryId));
           },
         });
       } catch (error) {
