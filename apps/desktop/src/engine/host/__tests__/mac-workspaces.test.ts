@@ -523,7 +523,7 @@ it("keeps secrets, expired permissions and requests from an earlier turn on the 
   } finally { await close(); }
 });
 
-it("serves tracked files and changes only from a still-shared Mac checkout", async () => {
+async function sharedCheckout() {
   const { host, a, principal, identity, close } = await servedMac();
   vi.stubEnv("ZEROS_WORKSPACES_DIR", root);
   try {
@@ -541,6 +541,20 @@ it("serves tracked files and changes only from a still-shared Mac checkout", asy
     writeFileSync(join(checkout, "untracked"), "private");
     const destination = { kind: "workspace", hostId: identity.hostId, workspaceId: a.canonicalId };
     const read = (operation: string, params = {}) => host.adapter.read(principal, { principal, destination, operation, params });
+    return { host, a, read, checkout, file, git: (...args: string[]) => git(checkout, ...args), close: async () => {
+      vi.unstubAllEnvs();
+      await close();
+    } };
+  } catch (error) {
+    vi.unstubAllEnvs();
+    await close();
+    throw error;
+  }
+}
+
+it("serves tracked files and changes only from a still-shared Mac checkout", async () => {
+  const { host, a, read, checkout, file, close } = await sharedCheckout();
+  try {
     expect(await read("checkout.list")).toMatchObject({ ok: true, result: { paths: ["file"] } });
     expect(await read("checkout.read", { path: "file" })).toMatchObject({ ok: true, result: { text: "after\n" } });
     expect((await read("checkout.read", { path: "untracked" })).ok).toBe(false);
@@ -566,15 +580,64 @@ it("serves tracked files and changes only from a still-shared Mac checkout", asy
     selected = "all";
     rmSync(file);
     linkSync(join(checkout, "untracked"), file);
-    expect((await read("git.diff", { path: "file" })).ok).toBe(false);
     expect((await read("checkout.read", { path: "file" })).ok).toBe(false);
     rmSync(file);
     symlinkSync(join(checkout, "untracked"), file);
     expect((await read("checkout.read", { path: "file" })).ok).toBe(false);
     rmSync(join(checkout, ".git"));
     expect((await read("git.status")).ok).toBe(false);
+  } finally { await close(); }
+});
+
+it("reads a Mac workspace after an agent switches and renames the checked-out branch", async () => {
+  const { git, read, checkout, close } = await sharedCheckout();
+  try {
+    for (const args of [["switch", "-c", "feature"], ["branch", "-m", "renamed"]]) {
+      git(...args);
+      expect(await read("checkout.read", { path: "file" })).toMatchObject({ ok: true, result: { text: "after\n" } });
+      expect(await read("git.status")).toMatchObject({ ok: true, result: { files: [{ path: "file" }] } });
+      expect(await read("git.diff")).toMatchObject({ ok: true, result: { patch: expect.stringContaining("+after") } });
+      expect(getWorkspaceByPath(checkout)?.branch).toBe("work");
+    }
+  } finally { await close(); }
+});
+
+it("shows a changed tracked link alongside a regular diff without following that link", async () => {
+  const { git, read, checkout, close } = await sharedCheckout();
+  try {
+    const link = join(checkout, "link");
+    symlinkSync("file", link);
+    git("add", "link");
+    git("commit", "-m", "link");
+    rmSync(link);
+    symlinkSync("untracked", link);
+    const reply = await read("git.diff");
+    expect(reply).toMatchObject({ ok: true, result: { files: [{ path: "file" }, { path: "link" }],
+      patch: expect.stringContaining("+untracked") } });
+    expect(JSON.stringify(reply)).not.toContain("private");
+    expect((await read("checkout.read", { path: "link" })).ok).toBe(false);
+  } finally { await close(); }
+});
+
+it("rechecks after an index rewrite during a Mac status read and gives up after three tries", async () => {
+  const { git, read, close } = await sharedCheckout();
+  const worktree = await import("../../git/worktree");
+  const verify = worktree.workspaceOwnsManagedCheckout;
+  let rewrites = 2;
+  const check = vi.spyOn(worktree, "workspaceOwnsManagedCheckout").mockImplementation(async (...args) => {
+    const result = await verify(...args);
+    if (rewrites-- > 0) git("update-index", "--force-write-index");
+    return result;
+  });
+  try {
+    expect(await read("git.status")).toMatchObject({ ok: true, result: { files: [{ path: "file" }] } });
+    expect(check).toHaveBeenCalledTimes(3);
+    rewrites = 4;
+    check.mockClear();
+    expect((await read("git.status")).ok).toBe(false);
+    expect(check).toHaveBeenCalledTimes(3);
   } finally {
-    vi.unstubAllEnvs();
+    check.mockRestore();
     await close();
   }
 });

@@ -4,19 +4,22 @@ import type { CheckoutRead } from "../../../shared/remote-checkout-contract";
 import { allChangesFloor } from "../git/diff";
 import type { Workspace } from "../git/types";
 import { workspaceOwnsManagedCheckout } from "../git/worktree";
-import { openedAt, readCheckout, readDiff, regularPath } from "./checkout";
+import { openedAt, readCheckout, readDiff } from "./checkout";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity } from "./checkout-identity";
 
 function identity(ws: Workspace) {
   if (realpathSync(ws.path) !== ws.path || realpathSync(ws.repoRoot) !== ws.repoRoot) return null;
   const folder = directoryIdentity(ws.path);
   const git = managedGitIdentity(ws.path, ws.repoRoot, ws.branch, false);
-  if (!folder || !git || ("branch" in git && git.branch !== ws.branch)) return null;
+  if (!folder || !git) return null;
   const index = gitFileIdentity(path.join(git.admin, "index"));
   if (!index) return null;
   return {
-    stamp: JSON.stringify([ws.canonicalId, ws.path, ws.repoRoot, ws.branch, ws.baseBranch, folder, git.git, index]),
-    detached: "rebasingFrom" in git ? { rebasingFrom: git.rebasingFrom } : "detached" in git ? { detached: true as const } : undefined,
+    stamp: JSON.stringify([ws.canonicalId, ws.path, ws.repoRoot, ws.branch, ws.baseBranch, folder, git.git]),
+    index,
+    // Git may have switched branches before the Mac refreshed its workspace row.
+    checkedOut: "branch" in git ? git.branch : "rebasingFrom" in git ? { rebasingFrom: git.rebasingFrom }
+      : "detached" in git ? { detached: true as const } : undefined,
   };
 }
 
@@ -25,28 +28,39 @@ type Selected = () => Workspace | null;
 /** Git verifies the registration, then the synchronous checks pin it and
  * the tracked set across each read. The Mac never repairs a checkout here. */
 async function withCheckout<T>(selected: Selected, read: (ws: Workspace, current: () => boolean) => Promise<T>) {
-  const ws = selected();
-  if (!ws) return null;
   try {
-    const proof = identity(ws);
-    if (!proof || !await workspaceOwnsManagedCheckout(ws.id, proof.detached)) return null;
-    const current = () => {
+    const ws = selected();
+    const proof = ws && identity(ws);
+    if (!ws || !proof) return null;
+    const index = () => {
       const next = selected();
-      return !!next && identity(next)?.stamp === proof.stamp;
+      const check = next && identity(next);
+      return check?.stamp === proof.stamp ? check.index : null;
     };
-    if (!current()) return null;
-    const value = await read(ws, current);
-    return current() ? value : null;
+    // A concurrent Git command can replace the index without changing the
+    // checkout. Only that change is retryable, never a replacement workspace.
+    let expected: string | null = proof.index;
+    for (let attempt = 0; attempt < 3 && expected; attempt++) {
+      if (!await workspaceOwnsManagedCheckout(ws.id, proof.checkedOut)) return null;
+      const current = () => index() === expected;
+      if (current()) {
+        try {
+          const value = await read(ws, current);
+          if (current()) return value;
+        } catch {
+          if (current()) return null;
+        }
+      }
+      expected = index();
+    }
   } catch {
     return null;
   }
+  return null;
 }
 
 export function readMacDiff(selected: Selected, limits: { maxBytes: number; maxFiles: number }, file?: string) {
-  return withCheckout(selected, async ws => {
-    const diff = await readDiff(ws.path, limits, file);
-    return diff.files.every(entry => regularPath(ws.path, entry.path, true)) ? diff : null;
-  });
+  return withCheckout(selected, ws => readDiff(ws.path, limits, file));
 }
 
 export async function readMacCheckout(selected: Selected, request: CheckoutRead) {
