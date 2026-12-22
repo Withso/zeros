@@ -198,6 +198,8 @@ async function invite(page: Page, engine: string) {
     await until(() => asking);
     term.stdin.write(code + "\n");
     await dialog.waitFor({ state: "hidden", timeout });
+    // The command has its answer. cat would keep the shell open until its input ends.
+    term.stdin.end();
     await until(() => term.exitCode !== null);
     if (!await done) throw new Error("Pairing refused");
   } finally {
