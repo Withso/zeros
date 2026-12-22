@@ -209,6 +209,11 @@ export class HostControllers implements ControllerAuthority {
     return row?.revoked_at === null ? row.workspace_scope : undefined;
   }
 
+  /** When this controller was admitted, by this host's clock. */
+  pairedAt(controllerId: string): number | undefined {
+    return this.row(controllerId)?.issued_at;
+  }
+
   deviceKey(controllerId: string): string | undefined {
     const row = typeof controllerId === "string" ? this.row(controllerId) : undefined;
     return row?.credential_kind === "device" && row.device_key ? row.device_key : undefined;

@@ -1,4 +1,7 @@
+import { withHostGitActor } from "../git/host-git-environment";
+import type { HostGitActor } from "./git-actor";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
+import type { TerminalIsolation } from "./launch-decision";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
@@ -155,6 +158,10 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly sessionCommand?: HostEnginePort["sessionCommand"];
   readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  /** Bubblewrap's shell is tested to reach one checkout only. The others wait for the same proof on their own system. */
+  get terminalIsolation(): TerminalIsolation {
+    return !this.terminals ? "none" : process.platform === "linux" ? "anyone" : "trusted";
+  }
   /**
    * Provider sign-ins, on a host with an inventory: terminals that run a
    * provider's own login outside any workspace sandbox. They need no terminal
@@ -632,6 +639,18 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  chatProvider(chatId: string) {
+    return getChat(chatId)?.agentId ?? null;
+  }
+
+  chatChoice(chatId: string) {
+    return hostChatChoices.get(chatId);
+  }
+
+  async steerTurn(chatId: string, turnId: string, prompt: string, authorize: () => boolean) {
+    return this.sessions?.steer(chatId, turnId, prompt, authorize) ?? "queued" as const;
+  }
+
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
     if (this.sessions) return this.startSessionTurn(this.sessions, input);
     if (this.textTurns === null) return false;
@@ -653,7 +672,7 @@ export class RealHostEnginePort implements HostEnginePort {
       });
     }
     // Nothing is awaited between this check and the start.
-    if (!input.authorize()) return false;
+    if (!input.authorize() || input.dispatch?.() === false) return false;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
     return true;
   }
@@ -681,8 +700,8 @@ export class RealHostEnginePort implements HostEnginePort {
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
-      authorize,
+      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, choice: input.choice, controllerId: input.scope?.controllerId,
+      authorize, dispatch: input.dispatch,
     });
   }
 
@@ -805,12 +824,12 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
     if (!proof) return null;
-    return withWorkspaceGitMutation(proof.path, async () => {
+    return withHostGitActor(scope?.gitActor, () => withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
       if (request.operation === "checkout.write") {
         const { path: name, expectedDigest } = request.params;
@@ -882,8 +901,9 @@ export class RealHostEnginePort implements HostEnginePort {
       try {
         if (request.operation === "git.fetch" || request.operation === "git.push") {
           const root = this.repositories.recordedRoot(repositoryId);
-          if (!root || !scope || !this.publishing) return null;
-          return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
+          const publishing = scope?.publishing ?? this.publishing;
+          if (!root || !scope || !publishing || !authorize()) return null;
+          return await exchangeBranch(publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn);
         }
         if (isRefChange(request)) {
@@ -1012,7 +1032,7 @@ export class RealHostEnginePort implements HostEnginePort {
         if (dispatched) throw new CheckoutUncertain();
         throw error;
       }
-    });
+    }));
   }
 
   private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }, file?: string): Promise<HostDiffView> {

@@ -1,3 +1,5 @@
+import type { RemoteSender } from "@zeros/protocol/remote-authority";
+import type { HostSender } from "./prompt-queue";
 import type Database from "better-sqlite3";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
@@ -19,7 +21,7 @@ import { openSqlite } from "../db/sqlite";
  */
 
 export type HostTranscriptEntry =
-  | { seq: number; turnId: string; kind: "user"; text: string; recordedAt: number }
+  | { seq: number; turnId: string; kind: "user"; text: string; sender?: RemoteSender | null; recordedAt: number }
   | { seq: number; turnId: string; kind: "text"; text: string; recordedAt: number }
   | { seq: number; turnId: string; kind: "done"; stopReason: string; recordedAt: number }
   /** The agent asked for a capability its turn's owner isn't granted, so the host never offered it (schema 8). */
@@ -31,7 +33,8 @@ export type HostTranscriptEntry =
 
 /** One entry's content, as the adapter hands it over. */
 export type HostTranscriptEntryInput =
-  | { kind: "user" | "text"; text: string }
+  | { kind: "user"; text: string; sender?: HostSender }
+  | { kind: "text"; text: string }
   | { kind: "done"; stopReason: string }
   | { kind: "update"; update: RemoteAgentUpdate }
   | { kind: "refused"; capability: "edit"; reason: "capability-not-granted" };
@@ -65,19 +68,29 @@ const windowBytes = (row: Row) => {
 
 export type HostTranscriptTurn = { workspaceId: string; bindingGeneration: number; chatId: string; turnId: string };
 
+/** The sender belongs to a specific user entry. A steer can share the turn
+ * with a prompt from a different device. Writes join the append transaction. */
+export interface HostTranscriptSenders {
+  set(turnId: string, seq: number, sender: HostSender): void;
+  get(turnId: string, seq: number): RemoteSender | null;
+}
+
 export class HostTranscript {
-  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {}
+  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now,
+    private readonly senders?: HostTranscriptSenders) {}
 
   /**
    * Durable evidence that a turn's transcript is not yet whole, written before
    * the provider starts. It stays until the turn's `done` entry is recorded;
    * a host that starts and finds it writes a gap (see host-db's recovery).
    */
-  openTurn(turn: HostTranscriptTurn): void {
-    withImmediate(this.db, () => {
+  openTurn(turn: HostTranscriptTurn, provider?: string): void {
+    this.db.transaction(() => {
+      if (provider) this.db.prepare("INSERT INTO host_turn_payers (turn_id, source, provider) VALUES (?, 'machine', ?)")
+        .run(turn.turnId, provider);
       this.db.prepare(`INSERT INTO host_transcript_turns (turn_id, workspace_id, binding_generation, chat_id, unrecorded, opened_at)
         VALUES (?, ?, ?, ?, 0, ?)`).run(turn.turnId, turn.workspaceId, turn.bindingGeneration, turn.chatId, this.now());
-    });
+    }).immediate();
   }
 
   /** A turn that never started reported nothing, so its transcript is whole. */
@@ -104,7 +117,7 @@ export class HostTranscript {
     // A refusal's reason is fixed: only the capability is stored.
     const body = input.kind === "done" ? input.stopReason : input.kind === "refused" ? input.capability
       : input.kind === "update" ? JSON.stringify(input.update) : input.text;
-    return withImmediate(this.db, () => {
+    return this.db.transaction(() => {
       const last = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?")
         .get(input.workspaceId, input.chatId) as { seq: number };
       let seq = last.seq + 1;
@@ -116,6 +129,10 @@ export class HostTranscript {
         seq += 1;
       }
       insert.run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, input.kind, body, now);
+      if (input.kind === "user" && input.sender) {
+        if (!this.senders) throw new Error("Transcript sender storage unavailable");
+        this.senders.set(input.turnId, seq, input.sender);
+      }
       if (options.missingBefore && options.missingBefore > 0) {
         this.db.prepare("UPDATE host_transcript_turns SET unrecorded = 0 WHERE workspace_id = ? AND binding_generation = ? AND chat_id = ?")
           .run(input.workspaceId, input.bindingGeneration, input.chatId);
@@ -124,7 +141,7 @@ export class HostTranscript {
       }
       if (input.kind === "done") this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(input.turnId);
       return seq;
-    });
+    }).immediate();
   }
 
   previews(workspaceId: string, generation: number, chatIds: readonly string[]) {
@@ -167,7 +184,7 @@ export class HostTranscript {
     const limit = input.limit ?? REMOTE_SEARCH_DEFAULT_LIMIT;
     const query = messageSearchInput(input.query, limit + 1);
     const memory = openSqlite(":memory:");
-    type Hit = RemoteMessageSearchResult["hits"][number];
+    type Hit = RemoteMessageSearchResult["hits"][number] & { sender?: RemoteSender | null };
     const index = new MessageSearchIndex<Hit>({
       exec: sql => memory.exec(sql),
       prepare: sql => memory.prepare<(string | number)[], Record<string, unknown>>(sql),
@@ -209,6 +226,7 @@ export class HostTranscript {
             const previous: Hit | undefined = key ? keyed.get(key)
               : entry.kind !== "user" && trailing?.turnId === entry.turnId ? trailing.hit : undefined;
             const hit: Hit = previous ?? { chatId, seq, recordedAt: entry.recordedAt, text: "" };
+            if (entry.kind === "user" && this.senders) hit.sender = this.senders.get(entry.turnId, seq);
             hit.text += text;
             if (!previous) messages.push(hit);
             if (key) keyed.set(key, hit);
@@ -259,7 +277,11 @@ export class HostTranscript {
     }
     const hasOlder = rows.length > picked.length;
     return {
-      entries: picked.reverse().map(entryOf),
+      entries: picked.reverse().map(row => {
+        const entry = entryOf(row);
+        if (entry.kind === "user" && this.senders) entry.sender = this.senders.get(entry.turnId, entry.seq);
+        return entry;
+      }),
       hasOlder,
     };
   }

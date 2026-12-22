@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -28,6 +28,21 @@ vi.mock("node:fs", async load => {
   }) as typeof real.lstatSync;
   return { ...real, lstatSync, default: { ...real, lstatSync } };
 });
+
+it("commits as each initiator without changing the checkout or earlier commits", async () => {
+  const c = await checkout();
+  const actors = ["One", "Two"].map((name, index) => ({ name, accountId: randomUUID(), githubUserId: String(index + 1),
+    email: name.toLowerCase() + "@users.noreply.github.com" }));
+  for (const actor of actors) {
+    writeFileSync(join(c.path, "README.md"), actor.name);
+    await c.change("git.stage", { paths: ["README.md"] });
+    const expectedIndexFingerprint = (await c.status()).indexFingerprint;
+    await c.change("git.commit", { message: actor.name, expectedIndexFingerprint }, actor);
+  }
+  expect(c.git(c.path, "log", "-2", "--format=%an %ae %cn %ce").split("\n")).toEqual(
+    actors.reverse().map(({ name, email }) => [name, email, name, email].join(" ")));
+  expect(c.git(c.path, "config", "user.name")).toBe("Fixture");
+}, windowsTimeout(30_000));
 
 it("stops a diverged merge at its conflicts, shows each side, and records the reviewed resolution", async () => {
   const c = await checkout();

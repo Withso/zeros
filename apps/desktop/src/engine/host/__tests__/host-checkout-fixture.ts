@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { onTestFinished } from "vitest";
 import { checkoutReadResults, checkoutWriteResults, checkoutWrites } from "../../../../shared/remote-checkout-contract";
 import { getWorkspaceById } from "../../git/state";
+import type { HostGitActor } from "../git-actor";
 import { RealHostEnginePort } from "../engine-port";
 import { publishBinding } from "../publish-branch";
 import { HostRepositories } from "../repositories";
@@ -54,9 +55,9 @@ export async function checkout(options = { publishing: true }) {
   const nativeWorkspaceId = port.allocateNativeWorkspaceId("merge");
   await port.createWorkspace({ operationId: randomUUID(), workspaceId, nativeWorkspaceId, repositoryId: "web" });
   const path = getWorkspaceById(nativeWorkspaceId)!.path;
-  const change = async (operation: string, params: Record<string, unknown>) => {
+  const change = async (operation: string, params: Record<string, unknown>, gitActor?: HostGitActor) => {
     const parsed = checkoutWrites[operation as keyof typeof checkoutWrites].parse(params);
-    const result = await port.changeCheckout(nativeWorkspaceId, "web", { operation, params: parsed } as never, () => true, scope);
+    const result = await port.changeCheckout(nativeWorkspaceId, "web", { operation, params: parsed } as never, () => true, { ...scope, gitActor });
     if (result !== null) checkoutWriteResults[operation as keyof typeof checkoutWriteResults].parse(result);
     return result as Record<string, unknown> | null;
   };

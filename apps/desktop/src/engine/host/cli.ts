@@ -25,7 +25,7 @@ export interface HostCliIo {
 }
 
 export interface HostCliDeps {
-  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort">;
+  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
   untilStopped?: () => Promise<void>;

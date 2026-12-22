@@ -242,7 +242,7 @@ describe("host agent sessions", () => {
 
   it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
     // A new gateway method fails this until its sandbox and network are decided, with a real Codex test where it can change them.
-    type Decided = "newSession" | "prompt" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
+    type Decided = "newSession" | "prompt" | "steer" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
       // Opens the thread under the chat's mode's host profile, as newSession does (host-codex-sandbox: resumed sessions).
       | "loadSession"
       // Only Ask and Read-Only; each turn then names that mode's host profile (host-codex-sandbox: live switch).
@@ -255,6 +255,16 @@ describe("host agent sessions", () => {
     expect(decided).toBe(true);
     expect(codexHostProfile("ask")).toBe(CODEX_HOST_PROFILES.ask);
     expect(codexHostProfile("read-only")).toBe(CODEX_HOST_PROFILES.readOnly);
+  });
+
+  it("keeps the originating device limit with the sender and refuses a mismatched device", async () => {
+    const h = harness();
+    const sender = { accountId: randomUUID(), controllerId: randomUUID(), operationId: randomUUID() };
+    expect(h.start({ sender, controllerId: randomUUID() }).started).toBe(false);
+    expect(h.start({ sender }).started).toBe(true);
+    expect(h.start({ chatId: "c2", controllerId: sender.controllerId }).started).toBe(true);
+    expect(h.start({ chatId: "c3", controllerId: sender.controllerId }).started).toBe(false);
+    await h.sessions.stop();
   });
 
   it("refuses a turn it can't run, without opening anything", async () => {
@@ -1198,6 +1208,22 @@ describe("host session modes and models", () => {
     return { turnId, sessionId };
   }
 
+  it("reopens the provider under the next sender's Git identity, including an unlinked sender", async () => {
+    const h = harness({ bindings: bindingStore() });
+    h.gateway.newBinding = () => binding("native-1");
+    const actor = { accountId: randomUUID(), githubUserId: "42", name: "First", email: "first@users.noreply.github.com" };
+    const next = { accountId: randomUUID(), githubUserId: "43", name: "Second", email: "second@users.noreply.github.com" };
+    const first = await turn(h, { gitActor: actor });
+    const second = await turn(h, { gitActor: next });
+    await turn(h, { gitActor: null });
+    expect(h.gateway.sessions).toHaveLength(3);
+    expect(h.gateway.calls).toContain("end:" + first.sessionId);
+    expect(h.gateway.calls).toContain("end:" + second.sessionId);
+    expect(h.gateway.sessions.map(({ opts }) => opts.env.GIT_AUTHOR_NAME)).toEqual(["First", "Second", ""]);
+    expect(h.gateway.sessions.map(({ opts }) => opts.env.GIT_COMMITTER_EMAIL)).toEqual([actor.email, next.email, ""]);
+    await h.sessions.stop();
+  });
+
   const interpreter = { executable: "/opt/node", sha256: "b".repeat(64) };
   it.each([
     ["executable path", { executable: "/opt/other/claude" }],
@@ -1337,6 +1363,41 @@ describe("host session modes and models", () => {
     expect(h.gateway.calls).not.toContain(`model:${sessionId}:new`);
     expect(h.gateway.calls).toContain(`end:${sessionId}`);
     expect(h.gateway.sessions).toHaveLength(1);
+  });
+
+  it("uses a waiting message's choices without changing later chat settings", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "later" } });
+    const gateway = new FakeGateway();
+    gateway.modes = opened;
+    gateway.advertised = [{ value: "earlier" }, { value: "later" }];
+    const h = harness({ choices, gateway });
+    const { turnId } = h.start({ choice: { modeId: "plan", modelId: "earlier" } });
+    const sessionId = await h.session();
+    gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "earlier" });
+    expect(choices.get("chat-1")).toEqual({ modeId: null, modelId: "later" });
+  });
+
+  it("checks the same live turn again at steer dispatch and never retries ambiguous delivery", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    const steer = vi.fn(async (_provider, _id, _text, current: () => boolean) => {
+      expect(current()).toBe(true);
+      return "delivered" as const;
+    });
+    Object.assign(h.gateway, { steer });
+    const send = () => h.sessions.steer("chat-1", turnId, "update", () => true);
+    expect(await send()).toBe("steered");
+    expect(steer).toHaveBeenCalledWith("claude", sessionId, [{ type: "text", text: "update" }], expect.any(Function));
+    steer.mockRejectedValueOnce(new Error());
+    expect(await send()).toBe("interrupted");
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(steer.mock.calls[0]![3]()).toBe(false);
+    expect(await send()).toBe("turn-ended");
+    expect(steer).toHaveBeenCalledTimes(2);
   });
 
   it("opens and resumes a session in the chat's chosen mode and model, once each is checked", async () => {

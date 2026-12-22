@@ -74,7 +74,8 @@ export async function installedDirectHost({ localModel = false, terminals = fals
     git("add", "README.md");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "test");
     expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]).exit).toBe(0);
-    const start = async () => {
+    const start = async (origin?: string) => {
+      if (origin) Object.assign(env, { ZEROS_HOST_CONTROL_PLANE_ORIGIN: origin });
       const host = terminal(["host", "start"], [["Host unlock phrase", phrase]], script, terminals ? ["--terminal"] : []);
       await expect.poll(host.ready, { timeout: 15000 }).toBe(true);
       return host;
