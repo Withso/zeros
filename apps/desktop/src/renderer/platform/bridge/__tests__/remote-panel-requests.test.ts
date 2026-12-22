@@ -139,6 +139,7 @@ describe("Git", () => {
       { path: "clash.ts", index: "U", worktree: "U" }, { path: "added-twice.ts", index: "A", worktree: "A" },
     ], { operation: { kind: "merge", target: "e".repeat(40) } }));
     expect(await bridgeGitStatus(runtime, key, { includeTracking: true })).toEqual({
+      indexFingerprint: digest,
       staged: [{ path: "both.ts", status: "modified" }, { path: "new.ts", status: "added" }],
       unstaged: [{ path: "both.ts", status: "modified" }, { path: "gone.ts", status: "deleted" }],
       untracked: [], conflicted: [{ path: "clash.ts", status: "conflicted" }, { path: "added-twice.ts", status: "conflicted" }], conflictState: "merge",
@@ -221,6 +222,60 @@ describe("Git", () => {
         runtime.dispose();
         setRemoteRouter(null);
       }
+    });
+
+    describe("and names what Git doesn't track", () => {
+      /** Counts both lists as one, tracked first. */
+      const listed = (changed: () => Changed[], names: () => string[], allowed = true): Read => (operation, { includeUntracked, offset = 0, limit = 200 }) => {
+        expect(operation).toBe("git.status");
+        const tracked = changed(), from = offset as number, to = from + (limit as number), shown = !!includeUntracked && allowed;
+        const untracked = shown ? names() : [];
+        return ok({
+          indexFingerprint: digest, files: tracked.slice(from, to), ...(shown && { untracked: untracked.slice(Math.max(0, from - tracked.length), Math.max(0, to - tracked.length)) }),
+          truncated: to < tracked.length + untracked.length,
+        });
+      };
+      const names = (count: number) => Array.from({ length: count }, (_, n) => `new/${String(n).padStart(4, "0")}.ts`);
+
+      it("reaches all of them, wherever a page ends", async () => {
+        for (const [tracked, untracked] of [[0, 3], [0, 450], [199, 2], [200, 1], [201, 900], [450, 0]] as const) {
+          const { reads } = setup(listed(() => many(tracked), () => names(untracked)), undefined, { ...REVISIONS, "git.status": 3 });
+          const status = await bridgeGitStatus(runtime, key);
+          expect(status.unstaged.map(file => file.path)).toEqual(many(tracked).map(file => file.path));
+          expect(status.untracked).toEqual(names(untracked));
+          expect(status).toMatchObject({ indexFingerprint: digest });
+          expect(reads.mock.calls.every(call => (call[3] as { includeUntracked?: boolean }).includeUntracked === true)).toBe(true);
+          runtime.dispose();
+          setRemoteRouter(null);
+        }
+      });
+
+      it("starts again when one is gone between two pages", async () => {
+        let left = names(450), asked = 0;
+        const { reads } = setup(listed(() => many(10), () => left), undefined, { ...REVISIONS, "git.status": 3 });
+        const answer = reads.getMockImplementation()!;
+        reads.mockImplementation(async (...call) => {
+          const result = await answer(...call);
+          if ((asked += 1) === 1) left = left.slice(3);
+          return result;
+        });
+        expect((await bridgeGitStatus(runtime, key)).untracked).toEqual(left);
+      });
+
+      it("shows only the asked paths, and none where the host may not name them", async () => {
+        setup(listed(() => many(2), () => names(3)), undefined, { ...REVISIONS, "git.status": 3 });
+        expect((await bridgeGitStatus(runtime, key, { paths: ["new/0001.ts"] })).untracked).toEqual(["new/0001.ts"]);
+        runtime.dispose();
+        setRemoteRouter(null);
+        setup(listed(() => many(2), () => names(3), false), undefined, { ...REVISIONS, "git.status": 3 });
+        expect(await bridgeGitStatus(runtime, key)).toMatchObject({ untracked: [], unstaged: [{}, {}] });
+      });
+
+      it("never asks an older host for them", async () => {
+        const { reads } = setup(host(() => many(2)), undefined, REVISIONS);
+        await bridgeGitStatus(runtime, key);
+        expect(reads.mock.calls.map(call => call[3])).toEqual([{ includeOperation: true, offset: 0, limit: 200 }]);
+      });
     });
 
     it("starts the list again when it changed between two pages, and never shows one with a hole", async () => {

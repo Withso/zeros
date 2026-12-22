@@ -66,7 +66,9 @@ export const checkoutReads = {
     path: checkoutPath, encoding: encoding.optional(), maxBytes: z.int().positive().max(MAX_TRANSFER_BYTES).optional(),
     offset: z.int().min(0).max(MAX_RESUMABLE_BYTES).optional(),
   }).refine(params => (params.maxBytes === undefined && params.offset === undefined) || params.encoding === "base64"),
-  "git.status": page.extend({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
+  "git.status": page.extend({
+    includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional(), includeUntracked: z.literal(true).optional(),
+  }),
   "git.hasChanges": empty,
   "git.log": page,
   "git.stashList": page,
@@ -152,6 +154,8 @@ export const checkoutWrites = {
 const status = z.strictObject({
   indexFingerprint: digest, truncated: z.boolean(),
   files: z.array(z.strictObject({ path: checkoutPath, index: z.string().length(1), worktree: z.string().length(1) })).max(MAX_ENTRIES),
+  /** Only when asked for. `offset`, `limit` and `truncated` count these on from `files`, in one list. */
+  untracked: z.array(checkoutPath).max(MAX_ENTRIES).optional(),
 });
 
 export const checkoutReadResults = {
