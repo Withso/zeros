@@ -238,6 +238,17 @@ describe("several computers", () => {
       expect(tries.map(entry => entry.at).slice(1)).toEqual([retryAt]);
     });
 
+    it("comes back when the fresh start the window asked for fails", async () => {
+      const world = await left(), { service, tries } = world;
+      const resync = service.resync(OWNER, id(1));
+      world.drop();
+      await turn();
+      expect(tries).toHaveLength(2);
+      tries[1]!.fail();
+      expect(await resync).toMatchObject({ ok: false });
+      expect(await next(world)).toBe(2);
+    });
+
     it("is tried again after a Connect it didn't answer", async () => {
       const { service, tries } = several(1);
       service.setEnabled(OWNER, true);

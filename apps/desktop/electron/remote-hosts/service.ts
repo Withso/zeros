@@ -1629,18 +1629,22 @@ export class RemoteHostsService {
     this.sessions.delete(hostId);
     controller.requireSnapshot(hostId);
     await session.ended;
-    // The connection is made again only under the admission this request began with: a gate turned off and on,
-    // another account, a revalidation or a replacement pairing meanwhile needs a new explicit Connect.
+    // This request goes on only under the admission it began with: not after a gate turned off and on,
+    // another account, a revalidation or a replacement pairing meanwhile.
     if (this.generation !== generation || this.owner !== owner || this.current() !== controller) return refuse("feature-off");
     const changed = this.refusal(caller);
-    if (changed) return changed;
-    if (this.suspensions !== suspensions) return refuse("revalidating");
+    if (changed || this.suspensions !== suspensions) {
+      this.comeBack(hostId, 1);
+      return changed ?? refuse("revalidating");
+    }
     if (this.disconnects.get(hostId) !== ended) return refuse("not-connected");
     const now = controller.paired().find(entry => entry.hostId === hostId);
     if (pairing === undefined || now?.pairingAlias !== pairing) return refuse("not-paired");
     // A grant that lapsed while the old connection ended needs the owner's explicit Connect, which can find a renewed one.
     if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
-    return this.reach(caller, hostId);
+    const reply = await this.reach(caller, hostId);
+    if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
+    return reply;
   }
 
   // ── Sends that may have run ────────────────────────────
