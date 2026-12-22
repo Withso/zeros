@@ -19,25 +19,32 @@ vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await o
 import { panelFailure } from "../../../platform/bridge/remote-unavailable";
 import { RemoteGitActions } from "../remote-git-actions";
 import { AGENT_WORKING_REASON } from "../use-agent-working";
+import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
+import { isNewRemoteChat, newRemoteChat } from "../../../state/remote-new-chats";
+import { useWorkspaceStore } from "../../../state/workspace-store";
 
+const lists = new Map<unknown, unknown>();
 const EVERYTHING = ["read", "edit", "commit-local", "push-publish", "run-agent"];
 /** What the computer answers. */
-let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[] };
+let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[] };
+const CLAUDE = { provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [] };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   for (const mock of [h.push, h.pull, h.error]) mock.mockClear();
   h.chat = `remote:${HOST}:44444444-4444-4444-8444-444444444444:55555555-5555-4555-8555-555555555555`;
-  c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", changed: false, head: "b", all: 1, publication: {}, fails: false, turnId: null, acts: [] };
+  c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", changed: false, head: "b", all: 1, publication: {}, fails: false, turnId: null, acts: [], operated: [], refuses: false, failing: "", agents: [CLAUDE] };
   const answers: Record<string, () => unknown> = {
     "git.hasChanges": () => ({ changed: c.changed }), "git.status": () => ({ operation: c.operation, files: [] }),
     "git.log": () => ({ commits: [{ sha: c.head }] }), "git.changeCounts": () => ({ all: c.all }),
   };
   h.bridge = {
-    accessKey: () => String(c.key), connected: () => c.connected,
+    accessKey: () => String(c.key), connected: () => c.connected, host: () => ({ name: "studio" }),
+    agentLists: { subscribe: () => () => {}, view: () => lists.get(c.agents) ?? lists.set(c.agents, { agents: c.agents, checkedAt: 1 }).get(c.agents) },
+    operate: async (_to: unknown, operation: string, params: unknown) => { if (c.refuses) return { ok: false, reason: "refused" }; c.operated.push([operation, params]); return { ok: true }; },
     queues: { subscribe: () => () => {}, view: () => ({ turnId: c.turnId, choice: { modeId: "plan", modelId: null } }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
     panelHost: () => ({
       publication: c.publication, supports: async () => true, access: async () => ({ github: c.github, may: { agents: c.capabilities.includes("run-agent"), capabilities: c.capabilities } }),
-      read: async (operation: string) => { if (c.fails) throw new Error("gone"); return answers[operation]!(); },
+      read: async (operation: string) => { if (c.fails || c.failing === operation) throw new Error("gone"); return answers[operation]!(); },
     }),
   } as never;
 });
@@ -116,6 +123,57 @@ it("keeps the last known action in place through a failed read and a lost connec
   expect(h.push).not.toHaveBeenCalled();
   await row.after({ fails: false });
   expect([row.text, row.off]).toEqual(["Push", null]);
+});
+
+it("commits from a chat nobody has written in yet, once its computer has the chat", async () => {
+  const chat = newRemoteChat(KEY);
+  useWorkspaceStore.getState().dispatch({ type: "ADD_CHAT", chat });
+  h.chat = chat.id;
+  c.changed = true;
+  const row = await show();
+  expect([row.text, row.off]).toEqual(["Commit", null]);
+  await row.press();
+  expect(c.operated).toMatchObject([["chats.upsert", { chat: { chatId: parseRemoteScopedId(chat.id)!.id, agentId: "claude", title: "Commit all changes" } }]]);
+  expect(c.acts).toMatchObject([{ do: "save", text: "Commit all changes." }]);
+  expect(isNewRemoteChat(chat.id)).toBe(false);
+});
+
+it("sends nothing from a new chat its computer refuses, or where no agent is ready", async () => {
+  const chat = newRemoteChat(KEY);
+  useWorkspaceStore.getState().dispatch({ type: "ADD_CHAT", chat });
+  h.chat = chat.id;
+  Object.assign(c, { changed: true, refuses: true });
+  const row = await show();
+  await row.press();
+  expect([c.acts, h.error.mock.calls.length, isNewRemoteChat(chat.id)]).toEqual([[], 1, true]);
+  await row.after({ refuses: false, agents: [{ ...CLAUDE, signIn: "signed-out" }] });
+  expect(row.off).toBe("No agent is ready on studio");
+  await row.press();
+  expect(c.acts).toEqual([]);
+});
+
+it.each(["git.changeCounts", "git.status", "git.log"])("still offers Commit when %s fails", async operation => {
+  Object.assign(c, { changed: true, failing: operation });
+  expect((await show()).text).toBe("Commit");
+});
+
+it("asks again by itself after a failed read, and shows nothing before the first answer", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  c.fails = true;
+  const parent = document.createElement("div"), root = createRoot(parent);
+  onTestFinished(() => act(() => root.unmount()));
+  await act(async () => { root.render(createElement(RemoteGitActions, { workspace: { id: KEY, path: KEY, placement: "remote", branch: "topic", baseBranch: "main" } as never, active: true })); await vi.advanceTimersByTimeAsync(0); });
+  expect(parent.querySelectorAll("button")).toHaveLength(0);
+  c.fails = false;
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(parent.textContent).toBe("Push");
+});
+
+it("says that its computer is away, before anything was ever read", async () => {
+  c.connected = false;
+  const row = await show();
+  expect([row.text, row.off]).toEqual(["Create PR", "Connect to the other computer first."]);
 });
 
 it("says nothing when the person themselves chose Cancel in the GitHub question", async () => {
