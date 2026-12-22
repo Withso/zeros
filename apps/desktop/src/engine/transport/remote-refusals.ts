@@ -103,6 +103,10 @@ export function readForSession(request: unknown, result: HostResult, structured:
     if (!Array.isArray(list?.agents)) return result;
     return { ...result, result: { ...list, agents: (list.agents as Record<string, unknown>[]).map(row => rowForSession(row, agentSessions)) } };
   }
+  if (operation === "messages.search" && !authority) {
+    const search = result.result as { hits: { sender?: unknown }[] };
+    return { ...result, result: { ...search, hits: search.hits.map(({ sender: _sender, ...hit }) => hit) } };
+  }
   if (operation !== "messages.window") return result;
   return { ...result, result: entriesFor(result.result as WithEntries, structured, agentSessions, authority) };
 }
