@@ -113,6 +113,8 @@ export class DevicePrompts {
     if (event.kind !== "message" || event.state === "queued") return;
     const state = this.chats.get(keyOf({ hostId, workspaceId: event.workspaceId, chatId: event.chatId }));
     const scope = state && this.deps.scope(state.chat), queue = this.deps.queue();
+    // Anyone's message leaving makes room there.
+    if (state?.problem === "queue-full") void this.send(state);
     if (!state || !scope || !queue || event.sender.controllerId !== scope.deviceId) return;
     const { operationId } = event;
     try {

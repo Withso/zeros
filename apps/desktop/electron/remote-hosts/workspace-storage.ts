@@ -167,6 +167,7 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Prompt | null>;
+  restoreUnsent(scope: RemoteScope, operationId: string): Promise<void>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
   dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
@@ -322,6 +323,10 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       const { state: _, target: _target, receiptHeld: _held, ...claimed } = head;
       return Object.freeze(claimed);
     }, writable)),
+    restoreUnsent: (scope, id) => protect(() => update(scope, items => {
+      const sent = uncertain(items, id);
+      if (sent && !sent.receiptHeld) sent.state = "unsent";
+    })),
     noteReceipt: (scope, id) => protect(() => update(scope, items => {
       const sent = uncertain(items, id);
       if (sent) sent.receiptHeld = true;

@@ -159,6 +159,20 @@ describe("prompts this device keeps for a chat on another computer", () => {
     await expect.poll(w.view).toEqual({ here: [], failed: [] });
   });
 
+  it("stop at a full chat, which hands one back, and follow once there is room", async () => {
+    const w = await world();
+    await w.offline();
+    for (let n = 1; n <= 35; n += 1) expect(await w.save(n)).toMatchObject({ ok: true });
+    await w.connect();
+    const full = await w.view();
+    expect(full).toMatchObject({ failed: ["prompt 34"], problem: "queue-full" });
+    expect(full.here.slice(-2)).toEqual(["prompt 33: waiting", "prompt 35: unsent"]);
+    w.finish();
+    await expect.poll(async () => (await w.view()).here.at(-1), { timeout: 5_000 }).toBe("prompt 35: waiting");
+    expect(await w.view()).not.toHaveProperty("problem");
+    expect(w.prompts()).toEqual(["prompt 1", "prompt 2"]);
+  });
+
   it("go out once the account was checked again", async () => {
     const w = await world();
     let token: number | null = null;

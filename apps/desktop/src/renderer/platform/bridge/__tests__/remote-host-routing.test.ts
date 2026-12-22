@@ -383,6 +383,18 @@ describe("typed remote reads", () => {
     expect(await operated).toEqual({ ok: false, reason: "uncertain", operationId: CHAT });
   });
 
+  it.each([true, false])("say that a refused operation never started, host still connected: %s", async stays => {
+    const refused = { ok: false, started: false as const, reason: "capability-not-granted", operationId: CHAT };
+    let release: (value: typeof refused) => void = () => {};
+    const operate = vi.fn(() => new Promise<typeof refused>(resolve => { release = resolve; }));
+    const held = bridge({ commands: commands({ operate }) });
+    const operated = held.instance.operate(destination, "AGENT_CANCEL", {});
+    await vi.waitFor(() => expect(operate).toHaveBeenCalledOnce());
+    if (!stays) held.instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ connected: false, state: "unreachable" })] });
+    release(refused);
+    expect(await operated).toEqual(refused);
+  });
+
   it("refuse a read or pending reply whose grant lapsed while it was out, with no newer host report", async () => {
     let now = 1_000;
     const releases: Array<(value: { ok: boolean; result?: unknown }) => void> = [];

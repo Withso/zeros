@@ -193,6 +193,7 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
         <div aria-hidden="true" data-composer-dock-fade="" className={COMPOSER_DOCK_FADE} />
         <QueuedMessagesCard
           messages={returned} notSent selectedId={null} editingId={null} collapsed={returnedCollapsed} onToggleCollapsed={() => setReturnedCollapsed(value => !value)}
+          statusMessage={view.problem === undefined ? undefined : refusalText(view.problem)}
           onEdit={editAgain} onSaveEdit={NOTHING} saveDisabled
           onDelete={id => void attempt(() => queues?.act(chatId, { do: "dismiss", operationId: id }))}
           onSendNow={sendAgain} onCopy={copy} copiedId={copied}

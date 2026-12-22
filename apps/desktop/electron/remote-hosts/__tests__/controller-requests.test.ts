@@ -817,6 +817,24 @@ describe("account-bound queued delivery", () => {
     expect(h.db.prepare("SELECT 1 FROM remote_receipts WHERE operation_id = ?").get(draft.operationId)).toBeUndefined();
   });
 
+  it("returns a pre-claim refusal to the editable device queue and stops before the next prompt", async () => {
+    const { s, session, scope, draft, queue } = await queued();
+    const later = { operationId: randomUUID(), text: "later" };
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, later);
+    const before = s.sent.operate;
+    s.replaceNext("operate", () => ({ ok: false, reason: "capability-not-granted", started: false }));
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({
+      ok: false, reason: "capability-not-granted", started: false,
+    });
+    expect(s.sent.operate).toBe(before + 1);
+    expect(await queue.list(scope)).toEqual([{ ...draft, state: "unsent" }, { ...later, state: "unsent" }]);
+    expect(await queue.failedDrafts(scope)).toEqual([]);
+    await queue.putUnsent(scope, { ...draft, text: "edited" });
+    expect(await queue.cancelUnsent(scope, draft.operationId)).toBe(true);
+    expect(await queue.list(scope)).toEqual([{ ...later, state: "unsent" }]);
+  });
+
   it.each([false, true])("keeps failed text recoverable after the chat disappears during claim, lost reply %s", async lost => {
     const { h, s, c, session, scope, draft, queue } = await queued();
     const later = { operationId: randomUUID(), text: "next" };

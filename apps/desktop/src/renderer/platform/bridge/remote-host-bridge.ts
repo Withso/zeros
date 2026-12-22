@@ -67,7 +67,7 @@ export type RemoteHostsMessage =
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
 
-type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
+type CallResult = { ok: boolean; started?: false; reason?: string; result?: unknown; operationId?: string };
 
 /** A status lookup's receipt states: whether the host claimed, finished or failed the send, never what it returned. */
 const RECEIPT_STATES = new Set(["unconfirmed", "accepted", "unknown", "outcome-unknown", "succeeded", "failed"]);
@@ -81,6 +81,7 @@ const minimalOutcome = (result: CallResult): CallResult => {
   const state = typeof result.result === "object" && result.result !== null ? (result.result as { state?: unknown }).state : undefined;
   return {
     ok: result.ok,
+    ...(result.started === false ? { started: false } : {}),
     ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
     ...(typeof state === "string" && RECEIPT_STATES.has(state) ? { result: { state } } : {}),

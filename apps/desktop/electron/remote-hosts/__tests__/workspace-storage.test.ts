@@ -516,3 +516,19 @@ it("names the chats one account has prompts for on one computer, and no other's"
   writeFileSync(added, "not sealed");
   expect([...await queue.chats(here)].sort((a, b) => a.chatId.localeCompare(b.chatId))).toEqual(both);
 });
+
+it("takes back the send of a prompt the host never started, also behind one that waits there", async () => {
+  const { queue } = fixture();
+  const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()] as const;
+  for (const operationId of [first, second, third]) await queue.putUnsent(remote, { ...draft, operationId });
+  await queue.claimUnsent(remote, first);
+  await queue.noteWaiting(remote, first);
+  await queue.claimUnsent(remote, second);
+  await queue.restoreUnsent(remote, third);
+  await queue.restoreUnsent(remote, second);
+  expect((await queue.list(remote)).map(item => [item.operationId, item.state])).toEqual([[first, "waiting"], [second, "unsent"], [third, "unsent"]]);
+  await queue.claimUnsent(remote, second);
+  await queue.noteReceipt(remote, second);
+  await queue.restoreUnsent(remote, second);
+  expect((await queue.list(remote))[1]).toMatchObject({ state: "uncertain", receiptHeld: true });
+});

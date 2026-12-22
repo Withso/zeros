@@ -305,6 +305,7 @@ function minimalOutcome(result: RemoteCallResult & { operationId?: string }): Re
   const state = receiptState(result.result);
   return {
     ok: result.ok,
+    ...(result.started === false && { started: false as const }),
     ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
     ...(state === undefined ? {} : { result: { state } }),
