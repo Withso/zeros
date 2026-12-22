@@ -60,7 +60,8 @@ export class HostEnrollments {
     const placed = this.store.placed();
     const shares = this.db.prepare("SELECT account_id FROM remote_workspace_shares WHERE workspace_id = ?");
     const rows = this.db.prepare(`SELECT b.workspace_id, b.repository_id, a.owner_account, a.visibility FROM remote_workspace_bindings b
-      JOIN remote_workspace_access a ON a.workspace_id = b.workspace_id ORDER BY b.repository_id, b.workspace_id`).all() as
+      JOIN remote_workspace_access a ON a.workspace_id = b.workspace_id
+      WHERE NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = b.workspace_id) ORDER BY b.repository_id, b.workspace_id`).all() as
       Array<{ workspace_id: string; repository_id: string; owner_account: string; visibility: "private" | "shared" | "project" }>;
     return rows.filter(row => canEdit(person, {
       projectId: placed.get(row.repository_id) ?? "", owner: row.owner_account, visibility: row.visibility,

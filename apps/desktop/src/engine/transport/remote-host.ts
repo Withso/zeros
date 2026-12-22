@@ -17,6 +17,7 @@
 // no frame here at all; it is an in-process API of the host.
 // ──────────────────────────────────────────────────────────
 
+import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, chmodSync, unlinkSync, type Stats } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -246,7 +247,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "promptRecipient" | "mayPrepareRepositories">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "workspaceRevision">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -309,6 +310,9 @@ interface ControlEndpoint {
 type Endpoint = Socket | ControlEndpoint;
 type SignedEnd = (reason: RemoteAccessEndedReason) => RemoteAccessEnded | { body: object; signature: string };
 
+const destinationOf = (request: { request?: unknown }): unknown =>
+  (request.request as { destination?: { workspaceId?: unknown } | null } | null | undefined)?.destination?.workspaceId;
+
 /** The direct host owns sessions and replay. An optional private listener
  * authenticates devices and supplies the channel-bound termination proof. */
 export interface ControllerSessionHost {
@@ -349,6 +353,8 @@ type Session = {
   /** This session already sent `session.capabilities`: it is answered once. */
   negotiated?: boolean;
   authority?: boolean;
+  /** Workspaces it was shown, each under the revision it was shown at. */
+  shown?: Map<string, string>;
   transcriptBinding?: boolean;
   /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
   relayRecovery?: boolean;
@@ -897,7 +903,9 @@ export class RemoteHostTransport {
       .then(result => {
         session.inFlight -= 1;
         // The work settles whatever became of the session; an ended one hears nothing after its last frame.
-        if (!session.ended) this.send(session, { type: "result", id: request.id, result }, urgent);
+        if (session.ended) return;
+        this.noteShown(session, result, destinationOf(request));
+        this.send(session, { type: "result", id: request.id, result }, urgent);
       })
       .finally(() => this.outstanding.delete(work));
     this.outstanding.add(work);
@@ -1004,6 +1012,7 @@ export class RemoteHostTransport {
         failed("failed");
         return;
       }
+      this.noteShown(session, captured);
       if (this.write(session, frame)) session.live = true;
       return;
     }
@@ -1159,6 +1168,7 @@ export class RemoteHostTransport {
     // An event this session's version has no form for is skipped like one it can't see.
     const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions);
     if (!event) return false;
+    this.noteShown(session, null, entry.routing.workspaceId);
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }
 
@@ -1166,8 +1176,49 @@ export class RemoteHostTransport {
     return !!session.repositoryPreparation && this.deps.adapter.mayPrepareRepositories?.(session.principal) === true;
   }
 
+  /** A fresh list of people lets this host, and what a device kept of it, last longer. */
+  accessRenewed(): void {
+    for (const sessions of this.sessions.values()) for (const session of [...sessions]) if (!session.ended && this.standing(session)) this.sendAccess(session);
+  }
+
+  /**
+   * What this session may do now, and which workspaces it was shown have moved.
+   * While the host only can't tell who has access, nothing has: a device hides
+   * what it kept then, and must not throw it away.
+   */
+  private sendAccess(session: Session): void {
+    const { directory, adapter } = this.deps, { controllerId } = session.principal;
+    if (!session.authority || !directory) return;
+    const refusal = directory.refusal(controllerId), changed: RemoteAccessFrame["changed"] = [], removed: string[] = [];
+    if (refusal === null || refusal === "not-a-member") for (const [workspaceId, was] of session.shown ?? []) {
+      const accessRevision = adapter.workspaceRevision?.(session.principal, workspaceId) ?? null;
+      if (accessRevision === was) continue;
+      if (accessRevision === null) {
+        removed.push(workspaceId);
+        session.shown!.delete(workspaceId);
+      } else {
+        changed.push({ workspaceId, accessRevision });
+        session.shown!.set(workspaceId, accessRevision);
+      }
+    }
+    do this.send(session, directory.frame(controllerId, { changed: changed.splice(0, 1000), removed: removed.splice(0, 1000) }), true);
+    while (changed.length || removed.length);
+  }
+
+  /** Anything that names a workspace shows it: an answer about it, a list, a snapshot, an event. */
+  private noteShown(session: Session, result: { ok: boolean; result?: unknown } | null, named?: unknown): void {
+    if (!session.authority || result?.ok === false) return;
+    const shown = session.shown ??= new Map<string, string>(), body = result?.result as { workspaceId?: unknown; workspaces?: unknown } | null | undefined;
+    const rows = Array.isArray(body?.workspaces) ? body.workspaces as { workspaceId?: unknown }[] : [];
+    for (const id of [named, body?.workspaceId, ...rows.map(row => row?.workspaceId)]) {
+      if (typeof id !== "string" || shown.has(id)) continue;
+      const revision = this.deps.adapter.workspaceRevision?.(session.principal, id);
+      if (revision) shown.set(id, revision);
+    }
+  }
+
   private sendGrant(session: Session): void {
-    if (session.authority && this.deps.directory) this.send(session, this.deps.directory.frame(session.principal.controllerId), true);
+    this.sendAccess(session);
     const grant = session.grantUpdates && this.deps.authority.grant(session.principal.controllerId);
     if (grant) this.send(session, { type: "grant", grant: grantSummary(grant), prepares: this.prepares(session) } satisfies RemoteGrantUpdate);
   }

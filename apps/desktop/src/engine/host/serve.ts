@@ -357,13 +357,14 @@ export function composeHostServices(
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
   // Deferred, so every device a new directory changes is told before any of their turns ends.
   controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
+  if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
   const enrollment = new HostEnrollments(db, now);
-  enrollment.onPlaced = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
+  enrollment.onPlaced = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
     adapter, transport, controllers, repositories, port, pairings,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
