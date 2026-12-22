@@ -11,7 +11,8 @@ import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { changeFile } from "./checkout-files";
-import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
+import { branchShown, bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
+import type { SeenWorkspaces } from "./adapter";
 import { pathspecBatches } from "./checkout-pathspecs";
 import { abortInProgress, concludeMerge, mergeIncoming } from "./checkout-merge";
 import { HostCheckoutUploads } from "./checkout-uploads";
@@ -249,6 +250,8 @@ export class RealHostEnginePort implements HostEnginePort {
       ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
     });
+    const branch = getWorkspaceById(created.workspaceId)?.branch;
+    if (branch) this.repositories.refs.record(input, "branch", branch);
     return { nativeWorkspaceId: created.workspaceId };
   }
 
@@ -769,7 +772,18 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.stillOwned(proof) ? read : null;
   }
 
-  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead) {
+  /** `seen`: the workspaces of this repository a person may see, on a machine they share with others. */
+  private shown(repositoryId: string, seen: SeenWorkspaces | undefined): ShownNames | undefined {
+    if (!seen) return undefined;
+    const made = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
+    for (const { nativeWorkspaceId } of seen) {
+      const branch = getWorkspaceById(nativeWorkspaceId)?.branch;
+      if (branch) made.branch.add(branch);
+    }
+    return made;
+  }
+
+  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
     const index = worktreeIndexIdentity(proof);
@@ -779,13 +793,13 @@ export class RealHostEnginePort implements HostEnginePort {
       const ws = getWorkspaceById(nativeWorkspaceId);
       if (!ws || !current()) throw new HostEnginePortError("Checkout changed.");
       return allChangesFloor(ws);
-    });
+    }, this.shown(repositoryId, seen));
     return this.stillOwned(proof) && current() ? result : null;
   }
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
     return withHostGitActor(scope?.gitActor, () => withWorkspaceGitMutation(proof.path, async () => {
@@ -868,6 +882,8 @@ export class RealHostEnginePort implements HostEnginePort {
           const ref = "refs/heads/" + name;
           const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
           await read("check-ref-format", ref);
+          const shown = this.shown(repositoryId, scope?.seen);
+          if (shown && !(await branchShown(proof.path, shown))(name)) return null;
           const branch = await read("symbolic-ref", "--quiet", "HEAD");
           if (branch !== "refs/heads/" + getWorkspaceById(nativeWorkspaceId)?.branch ||
               await read("rev-parse", "--verify", "HEAD") !== expectedHead ||
@@ -901,6 +917,9 @@ export class RealHostEnginePort implements HostEnginePort {
           const { name, expectedHead } = request.params;
           const ref = (request.operation === "git.createBranch" ? "refs/heads/" : "refs/tags/") + name;
           await runGitRead(proof.path, ["check-ref-format", ref]);
+          const namespace = request.operation === "git.createBranch" ? "refs/heads" : "refs/tags";
+          const existing = await runGitRead(proof.path, ["for-each-ref", "--format=%(refname:strip=2)", namespace]);
+          if (existing.stdout.split("\n").some(other => other.toLowerCase() === name.toLowerCase())) return null;
           const head = await runGitRead(proof.path, ["rev-parse", "--verify", "HEAD"]);
           if (head.stdout.trim() !== expectedHead) return null;
           // Verify HEAD and create the new ref in one Git transaction.
@@ -909,6 +928,7 @@ export class RealHostEnginePort implements HostEnginePort {
             input: `verify HEAD ${expectedHead}\noption no-deref\ncreate ${ref} ${expectedHead}\n`,
             beforeSpawn, timeoutMs: 15_000,
           });
+          if (scope) this.repositories.refs.record({ repositoryId, workspaceId: scope.workspaceId }, request.operation === "git.createBranch" ? "branch" : "tag", name);
           return { name, sha: expectedHead };
         }
         const { paths } = request.params;
