@@ -58,8 +58,7 @@ class SessionReader {
     }
     if (frame.type === "result") {
       check(typeof frame.id === "string" && this.urgent.delete(frame.id) === (lane === "control"));
-    } else if (frame.type === "access") check(lane === "control");
-    else check((frame.type === "event" || frame.type === "grant") && lane === "bulk");
+    } else check((frame.type === "event" || frame.type === "grant" || frame.type === "access") && lane === "bulk");
     this.output(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
   };
 
