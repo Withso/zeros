@@ -211,18 +211,23 @@ export class RemoteMachines {
   }
 
   /** Machines this person is one of the people of, or administers. */
-  list(userId: string): Promise<RemoteMachine[]> {
+  list(userId: string, withProjects = false): Promise<RemoteMachine[]> {
     return withSystemTx(this.pool, async tx => {
-      const rows = (await tx.query<MachineRow & { role: OrganizationRole | null; named: boolean; devices: string[] }>(`
+      const rows = (await tx.query<MachineRow & { role: OrganizationRole | null; named: boolean; devices: string[]; projects: string[] }>(`
         SELECT r.*, m.role, p.user_id IS NOT NULL AS named,
-          ARRAY(SELECT d.device_key FROM remote_machine_devices d WHERE d.machine_id = r.id AND d.user_id = $1 ORDER BY d.device_key) AS devices
+          ARRAY(SELECT d.device_key FROM remote_machine_devices d WHERE d.machine_id = r.id AND d.user_id = $1 ORDER BY d.device_key) AS devices,
+          ARRAY(SELECT a.project_id FROM remote_machine_projects a JOIN cloud_projects c ON c.id = a.project_id AND c.org_id = r.org_id AND c.level = 'organization'
+            WHERE $2::boolean AND a.machine_id = r.id AND a.user_id = $1 ORDER BY a.project_id) AS projects
         FROM remote_machines r
           LEFT JOIN remote_machine_people p ON p.machine_id = r.id AND p.user_id = $1
           LEFT JOIN organization_members m ON m.org_id = r.org_id AND m.user_id = $1
           LEFT JOIN organizations o ON o.id = r.org_id
         WHERE r.released_at IS NULL AND (r.owner_user_id = $1 OR (m.user_id IS NOT NULL AND o.deleted_at IS NULL AND (p.user_id IS NOT NULL OR m.role IN ('owner','admin'))))
-        ORDER BY r.name, r.id LIMIT 1000`, [userId])).rows;
-      return rows.map(row => view(row, row.owner_user_id === userId || (row.role !== null && roleAtLeast(row.role, "admin")), row.named ? row.devices : null));
+        ORDER BY r.name, r.id LIMIT 1000`, [userId, withProjects])).rows;
+      return rows.map(row => ({
+        ...view(row, row.owner_user_id === userId || (row.role !== null && roleAtLeast(row.role, "admin")), row.named ? row.devices : null),
+        ...(withProjects && row.named && row.org_id !== null && { projects: row.projects }),
+      }));
     });
   }
 

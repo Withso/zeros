@@ -69,7 +69,8 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
   });
   const change = rateLimit("remote-machine-change", 60, 60_000), read = rateLimit("remote-machine-read", 120, 60_000);
   const me = (c: Context) => c.get("user").id;
-  app.get(ROOT, read, async c => c.json({ machines: await machines.list(me(c)) }));
+  // An app that doesn't ask for its projects reads this strictly.
+  app.get(ROOT, read, async c => c.json({ machines: await machines.list(me(c), c.req.query("projects") === "1") }));
   app.post(ROOT, change, async c => c.json(await machines.enroll(me(c), await body(c, RemoteMachineEnrollSchema, 4096)), 201));
   app.get(`${ROOT}/:machine`, read, async c => c.json(await machines.detail(me(c), id(c, "machine"))));
   app.patch(`${ROOT}/:machine`, change, async c => {
