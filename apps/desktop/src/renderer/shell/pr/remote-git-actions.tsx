@@ -14,6 +14,7 @@ import { useWorkspaceStore } from "../../state/store";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkspaceBranchLabel, renameCheckedOutBranch, useCheckedOutBranch } from "../conversation/workspace-branch-label";
+import { AGENT_WORKING_REASON } from "./use-agent-working";
 import { buildActionPrompt } from "./pr-action-prompts";
 import { claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim } from "./workspace-git-action-claims";
 
@@ -53,8 +54,15 @@ export function RemoteGitActions({ workspace, active, hover, onMenuOpenChange }:
   if (!enabled) return null;
   const access = live && ready?.scope === scope ? ready : null;
   const branch = checked?.data;
+  const busy = claimed ? "Another Git action is running." : undefined;
+  const commitReason = busy ?? (!access ? REMOTE_UNSUPPORTED_MESSAGE :
+    !access.commit ? "This device needs permission to commit and run an agent." :
+    !access.changes ? "No changes to commit." : !chat ? REMOTE_UNSUPPORTED_MESSAGE : working ? AGENT_WORKING_REASON : undefined);
+  const publishReason = busy ?? (!access ? REMOTE_UNSUPPORTED_MESSAGE :
+    !access.publish ? "This computer needs a GitHub repository and permission to publish." : undefined);
   const send = async (kind: Action) => {
     if (!access || !bridge || bridge.accessKey(id) !== scope || !bridge.connected(id)) return;
+    if (kind === "commit" ? commitReason : publishReason || (kind === "pull" && !access.pull)) return;
     const claim = claimWorkspaceGitAction(id, { kind, behavior: kind === "commit" ? "prompt" : kind === "pull" ? "pull" : "push" });
     if (!claim) return;
     try {
@@ -77,19 +85,19 @@ export function RemoteGitActions({ workspace, active, hover, onMenuOpenChange }:
     {!hover && <WorkspaceBranchLabel branch={workspace.branch} checkedOutBranch={branch}
       onRename={branch && access?.rename ? name => renameCheckedOutBranch(path, id, branch, name) : undefined} />}
     {!hover && <div className="flex-1" />}
-    <Tooltip label={access && !access.commit ? "This device needs permission to commit and run an agent." : access && !access.changes ? "No changes to commit." : undefined}>
-      <Button disabled={!chat || working || !!claimed || !access?.commit || !access.changes} onClick={() => void send("commit")}><GitCommitVertical />Commit</Button>
+    <Tooltip label={commitReason}>
+      <Button aria-disabled={!!commitReason} onClick={() => void send("commit")}><GitCommitVertical />Commit</Button>
     </Tooltip>
-    <Tooltip label={access && !access.publish ? "This computer needs a GitHub repository and permission to publish." : undefined}>
-      <Button disabled={!!claimed || !access?.publish} onClick={() => void send("push")}><Upload />Push</Button>
+    <Tooltip label={publishReason}>
+      <Button aria-disabled={!!publishReason} onClick={() => void send("push")}><Upload />Push</Button>
     </Tooltip>
     <DropdownMenu onOpenChange={onMenuOpenChange}>
       <DropdownMenuTrigger asChild><Button aria-label="More Git actions"><ChevronDown /></Button></DropdownMenuTrigger>
       <DropdownMenuContent>
-        <DropdownMenuItem disabled={!!claimed || !access?.publish || !access.pull} onSelect={() => void send("pull")}>Pull</DropdownMenuItem>
-        <DropdownMenuItem disabled={!!claimed || !access?.publish} onSelect={() => void send("fetch")}>Fetch</DropdownMenuItem>
+        <DropdownMenuItem disabledReason={publishReason ?? (!access?.pull ? REMOTE_UNSUPPORTED_MESSAGE : undefined)} onSelect={() => void send("pull")}>Pull</DropdownMenuItem>
+        <DropdownMenuItem disabledReason={publishReason} onSelect={() => void send("fetch")}>Fetch</DropdownMenuItem>
         {["Change target branch", "Continue on new branch", "Create pull request"].map(label =>
-          <Tooltip key={label} label={REMOTE_UNSUPPORTED_MESSAGE}><span><DropdownMenuItem disabled>{label}</DropdownMenuItem></span></Tooltip>)}
+          <DropdownMenuItem key={label} disabledReason={REMOTE_UNSUPPORTED_MESSAGE}>{label}</DropdownMenuItem>)}
       </DropdownMenuContent>
     </DropdownMenu>
   </>;

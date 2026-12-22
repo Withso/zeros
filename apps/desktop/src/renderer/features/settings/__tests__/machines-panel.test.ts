@@ -109,9 +109,13 @@ it("refuses damaged and expired invitations without forwarding, retaining or log
   const log = vi.spyOn(console, "error");
   await click("Add machine");
   await paste("broken " + invitation.secret);
-  expect(dialog()?.textContent).toContain("invitation");
+  const field = document.querySelector("textarea")!;
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(field.placeholder).toContain("isn’t valid");
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
   await paste(JSON.stringify({ ...named, expiresAt: 1 }));
-  expect(dialog()?.textContent).toContain("expired");
+  expect(field.placeholder).toContain("expired");
+  expect(field.value).toBe("");
   expect(pair).not.toHaveBeenCalled();
   expect(JSON.stringify(log.mock.calls).includes(invitation.secret)).toBe(false);
   expect(document.body.textContent?.includes(invitation.secret)).toBe(false);
@@ -141,12 +145,14 @@ it("offers to resume a sealed comparison on restart without asking for the invit
 });
 
 it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {
+  const refused = vi.spyOn(toast, "error");
   const { pair } = mount();
   await click("Add machine");
   await paste(JSON.stringify(named));
   await act(async () => send({ step: "failed", reason }));
   expect(dialog()?.textContent).not.toContain("7K4");
-  expect(dialog()?.querySelector('[role="alert"]')).toBeTruthy();
+  expect(refused).toHaveBeenCalledWith(expect.any(String));
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
   expect(pair).toHaveBeenCalledTimes(1);
 });
 
@@ -210,11 +216,13 @@ it("closes when the approved host already has saved history and reconnects", asy
 });
 
 it("does not accept an invitation in a second, unauthorized window", async () => {
+  const refused = vi.spyOn(toast, "error");
   const { pair } = mount();
   vi.spyOn(state.client!, "refresh").mockRejectedValue(new Error("not authorized"));
   await click("Add machine");
   expect(document.querySelector("textarea")?.disabled).toBe(true);
-  expect(dialog()?.querySelector('[role="alert"]')).toBeTruthy();
+  expect(refused).toHaveBeenCalledWith(expect.any(String));
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
   expect(pair).not.toHaveBeenCalled();
 });
 
@@ -243,13 +251,15 @@ it("cancels before comparison, without acting on a late code", async () => {
 });
 
 it("keeps pasted text out of errors, saved preferences and logs when main fails", async () => {
+  const refused = vi.spyOn(toast, "error");
   const { pair } = mount();
   const writes = vi.spyOn(Storage.prototype, "setItem");
   const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "warn"), vi.spyOn(console, "error")];
   pair.mockRejectedValueOnce(new Error(invitation.secret));
   await click("Add machine");
   await paste(JSON.stringify(named));
-  expect(dialog()?.querySelector('[role="alert"]')).toBeTruthy();
+  expect(refused).toHaveBeenCalledWith(expect.any(String));
+  expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
   expect(document.body.innerHTML.includes(invitation.secret)).toBe(false);
   for (const mock of [writes, ...logs]) expect(JSON.stringify(mock.mock.calls).includes(invitation.secret)).toBe(false);
 });

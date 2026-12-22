@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { toast } from "../../shared/ui/primitives/elements";
 import type { RemoteRuns } from "../../platform/bridge/remote-panel-scripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
@@ -46,7 +47,9 @@ export function RemoteRunLog({ workspaceId, actionId, operationId, running }: {
         set((reply.truncated ? "…\n" : "") + reply.log);
         if (running) timer = setTimeout(read, 1500);
       } catch (error) {
-        if (!cancelled) set(String(error));
+        if (cancelled) return;
+        set("");
+        toast.error(error instanceof Error ? error.message : String(error));
       }
     }
     void read();

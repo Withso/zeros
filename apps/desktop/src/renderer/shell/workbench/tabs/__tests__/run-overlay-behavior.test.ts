@@ -11,20 +11,24 @@ import type {
   WorkspaceRunActionStatus,
 } from "../../../../platform/git";
 
-const { readRunInfo, refreshGeneration } = vi.hoisted(() => ({
+const { readRunInfo, readRunLog, refreshGeneration } = vi.hoisted(() => ({
   readRunInfo: vi.fn(),
+  readRunLog: vi.fn(),
   refreshGeneration: { value: 0 },
 }));
 
 vi.mock("../../../../platform/git", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../../platform/git")>(),
   workspaceRunInfo: readRunInfo,
+  workspaceRunLog: readRunLog,
 }));
 vi.mock("../../../use-git-refresh-key", () => ({
   useGitRefreshKey: () => refreshGeneration.value,
 }));
 
 import { useRunStatuses } from "../../../terminal/use-run-status";
+import { toast } from "../../../../shared/ui/primitives/elements";
+import { RemoteRunLog } from "../../../terminal/remote-run";
 import { RunActionOverlay } from "../terminal-tab";
 import {
   clearRunPending,
@@ -381,6 +385,30 @@ describe("Run action status presentation", () => {
       expect(control?.querySelector("[data-run-action-icon-slot]")).not.toBeNull();
     }
     expect(start?.className).toBe(rerun?.className);
+  });
+
+  it("reports a refused log in a toast, never as command output", async () => {
+    const container = document.createElement("div"), root = createRoot(container);
+    roots.push(root);
+    const error = vi.spyOn(toast, "error").mockReturnValue(1);
+    try {
+      readRunLog.mockRejectedValueOnce(new Error("Access changed"));
+      await act(async () => root.render(h(RemoteRunLog, {
+        workspaceId: "/fixture/run", actionId: action.id, operationId: "first", running: true,
+      })));
+      expect(container.textContent).toBe("");
+      expect(error).toHaveBeenCalledWith("Access changed");
+    } finally { error.mockRestore(); }
+  });
+
+  it("keeps a blocked run on its usual empty surface without inline refusal text", () => {
+    const markup = renderToStaticMarkup(h(RunActionOverlay, {
+      folderKey: "/fixture/run", action, session: null, status: null, blocked: "Needs permission",
+      runStatusesReady: true, runStatusesFailed: false, visible: true, onStart: () => {},
+    }));
+    expect(markup).toContain("data-run-action-control");
+    expect(markup).toContain('aria-disabled="true"');
+    expect(markup).not.toContain("Needs permission");
   });
 
   it("keeps the completed copy in a narrow pane when the hidden command is long", async () => {

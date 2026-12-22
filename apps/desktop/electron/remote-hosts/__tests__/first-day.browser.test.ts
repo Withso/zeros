@@ -82,7 +82,6 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   await command(["host", "enroll", "--organization", preview.organization, "--name", "studio-linux", ...at], [unlock, signIn]);
   const project = /Created project ([0-9a-f-]{36})/.exec(await command(["host", "projects", "create", "Zeros", ...at], [signIn]))![1]!;
   host.cli("host", "repositories", "place", "web", "--project", project);
-  host.cli("host", "repositories", "github", "web", "acme/web");
   await command(["host", "people", "trust", "on", ...at], [signIn]);
   const everything = "read,edit,create-workspace,commit-local,push-publish,run-agent,terminal";
   for (const who of ["a", "b"] as const) await command(["host", "people", "set", preview.people[who].id, "--project", `${project}=${everything}`, ...(who === "a" ? ["--trusted", "--full-terminal"] : []), ...at], [signIn]);
@@ -194,7 +193,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   console.log(`[walk] ${JSON.stringify(found)}`);
   const start = found.findIndex(item => item.step === "return to the workspace");
   const actions = found.slice(start, found.findIndex(item => item.step === "cut the connection during a create"));
-  expect(actions).toHaveLength(8);
+  expect(actions).toHaveLength(9);
   expect(actions.filter(item => !item.ok).map(item => item.step)).toEqual([]);
 }, 15 * 60_000);
 
@@ -355,11 +354,33 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await row().click();
     await tab("Changes");
   });
+  const explain = async (control: ReturnType<typeof button>, reason: string) => {
+    await control.hover();
+    const tooltip = page.getByRole("tooltip").filter({ hasText: reason }).first();
+    await tooltip.waitFor();
+    expect(await control.getAttribute("aria-disabled")).toBe("true");
+    await page.mouse.move(1, 1);
+    await tooltip.waitFor({ state: "hidden" });
+  };
+  await step("explain unavailable Git actions", async () => {
+    await explain(button("Push"), "This computer needs a GitHub repository and permission to publish.");
+    await button("More Git actions").click();
+    try {
+      for (const name of ["Change target branch", "Continue on new branch", "Create pull request"]) {
+        await explain(page.getByRole("menuitem", { name, exact: true }), "This isn't available in a workspace on another computer yet.");
+      }
+    } finally {
+      await page.keyboard.press("Escape");
+      await page.getByRole("menuitem", { name: "Change target branch", exact: true }).waitFor({ state: "hidden" });
+    }
+  });
+  host.cli("host", "repositories", "github", "web", "acme/web");
   await step("commit with the agent", async () => {
     await button("Commit").click();
     await page.getByText("Commit all changes.", { exact: true }).first().waitFor();
     await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click({ timeout: 30_000 });
     await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe("Walk");
+    await explain(button("Commit"), "No changes to commit.");
   });
   await step("push up to the preview GitHub refusal", async () => {
     const requests = () => preview.asked.filter(request => request.path === "/v1/remote-hosts/github-access").length;

@@ -1,3 +1,4 @@
+import { Tooltip } from "../../../shared/ui/primitives/tooltip";
 import { isRemoteDestinationValue } from "../../../state/remote-destination";
 // ──────────────────────────────────────────────────────────
 // Setup tab — workbench terminal panel's pinned Setup tab
@@ -599,8 +600,10 @@ function WorkspaceSetup({
           {!info ? (
             // First paint — never flash an empty state before the state is known.
             <SetupLoading />
-          ) : info.blocked || (!info.hasCommand && isRemoteDestinationValue(workspaceId)) ? (
-            <SetupEmptyLayout icon={FileCode} action={null} description={info.blocked ?? "No setup script on this computer."} />
+          ) : !info.hasCommand && isRemoteDestinationValue(workspaceId) ? (
+            <SetupEmptyLayout icon={FileCode} action={null} description="No setup script on this computer." />
+          ) : info.blocked ? (
+            <SetupRunEmpty busy={false} blocked={info.blocked} />
           ) : !info.hasCommand ? (
             <SetupAddEmpty
               onAdd={onAddSetupScript}
@@ -804,20 +807,18 @@ function SetupEmptyLayout({
 
 /** "Run setup" empty state — a setup script exists but nothing has run yet
  *  this session and no prior result is on record. */
-function SetupRunEmpty({ busy, onRun }: { busy: boolean; onRun?: () => void }) {
+function SetupRunEmpty({ busy, onRun, blocked }: { busy: boolean; onRun?: () => void; blocked?: string }) {
   return (
     <SetupEmptyLayout
       icon={SquarePlay}
-      action={onRun ? (
-        <Button
-          variant="secondary"
-          disabled={busy}
-          onClick={() => onRun()}
-        >
-          Run setup
-        </Button>
+      action={onRun || blocked ? (
+        <Tooltip label={blocked}>
+          <Button variant="secondary" disabled={busy} aria-disabled={blocked ? true : undefined} onClick={blocked ? undefined : onRun}>
+            Run setup
+          </Button>
+        </Tooltip>
       ) : null}
-      description={onRun ? "Run the setup script." : "Setup runs when the workspace is created."}
+      description={onRun || blocked ? "Run the setup script." : "Setup runs when the workspace is created."}
     />
   );
 }
