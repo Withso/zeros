@@ -322,7 +322,8 @@ export function composeHostServices(
   }) : null;
   // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
   repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
-  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock }) : null;
+  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
+    isolatedTerminal: () => port.terminalIsolation ?? "none" }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
   const access = options.access ?? directory ?? undefined;

@@ -6,6 +6,12 @@ import type { RemoteCapability } from "@zeros/protocol/remote-host";
 export const HOST_LAUNCHES = ["agent", "mcp", "terminal", "setup", "run"] as const;
 export type HostLaunch = (typeof HOST_LAUNCHES)[number];
 
+/**
+ * Whom this host's separated shell may serve. `trusted`: it runs, but nothing
+ * has yet proved on this system that it keeps people's work apart.
+ */
+export type TerminalIsolation = "none" | "trusted" | "anyone";
+
 export interface LaunchFacts {
   /** What the grant and the directory both allow this device in this repository now. */
   capabilities: readonly RemoteCapability[];
@@ -15,8 +21,7 @@ export interface LaunchFacts {
   person: Pick<RemoteDirectory["members"][number], "trusted" | "fullTerminal"> | null;
   /** The host's own administrator accepted a full terminal for this device (`host_device_consents`). */
   fullTerminalAccepted: boolean;
-  /** This host's separated shell passed its checks when the host started. */
-  isolatedTerminal: boolean;
+  isolatedTerminal: TerminalIsolation;
   /** {@link untrustedCanEdit}, read with the rest: sharing a workspace can end what runs in it. */
   untrustedCanEdit: boolean;
 }
@@ -61,7 +66,7 @@ export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDeci
 
   const accepted = facts.fullTerminalAccepted && (!organization || facts.person?.fullTerminal === true);
   if (trusted && !planted && accepted) return { ok: true, shell: "full" };
-  if (launch === "terminal") return facts.isolatedTerminal ? { ok: true, shell: "isolated" } : refuse("isolation-unavailable");
+  if (launch === "terminal") return facts.isolatedTerminal === "anyone" || (trusted && facts.isolatedTerminal === "trusted") ? { ok: true, shell: "isolated" } : refuse("isolation-unavailable");
   return refuse(trusted && !planted ? "full-terminal-required" : "isolation-unavailable");
 }
 

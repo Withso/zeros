@@ -24,6 +24,8 @@ const SLEPT_MS = 15_000;
 /** An answer with nothing new that came sooner did not wait, so asking again at once would never stop. */
 const HELD_MS = 5_000;
 const SPACING_MS = 250;
+/** The longest wait after refusals: how late a removal can be once the control plane answers again. */
+const LONGEST_WAIT_MS = 5 * 60_000;
 
 /**
  * Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit
@@ -132,7 +134,7 @@ export class DirectoryRequests {
         this.retry.next({ kind: "connected" });
         pause = changed ? SPACING_MS : Math.max(SPACING_MS, this.timing.held - (performance.now() - started));
       } catch (error) {
-        pause = this.hurry ? 0 : this.failed(error);
+        pause = this.hurry ? 0 : Math.min(this.failed(error), LONGEST_WAIT_MS);
       }
       if (!this.stopped && !this.hurry && pause > 0) await this.sleep(pause);
     }

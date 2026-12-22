@@ -2354,6 +2354,8 @@ describe("account-bound host access", () => {
       machine: { kind: "organization", id: "org" },
       member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: ALL } : member,
       sharing: () => access(),
+      launchFacts: id => ({ machine: "organization", person: { trusted: directory.member(id, "web")!.trustedMachine, fullTerminal: false },
+        fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     };
     return { ...setup(grants, undefined, undefined, directory), member, directory, refusals, access };
   }
@@ -2374,7 +2376,9 @@ describe("account-bound host access", () => {
     host.member.otherWorkspaces = true;
     expect(await host.adapter.status(other, send.input, send.params)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
     host.member.trustedMachine = false;
-    expect(await host.adapter.operate(other, send.input, send.params)).toEqual({ ok: false, reason: "revoked" });
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(await host.adapter.status(other, send.input, send.params)).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(host.port.calls).toEqual([]);
     host.member.trustedMachine = true;
     host.member.projectId = "different";
     expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
@@ -2490,6 +2494,7 @@ describe("shared host turns", () => {
           trustedMachine: true, capabilities: ALL };
       },
       refusal: () => null,
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
       sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
     const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true, github);

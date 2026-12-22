@@ -495,6 +495,7 @@ describe("remote host transport: events", () => {
       member: id => ({ accountId: accounts.get(id)!, projectId: "project", epoch: h.controllers.grant(id)!.epoch,
         trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
       refusal: () => null,
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
       sharing: () => ({ owner: uuid(41), projectId: "project", visibility: "project", sharedWith: [],
         creator: { accountId: uuid(41), device: null } }),
     } });
@@ -528,6 +529,7 @@ describe("remote host transport: events", () => {
       refusal: () => null,
       member: id => ({ accountId: id, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
       sharing: () => ({ owner, projectId: "project", visibility, sharedWith: [], creator: { accountId: owner, device: owner } }),
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     } });
     const a = h.controllers.issue({ repositories: { web: FULL } });
     owner = a.controllerId;

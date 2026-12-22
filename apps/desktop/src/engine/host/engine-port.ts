@@ -1,6 +1,7 @@
 import { withHostGitActor } from "../git/host-git-environment";
 import type { HostGitActor } from "./git-actor";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
+import type { TerminalIsolation } from "./launch-decision";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
@@ -151,6 +152,10 @@ export class RealHostEnginePort implements HostEnginePort {
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
   readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
+  /** Bubblewrap's shell is tested to reach one checkout only. The others wait for the same proof on their own system. */
+  get terminalIsolation(): TerminalIsolation {
+    return !this.terminals ? "none" : process.platform === "linux" ? "anyone" : "trusted";
+  }
   /**
    * Provider sign-ins, on a host with an inventory: terminals that run a
    * provider's own login outside any workspace sandbox. They need no terminal

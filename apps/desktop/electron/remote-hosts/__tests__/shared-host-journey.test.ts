@@ -64,7 +64,7 @@ async function enroll(db: Database.Database, audience: RemoteDirectory["audience
     })),
   });
   onTestFinished(plane.close);
-  new HostDirectoryStore(db).enroll({ machineId, trust: plane.trust, personalOwner: null }, Date.now());
+  new HostDirectoryStore(db).enroll({ machineId, origin: "https://api.example.test", trust: plane.trust, personalOwner: null }, Date.now());
   db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(projectId);
   return plane;
 }
