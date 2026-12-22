@@ -32,7 +32,7 @@ const LONGEST_WAIT_MS = 5 * 60_000;
  * and never follows a redirect. `headers`: a Dev preview names its lease.
  */
 export function askDirectoryAt(origin: string, options: { headers?: Record<string, string>; fetcher?: typeof fetch } = {}): AskDirectory {
-  const url = new URL("/host/v1/directory", origin);
+  const url = new URL(origin + "/v1/remote-hosts/directory");
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("A directory is only asked for over HTTPS");
   return async (question, signal) => {

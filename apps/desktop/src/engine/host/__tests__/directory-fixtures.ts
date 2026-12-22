@@ -19,7 +19,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
       for await (const part of request) text += part;
       const { payload, signature } = JSON.parse(text) as { payload: string; signature: string };
       if (!reachable) return void response.destroy();
-      if (request.url !== "/host/v1/directory" ||
+      if (request.url !== "/v1/remote-hosts/directory" ||
           !nodeRemoteCrypto.verify(audience.hostKey, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`), signature))
         return void response.writeHead(403).end();
       const question = RemoteDirectoryRequestSchema.parse(JSON.parse(payload));

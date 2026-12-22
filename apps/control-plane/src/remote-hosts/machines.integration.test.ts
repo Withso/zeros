@@ -11,7 +11,7 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
 import { remoteMachineDeviceProof, remoteMachineHostProof, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
-import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./machine-routes.js";
+import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
 
@@ -70,7 +70,7 @@ suite("computers people control from another device", () => {
       const payload = JSON.stringify({ hostId: by.hostId, profileId: by.profileId, nonce: randomBytes(32).toString("base64url"), at: now, formats: { oldest: 1, newest: 1 }, keySequence: 1, after, ...change });
       return { payload, keyId: "k".repeat(16), signature: signed(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`, by.privateKey) };
     };
-    const send = (value: unknown, signal?: AbortSignal) => app.request("/host/v1/directory", { method: "POST", body: JSON.stringify(value), signal });
+    const send = (value: unknown, signal?: AbortSignal) => app.request(DIRECTORY_PATH, { method: "POST", body: JSON.stringify(value), signal });
     const ask = async (after: number | null = null, change: Record<string, unknown> = {}): Promise<RemoteDirectory | "unchanged"> => {
       const asked = question(after, change), reply = await send(asked);
       if (reply.status !== 200) throw new Error(`${reply.status} ${await reply.text()}`);
@@ -230,6 +230,21 @@ suite("computers people control from another device", () => {
     expect((await pool.query("SELECT * FROM remote_machine_removed_devices LIMIT 1")).fields.map(field => field.name).sort()).toEqual(["device_key", "machine_id", "removed_at"]);
     await pool.query("DELETE FROM remote_machines WHERE id = $1", [machineId]);
     expect((await pool.query("SELECT 1 FROM remote_machine_removed_devices")).rowCount).toBe(0);
+  });
+
+  it("offers an administrator the organization's people and projects, and makes a project that starts nothing in the cloud", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = `/${machineId}/projects`;
+    expect((await w.as(w.priya, "POST", path, { name: "Phone" })).status).toBe(404);
+    const made = await w.as(w.admin, "POST", path, { name: "Phone" });
+    expect(made.status).toBe(201);
+    expect((await w.as(w.owner, "POST", path, { name: "phone" })).body).toMatchObject({ error: { code: "project_name_taken" } });
+    expect((await w.as(w.admin, "POST", path, { name: " " })).status).toBe(400);
+    const { organization } = (await w.as(w.admin, "GET", `/${machineId}`)).body as RemoteMachineDetail;
+    expect(organization!.members.map(row => row.name)).toEqual(["Arun", "Olga", "Priya"]);
+    expect(organization!.projects.map(row => row.name)).toEqual(["API", "Phone", "Web"]);
+    expect((await pool.query("SELECT level, copy_requested_at, (SELECT count(*)::int FROM cloud_project_repositories) AS repositories FROM cloud_projects WHERE id = $1",
+      [made.body!.projectId])).rows).toEqual([{ level: "organization", copy_requested_at: null, repositories: 0 }]);
   });
 
   it("gives one revision to one list, and a higher one to every change", async () => {
