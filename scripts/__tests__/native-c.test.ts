@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { protectClientKey } from "../internal-release/c-ssh.mjs";
 import { gitCases } from "../internal-release/c-git.mjs";
 import { journeyTrace, phases, report } from "../internal-release/c-checks.mjs";
 
@@ -68,4 +69,43 @@ it("points at the failed Git assertion in the source file", async () => {
     const source = readFileSync(new URL("../internal-release/c-git.mjs", import.meta.url), "utf8");
     expect(source.split("\n")[failure.line - 1]).toContain("expect(await first.operate(");
   } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it("keeps the SSH command refusal separate and continues to the next check", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-select");
+  const failure = await trace.ssh(async () => {
+    throw { status: 1, stderr: "zeros host: Choose a private SSH key file owned by this account, or its public file for an agent.\r\n",
+      stack: "Error: private\n    at execute (C:\\private\\scripts\\internal-release\\shared-release.mjs:23:5)\n    at cloneOverSsh (C:\\private\\scripts\\internal-release\\c-ssh.mjs:64:3)" };
+  });
+  expect(failure).toEqual({ step: "ssh-select", operation: "clone-key.set", reason: "clone-key-refused",
+    exitCode: 1, file: "c-ssh.mjs", line: 64 });
+  trace.step("files");
+  const passed = Object.fromEntries(phases.map((key: string) => [key, true]));
+  const observed = { ...passed, ssh: false, sshFailure: failure };
+  const only = report("win32", observed, true, true);
+  expect(only).toMatchObject({ ok: false, ssh: false, sshFailure: failure, checks: { files: true, restart: true } });
+  expect(only).not.toHaveProperty("failure");
+  const both = report("win32", { ...observed, files: false, failure: trace.failure(Error()) }, false, true);
+  expect(both).toMatchObject({ ok: false, failure: { step: "files" }, sshFailure: failure });
+  expect(JSON.stringify(both)).not.toContain("private");
+});
+
+it("never reports arbitrary command output or a planted exit code", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-grant");
+  const sshFailure = await trace.ssh(async () => { throw { status: 7, stderr: "private" }; });
+  expect(sshFailure).toEqual({ step: "ssh-grant", operation: "preparation.allow", exitCode: 7, reason: "command-failed" });
+  const observed = { sshFailure: { ...sshFailure, reason: "private", operation: "private", exitCode: "private" } };
+  expect(JSON.stringify(report("linux", observed, false, false))).not.toContain("private");
+});
+
+it("never changes permissions on a key with another name", () => {
+  const dir = mkdtempSync(join(tmpdir(), "zeros-client-"));
+  try {
+    const file = join(dir, "client");
+    writeFileSync(file, "fixture");
+    linkSync(file, join(dir, "another"));
+    expect(() => protectClientKey(dir)).toThrow("Unexpected client file");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

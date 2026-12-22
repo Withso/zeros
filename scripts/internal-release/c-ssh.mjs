@@ -1,16 +1,35 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
-import { createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
+import { assertWindowsStorage, createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
 
 const windows = process.platform === "win32";
 const bin = windows && join(process.env.SystemRoot, "System32", "OpenSSH");
 const sshd = windows ? join(bin, "sshd.exe") : "/usr/sbin/sshd";
 const keygen = windows ? join(bin, "ssh-keygen.exe") : "/usr/bin/ssh-keygen";
+
+export function protectClientKey(dir) {
+  const file = join(dir, "client"), stat = lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(file) !== file) throw Error("Unexpected client file");
+  if (!windows) return;
+  // Give only the freshly generated client key an explicit owner-only ACL, independent of ssh-keygen's defaults.
+  execFileSync(join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", `
+$ErrorActionPreference = 'Stop'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetOwner($me)
+$acl.SetAccessRuleProtection($true, $false)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'Allow'))
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+[IO.File]::SetAccessControl([Console]::In.ReadToEnd(), $acl)
+`], { input: file, cwd: dir, timeout: 15_000, windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
+  assertWindowsStorage(dir, [file]);
+}
 
 async function portNumber() {
   const probe = createServer();
@@ -30,6 +49,8 @@ export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, f
   const file = name => join(dir, name).replaceAll("\\", "/");
   for (const name of ["server", "client"]) execFileSync(keygen, ["-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", file(name)],
     { env: host.env, timeout: 10_000, windowsHide: true, stdio: "ignore" });
+  step("ssh-key-acl");
+  protectClientKey(dir);
   step("ssh-config");
   const port = await portNumber();
   const git = host.gitBin.replaceAll("\\", "/");
@@ -61,7 +82,7 @@ export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, f
   const source = "ssh://" + userInfo().username + "@127.0.0.1:" + port + "/org/web.git";
   const cli = (...args) => host.cli("host", ...args, "--profile", host.profile);
   step("ssh-select");
-  cli("clone-key", "set", file("client"));
+  cli("clone-key", "set", join(dir, "client"));
   step("ssh-grant");
   cli("preparation", "allow", first.controllerId, "--source", source, "--grant", "read,create-workspace");
   const clone = () => first.operate("repository.prepare", { kind: "host", hostId: host.id }, { source });
