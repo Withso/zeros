@@ -486,7 +486,7 @@ async function deviceProjects(command: Extract<Command, { kind: "device-projects
 }
 
 async function listedGrants(profile: string) {
-  const outcome = await withGrants(profile, dir => callHostAdmin(dir, { op: "grants.list" }), controllers => controllers.list());
+  const outcome = await withGrants(profile, dir => callHostAdmin(dir, { op: "grants.list" }), controllers => controllers.list(true));
   let grants: ListedController[];
   if ("offline" in outcome) grants = outcome.offline;
   else if (outcome.online.ok && "grants" in outcome.online) grants = outcome.online.grants;

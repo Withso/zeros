@@ -357,7 +357,7 @@ export class HostControllers implements ControllerAuthority {
   }
 
   /** Admin only. Every controller this profile admitted, revoked ones included. */
-  list(): ListedController[] {
+  list(includeNames = false): ListedController[] {
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
     const permitted = this.db.prepare("SELECT controller_id FROM host_device_consents WHERE consent = ? AND wording = ?").pluck();
@@ -370,7 +370,7 @@ export class HostControllers implements ControllerAuthority {
       return {
         ...grant, ...(row.workspace_scope === "created" ? { ownWorkspaces: true as const } : {}), ...(prepared.length ? { prepared } : {}),
         ...(row.revoked_at === null && this.wanted.has(row.controller_id) && { wanted: this.wanted.get(row.controller_id) }),
-        ...(row.display_name && { deviceName: row.display_name }),
+        ...(includeNames && row.display_name && { deviceName: row.display_name }),
         ...(untracked.has(row.controller_id) ? { untrackedFiles: true as const } : {}),
         ...(full.has(row.controller_id) ? { fullTerminal: true as const } : {}),
       };
