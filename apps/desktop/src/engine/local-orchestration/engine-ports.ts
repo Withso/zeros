@@ -33,7 +33,7 @@ import { listWorkspaces, whenSeedingSettled } from "../git/worktree";
 import { opSettingsResolve } from "../settings/ops";
 import type { TransportClient } from "../transport/types";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "../types";
-import type { LocalMessagePresentation, LocalOrchestrationPorts, LocalPendingCardRecord, LocalStartTurnOutcome } from "./types";
+import type { LocalMessagePresentation, LocalOrchestrationPorts, LocalPendingCardRecord, LocalStartTurnInput, LocalStartTurnOutcome } from "./types";
 
 /** What the engine lends the ports. Everything here is a read of engine
  * state or a call into an existing handler — no new lifecycle. */
@@ -134,7 +134,23 @@ async function gitOut(cwd: string, args: string[]): Promise<string | null> {
   }
 }
 
+/** An in-process claim from this profile's paired owner. No message field
+ * or transport id can turn a CLI request into an owner's send. */
+export interface OwnerClaim {
+  current(): boolean;
+  dispatch(): boolean;
+  settled?(state: "completed" | "cancelled" | "failed"): void;
+}
+
+type ClaimedPrompt = { chatId: string; turnId: string; claim: OwnerClaim };
+const ownerClaims = new WeakMap<TransportClient, ClaimedPrompt>();
+
+export function localOwnerClaim(client: TransportClient) {
+  return ownerClaims.get(client);
+}
+
 export interface LocalEnginePorts extends LocalOrchestrationPorts {
+  startTurn(input: LocalStartTurnInput, claim?: OwnerClaim): Promise<LocalStartTurnOutcome>;
   /** For tests and diagnostics: workspaces whose setup state is still awaited. */
   readonly awaitingSetup: ReadonlyMap<string, boolean>;
 }
@@ -196,8 +212,12 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
   /** Dispatch a prompt and report acceptance without awaiting the turn. The
    * prompt handler runs synchronously until the accepted turn is recorded, so
    * acceptance is observable the moment dispatch returns its promise. */
-  const promptOnce = (input: { executionId: string; agentId: string; text: string; turnId: string; presentation?: LocalMessagePresentation }): LocalStartTurnOutcome | "expired" | Promise<LocalStartTurnOutcome | "expired"> => {
+  const promptOnce = (
+    input: { executionId: string; agentId: string; text: string; turnId: string; presentation?: LocalMessagePresentation },
+    owner?: ClaimedPrompt,
+  ): LocalStartTurnOutcome | "expired" | Promise<LocalStartTurnOutcome | "expired"> => {
     const receiver = new Receiver();
+    if (owner) ownerClaims.set(receiver.client, owner);
     if (input.presentation) host.stagePresentation(input.turnId, input.presentation);
     const message = createMessage({
       type: "AGENT_PROMPT",
@@ -308,11 +328,14 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       }
     },
 
-    startTurn: async (input) => {
+    startTurn: async (input, claim) => {
       // The user's Stop or a closed tab wins over anything an agent started
       // before it: checked before every bind and again before the prompt.
       const fenced = (): LocalStartTurnOutcome | null => {
-        if (isHumanStopped(input.chatId)) {
+        if (claim && !claim.current()) {
+          return { kind: "failed", message: "This chat is no longer shared.", code: "STALE" };
+        }
+        if (!claim && isHumanStopped(input.chatId)) {
           return { kind: "failed", message: "The user stopped that chat. It starts again only when the user writes there.", code: "STOPPED_BY_USER" };
         }
         if (getChat(input.chatId)?.archived !== false) {
@@ -341,7 +364,7 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
           text: input.text,
           turnId: input.turnId,
           ...(input.presentation ? { presentation: input.presentation } : {}),
-        });
+        }, claim && { chatId: input.chatId, turnId: input.turnId, claim });
         // A route retired between bind and prompt: bind once more.
         if (outcome !== "expired") return outcome;
       }

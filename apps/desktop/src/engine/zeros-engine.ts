@@ -143,6 +143,8 @@ import {
 import {
   createLocalEnginePorts,
   isLocalOrchestrationReceiver,
+  localOwnerClaim,
+  type OwnerClaim,
   type LocalEnginePorts,
 } from "./local-orchestration/engine-ports";
 import type { LocalMessagePresentation } from "./local-orchestration/types";
@@ -413,6 +415,7 @@ interface PendingLocalPermission {
 
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
 interface ActivePromptContext {
+  ownerSettled?: OwnerClaim["settled"];
   sessionId: string;
   agentId: string;
   chatId: string | null;
@@ -5562,6 +5565,25 @@ export class ZerosEngine {
             return;
           }
           const reservation = admission?.kind === "reserved" ? admission : undefined;
+          // A busy chat or deferred restart leaves the message in the host queue.
+          // Commit the claim only once Local can accept it, before writing the user row.
+          const owner = localOwnerClaim(client);
+          if (owner) {
+            let admitted = false;
+            try {
+              admitted = this.sessionChat.get(msg.sessionId) === owner.chatId && msg.userMessageId === owner.turnId &&
+                owner.claim.current() && owner.claim.dispatch();
+            } finally {
+              if (!admitted) reservation?.release();
+            }
+            if (!admitted) {
+              client.send(createMessage({
+                type: "AGENT_PROMPT_FAILED", source: "engine", requestId: msg.id, agentId: msg.agentId,
+                sessionId: msg.sessionId, executionId: msg.sessionId, error: "This message is no longer ready to send.",
+              }));
+              return;
+            }
+          }
           this.sessionUpdateBatcher.flush(msg.sessionId);
           this.router.setOwner(msg.sessionId, client.id);
           const promptReceivedAt = Date.now();
@@ -5585,6 +5607,7 @@ export class ZerosEngine {
             ),
             lastActivityAt: promptReceivedAt,
           };
+          if (owner) activePrompt.ownerSettled = owner.claim.settled;
           this.activePromptContexts.set(msg.sessionId, activePrompt);
           // Snapshotting and prompt preparation are already accepted work.
           // Protect them before the first await, not only provider dispatch.
@@ -9392,9 +9415,7 @@ export class ZerosEngine {
       // Replay and attachment expansion are provider context, not a share
       // written by the human. Match the displayed message we just persisted.
       text: bubble?.displayText ?? prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"),
-      // A Local CLI delivery is an agent's message; anything else is a person
-      // on one of their devices.
-      human: !isLocalOrchestrationReceiver(client),
+      human: !isLocalOrchestrationReceiver(client) || !!localOwnerClaim(client),
     });
   }
 
@@ -9433,7 +9454,16 @@ export class ZerosEngine {
     state: "running" | "completed" | "failed" | "cancelled",
   ): void {
     if (state === "running") this.terminalPromptContexts.delete(prompt);
-    else this.terminalPromptContexts.add(prompt);
+    else {
+      this.terminalPromptContexts.add(prompt);
+      const settle = prompt.ownerSettled;
+      if (settle) {
+        delete prompt.ownerSettled;
+        setImmediate(() => {
+          try { settle(state); } catch { /* A stopped host reconciles the durable turn on restart. */ }
+        });
+      }
+    }
     const local = this.localOrchestration;
     const chatId = prompt.chatId;
     if (!local || !chatId) return;

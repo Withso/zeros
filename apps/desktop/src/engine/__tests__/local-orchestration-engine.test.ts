@@ -358,3 +358,60 @@ describe("Zeros Local CLI in the engine", () => {
     expect(env).toEqual({ PATH: "/usr/bin" });
   });
 });
+
+describe("An owner sending from another device through Local", () => {
+  const input = (folder: string) => ({
+    folder, agentId: "claude", chatId: "chat-existing", env: {}, text: "Continue", turnId: "11111111-1111-4111-8111-111111111111",
+  });
+
+  it("rechecks sharing after the provider binds before taking a queued message", async () => {
+    const { state, repo } = setup(31_121);
+    upsertChat(chatRow("chat-existing", repo));
+    let shared = true;
+    vi.spyOn(state.agents, "newSession").mockImplementation(async () => {
+      shared = false;
+      return { executionId: "bound", sessionId: "bound" };
+    });
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const dispatch = vi.fn(() => true);
+    const result = await state.localOrchestration!.ports.startTurn(input(repo), { current: () => shared, dispatch });
+    expect(result.kind).toBe("failed");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(prompt).not.toHaveBeenCalled();
+    expect(listChatMessagesAfterOrd("chat-existing", 0, 10)).toHaveLength(0);
+  });
+
+  it("leaves busy work queued, and only a committed dispatch can persist or lift Stop", async () => {
+    const { state, repo } = setup(31_122);
+    const request = input(repo);
+    upsertChat(chatRow(request.chatId, repo));
+    state.sessionAgent.set("live", request.agentId);
+    state.sessionChat.set("live", request.chatId);
+    state.conversationExecution.set(request.chatId, "live");
+    let finish!: () => void;
+    const prompt = vi.spyOn(state.agents, "prompt").mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ stopReason: "end_turn" });
+    }));
+    const { client, messages } = renderer();
+    state.router.register(client);
+    const { ports } = state.localOrchestration!;
+    const dispatch = vi.fn(() => true).mockReturnValueOnce(false);
+    const claim = { current: () => true, dispatch, settled: vi.fn() };
+    expect((await ports.startTurn(request, claim)).kind).toBe("failed");
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(listChatMessagesAfterOrd(request.chatId, 0, 10)).toHaveLength(0);
+    expect(prompt).not.toHaveBeenCalled();
+    recordHumanStop(request.chatId);
+    expect((await ports.startTurn(request)).kind).toBe("failed");
+    expect(await ports.startTurn(request, claim)).toMatchObject({ kind: "accepted", turnId: request.turnId });
+    expect(isHumanStopped(request.chatId)).toBe(false);
+    expect((await ports.startTurn({ ...request, turnId: "another" }, claim)).kind).toBe("busy");
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(listChatMessagesAfterOrd(request.chatId, 0, 10).map(row => row.msgId)).toEqual([request.turnId]);
+    expect(messages.filter(message => message.type === "AGENT_SESSION_UPDATE" &&
+      message.notification.update.sessionUpdate === "user_message_recorded")).toHaveLength(1);
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    finish();
+    await vi.waitFor(() => expect(claim.settled).toHaveBeenCalledExactlyOnceWith("completed"));
+  });
+});
