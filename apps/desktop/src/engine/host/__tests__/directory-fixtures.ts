@@ -11,7 +11,7 @@ type Facts = Omit<RemoteDirectory, "format" | "audience" | "nonce" | "issuedAt">
 /** A control plane on loopback that answers one host over HTTP, holding a question until it has something newer. */
 export async function loopbackDirectory(audience: RemoteDirectory["audience"], facts: Facts, holdMs = 25_000) {
   let current = facts, reachable = true, secrets = [{ sequence: 1, secret: randomBytes(32) }], issuer = directorySigner(secrets);
-  const github: RemoteGithubIntent[] = [];
+  const github: RemoteGithubIntent[] = [], received: string[] = [];
   const asked: Array<{ after: number | null; keySequence: number }> = [];
   const waiting = new Set<() => void>();
   const wake = () => { for (const resume of [...waiting]) resume(); };
@@ -19,6 +19,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
     void (async () => {
       let text = "";
       for await (const part of request) text += part;
+      received.push(`${request.url} ${JSON.stringify(request.headers)} ${text}`);
       const { payload, signature } = JSON.parse(text) as { payload: string; signature: string };
       if (!reachable) return void response.destroy();
       if (request.url === "/v1/remote-hosts/github-access") {
@@ -56,6 +57,8 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return {
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github,
+    /** Every request as it arrived: its path, headers and body. */
+    received,
     trust: { sequence: issuer.sequence, key: issuer.publicKey },
     get facts() { return current; },
     /** The next revision, sent to a host that is waiting. */

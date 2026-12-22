@@ -23,7 +23,7 @@ async function world() {
       .map(op => host.must<Record<string, unknown>>(host.read(who, op, id, {}))));
     return { branches, all, tags, stashes, remote };
   };
-  return { ...host, his, hers, checkout, head, names, own: (id: string) => git(host.checkout(id), "branch", "--show-current") };
+  return { ...host, his, hers, at: checkout, head, names, own: (id: string) => git(host.checkout(id), "branch", "--show-current") };
 }
 
 describe("names other people's work left in the shared repository", () => {
@@ -71,4 +71,50 @@ describe("names other people's work left in the shared repository", () => {
     expect(await w.operate("priya", "git.createBranch", w.hers, { name: "secret-merger", expectedHead: w.head })).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
     expect(await w.operate("arun", "git.checkoutBranch", w.his, { name: "secret-merger", expectedHead: w.head, expectedTarget: w.head })).toMatchObject({ ok: true });
   }, 60_000);
+});
+
+describe("a new workspace's base on a computer several people share", () => {
+  const create = (w: Awaited<ReturnType<typeof world>>, baseBranch?: string) => w.operate("priya", "workspace.create", null, baseBranch === undefined ? {} : { baseBranch });
+  const files = async (w: Awaited<ReturnType<typeof world>>, reply: Awaited<ReturnType<typeof create>>) =>
+    fs.readdirSync(w.checkout((await w.must<{ workspaceId: string }>(Promise.resolve(reply))).workspaceId)).filter(name => name !== ".git").sort();
+  const commit = (at: string, file: string) => { fs.writeFileSync(path.join(at, file), `${file}\n`); git(at, "add", file); git(at, "commit", "-q", "-m", file); };
+
+  itDirectHost("is never someone else's private work, however it is named", async () => {
+    const w = await world();
+    commit(w.at, "private.md");
+    const own = w.own(w.his), head = git(w.at, "rev-parse", "HEAD");
+    git(w.at, "tag", "his-tag");
+    const missing = await create(w, "never-made");
+    expect(missing).toMatchObject({ ok: false, reason: "failed" });
+    for (const name of [own, `refs/heads/${own}`, `heads/${own}`, "his-tag", "refs/tags/his-tag", "secret-by-agent", head, head.slice(0, 12), "HEAD", "refs/stash", `worktrees/${path.basename(w.at)}/HEAD`])
+      expect({ name, reply: await create(w, name) }).toEqual({ name, reply: missing });
+    expect((await w.must<{ workspaces: unknown[] }>(w.read("priya", "workspace.list"))).workspaces).toHaveLength(1);
+    // The one it belongs to, and whoever they share it with, still start from it.
+    expect(fs.readdirSync(w.at)).toContain("private.md");
+    expect(await w.operate("arun", "workspace.create", null, { baseBranch: own })).toMatchObject({ ok: true });
+    await w.share("arun", w.his, "shared", ["priya"]);
+    expect(await files(w, await create(w, own))).toEqual(["README.md", "private.md"]);
+  }, 90_000);
+
+  itDirectHost("is only what was pushed of a branch whose newer commits are private", async () => {
+    const w = await world(), own = w.own(w.his);
+    commit(w.at, "pushed.md");
+    git(w.at, "push", "-q", "origin", own);
+    commit(w.at, "private.md");
+    expect(await files(w, await create(w, own))).toEqual(["README.md", "pushed.md"]);
+    git(w.at, "switch", "-q", "--detach");
+    const tip = git(w.repo, "rev-parse", own);
+    expect(await w.operate("priya", "git.checkoutBranch", w.hers, { name: own, expectedHead: w.head, expectedTarget: tip })).toMatchObject({ ok: false });
+  }, 90_000);
+
+  itDirectHost("is the branch that was named, not a hidden tag of the same name", async () => {
+    const w = await world();
+    commit(w.at, "private.md");
+    git(w.at, "tag", "topic");
+    await w.must(w.operate("priya", "git.createBranch", w.hers, { name: "topic", expectedHead: w.head }));
+    expect(await files(w, await create(w, "topic"))).toEqual(["README.md"]);
+    expect(await files(w, await create(w, "released"))).toEqual(["README.md"]);
+    expect(await files(w, await create(w, "main"))).toEqual(["README.md"]);
+    expect(await files(w, await create(w))).toEqual(["README.md"]);
+  }, 90_000);
 });

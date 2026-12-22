@@ -29,6 +29,7 @@ export const RemoteMachineEnrolledSchema = z.strictObject({
   machineId: uuid, trust: z.strictObject({ sequence: z.int().positive(), key: RemoteDeviceKeySchema }),
 });
 export const RemoteMachineDeviceSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema, at, signature });
+export const RemoteMachineDeviceRemovalSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema });
 export const RemoteMachineSettingsSchema = z.strictObject({
   name: label.optional(), trustedPeople: z.boolean().optional(), offlineHistory: z.enum(["allowed", "prohibited"]).optional(),
   maxAgeMs: z.int().min(REMOTE_DIRECTORY_MIN_AGE_MS).max(REMOTE_DIRECTORY_MAX_AGE_MS).optional(),

@@ -73,7 +73,7 @@ export class DeviceRegistrations {
     this.runs.get(key)?.stop.abort();
     this.settled.delete(key);
     void this.machineOf(host, owner).then(async machine => {
-      if (machine?.devices?.includes(host.controllerKey)) await this.ask(owner, "DELETE", `${ROOT}/${machine.machineId}/devices/${host.controllerKey}`);
+      if (machine?.devices?.includes(host.controllerKey)) await this.ask(owner, "POST", `${ROOT}/${machine.machineId}/devices/remove`, { deviceKey: host.controllerKey });
     }).catch(() => undefined);
   }
 

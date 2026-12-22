@@ -2,11 +2,11 @@ import { isIP } from "node:net";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
-import { rateLimit } from "../ratelimit.js";
+import { countAgainstLimit, rateLimit } from "../ratelimit.js";
 import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema } from "./directory-contract.js";
 import {
-  RemoteMachineDeviceSchema, RemoteMachineEnrollSchema, RemoteMachinePersonSchema, RemoteMachineProjectSchema, RemoteMachineSettingsSchema,
+  RemoteMachineDeviceRemovalSchema, RemoteMachineDeviceSchema, RemoteMachineEnrollSchema, RemoteMachinePersonSchema, RemoteMachineProjectSchema, RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
 import type { RemoteMachines } from "./machines.js";
 
@@ -37,13 +37,24 @@ async function body<T>(c: Context, schema: z.ZodType<T>, max: number): Promise<T
 export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory">): Hono {
   const app = new Hono();
   app.onError(refused);
-  app.use(DIRECTORY_PATH, rateLimit("remote-directory", 240, 60_000, c => {
-    const address = c.req.header("X-Real-IP")?.trim() ?? "";
-    return isIP(address) ? address : "unknown";
-  }));
+  // Hosts of one office share an address, so it counts only what proved no host. A host that did has its own limit.
+  const address = (c: Context) => {
+    const value = c.req.header("X-Real-IP")?.trim() ?? "";
+    return isIP(value) ? value : "unknown";
+  };
+  app.use(DIRECTORY_PATH, rateLimit("remote-directory-unproven", 240, 60_000, address, { checkOnly: true }));
   app.post(DIRECTORY_PATH, async c => {
     c.header("Cache-Control", "no-store");
-    return c.json(await machines.directory(await body(c, RemoteSignedTextSchema, 4096), c.req.raw.signal));
+    let proven = false;
+    try {
+      return c.json(await machines.directory(await body(c, RemoteSignedTextSchema, 4096), c.req.raw.signal, machineId => {
+        proven = true;
+        countAgainstLimit("remote-directory", machineId, 120, 60_000);
+      }));
+    } catch (error) {
+      if (!proven && error instanceof HttpError) countAgainstLimit("remote-directory-unproven", address(c), 240, 60_000);
+      throw error;
+    }
   });
   return app;
 }
@@ -83,10 +94,10 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
     await machines.addDevice(me(c), id(c, "machine"), await body(c, RemoteMachineDeviceSchema, 4096));
     return c.body(null, 204);
   });
-  app.delete(`${ROOT}/:machine/devices/:key`, change, async c => {
-    const key = c.req.param("key");
-    if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new HttpError(404, "not_found", "Not found");
-    await machines.removeDevice(me(c), id(c, "machine"), key);
+  // In the body: request logs keep paths.
+  app.post(`${ROOT}/:machine/devices/remove`, change, async c => {
+    const { deviceKey } = await body(c, RemoteMachineDeviceRemovalSchema, 4096);
+    await machines.removeDevice(me(c), id(c, "machine"), deviceKey);
     return c.body(null, 204);
   });
   return app;

@@ -139,7 +139,7 @@ describe("registering a device with Zeros", () => {
   it("takes a forgotten pairing off the list, and lets the app forget it when Zeros is away", async () => {
     const t = setup(method => method === "GET" ? list(machine({ devices: [HOST.controllerKey] })) : { status: 204 });
     t.registrations.forget(HOST, ME);
-    await vi.waitFor(() => expect(t.calls.at(-1)).toEqual({ method: "DELETE", path: `/v1/remote-hosts/machines/${MACHINE}/devices/${HOST.controllerKey}` }));
+    await vi.waitFor(() => expect(t.calls.at(-1)).toEqual({ method: "POST", path: `/v1/remote-hosts/machines/${MACHINE}/devices/remove`, body: { deviceKey: HOST.controllerKey } }));
     const away = setup(() => Promise.reject(new TypeError("fetch failed")));
     expect(() => away.registrations.forget(HOST, ME)).not.toThrow();
     await vi.waitFor(() => expect(away.calls).toHaveLength(1));

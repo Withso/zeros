@@ -1,0 +1,59 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, vi } from "vitest";
+import { remoteOperationCapability } from "@zeros/protocol/remote-host";
+import type { HostLaunch } from "../launch-decision";
+import type { HostOperationName } from "../operation-params";
+import { requests } from "./host-requests";
+import { git, peopleOnOneHost } from "./people-fixtures";
+import { itDirectHost } from "./profile-fixtures";
+
+const decision = vi.hoisted(() => ({ refuse: false, asked: [] as string[] }));
+vi.mock("../launch-decision", async original => {
+  const real = await original<typeof import("../launch-decision")>();
+  return {
+    ...real,
+    decideLaunch: (...[launch, facts]: Parameters<typeof real.decideLaunch>) => {
+      decision.asked.push(launch);
+      return decision.refuse ? { ok: false as const, reason: "isolation-unavailable" as const } : real.decideLaunch(launch, facts);
+    },
+  };
+});
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { decision.refuse = false; for (const clean of cleanups.splice(0).reverse()) await clean(); });
+
+/**
+ * What each operation can start, or keep going, on the host. A new operation
+ * does not compile until it is named here: one that starts a program asks
+ * `decideLaunch` for it.
+ */
+const STARTS: Record<HostOperationName, HostLaunch | null> = {
+  AGENT_PROMPT: "agent", AGENT_STEER: "agent", AGENT_RESUME_QUEUE: "agent", AGENT_UNQUEUE: "agent", AGENT_CANCEL: "agent", AGENT_SET_MODE: "agent", AGENT_SET_MODEL: "agent",
+  AGENT_SIGN_IN: "agent", AGENT_SIGN_IN_LINK: "agent", AGENT_SIGN_IN_CANCEL: "agent", "chats.upsert": "agent",
+  PTY_CREATE: "terminal", PTY_WRITE: "terminal", PTY_RESIZE: "terminal", PTY_KILL: "terminal",
+  "workspace.create": null, "workspace.share": null, "workspace.reassign": null, "repository.prepare": null, "repository.cancelPrepare": null,
+  "checkout.create": null, "checkout.write": null, "checkout.delete": null, "checkout.rename": null, "checkout.upload": null,
+  "git.stage": null, "git.unstage": null, "git.commit": null, "git.createBranch": null, "git.tagCreate": null, "git.checkoutBranch": null,
+  "git.merge": null, "git.continue": null, "git.abort": null, "git.fetch": null, "git.push": null,
+};
+
+describe("everything that can start a program on an enrolled host", () => {
+  itDirectHost("asks the one decision, and starts nothing it refuses", async () => {
+    const host = await peopleOnOneHost(["arun"], clean => cleanups.push(clean));
+    const id = await host.workspace("arun"), chatId = randomUUID();
+    await host.must(host.operate("arun", "chats.upsert", id, { chat: { chatId } }));
+    const { operations } = requests({ head: git(host.checkout(id), "rev-parse", "HEAD"), chatId, terminalId: randomUUID() });
+    decision.refuse = true;
+    for (const [name, params] of Object.entries(operations) as [keyof typeof operations, unknown][]) {
+      const launch = STARTS[name];
+      expect(remoteOperationCapability(name) === "run-agent" || remoteOperationCapability(name) === "terminal", name).toBe(launch !== null);
+      decision.asked = [];
+      const reply = await host.operate("arun", name, id, params);
+      if (launch === null) expect(reply, name).not.toMatchObject({ reason: "isolation-unavailable" });
+      else if (!name.startsWith("AGENT_SET_")) {
+        expect(reply, name).toEqual({ ok: false, reason: "isolation-unavailable" });
+        expect(decision.asked, name).toContain(launch);
+      }
+    }
+  }, 60_000);
+});
