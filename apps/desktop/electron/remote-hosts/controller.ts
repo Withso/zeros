@@ -1873,8 +1873,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
     }
     case "repository.prepare": {
-      const chosen = (params as { repositoryId?: string }).repositoryId;
-      return chosen === undefined || (result as { repositoryId?: string }).repositoryId === chosen;
+      const { repositoryId, cloneAgain } = params as { repositoryId?: string; cloneAgain?: true };
+      const prepared = result as z.infer<typeof RepositoryPrepareResultSchema>;
+      if (cloneAgain) return prepared.state === "ready" && prepared.origin === "cloned";
+      return repositoryId === undefined || (prepared.state === "ready" && prepared.repositoryId === repositoryId);
     }
     case "git.merge": {
       const report = result as { state: string; sha: string; paths?: string[]; truncated?: boolean };

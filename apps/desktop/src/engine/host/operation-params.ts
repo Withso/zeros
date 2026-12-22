@@ -2,7 +2,7 @@ import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
-import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
+import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
   RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
@@ -109,7 +109,7 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkParamsSchema,
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
   /** On the host itself, under its own permission: finds or clones the repository a workspace then starts in. */
-  "repository.prepare": RepositoryPrepareParamsSchema,
+  "repository.prepare": RepositoryPrepareV2ParamsSchema,
   "repository.cancelPrepare": RepositoryCancelPrepareParamsSchema,
 } as const;
 

@@ -9,7 +9,7 @@ import { runHostCli } from "../../../src/engine/host/cli";
 import { cleanUpHostProcesses, git, gitWorktrees, markFixtureProfile, stopAfterTest, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { gitServer } from "../../../src/engine/host/__tests__/git-http-fixture";
 import { describeDirectHost } from "../../../src/engine/host/__tests__/profile-fixtures";
-import { SSH, SSH_PIN, socketCarrier, testController } from "./controller-fixtures";
+import { type CarrierScript, SSH, SSH_PIN, socketCarrier, testController } from "./controller-fixtures";
 import { reviewOnHost, startServedHost, waitConfirmed } from "./journey";
 
 const FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
@@ -22,7 +22,7 @@ afterEach(async () => {
   else process.env[FLAG] = flag;
 });
 
-async function emptyHost() {
+async function emptyHost(script?: CarrierScript) {
   process.env[FLAG] = "1";
   const t = tempDir("zctl-prep-");
   const profile = markFixtureProfile(path.join(t, "p"));
@@ -36,7 +36,7 @@ async function emptyHost() {
   const host = await startServedHost(profile);
   stopAfterTest(async () => { await host.end(); });
   const cli = (...args: string[]) => runHostCli([...args, "--profile", profile], { io: { out: () => undefined, err: () => undefined } });
-  const c = await testController(socketCarrier(() => host.status.controllerSocket!), { timeoutMs: 2_000 });
+  const c = await testController(socketCarrier(() => host.status.controllerSocket!, undefined, script), { timeoutMs: 2_000 });
   /** Pairs, with the owner typing the code and then these answers at the host. */
   const pair = async (answers: string[]) => {
     let code = "";
@@ -74,9 +74,30 @@ describeDirectHost("starting work on an empty host", () => {
     expect(w.c.store.get(hostId)?.grant).toEqual({ grantEpoch: 1, repositories: { [repositoryId]: PREPARED } });
     expect(await session.operate("workspace.create", { kind: "repository", hostId, repositoryId }, {})).toMatchObject({ ok: true });
     expect(gitWorktrees(path.join(w.folder, repositoryId))).toHaveLength(1);
+    const copy = await session.operate("repository.prepare", host, { source, cloneAgain: true });
+    expect(copy).toMatchObject({ ok: true, result: { state: "ready", origin: "cloned" } });
+    const second = (copy.result as { repositoryId: string }).repositoryId;
+    expect(second).not.toBe(repositoryId);
+    const both = { [repositoryId]: PREPARED, [second]: PREPARED };
+    expect(session.grant.repositories).toEqual(both);
     session.close();
     await session.ended;
-    expect((await w.connect(hostId)).grant).toEqual({ grantEpoch: 1, repositories: { [repositoryId]: PREPARED } });
+    expect((await w.connect(hostId)).grant).toEqual({ grantEpoch: 1, repositories: both });
+  }, 60_000);
+
+  it("never accepts an existing checkout in reply to a request for a new one", async () => {
+    const w = await emptyHost({ inbound: frame => {
+      const reply = frame.result as { result?: { origin?: string } } | undefined;
+      if (reply?.result?.origin !== "cloned") return "pass";
+      return [{ ...frame, result: { ...reply, result: { ...reply.result, origin: "existing" } } }];
+    } });
+    expect(await w.cli("preparation", "folder", w.folder)).toBe(0);
+    const { hostId } = await w.pair([pathToFileURL(w.remotes).href, PREPARED.join(" "), "yes"]);
+    const session = await w.connect(hostId);
+    const source = pathToFileURL(path.join(w.remotes, "web.git")).href;
+    expect(await session.operate("repository.prepare", { kind: "host", hostId }, { source, cloneAgain: true }))
+      .toMatchObject({ ok: false, reason: "uncertain" });
+    expect(w.c.store.get(hostId)?.grant.repositories).toEqual({});
   }, 60_000);
 
   it("gains and loses access on the connection it has, as its owner changes the permission", async () => {
