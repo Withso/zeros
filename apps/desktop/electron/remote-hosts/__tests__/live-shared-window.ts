@@ -56,6 +56,10 @@ export function handsAt(page: Page, picture?: (name: string) => Promise<unknown>
       return true;
     },
     async press(button) {
+      if (button === "Push") {
+        await page.getByText("Changes", { exact: true }).first().click();
+        await picture?.("before Push");
+      }
       const found = page.getByRole("button", { name: BUTTONS[button], ...(typeof BUTTONS[button] === "string" && { exact: true }) }).first();
       if (!await appears(found, 5_000)) return false;
       await found.click();
