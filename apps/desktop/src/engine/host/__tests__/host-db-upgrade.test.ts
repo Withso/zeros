@@ -175,7 +175,8 @@ describe("host.db upgrades from every schema version", () => {
   it("gives a schema 20 host no people, no wider access and nothing waiting", () => {
     const { db, controllerId } = peopled();
     for (const table of ["host_directory", "remote_workspace_access", "remote_workspace_shares", "host_repository_projects", "host_workspace_refs",
-      "host_device_consents", "host_prompt_states", "host_prompt_queue", "host_prompt_pauses", "host_transcript_senders", "host_people", "host_turn_payers", "host_running", "host_clone_key"])
+      "host_device_consents", "host_prompt_states", "host_prompt_queue", "host_prompt_pauses", "host_transcript_senders", "host_people", "host_turn_payers", "host_running", "host_clone_key",
+      "host_directory_devices", "host_repository_github"])
       expect(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT repositories, grant_epoch, revoked_at FROM host_controllers WHERE controller_id = ?").get(controllerId))
       .toEqual({ repositories: '{"web":["read"]}', grant_epoch: 1, revoked_at: null });
@@ -282,6 +283,16 @@ describe("host.db upgrades from every schema version", () => {
 
     db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = 2 WHERE controller_id = ?").run(controllerId);
     db.prepare("DELETE FROM host_directory").run();
+    db.prepare("DELETE FROM remote_workspace_access").run();
+  });
+
+  it("keeps the GitHub repository its owner named, as one owner and one name", () => {
+    const { db } = peopled();
+    const set = (project: string) => db.prepare("INSERT OR REPLACE INTO host_repository_github VALUES ('web', ?, 1)").run(project);
+    for (const project of ["withso/zeros", "withso/.github", "a/b"]) set(project);
+    for (const project of ["zeros", "/zeros", "withso/", "withso/a/b", "withso/ze ros", "-withso/zeros", "https://github.com/a/b", "withso/zeros?x"])
+      expect(() => set(project), project).toThrow(/CHECK/);
+    expect(() => db.prepare("INSERT INTO host_repository_github VALUES ('unknown', 'withso/zeros', 1)").run()).toThrow(/FOREIGN KEY/);
   });
 
   it("asks only a control plane named by its origin alone, over HTTPS or on this computer", () => {
