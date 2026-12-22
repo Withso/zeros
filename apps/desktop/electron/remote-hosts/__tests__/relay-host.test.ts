@@ -918,6 +918,42 @@ it.skipIf(process.platform === "win32")("attaches this computer's desktop to a R
   expect((await grants()).filter(grant => grant.ownWorkspaces)).toHaveLength(1);
 }, 120_000);
 
+it.each(["answers", "doesn't answer", "is waited for no longer"])("waits for the first answer from Zeros before it invites to a host that has only just started, when Zeros %s", async kind => {
+  const w = await setup(), opened = openHostProfile({ root: w.root }), machineId = randomUUID(), ownerId = randomUUID();
+  const identity = readHostIdentity(opened.hostDb)!;
+  const plane = await loopbackDirectory({ ...identity, hostKey: readHostDeviceKey(opened.hostDb)! }, {
+    revision: 1, maxAgeMs: null, projects: [], machine: { machineId, ownerId, kind: "personal", trustedPeople: false, offlineHistory: "prohibited" },
+    members: [{ accountId: ownerId, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
+  });
+  onTestFinished(plane.close);
+  plane.reach(false);
+  try {
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: ownerId }, Date.now());
+  } finally { opened.release(); }
+  const host = w.run([...w.base, "--preview", LEASE]);
+  onTestFinished(async () => { await host.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("online through Relay")), { timeout: 30_000 }).toBe(true);
+  const lines: string[] = [], said: string[] = [], from = Date.now(), before = process.listeners("SIGINT");
+  const asked = inviteRelayDevice(["--profile", w.root], { out: line => { lines.push(line); void host.stop(); }, err: line => said.push(line), prompt: async () => "" });
+  if (kind === "answers") {
+    await new Promise(resolve => setTimeout(resolve, 3_000));
+    expect(lines).toEqual([]);
+    plane.reach(true);
+  } else if (kind === "is waited for no longer") {
+    await expect.poll(() => said.at(-1), { timeout: 10_000 }).toBe("Waiting for Zeros…");
+    // Only the command's own: the test runner ends on this signal too.
+    for (const listener of process.listeners("SIGINT")) if (!before.includes(listener)) listener("SIGINT");
+  }
+  expect(await asked).toBe(1);
+  expect(said.filter(line => line === "Waiting for Zeros…")).toHaveLength(1);
+  const seconds = (Date.now() - from) / 1_000;
+  if (kind === "answers") return expect(lines.map(line => JSON.parse(line).invitation.hostId)).toEqual([identity.hostId]);
+  if (kind === "is waited for no longer") return expect([lines, said.at(-1), seconds < 8]).toEqual([[], "Pairing cancelled or expired.", true]);
+  expect([lines, said.at(-1)]).toEqual([[], "This computer needs to reach Zeros before you can invite a device."]);
+  expect(seconds).toBeGreaterThan(14);
+  expect(seconds).toBeLessThan(20);
+}, 60_000);
+
 it("invites from the only installed host and requires the selected access and the Mac code", async () => {
   const w = await setup();
   const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);

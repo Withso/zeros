@@ -21,6 +21,8 @@ type IO = { out(line: string): void; err(line: string): void; prompt?: Prompt };
 export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <folder>] or host invite --reentry --profile <folder>";
 const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
 const directoryExpired = "This computer hasn't reached Zeros for too long. Reconnect it and try again.";
+/** A host that has only just started has its first answer from Zeros a few seconds later. */
+const FIRST_ANSWER_MS = 15_000, SAY_SO_MS = 2_000;
 const lastChoice = "invite-choices.json";
 const choices = z.strictObject({
   profileId: z.uuid(), repositories: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/)).min(1),
@@ -88,10 +90,19 @@ async function inviteTarget({ root, profileId, app }: Target) {
     return state.status;
 }
 
-async function enrollment(root: string) {
-  const result = await callHostAdmin(root, { op: "enrollment.show" });
-  if (!result.ok || !("enrollment" in result) || result.enrollment?.kind === null) return undefined;
-  return result.enrollment;
+async function enrollment(root: string, signal: AbortSignal, waiting?: () => void) {
+  for (const from = performance.now();;) {
+    const result = await callHostAdmin(root, { op: "enrollment.show" });
+    if (!result.ok || !("enrollment" in result)) return undefined;
+    if (result.enrollment?.kind !== null) return result.enrollment;
+    const waited = performance.now() - from;
+    if (!waiting || waited >= FIRST_ANSWER_MS) return undefined;
+    if (waited >= SAY_SO_MS) {
+      waiting();
+      waiting = () => {};
+    }
+    await sleep(500, undefined, { signal });
+  }
 }
 
 export async function inviteMachine(args: readonly string[], { out, err, prompt }: IO): Promise<number> {
@@ -129,7 +140,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
     if (!state) return fail(chooseProfile);
     const { profileId, hostId, bootId } = state;
     err(app ? "Using the Zeros app on this Mac." : `Using the separate host ${profileId}.`);
-    const before = app ? null : await enrollment(root);
+    const before = app ? null : await enrollment(root, stop.signal, () => err("Waiting for Zeros…"));
     if (before === undefined) return fail("This computer needs to reach Zeros before you can invite a device.");
     if (before?.directoryExpired) return fail(directoryExpired);
     const issued = await callHostAdmin(root, { op: "relay.invite", mode: "pair" });
@@ -178,7 +189,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
       const repositories: RemoteGrant["repositories"] = selected
         ? Object.fromEntries(selected.repositories.map(id => [id, selected.capabilities])) : {};
       const current = await inviteTarget(target);
-      const after = app ? null : await enrollment(root);
+      const after = app ? null : await enrollment(root, stop.signal);
       if (after === undefined || current?.bootId !== bootId || before?.machineId !== after?.machineId ||
           before?.kind !== after?.kind || stop.signal.aborted) break;
       if (after?.directoryExpired) return fail(directoryExpired);
