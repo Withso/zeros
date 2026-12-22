@@ -1,0 +1,482 @@
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
+import { REMOTE_BASE_OPERATIONS } from "@zeros/protocol/remote-operation-catalog";
+import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
+import { RuntimeClient } from "../ws-client";
+import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
+import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import {
+  bridgeFileRead, bridgeFileTree, bridgeGitChangeCounts, bridgeGitChangeLineCounts, bridgeGitDiff, bridgeGitHasChanges, bridgeGitLog, bridgeGitStatus,
+  bridgeIgnoredEntries, bridgeMessageSearch, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot, bridgeTurnsList, bridgeWorkspaceFileListing, bridgeWorkspaceGet,
+} from "../workspace-bridge";
+import { bridgePtyTerminals } from "../pty-bridge";
+import { setActiveBridge } from "../active-bridge";
+import { readWorkspaceFile, readWorkspaceImageThumbnail, writeWorkspaceFile } from "../../files";
+import { listIgnoredEntries, listWorkspaceFiles } from "../../git";
+import { setRemoteRouter } from "../remote-router";
+import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
+import type { gitDiff, StatusResult, Workspace } from "../../git";
+import type { ReadFileResult } from "../../files";
+
+const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const PROFILE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const DEVICE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const WS = "22222222-2222-4222-8222-222222222222";
+const CHAT = "44444444-4444-4444-8444-444444444444";
+const TERMINAL = "66666666-6666-4666-8666-666666666666";
+const TURN = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
+const target = { hostId: HOST, workspaceId: WS };
+const key = remoteWorkspaceKey(target);
+const chatKey = remoteScopedId(target, CHAT);
+const row = { workspaceId: WS, branch: "zeros/fix", title: "Fix it", status: "ready", repository: { repositoryId: "web", name: "web" } };
+const digest = "d".repeat(64);
+
+const scope = (change: Partial<Extract<WorkspaceScope, { placement: "remote" }>> = {}): WorkspaceScope => ({
+  placement: "remote", accountId: "acct_1", owner: "personal", ownerId: "acct_1", projectId: "web", repositoryId: "web", workspaceId: WS, chatId: WS,
+  hostId: HOST, profileId: PROFILE, deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 3, accessRevision: "grant-1", ...change,
+});
+const view = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
+  hostId: HOST, name: "studio", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: true, state: null,
+  grant: { repositories: { web: ["read"] } }, pairing: "a".repeat(32), ...change,
+});
+
+type Answer = { ok: boolean; reason?: string; result?: unknown };
+type Read = (operation: string, params: Record<string, unknown>) => Answer | Promise<Answer>;
+
+/** `revisions`: what a host with a list of its operations says of each; null for one from before the list. */
+function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true, result: { scope: scope(), workspace: row } })), revisions: Record<string, number> | null = null) {
+  const reads = vi.fn(async (_host: string, operation: string, _destination: unknown, params: Record<string, unknown>) => read(operation, params));
+  const catalog = vi.fn(async (): Promise<Answer> => revisions ? ok({ operations: REMOTE_BASE_OPERATIONS.map(operation =>
+    ({ operation, revision: revisions[operation] ?? 1, state: "available" })) }) : { ok: false, reason: "not-available" });
+  const refused = vi.fn(async () => ({ ok: false, reason: "not-available" }));
+  const commands = {
+    list: vi.fn(async () => ({ enabled: true, hosts: [view()] })), open, connect: refused,
+    read: reads, operations: catalog, operate: refused, answer: refused, pending: refused,
+    resync: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
+  } as unknown as RemoteHostCommands;
+  const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000 });
+  bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+  setRemoteRouter(bridge);
+
+  const nativeInvoke = vi.fn();
+  vi.stubGlobal("window", { __ZEROS_NATIVE__: { invoke: nativeInvoke, on: () => () => {} } });
+  const local = [vi.spyOn(RuntimeClient.prototype, "request"), vi.spyOn(RuntimeClient.prototype, "requestConnected"), vi.spyOn(RuntimeClient.prototype, "send")];
+  const openPeer = vi.fn(async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>;
+  runtime = new WorkspaceRuntimeClient({ open: openPeer, workspaces: () => [] });
+  elsewhere = () => [nativeInvoke, ...local, openPeer as never];
+  return { bridge, reads, open, catalog, runtime };
+}
+let runtime: WorkspaceRuntimeClient;
+let elsewhere: () => ReturnType<typeof vi.fn>[];
+
+beforeEach(() => { elsewhere = () => []; });
+afterEach(() => {
+  // Whatever a panel asked, this computer and the cloud were never asked instead.
+  for (const call of elsewhere()) expect(call).not.toHaveBeenCalled();
+  setActiveBridge(null);
+  setRemoteRouter(null);
+  runtime?.dispose();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+const ok = (result: unknown): Answer => ({ ok: true, result });
+
+it("answers in the shapes the panels already read", () => {
+  // The electron program also compiles the translation, so it can't import these types itself.
+  expectTypeOf<ReturnType<typeof remoteWorkspaceRow>>().toExtend<Workspace>();
+  expectTypeOf<Awaited<ReturnType<typeof readFile>>>().toExtend<ReadFileResult>();
+  expectTypeOf<Awaited<ReturnType<typeof gitStatus>>>().toExtend<StatusResult>();
+  expectTypeOf<Awaited<ReturnType<typeof diff>>>().toExtend<Awaited<ReturnType<typeof gitDiff>>>();
+});
+
+describe("Files", () => {
+  it("lists every tracked file, page by page, and no ignored ones", async () => {
+    const files = Array.from({ length: 450 }, (_, n) => `src/${String(n).padStart(3, "0")}.ts`);
+    const { reads } = setup((operation, { offset = 0, limit = 200 }) => {
+      expect(operation).toBe("checkout.list");
+      const start = offset as number, end = start + (limit as number);
+      return ok({ paths: files.slice(start, end), truncated: end < files.length });
+    });
+    expect(await bridgeWorkspaceFileListing(runtime, key)).toEqual({ files });
+    expect(await bridgeFileTree(runtime, key, 210)).toEqual(files.slice(0, 210));
+    expect(await bridgeIgnoredEntries(runtime, key)).toEqual([]);
+    for (const [host, , destination] of reads.mock.calls) expect([host, destination]).toEqual([HOST, { kind: "workspace", ...target }]);
+  });
+
+  it("opens text, images and other files, and says when one is too large", async () => {
+    const contents: Record<string, Uint8Array> = {
+      "a.ts": new TextEncoder().encode("const é = 1;\n"), "logo.png": Uint8Array.of(1, 2, 3), "blob.bin": Uint8Array.of(0, 1),
+    };
+    const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+    setup((operation, params) => {
+      expect(operation).toBe("checkout.read");
+      const path = params.path as string;
+      if (path === "big.log") return params.offset === undefined ? { ok: false, reason: "failed" }
+        : ok({ path, digest, encoding: "base64", base64: base64(Uint8Array.of(1)), offset: 0, size: 5_000_000 });
+      return contents[path] ? ok({ path, digest, encoding: "base64", base64: base64(contents[path]) }) : { ok: false, reason: "failed" };
+    });
+    expect(await bridgeFileRead(runtime, key, "a.ts")).toEqual({ kind: "text", path: "a.ts", bytes: 14, content: "const é = 1;\n" });
+    expect(await bridgeFileRead(runtime, key, "logo.png", true, true)).toEqual({ kind: "image", path: "logo.png", bytes: 3, dataUrl: "data:image/png;base64,AQID" });
+    expect(await bridgeFileRead(runtime, key, "blob.bin")).toEqual({ kind: "binary", path: "blob.bin", bytes: 2 });
+    expect(await bridgeFileRead(runtime, key, "big.log")).toEqual({ kind: "too-large", path: "big.log", bytes: 5_000_000 });
+    expect(await bridgeFileRead(runtime, key, "gone.ts")).toMatchObject({ kind: "error", path: "gone.ts", bytes: 0 });
+  });
+
+  it("does not show lost access as a broken file", async () => {
+    setup(() => ({ ok: false, reason: "revoked" }));
+    await expect(bridgeFileRead(runtime, key, "a.ts")).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "revoked" });
+  });
+});
+
+describe("Git", () => {
+  const status = (files: { path: string; index: string; worktree: string }[], extra = {}) => ok({ indexFingerprint: digest, files, truncated: false, ...extra });
+
+  it("sorts the host's status into staged, unstaged and conflicted files", async () => {
+    const { reads } = setup(() => status([
+      { path: "both.ts", index: "M", worktree: "M" }, { path: "new.ts", index: "A", worktree: " " }, { path: "gone.ts", index: " ", worktree: "D" },
+      { path: "clash.ts", index: "U", worktree: "U" }, { path: "added-twice.ts", index: "A", worktree: "A" },
+    ], { operation: { kind: "merge", target: "e".repeat(40) } }));
+    expect(await bridgeGitStatus(runtime, key, { includeTracking: true })).toEqual({
+      staged: [{ path: "both.ts", status: "modified" }, { path: "new.ts", status: "added" }],
+      unstaged: [{ path: "both.ts", status: "modified" }, { path: "gone.ts", status: "deleted" }],
+      untracked: [], conflicted: [{ path: "clash.ts", status: "conflicted" }, { path: "added-twice.ts", status: "conflicted" }], conflictState: "merge",
+    });
+    expect(reads.mock.calls[0]![3]).toEqual({ includeOperation: true });
+  });
+
+  it("never shows part of a long list as all of it", async () => {
+    setup(operation => operation === "git.status" ? ok({ indexFingerprint: digest, files: [], truncated: true })
+      : ok({ files: Array.from({ length: 200 }, (_, n) => ({ path: `${n}`, additions: 1, deletions: 0 })), patch: "", truncated: true }));
+    await expect(bridgeGitStatus(runtime, key)).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+    await expect(bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", rawPatch: true })).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+  });
+
+  const patchA = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+  const patchB = "diff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1 +1 @@\n-diff --git a/x b/x\n+y\n";
+  const files = [{ path: "a.ts", additions: 1, deletions: 1 }, { path: "b.ts", additions: 1, deletions: 1 }];
+
+  it("shows uncommitted changes, whole or for one file", async () => {
+    setup(() => ok({ files, patch: patchA + patchB, truncated: false }));
+    expect(await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", rawPatch: true, summaryLimit: 100 }))
+      .toEqual({ hunks: [], patch: patchA + patchB });
+    expect(await bridgeGitDiff(runtime, { workspaceId: key, against: "HEAD", filePath: "b.ts", rawPatch: true })).toEqual({ hunks: [], patch: patchB });
+    expect(await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", filePath: "same.ts" })).toEqual({ hunks: [], patch: "" });
+  });
+
+  it("lists the files of a change too large to show, and opens the ones that came whole", async () => {
+    setup(() => ok({ files: [...files, { path: "c.png", additions: null, deletions: null }], patch: patchA + patchB.slice(0, 60), truncated: true }));
+    expect(await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", rawPatch: true })).toEqual({ hunks: [], summary: true, files: [
+      { path: "a.ts", status: "modified", additions: 1, deletions: 1, binary: false },
+      { path: "b.ts", status: "modified", additions: 1, deletions: 1, binary: false },
+      { path: "c.png", status: "modified", additions: 0, deletions: 0, binary: true },
+    ] });
+    expect(await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", filePath: "a.ts" })).toEqual({ hunks: [], patch: patchA });
+    await expect(bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", filePath: "b.ts" })).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+  });
+
+  describe("on a host that answers for one file and pages its status", () => {
+    const REVISIONS = { "git.diff": 2, "git.status": 2 };
+    const LIMIT = 256 * 1024;
+    type Changed = { path: string; index: string; worktree: string; patch?: string };
+    /** As the host serves it: 200 files and 256 KB at most, for the whole checkout or for one file. */
+    const host = (changed: () => Changed[], fingerprint = () => digest): Read => (operation, { path, offset = 0, limit = 200 }) => {
+      const at = offset as number, files = changed();
+      if (operation === "git.status") return ok({
+        indexFingerprint: fingerprint(), files: files.slice(at, at + (limit as number)).map(({ patch: _, ...file }) => file), truncated: at + (limit as number) < files.length,
+      });
+      expect(operation).toBe("git.diff");
+      const asked = files.filter(file => path === undefined || file.path === path);
+      const patch = asked.map(patchOf).join("");
+      return ok({ files: asked.slice(0, 200).map(file => ({ path: file.path, additions: 1, deletions: 1 })), patch: patch.slice(0, LIMIT), truncated: asked.length > 200 || patch.length > LIMIT });
+    };
+    const patchOf = ({ path, patch }: Changed) => `diff --git a/${path} b/${path}\n${patch ?? "@@ -1 +1 @@\n-old\n+new\n"}`;
+    const many = (count: number): Changed[] => Array.from({ length: count }, (_, n) => ({ path: `src/${String(n).padStart(4, "0")}.ts`, index: " ", worktree: "M" }));
+    const summary = async () => (await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", rawPatch: true })).files!;
+    const patch = async (filePath: string) => (await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", filePath, rawPatch: true })).patch;
+
+    it("opens a one-line change beside a large lock file, and says only the lock file is too large", async () => {
+      const changed = [{ path: "package-lock.json", index: " ", worktree: "M", patch: "+x\n".repeat(LIMIT) }, { path: "src/app.ts", index: " ", worktree: "M" }];
+      const { reads } = setup(host(() => changed), undefined, REVISIONS);
+      expect((await summary()).map(file => file.path)).toEqual(["package-lock.json", "src/app.ts"]);
+      reads.mockClear();
+      expect(await patch("src/app.ts")).toBe(patchOf(changed[1]!));
+      expect(reads.mock.calls.map(call => [call[1], call[3]])).toEqual([["git.diff", { path: "src/app.ts" }]]);
+      await expect(patch("package-lock.json")).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+      expect(await patch("src/same.ts")).toBe("");
+    });
+
+    it("reaches every one of 201 files, and of 1,500", async () => {
+      for (const count of [201, 1_500]) {
+        const changed = many(count);
+        setup(host(() => changed), undefined, REVISIONS);
+        const { unstaged } = await bridgeGitStatus(runtime, key);
+        expect(unstaged.map(file => file.path)).toEqual(changed.map(file => file.path));
+        const files = await summary();
+        expect(files.map(file => file.path)).toEqual(changed.map(file => file.path));
+        // The host counted lines in the first 200 only.
+        expect(files.map(file => file.lineCountsKnown !== false)).toEqual(changed.map((_, n) => n < 200));
+        expect(await patch(changed.at(-1)!.path)).toBe(patchOf(changed.at(-1)!));
+        runtime.dispose();
+        setRemoteRouter(null);
+      }
+    });
+
+    it("starts the list again when it changed between two pages, and never shows one with a hole", async () => {
+      let changed = many(450), asked = 0;
+      const { reads } = setup(host(() => changed), undefined, REVISIONS);
+      const answer = reads.getMockImplementation()!;
+      reads.mockImplementation(async (...call) => {
+        const result = await answer(...call);
+        asked += 1;
+        if (asked === 1) changed = changed.slice(3);
+        return result;
+      });
+      expect((await bridgeGitStatus(runtime, key)).unstaged).toHaveLength(447);
+      runtime.dispose();
+      setRemoteRouter(null);
+
+      let count = 0;
+      setup(host(() => many(450), () => String(count++ % 10).repeat(64)), undefined, REVISIONS);
+      await expect(bridgeGitStatus(runtime, key)).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
+    });
+
+    it("leaves out a file added and deleted again, which has no change to show", async () => {
+      const changed = [...many(201), { path: "z.ts", index: "A", worktree: "D" }];
+      setup(host(() => changed), undefined, REVISIONS);
+      expect((await summary()).map(file => file.path)).not.toContain("z.ts");
+    });
+
+    it("asks once what the host offers, and asks an older host only what it knows", async () => {
+      for (const revisions of [null, {}]) {
+        const { reads, catalog } = setup(host(() => many(201)), undefined, revisions as Record<string, number> | null);
+        await expect(bridgeGitStatus(runtime, key)).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+        await expect(summary()).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+        await expect(patch("src/0001.ts")).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+        expect(reads.mock.calls.map(call => call[3])).toEqual([{ includeOperation: true }, {}, {}]);
+        expect(catalog).toHaveBeenCalledOnce();
+        runtime.dispose();
+        setRemoteRouter(null);
+      }
+    });
+
+    it("opens nothing when what the host offers can't be read, and asks again on the next request", async () => {
+      const { reads, catalog } = setup(host(() => many(1)), undefined, REVISIONS);
+      catalog.mockResolvedValueOnce({ ok: false, reason: "no-answer" });
+      await expect(bridgeGitStatus(runtime, key)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "no-answer" });
+      expect(reads).not.toHaveBeenCalled();
+      expect((await bridgeGitStatus(runtime, key)).unstaged).toHaveLength(1);
+    });
+  });
+
+  it("counts changes", async () => {
+    setup(operation => ok(operation === "git.changeCounts" ? { all: 4, uncommitted: 2, staged: 1, unstaged: 1 }
+      : operation === "git.hasChanges" ? { changed: true } : { additions: 9, deletions: 2 }));
+    expect(await bridgeGitChangeCounts(runtime, key)).toEqual({ all: 4, uncommitted: 2, staged: 1, unstaged: 1 });
+    expect(await bridgeGitChangeLineCounts(runtime, key)).toEqual({ additions: 9, deletions: 2 });
+    expect(await bridgeGitHasChanges(runtime, key)).toBe(true);
+  });
+
+  it("says what a host can't answer yet, without asking it or anything else", async () => {
+    const { reads } = setup(() => { throw new Error("asked"); });
+    for (const refused of [
+      () => bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-base", base: "main" }), () => bridgeGitDiff(runtime, { workspaceId: key }),
+      () => bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", ignoreWhitespace: true }),
+      () => bridgeGitLog(runtime, { workspaceId: key, base: "main" }), () => bridgeTurnsList(runtime, key),
+      () => runtime.request({ type: "WORKSPACE_REQUEST", op: "workspace.archive", params: { workspaceId: key } } as never),
+      () => runtime.request({ type: "WORKSPACE_REQUEST", op: "constructor", params: { workspaceId: key } } as never),
+      () => runtime.request({ type: "AGENT_PROMPT", chatId: chatKey, prompt: "hi" } as never),
+    ]) await expect(refused()).rejects.toMatchObject({ code: "REMOTE_UNSUPPORTED" });
+    expect(reads).not.toHaveBeenCalled();
+  });
+});
+
+describe("Chat", () => {
+  const entry = (seq: number, turn: number, rest: object) => ({ seq, turnId: TURN(turn), recordedAt: seq * 10, ...rest });
+  const history = [
+    entry(1, 1, { kind: "user", text: "first" }), entry(2, 1, { kind: "text", text: "Hello" }), entry(3, 1, { kind: "done", stopReason: "end_turn" }),
+    entry(4, 2, { kind: "user", text: "second" }),
+    entry(5, 2, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Edit a.ts", kind: "edit", status: "in_progress" } }),
+    entry(6, 2, { kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: "a.ts", oldText: "a", newText: "b" }] } }),
+    entry(7, 2, { kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "m1", text: "Do" } }),
+    entry(8, 2, { kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "m1", text: "ne." } }),
+    entry(9, 2, { kind: "done", stopReason: "end_turn" }),
+  ];
+  const prefix = remoteTranscriptPrefix(HOST, WS, 3, CHAT);
+  /** The host's own paging, `size` entries at a time. */
+  const paged = (size: number): Read => (operation, { before = Infinity, chatId }) => {
+    expect(operation).toBe("messages.window");
+    const older = history.filter(item => item.seq < (before as number));
+    return ok({ chatId, entries: older.slice(-size), hasOlder: older.length > size });
+  };
+
+  it("shows a whole turn from its prompt, however the host pages it", async () => {
+    setup(paged(2));
+    const page = await bridgeMessageWindowSnapshot(runtime, chatKey, 2);
+    expect(page.messages.map(({ msgId, kind, createdAt, payload }) => ({ msgId, kind, createdAt, ...pick(JSON.parse(payload)) }))).toEqual([
+      { msgId: `${prefix}4`, kind: "text", createdAt: 40, id: `${prefix}4`, role: "user", text: "second", turnId: TURN(2) },
+      { msgId: `${prefix}5`, kind: "tool", createdAt: 50, id: `${prefix}5`, status: "completed", turnId: TURN(2),
+        content: [{ type: "diff", path: "a.ts", oldText: "a", newText: "b" }], updatedAt: 60 },
+      { msgId: `${prefix}7`, kind: "text", createdAt: 70, id: `${prefix}7`, role: "agent", text: "Done.", turnId: TURN(2), updatedAt: 80 },
+    ]);
+    const older = await bridgeMessageWindowOlder(runtime, chatKey, 50, page.messages[0]!.msgId);
+    expect(older.map(({ msgId, payload }) => [msgId, JSON.parse(payload).text])).toEqual([[`${prefix}1`, "first"], [`${prefix}2`, "Hello"]]);
+    expect(await bridgeMessageWindowOlder(runtime, chatKey, 50, older[0]!.msgId)).toEqual([]);
+  });
+
+  it("refuses a cursor from another chat or an earlier binding of this workspace", async () => {
+    const { reads } = setup(paged(50));
+    for (const cursor of [`${remoteTranscriptPrefix(HOST, WS, 2, CHAT)}4`, "row-1", `${prefix}x`])
+      await expect(bridgeMessageWindowOlder(runtime, chatKey, 50, cursor)).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it("finds words in the workspace's chats", async () => {
+    setup(() => ok({ workspaceId: WS, bindingGeneration: 3, incomplete: false, truncated: false, hits: [{ chatId: CHAT, seq: 4, recordedAt: 40, text: "second" }] }));
+    const [hit] = await bridgeMessageSearch(runtime, "second", 20, key);
+    expect(hit).toMatchObject({ chatId: chatKey, msgId: `${prefix}4`, createdAt: 40 });
+    expect(JSON.parse(hit!.payload)).toMatchObject({ kind: "text", text: "second" });
+  });
+  function pick({ id, role, text, turnId, status, content, updatedAt }: Record<string, unknown>) {
+    return JSON.parse(JSON.stringify({ id, role, text, turnId, status, content, updatedAt })) as object;
+  }
+});
+
+describe("Terminal and workspace", () => {
+  it("lists the host's terminals under this workspace", async () => {
+    setup(operation => { expect(operation).toBe("PTY_LIST"); return ok({ terminals: [{ terminalId: TERMINAL }] }); });
+    expect(await bridgePtyTerminals(runtime, key)).toEqual([{ sessionId: remoteScopedId(target, TERMINAL), workspaceId: key, cwd: key, createdAt: 0 }]);
+  });
+
+  it("describes the workspace without a path on this computer", async () => {
+    setup(() => ok(row));
+    expect(await bridgeWorkspaceGet(runtime, key)).toMatchObject({
+      id: key, placement: "remote", path: key, repoRoot: key, title: "Fix it", branch: "zeros/fix", archivedAt: null,
+    });
+  });
+});
+
+describe("one connection to one workspace", () => {
+  const counts = ok({ all: 0, uncommitted: 0, staged: 0, unstaged: 0 });
+
+  it("opens the workspace once and asks for its scope again only after access changed", async () => {
+    const { bridge, open } = setup(() => counts);
+    await Promise.all([bridgeGitChangeCounts(runtime, key), bridgeGitChangeCounts(runtime, key)]);
+    await bridgeGitChangeCounts(runtime, key);
+    expect(open).toHaveBeenCalledExactlyOnceWith(HOST, WS);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ grant: { repositories: { web: ["read", "edit"] } } })] });
+    await bridgeGitChangeCounts(runtime, key);
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why it could not open, and opens on the next request", async () => {
+    const open = vi.fn(async (): Promise<Answer> => ({ ok: true, result: { scope: scope(), workspace: row } })).mockResolvedValueOnce({ ok: false, reason: "unknown-workspace" });
+    const { reads } = setup(() => counts, open);
+    await expect(bridgeGitChangeCounts(runtime, key)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "unknown-workspace" });
+    expect(reads).not.toHaveBeenCalled();
+    expect(await bridgeGitChangeCounts(runtime, key)).toMatchObject({ all: 0 });
+  });
+
+  it("refuses a scope naming another workspace or host", async () => {
+    for (const change of [{ workspaceId: HOST }, { hostId: WS }]) {
+      const { reads } = setup(() => counts, vi.fn(async () => ok({ scope: scope(change), workspace: row })));
+      await expect(bridgeGitChangeCounts(runtime, key)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "invalid-response" });
+      expect(reads).not.toHaveBeenCalled();
+      runtime.dispose();
+      setRemoteRouter(null);
+    }
+  });
+
+  it("drops an answer that arrives after access to the host changed, and one refused host-side ends the connection", async () => {
+    let release!: (answer: Answer) => void;
+    const { bridge, open } = setup(() => new Promise<Answer>(resolve => { release = resolve; }));
+    const pending = bridgeGitChangeCounts(runtime, key);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    release(counts);
+    await expect(pending).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
+    await expect(bridgeGitChangeCounts(runtime, key)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    expect(open).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the app's own file calls", () => {
+  it("read a remote folder from its host, and still refuse to write there or to leave the workspace", async () => {
+    setup((operation, { path }) => operation === "checkout.list" ? ok({ paths: ["a.ts"], truncated: false })
+      : ok({ path, digest, encoding: "base64", base64: Buffer.from("hi").toString("base64") }));
+    setActiveBridge(runtime);
+    expect(await readWorkspaceFile(key, "a.ts")).toMatchObject({ kind: "text", content: "hi" });
+    expect(await readWorkspaceImageThumbnail(key, "a.png")).toMatchObject({ kind: "image" });
+    expect(await listWorkspaceFiles(key)).toEqual(["a.ts"]);
+    expect(await listIgnoredEntries(key)).toEqual([]);
+    await expect(writeWorkspaceFile(key, "a.ts", "x")).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    await expect(readWorkspaceFile(key, chatKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    await expect(readWorkspaceFile("/Users/me/web", key)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+  });
+
+  it("refuse a client that can't reach a paired host", async () => {
+    setup(() => ok({}));
+    const request = vi.fn();
+    await expect(bridgeGitStatus({ request, supportsEngineCapability: () => false } as unknown as RuntimeClient, key)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("what the window is told", () => {
+  const BOOT = "77777777-7777-4777-8777-777777777777", STREAM = "88888888-8888-4888-8888-888888888888";
+  const order = (sequence: number) => ({ bootId: BOOT, sequence });
+  const sync = { kind: "sync" as const, hostId: HOST, stream: STREAM, seq: 0, mode: "resynced" as const, requests: [], snapshot: {
+    order: order(1), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+  } };
+  const event = (seq: number, body: object) => ({
+    kind: "event" as const, hostId: HOST, stream: STREAM, seq, order: order(seq + 1), event: { workspaceId: WS, chatId: CHAT, turnId: TURN(1), ...body },
+  });
+
+  it("follows the host's connection, not the Local engine's, and gives each access its own key", () => {
+    const { bridge } = setup(() => ok({}));
+    const heard = vi.fn();
+    const stop = runtime.onWorkspaceStatusChange(key, heard);
+    expect(runtime.statusForWorkspace(key)).toBe("connected");
+    const first = runtime.workspaceAccessKey(key);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(runtime.statusForWorkspace(key)).toBe("disconnected");
+    expect(heard).toHaveBeenCalledOnce();
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    expect(runtime.statusForWorkspace(key)).toBe("connected");
+    expect(new Set([first, runtime.workspaceAccessKey(key), runtime.workspaceAccessKey(remoteWorkspaceKey({ hostId: WS, workspaceId: WS }))]).size).toBe(3);
+    stop();
+    setRemoteRouter(null);
+    expect(runtime.statusForWorkspace(key)).toBe("disconnected");
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it("rereads a chat at most once a second while its turn runs, and everything once it ends", () => {
+    vi.useFakeTimers();
+    const { bridge } = setup(() => ok({}));
+    const told: unknown[] = [];
+    runtime.on("DB_CHANGED", message => told.push(message));
+    bridge.apply(sync);
+    for (let n = 1; n <= 20; n += 1) bridge.apply(event(n, { kind: "text", text: "a" }));
+    expect(told).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    const messages = { type: "DB_CHANGED", kinds: ["messages"], workspaceId: key, chatIds: [chatKey] };
+    expect(told).toEqual([messages]);
+    bridge.apply(event(21, { kind: "text", text: "b" }));
+    bridge.apply(event(22, { kind: "done", stopReason: "end_turn" }));
+    expect(told.slice(1)).toEqual([messages, { type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [key] }]);
+    vi.runAllTimers();
+    expect(told).toHaveLength(3);
+  });
+
+  it("rereads what is open once the host is back", async () => {
+    const { bridge } = setup(() => ok({ all: 0, uncommitted: 0, staged: 0, unstaged: 0 }));
+    await bridgeGitChangeCounts(runtime, key);
+    const told: unknown[] = [];
+    runtime.on("DB_CHANGED", message => told.push(message));
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(told).toEqual([]);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    expect(told).toEqual([{ type: "DB_CHANGED", kinds: ["workspaces", "messages"], workspaceId: key, workspaceIds: [key] }]);
+  });
+});

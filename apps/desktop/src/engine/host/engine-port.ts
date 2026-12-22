@@ -914,6 +914,8 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   get publishingEnabled() { return !!this.publishing; }
+  get terminalsEnabled() { return !!this.terminals; }
+  get signInEnabled() { return !!this.signIns; }
 
   async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||

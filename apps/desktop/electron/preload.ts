@@ -190,6 +190,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "remote_hosts_connect",
   "remote_hosts_operate",
   "remote_hosts_read",
+  "remote_hosts_open_workspace",
   "remote_hosts_answer",
   "remote_hosts_pending",
   "remote_hosts_ssh_identity",

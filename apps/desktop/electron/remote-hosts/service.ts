@@ -1,6 +1,6 @@
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
-import { workspaceScopeKey } from "@zeros/protocol/workspace-client";
+import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
 import { openHostReader } from "./workspace-reader";
 import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
@@ -12,7 +12,7 @@ import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
-import type { StoredPromptQueue } from "./workspace-storage";
+import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
@@ -772,7 +772,7 @@ export class RemoteHostsService {
     let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates"],
+        announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog"],
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
@@ -933,6 +933,40 @@ export class RemoteHostsService {
     catch { return null; }
   }
 
+  /**
+   * The scope a window's panels attach to one workspace under. Its access and binding come from the host and this
+   * session, never from the window. It names no chat, so its chat id is the workspace's own.
+   */
+  async openWorkspace(caller: RemoteHostsCaller, hostId: string, workspaceId: string): Promise<RemoteCallResult> {
+    const destination = { kind: "workspace" as const, hostId, workspaceId };
+    const read = (operation: string, params: Record<string, unknown> = {}) => this.read(caller, hostId, operation, destination, params);
+    const session = this.sessions.get(hostId);
+    const listed = await read("chats.list");
+    if (!listed.ok) return listed;
+    const [chat] = (listed.result as { chats: { chatId: string }[] }).chats;
+    // Only these two reads name the binding's generation; the second also answers for a workspace with no chat.
+    const row = await read("workspace.get", chat ? { promptTarget: { chatId: chat.chatId } } : {});
+    if (!row.ok) return row;
+    const workspace = row.result as { repository: { repositoryId: string }; promptTarget?: { bindingGeneration: number } };
+    let generation = workspace.promptTarget?.bindingGeneration;
+    if (generation === undefined) {
+      const history = await read("chats.summariesForFolder");
+      if (!history.ok) return history;
+      generation = (history.result as { bindingGeneration: number }).bindingGeneration;
+    }
+    const account = this.owner?.account;
+    if (!session || this.sessions.get(hostId) !== session || !account) return refuse("host-changed");
+    const { profileId, controllerId, grantEpoch } = session.principal;
+    const { repositoryId } = workspace.repository;
+    const scope = WorkspaceScopeSchema.safeParse({
+      placement: "remote", accountId: account, owner: "personal", ownerId: account, projectId: repositoryId, repositoryId,
+      workspaceId, chatId: workspaceId, hostId, profileId, deviceId: controllerId, grantEpoch,
+      pairingId: session.host.pairingAlias, bindingGeneration: generation, accessRevision: `grant-${grantEpoch}`,
+    });
+    const { promptTarget: _, ...view } = workspace;
+    return scope.success ? { ok: true, result: { scope: scope.data, workspace: view } } : refuse("not-available");
+  }
+
   async openChatReader(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
     const suspensions = this.suspensions;
     const attachment = await this.attachChat(caller, current, "read");
@@ -978,9 +1012,17 @@ export class RemoteHostsService {
       }
       return {
         list: () => guard(() => queue.list(scope), null),
-        putUnsent: (draft: { operationId: string; text: string }) =>
-          guard(async () => { await queue.putUnsent(scope, draft, writable); return true; }, false),
+        putUnsent: (draft: { operationId: string; text: string }) => guard(async (): Promise<RemoteCallResult> => {
+          try {
+            await queue.putUnsent(scope, draft, writable);
+            return { ok: true };
+          } catch (error) {
+            const code = error instanceof WorkspaceStorageError ? error.code : "unavailable";
+            return refuse(code === "locked" ? "storage-locked" : code);
+          }
+        }, refuse("superseded")),
         cancelUnsent: (id: string) => guard(() => queue.cancelUnsent(scope, id, writable), false),
+        dismissUncertain: (id: string) => guard(() => queue.dismissUncertain(scope, id, writable), false),
         failedDrafts: () => guard(() => queue.failedDrafts(scope), null),
         dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id, writable), false),
         deliver: (retryId?: string) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId),

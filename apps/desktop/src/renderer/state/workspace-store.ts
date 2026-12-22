@@ -21,6 +21,7 @@ import {
 } from "./chat-boot-cache";
 import { cloudFolderForChatId, resolveBootActiveChatId } from "./boot-active-chat";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue, remoteFolderForChatId } from "./remote-destination";
 import type { Workspace as GitWorkspace, WorkspaceRepository } from "../platform/git";
 import { selectedRepository } from "./workspace-repositories";
 import { setSetting } from "../platform/settings";
@@ -1417,13 +1418,13 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       };
     }
     case "PRUNE_CLOUD_WORKSPACES": {
-      const folders = action.folders.filter(isCloudWorkspace);
+      const folders = action.folders.filter(folder => isCloudWorkspace(folder) || isRemoteDestinationValue(folder));
       if (!folders.length) return state;
       const removed = (folder: string) => folders.some(root => folderIsWithinRoot(folder, root));
       // Unsent drafts belong to the chats being removed, as DELETE_CHAT drops them.
       const removedChat = (chatId: string) => {
-        const scope = parseCloudScopedId(chatId);
-        return !!scope && removed(cloudWorkspaceKey(scope));
+        const folder = cloudFolderForChatId(chatId) ?? remoteFolderForChatId(chatId);
+        return folder !== null && removed(folder);
       };
       const activeRemoved = removed(selectActiveFolder(state) ?? "");
       let next = state;

@@ -121,7 +121,7 @@ describe("device prompt queue", () => {
     await queue.putUnsent(remote, later);
     await queue.claimUnsent(remote, draft.operationId);
     const restarted = open().queue;
-    await restarted.settle({ ...remote, deviceId: randomUUID() }, draft.operationId);
+    await restarted.settle({ ...remote, chatId: "chat-two" }, draft.operationId);
     expect(await restarted.claimUnsent(remote, later.operationId)).toBeNull();
     await restarted.settle(remote, draft.operationId);
     expect(await restarted.claimUnsent(remote, later.operationId)).toEqual(later);
@@ -150,19 +150,24 @@ describe("device prompt queue", () => {
     expect([cancel, claim]).toEqual([true, null]);
   });
 
-  it("separates all scope dimensions and refuses non-Remote or malformed drafts", async () => {
+  it("separates destinations, and saved history by access, and refuses non-Remote or malformed drafts", async () => {
     const { queue, cache } = fixture();
     await queue.putUnsent(remote, draft);
     await cache.store(remote, page);
     for (const change of [
-      { accountId: "other" }, { deviceId: randomUUID() }, { owner: "organization" as const }, { ownerId: randomUUID() },
-      { projectId: "p2" }, { repositoryId: "r2" }, { workspaceId: randomUUID() }, { chatId: "second" },
-      { accessRevision: "v2" }, { pairingId: randomUUID() }, { hostId: randomUUID() }, { profileId: randomUUID() },
-      { grantEpoch: 2 }, { bindingGeneration: 2 },
+      { accountId: "other" }, { workspaceId: randomUUID() }, { chatId: "second" }, { hostId: randomUUID() }, { profileId: randomUUID() },
     ]) {
       const other = { ...remote, ...change };
       expect(await queue.list(other)).toEqual([]);
       expect(await queue.claimUnsent(other, draft.operationId)).toBeNull();
+      expect(await cache.read(other)).toBeNull();
+      await cache.purge(other);
+    }
+    for (const change of [
+      { deviceId: randomUUID() }, { owner: "organization" as const }, { ownerId: randomUUID() }, { projectId: "p2" }, { repositoryId: "r2" },
+      { accessRevision: "v2" }, { pairingId: randomUUID() }, { grantEpoch: 2 }, { bindingGeneration: 2 },
+    ]) {
+      const other = { ...remote, ...change };
       expect(await cache.read(other)).toBeNull();
       await cache.purge(other);
     }
@@ -173,6 +178,81 @@ describe("device prompt queue", () => {
     await expect(queue.putUnsent(remote, { ...draft, operationId: "../invalid" })).rejects.toThrow();
     expect(await queue.list(remote)).toEqual([{ ...draft, state: "unsent" }]);
     expect(await cache.read(remote)).toEqual(page);
+  });
+
+  it.each([{ accessRevision: "v2" }, { grantEpoch: 2 }, { owner: "organization" as const }, { ownerId: randomUUID() }, { projectId: "p2" }])(
+    "keeps a prompt in view, editable and sendable after access changes %#", async change => {
+      const { queue, open } = fixture();
+      const other = { operationId: randomUUID(), text: "cancel me" };
+      await queue.putUnsent(remote, draft);
+      await queue.putUnsent(remote, other);
+      const changed = { ...remote, ...change };
+      const later = open().queue;
+      expect(await later.list(changed)).toEqual([{ ...draft, state: "unsent" }, { ...other, state: "unsent" }]);
+      expect(await later.cancelUnsent(changed, other.operationId)).toBe(true);
+      await later.putUnsent(changed, { ...draft, text: "edited" });
+      expect(await later.claimUnsent(changed, draft.operationId)).toEqual({ ...draft, text: "edited" });
+    },
+  );
+
+  it.each([
+    [{ pairingId: randomUUID(), deviceId: randomUUID() }, "pairing-changed"], [{ bindingGeneration: 2 }, "workspace-changed"],
+  ] as const)("holds a prompt written for another %o until the person saves it again", async (change, held) => {
+    const { queue, open } = fixture();
+    const next = { operationId: randomUUID(), text: "second" };
+    await queue.putUnsent(remote, draft);
+    const changed = { ...remote, ...change };
+    const later = open().queue;
+    await later.putUnsent(changed, next);
+    expect(await later.list(changed)).toEqual([{ ...draft, state: "unsent", held }, { ...next, state: "unsent" }]);
+    expect(await later.claimUnsent(changed, draft.operationId)).toBeNull();
+    expect(await later.claimUnsent(changed, next.operationId)).toBeNull();
+    await later.putUnsent(changed, draft);
+    expect(await later.list(changed)).toEqual([{ ...draft, state: "unsent" }, { ...next, state: "unsent" }]);
+    expect(await later.claimUnsent(changed, draft.operationId)).toEqual(draft);
+  });
+
+  it("never offers a possibly sent prompt again under another pairing, and lets the person dismiss it", async () => {
+    const { queue } = fixture();
+    const next = { operationId: randomUUID(), text: "second" };
+    await queue.putUnsent(remote, draft);
+    await queue.claimUnsent(remote, draft.operationId);
+    const changed = { ...remote, pairingId: randomUUID(), deviceId: randomUUID() };
+    await queue.putUnsent(changed, next);
+    expect(await queue.list(changed)).toEqual([{ ...draft, state: "uncertain", held: "pairing-changed" }, { ...next, state: "unsent" }]);
+    expect(await queue.canRetry(changed, draft.operationId)).toBe(false);
+    await expect(queue.putUnsent(changed, draft)).rejects.toThrow();
+    expect(await queue.dismissUncertain(changed, next.operationId)).toBe(false);
+    expect(await queue.dismissUncertain(changed, draft.operationId)).toBe(true);
+    expect(await queue.claimUnsent(changed, next.operationId)).toEqual(next);
+  });
+
+  it("says the queue is full, keeps what it holds, and can still send the first prompt", async () => {
+    const { queue, open } = fixture();
+    const add = (text: string) => queue.putUnsent(remote, { operationId: randomUUID(), text });
+    await queue.putUnsent(remote, draft);
+    for (const size of [30_000, 1_000, 30, 1]) {
+      let error: unknown;
+      for (let i = 0; i < 60 && !error; i++) await add("x".repeat(size)).catch(e => { error = e; });
+      expect(error).toMatchObject({ code: "full" });
+    }
+    const saved = await open().queue.list(remote);
+    expect(saved[0]).toEqual({ ...draft, state: "unsent" });
+    await expect(queue.putUnsent(remote, { ...draft, text: "y".repeat(1_000) })).rejects.toMatchObject({ code: "full" });
+    expect(await open().queue.list(remote)).toEqual(saved);
+    // Sending the first prompt writes more state into the same full file.
+    expect(await queue.claimUnsent(remote, draft.operationId)).toEqual(draft);
+    await queue.noteReceipt(remote, draft.operationId);
+    await queue.settle(remote, draft.operationId);
+    await add("room again");
+  });
+
+  it("says the keychain is locked, without echoing the prompt", async () => {
+    const { queue, sealing } = fixture();
+    sealing.setAvailable(false);
+    const error = await queue.putUnsent(remote, draft).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "locked", message: "Workspace storage unavailable." });
+    expect(JSON.stringify(error)).not.toContain(draft.text);
   });
 
   it("does not return a claim or destroy the prior draft if the sealed save fails", async () => {
@@ -198,7 +278,7 @@ describe("device prompt queue", () => {
     wait.release();
     await expect(claim).rejects.toThrow();
     expect(await open().queue.list(remote)).toEqual([{ ...draft, state: "unsent" }]);
-    expect(await queue.list(current)).toEqual([]);
+    expect(await queue.list(current)).toEqual([{ ...draft, state: "unsent" }]);
   });
 
   it.skipIf(process.getuid?.() === 0)("keeps the prior state if the directory cannot be synced", async () => {
@@ -281,6 +361,48 @@ describe("encrypted history", () => {
     expect(files().length).toBeLessThanOrEqual(32);
     expect(await open().cache.read(remote)).toBeNull();
     expect(await open().cache.read({ ...remote, chatId: "chat33" })).toEqual(page);
+  });
+
+  it("clears everything saved from one host, whatever access it was saved under, even with a locked keychain", async () => {
+    const { cache, queue, sealing, open, files } = fixture();
+    const others = [{ ...remote, hostId: randomUUID() }, { ...remote, accountId: "other" },
+      { ...identity, placement: "cloud", owner: "organization" } as const];
+    const saved = [remote, { ...remote, accessRevision: "v2" }, { ...remote, grantEpoch: 2, pairingId: randomUUID() },
+      { ...remote, workspaceId: randomUUID() }, { ...remote, chatId: "second" }];
+    for (const scope of [...saved, ...others]) await cache.store(scope, page);
+    await queue.putUnsent(remote, draft);
+    copyFileSync(files().find(name => name.includes("history"))!, join(files()[0]!, "..", "unrelated"));
+    sealing.setAvailable(false);
+    open().cache.clear({ accountId: remote.accountId, hostId: remote.hostId });
+    sealing.setAvailable(true);
+    for (const scope of saved) expect(await cache.read(scope)).toBeNull();
+    for (const scope of others) expect(await cache.read(scope)).toEqual(page);
+    expect(await queue.list(remote)).toHaveLength(1);
+    expect(files().filter(name => name.endsWith("unrelated"))).toHaveLength(1);
+  });
+
+  it("clears one workspace or one chat of a host and nothing beside it", async () => {
+    const { cache } = fixture();
+    const chat = { ...remote, chatId: "second" }, elsewhere = { ...remote, workspaceId: randomUUID() };
+    const { accountId, hostId, workspaceId, chatId } = remote;
+    for (const scope of [remote, chat, elsewhere]) await cache.store(scope, page);
+    cache.clear({ accountId, hostId, workspaceId, chatId });
+    expect(await cache.read(remote)).toBeNull();
+    expect(await cache.read(chat)).toEqual(page);
+    cache.clear({ accountId, hostId, workspaceId });
+    expect(await cache.read(chat)).toBeNull();
+    expect(await cache.read(elsewhere)).toEqual(page);
+  });
+
+  it("blocks a page still being sealed when its host is cleared", async () => {
+    const { cache, open, sealing, files } = fixture();
+    const wait = gate(), encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await wait.pause(); return encrypt(text); });
+    const saving = cache.store(remote, page);
+    await wait.ready;
+    try { open().cache.clear({ accountId: remote.accountId, hostId: remote.hostId }); } finally { wait.release(); }
+    await saving;
+    expect(files()).toEqual([]);
   });
 
   it("discards a late decrypted page after purge and blocks a late first save", async () => {

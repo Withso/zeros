@@ -37,6 +37,20 @@ describe("Local link native boundary", () => {
     expect(state.listen).not.toHaveBeenCalled();
   });
 
+  it("opens a paired computer's workspace from this window's own link, never from the operating system's", async () => {
+    const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    let fromSystem!: (value: unknown) => void;
+    state.listen.mockImplementation(async (_name, handler) => { fromSystem = handler; return vi.fn(); });
+    state.invoke.mockImplementation(async (name) => name === "app_info" ? { channel: "dev" } : null);
+    const { onLocalNavigation, openLocalLink } = await import("../local-links");
+    const handler = vi.fn();
+    const off = await onLocalNavigation(handler);
+    fromSystem(remote);
+    openLocalLink(remote);
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledExactlyOnceWith({ kind: "remote", destination: remote }));
+    off();
+  });
+
   it("delivers a channel's Create link and drops a foreign one", async () => {
     state.native = false;
     state.invoke.mockResolvedValue({ channel: "dev" });

@@ -212,6 +212,13 @@ describe("remote_hosts_* arguments", () => {
     await expect(async () => remoteHostsRead({ ...read, destination }, from(app))).rejects.toThrow("Invalid remote host request");
   });
 
+  it("asks a host what it supports only of the host itself, with admission still required", async () => {
+    const read = { hostId: HOST, operation: "session.operations", params: {} };
+    expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    for (const other of [{ ...read, destination }, { ...read, params: { all: true } }, { ...read, hostId: "x" }])
+      await expect(async () => remoteHostsRead(other, from(app))).rejects.toThrow("Invalid remote host request");
+  });
+
   it("accepts preparing a repository only on the host itself, with admission still required", async () => {
     const host = { kind: "host", hostId: HOST };
     for (const [operation, params] of [["repository.prepare", { source: "https://git.example/web" }], ["repository.cancelPrepare", { operationId: CHAT }]] as const)

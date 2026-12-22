@@ -95,6 +95,28 @@ describe("a controller's session capabilities", () => {
     expect(signIn).not.toMatchObject({ reason: "not-available" });
   });
 
+  it("reads what a host supports, and asks one that never offered to say nothing", async () => {
+    const { sent, connect } = await setup();
+    const asked = () => sent.filter(frame => (frame.request as { operation?: string } | undefined)?.operation === "session.operations").length;
+    const session = await connect({ announce: ["operation-catalog"] });
+    const catalog = await session.read("session.operations");
+    expect(catalog).toMatchObject({ ok: true, result: { operations: expect.arrayContaining([{ operation: "git.diff", revision: 1, state: "available" }]) } });
+    expect(asked()).toBe(1);
+    expect(await session.read("session.operations", workspaceDestination(crypto.randomUUID()))).toEqual({ ok: false, reason: "invalid-request" });
+    expect(await session.read("session.operations", undefined, { all: true })).toEqual({ ok: false, reason: "invalid-request" });
+    session.close();
+
+    const earlier = await setup({ host: { sessionCapabilities: ["agent-sessions"] } });
+    const older = await earlier.connect({ announce: ["agent-sessions", "operation-catalog"] });
+    expect(older.agentSessions).toBe(true);
+    expect(await older.read("session.operations")).toEqual({ ok: false, reason: "not-available" });
+    expect(earlier.sent.filter(frame => frame.type === "read")).toHaveLength(1);
+    expect(asked()).toBe(1);
+
+    const paused = await setup({ inbound: frame => frame.type === "result" && frame.id === "c3" ? [{ ...frame, result: { ok: false, reason: "not-available" } }] : "pass" });
+    expect(await (await paused.connect({ announce: ["operation-catalog"] })).read("session.operations")).toEqual({ ok: false, reason: "no-answer" });
+  });
+
   it("carries on with nothing accepted when the host never answers, without asking again", async () => {
     // Every answer to the announcement is lost; the host itself accepted it.
     const { h, sent, connect } = await setup({

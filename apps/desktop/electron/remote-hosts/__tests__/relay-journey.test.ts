@@ -46,7 +46,7 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   // What the window itself does with the same events, a new connection included.
   const view = new RemoteHostBridge({ active: () => true, commands: {
     list: async () => service.hosts(caller), connect: hostId => service.connect(caller, hostId), resync: hostId => service.resync(caller, hostId),
-    read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
+    open: () => { throw new Error("The window asked by itself."); }, operations: () => { throw new Error("The window asked by itself."); }, read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
     answer: () => { throw new Error("The window answered by itself."); }, pending: hostId => service.pending(caller, hostId),
     uncertain: async hostId => service.uncertain(caller, hostId), checkStatus: (hostId, id) => service.checkStatus(caller, hostId, id),
     retry: () => { throw new Error("The window retried by itself."); }, dismiss: async () => ({ ok: true }),

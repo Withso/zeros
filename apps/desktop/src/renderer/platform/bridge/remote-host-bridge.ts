@@ -15,13 +15,17 @@ import {
   type RemoteDestination, type RemoteWorkspaceTarget,
 } from "@zeros/protocol/remote-host";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
-import { remoteUnavailableError } from "./remote-unavailable";
-import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
+import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
+import { remotePanelRequest } from "./remote-panel-requests";
+import { RemoteTerminals } from "./remote-terminals";
+import { RemoteTranscripts, type RemoteTurnEvent } from "./remote-transcripts";
+import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
+import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
 /**
- * The remote router claims every request naming a remote host. Only chat
- * metadata has a shared desktop response shape. All other supported reads
- * use typed, qualified identities. Each dispatches only while the internal
+ * The remote router claims every request naming a remote host. What the
+ * shared panels ask is translated (remote-panel-requests.ts); remote-aware
+ * callers use typed, qualified identities. Each dispatches only while the internal
  * feature is active, for a host main reports as paired, connected and
  * granted; a reply that lands after main turned the feature off or this
  * bridge closed is dropped. A read is also bound to the host's connection
@@ -30,8 +34,8 @@ import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote
  * dropped. An operation's or answer's outcome is still handed back then,
  * since it happened on the host, but only the outcome: whatever content it
  * carried (a created workspace's id to open) is dropped. A read whose host
- * grant lapsed by the time it lands is refused. Replies are never cached:
- * the next read goes to the host again.
+ * grant lapsed by the time it lands is refused. Replies are never cached,
+ * except a chat's transcript while its events keep it current.
  */
 
 /** A paired host as main reports it (see electron/remote-hosts/service.ts). */
@@ -83,6 +87,10 @@ const minimalOutcome = (result: CallResult): CallResult => {
 export interface RemoteHostCommands {
   list(): Promise<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>;
   connect(hostId: string): Promise<CallResult>;
+  /** A workspace's scope, which main reads from the host and its own session. */
+  open(hostId: string, workspaceId: string): Promise<CallResult>;
+  /** What the host supports; `not-available` from one that keeps no such list. */
+  operations(hostId: string): Promise<CallResult>;
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<CallResult>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
@@ -102,6 +110,9 @@ export interface RemoteHostBridgeDeps {
   active: () => boolean;
   now?: () => number;
 }
+
+/** While a turn runs, its chat is shown again at most this often. */
+const TURN_REREAD_MS = 1_000;
 
 /**
  * The one remote workspace a request is for. Every identity in the envelope
@@ -209,13 +220,7 @@ export interface RemoteMessagesWindow {
   unrecorded?: number;
 }
 
-/** The host answered, and refused. */
-export class RemoteRefusedError extends Error {
-  readonly code = "REMOTE_REFUSED";
-  constructor(readonly reason: string) {
-    super(`The remote host refused this request (${reason}).`);
-  }
-}
+export { RemoteRefusedError };
 
 const workspaceTarget = (key: string): RemoteWorkspaceTarget => {
   let parsed: ReturnType<typeof parseRemoteWorkspaceKey>;
@@ -275,6 +280,11 @@ export class RemoteHostBridge implements RemoteRouter {
   private reports = 0;
   /** Each host's connection and grant revision, moved on whenever main reports either changed, or the host gone. */
   private readonly revisions = new Map<string, number>();
+  private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
+  private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
+
+  readonly terminals = new RemoteTerminals(this);
+  private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
@@ -290,14 +300,54 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!this.live() || !this.hosts.has(hostId)) return;
     const { content, outcome } = applyRemoteStream(this.streams.get(hostId) ?? null, message);
     if (outcome.kind === "resync") {
-      this.streams.delete(hostId);
+      this.unfollow(hostId);
       if (this.recovering.has(hostId)) return;
       // Main may still be publishing Connect. It waits for that attempt and never dials a disconnected host.
       const pending = this.deps.commands.resync(hostId).catch(() => {}).finally(() => {
         if (this.recovering.get(hostId) === pending) this.recovering.delete(hostId);
       });
       this.recovering.set(hostId, pending);
-    } else if (content) this.streams.set(hostId, content);
+    } else if (content) {
+      this.streams.set(hostId, content);
+      if (outcome.kind !== "applied") return;
+      // The host sends a snapshot instead of what this window missed.
+      if (message.kind === "sync") {
+        if (message.mode === "resynced") this.transcripts.forget(hostId);
+        this.reread(hostId);
+      } else {
+        const event = message.event as RemoteTurnEvent;
+        this.transcripts.receive(hostId, event);
+        this.changed(hostId, event);
+      }
+    }
+  }
+
+  private unfollow(hostId: string): void {
+    this.streams.delete(hostId);
+    this.transcripts.forget(hostId);
+  }
+
+  private changed(hostId: string, { workspaceId, chatId, kind }: RemoteTurnEvent): void {
+    const target = { hostId, workspaceId };
+    const chat = remoteScopedId(target, chatId);
+    const messages = () => {
+      this.rereads.delete(chat);
+      notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["messages"], workspaceId: remoteWorkspaceKey(target), chatIds: [chat] });
+    };
+    const waiting = this.rereads.get(chat);
+    if (kind !== "done") {
+      if (waiting === undefined) this.rereads.set(chat, setTimeout(messages, TURN_REREAD_MS));
+      return;
+    }
+    clearTimeout(waiting);
+    messages();
+    notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [remoteWorkspaceKey(target)] });
+  }
+
+  /** Everything the window has opened on this host may have changed. */
+  private reread(hostId: string): void {
+    for (const [key, held] of this.connections)
+      if (held.hostId === hostId) notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces", "messages"], workspaceId: key, workspaceIds: [key] });
   }
 
   apply(message: RemoteHostsMessage): void {
@@ -305,20 +355,27 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) this.epoch += 1;
+    const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
     for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {
       const before = this.hosts.get(hostId);
       const after = next.get(hostId);
       if (sameAccess(before, after)) continue;
       this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+      changed.push(hostId);
+      if (after?.connected) back.push(hostId);
+      for (const held of this.connections.values()) if (held.hostId === hostId) held.connection.close();
       // Main delivers the initial sync before announcing the connected session.
       if (before && !before.connected && after?.connected && before.pairing === after.pairing && before.carrier === after.carrier) continue;
-      this.streams.delete(hostId);
+      this.unfollow(hostId);
       this.recovering.delete(hostId);
     }
     this.enabled = message.enabled;
     this.hosts = next;
     this.deps.hostsChanged?.(next.values());
+    notifyRemoteRouter();
+    for (const hostId of changed) this.terminals.accessChanged(hostId, next.has(hostId));
+    for (const hostId of back) this.reread(hostId);
   }
 
   /** This gate-on period ended: nothing more is sent or handed back. */
@@ -329,7 +386,14 @@ export class RemoteHostBridge implements RemoteRouter {
     this.hosts = new Map();
     this.deps.hostsChanged?.([]);
     this.streams.clear();
+    this.transcripts.forget();
     this.recovering.clear();
+    for (const held of this.connections.values()) held.connection.close();
+    this.connections.clear();
+    this.terminals.close();
+    for (const waiting of this.rereads.values()) clearTimeout(waiting);
+    this.rereads.clear();
+    notifyRemoteRouter();
   }
 
   private live(): boolean {
@@ -373,6 +437,23 @@ export class RemoteHostBridge implements RemoteRouter {
     return remoteIdentityValues(message).some(namesRemote);
   }
 
+  connected(value: unknown): boolean {
+    try {
+      const target = remoteTargetForValue(value);
+      return target !== null && !!this.dispatchable(target.hostId);
+    } catch {
+      return false;
+    }
+  }
+
+  accessKey(value: unknown): string {
+    let hostId: string | undefined;
+    try {
+      hostId = remoteTargetForValue(value)?.hostId;
+    } catch { /* Malformed: no host. */ }
+    return JSON.stringify([this.epoch, hostId, hostId && this.revisions.get(hostId), hostId && this.connected(value)]);
+  }
+
   /** Paired, connected and granted, with the gate active; otherwise the request fails closed. */
   private dispatchable(hostId: string): RemoteHostView {
     if (!this.live()) throw remoteUnavailableError();
@@ -394,9 +475,48 @@ export class RemoteHostBridge implements RemoteRouter {
     return deliver();
   }
 
+  private connection(target: RemoteWorkspaceTarget): RemoteWorkspaceConnection {
+    const key = remoteWorkspaceKey(target);
+    const held = this.connections.get(key)?.connection;
+    if (held && !held.ended) return held;
+    const connection = new RemoteWorkspaceConnection(this.deps.commands, target, () => this.live(), held?.close());
+    this.connections.set(key, { hostId: target.hostId, connection });
+    return connection;
+  }
+
+  /** One panel request can take several reads. They answer together, or not at all once access changed. */
+  private async panel(message: RemoteWireRecord): Promise<RemoteWireRecord> {
+    const target = remoteRequestTarget(message);
+    // A folder inside the workspace would be answered for the whole of it.
+    const { workspaceId } = message.type === "WORKSPACE_REQUEST" ? (message.params ?? {}) as { workspaceId?: string } : message;
+    if (workspaceId !== undefined) workspaceTarget(workspaceId as string);
+    const answer = remotePanelRequest(message);
+    if (!answer) throw remoteUnsupportedError(String(message.op ?? message.type));
+    this.dispatchable(target.hostId);
+    const destination = { kind: "workspace" as const, ...target };
+    const deliver = await this.prepareReply(async () => ({ ok: true, result: await answer({
+      target,
+      read: async <T>(operation: string, params?: Record<string, unknown>) =>
+        (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T,
+      terminals: ids => this.terminals.named(target, ids),
+      transcripts: this.transcripts,
+      supports: async (operation, revision) => {
+        const answer = await this.connection(target).supports(operation, revision);
+        if ("reason" in answer) throw new RemoteRefusedError(answer.reason);
+        return answer.supported;
+      },
+      bindingGeneration: async () => {
+        const scope = await this.connection(target).scope();
+        if ("reason" in scope) throw new RemoteRefusedError(scope.reason);
+        return scope.bindingGeneration;
+      },
+    }) }), target.hostId, "read");
+    return deliver().result as RemoteWireRecord;
+  }
+
   async request(message: RemoteWireRecord): Promise<RemoteWireRecord> {
     const parsed = historyRequest.safeParse(message);
-    if (!parsed.success) throw remoteUnavailableError();
+    if (!parsed.success) return this.panel(message);
     const { type, op, params } = parsed.data;
     const target = remoteRequestTarget({ type, op, params });
     const folder = remoteWorkspaceKey(target);
@@ -433,7 +553,9 @@ export class RemoteHostBridge implements RemoteRouter {
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
     this.dispatchable(hostId);
-    const deliver = await this.prepareReply(() => this.deps.commands.read(hostId, operation, destination, params), hostId, "read");
+    const deliver = await this.prepareReply(() => destination?.kind === "workspace"
+      ? this.connection(destination).read(operation, params)
+      : this.deps.commands.read(hostId, operation, destination, params), hostId, "read");
     return () => {
       const result = deliver();
       if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
@@ -543,7 +665,9 @@ export class RemoteHostBridge implements RemoteRouter {
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
     this.dispatchable(destination.hostId);
-    const deliver = await this.prepareReply(() => this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change");
+    const deliver = await this.prepareReply(() => destination.kind === "workspace"
+      ? this.connection(destination).operate(operation, params)
+      : this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change");
     return deliver();
   }
 

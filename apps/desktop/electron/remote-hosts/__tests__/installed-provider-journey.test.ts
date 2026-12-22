@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { expect, it, vi } from "vitest";
 import { openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
 import { trustedExecutable } from "../../../src/engine/host/trusted-executable";
 import { RemoteHostBridge } from "../../../src/renderer/platform/bridge/remote-host-bridge";
+import { onRemoteRouterChange } from "../../../src/renderer/platform/bridge/remote-router";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { socketCarrier, SSH, SSH_PIN, testController } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
@@ -84,6 +85,8 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
     commands: {
       list: async () => app.hosts(caller),
       connect: id => app.connect(caller, id),
+      open: (...args) => app.openWorkspace(caller, ...args),
+      operations: id => app.read(caller, id, "session.operations", undefined, {}),
       read: (...args) => app.read(caller, ...args),
       operate: (...args) => app.operate(caller, ...args),
       checkStatus: (...args) => app.checkStatus(caller, ...args),
@@ -163,6 +166,17 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       // The raw host pages by seq. Only the portable reader accepts a qualified beforeMsgId.
       expect(await app.read(caller, hostId, "messages.windowOlder", target, { chatId, beforeMsgId: "2", limit: 2 }))
         .toEqual({ ok: false, reason: "not-available" });
+      const panel = async (op: string, params: object) => (await bridge.request({ type: "WORKSPACE_REQUEST", op, params })).result;
+      expect(await panel("file.tree", { workspaceId: key })).toMatchObject({ files: expect.arrayContaining(["calls.jsonl"]) });
+      expect(await panel("file.read", { workspaceId: key, path: "calls.jsonl" })).toMatchObject({ kind: "text", content: expect.stringContaining("session/prompt") });
+      expect(await panel("file.read", { workspaceId: key, path: "missing.ts" })).toMatchObject({ kind: "error" });
+      expect(await panel("git.status", { workspaceId: key })).toMatchObject({ staged: [], unstaged: [{ path: "calls.jsonl", status: "modified" }], conflictState: null });
+      expect(await panel("git.diff", { workspaceId: key, mode: "worktree-vs-head", filePath: "calls.jsonl" })).toMatchObject({ patch: expect.stringContaining("+++ b/calls.jsonl") });
+      expect(await panel("messages.window", { chatId: chatKey, limit: 50 })).toMatchObject({ messages: before.entries.slice(0, 2).map(({ seq }) => ({
+        msgId: [hostId, workspaceId, 1, chatId, seq].join(":"), kind: "text",
+      })) });
+      await expect(panel("file.tree", { workspaceId: `${key}/src` })).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      await expect(limited.bridge.request({ type: "WORKSPACE_REQUEST", op: "file.tree", params: { workspaceId: key } })).rejects.toMatchObject({ reason: "unknown-workspace" });
       const metadata = await readOnInstalledHost(bridge, key, chatKey);
       expect(metadata.seeds).toEqual([
         { chatId: chatKey, messageId: [hostId, workspaceId, 1, chatId, before.entries[0]!.seq].join(":"), prompt: marker, answered: true },
@@ -216,11 +230,23 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const chat = { chatId: randomUUID(), title: "Scoped turn", agentId: "opencode" };
       const otherKey = remoteScopedId(destination, chat.chatId);
       expect(await scoped.bridge.operate(destination, "chats.upsert", { chat })).toMatchObject({ ok: true });
+      const shown = async () => ((await scoped.bridge.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: otherKey, limit: 50 } })).result as {
+        messages: { msgId: string }[] }).messages.map(message => message.msgId);
+      expect(await shown()).toEqual([]);
       const prompt = randomUUID();
       const started = await scoped.bridge.operate(destination, "AGENT_PROMPT", { chatId: chat.chatId, prompt });
       expect(started.ok).toBe(true);
       await expect.poll(async () => (await scoped.bridge.messages(otherKey)).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
       const transcript = await scoped.bridge.messages(otherKey);
+      const historyReads = vi.spyOn(scoped.app, "read");
+      const rowIds = transcript.entries.slice(0, 2).map(({ seq }) => [hostId, other.workspaceId, 1, chat.chatId, seq].join(":"));
+      await expect.poll(shown).toEqual(rowIds);
+      historyReads.mockClear();
+      expect(await shown()).toEqual(rowIds);
+      expect(historyReads).not.toHaveBeenCalled();
+      historyReads.mockRestore();
+      expect((await scoped.app.read(caller, hostId, "session.operations", undefined, {})).result)
+        .toMatchObject({ operations: expect.arrayContaining([{ operation: "messages.window", revision: 1, state: "available" }]) });
       const otherTurn = transcript.entries[0]!.turnId;
       expect(started.result).toMatchObject({ turnId: otherTurn });
       expect(otherTurn).not.toBe(turnId);
@@ -327,7 +353,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await host.host.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
       const draft = { operationId: randomUUID(), text: randomUUID() };
-      expect(await queue.putUnsent(draft)).toBe(true);
+      expect(await queue.putUnsent(draft)).toEqual({ ok: true });
       expect(await queue.deliver()).toMatchObject({ ok: false });
       expect(await queue.list()).toEqual([{ ...draft, state: "unsent" }]);
       const restarted = await host.start();
@@ -366,7 +392,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await prompts()).toHaveLength(2);
       app.contentsEnded(caller.contents);
       expect(await reopened.list()).toBeNull();
-      expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toBe(false);
+      expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toMatchObject({ ok: false });
       host.cli("host", "stop");
       expect(await restarted.exit).toBe(0);
     } finally {
@@ -378,6 +404,52 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
           if (entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name)) chmodSync(join(plugins, entry.name), 0o700);
         }
       }
+      host.cleanup();
+    }
+  }, 90_000);
+
+it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")(
+  "opens, types in, shows again and closes a terminal on the installed host", async () => {
+    const host = await installedDirectHost({ terminals: true });
+    const cleanup: (() => void)[] = [];
+    try {
+      const bubblewrap = process.env.ZEROS_TEST_BWRAP;
+      if (bubblewrap) {
+        const executable = join(host.folder, "bwrap");
+        copyFileSync(bubblewrap, executable);
+        chmodSync(executable, 0o755);
+        host.cli("host", "stop");
+        expect(await host.host.exit).toBe(0);
+        host.cli("host", "bubblewrap", "set", "--executable", executable, "--sha256", createHash("sha256").update(readFileSync(executable)).digest("hex"));
+        await host.start();
+      }
+      const { bridge, hostId } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
+      const created = await bridge.operate({ kind: "repository", hostId, repositoryId: "web" }, "workspace.create", {});
+      const target = { hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
+      const key = remoteWorkspaceKey(target), tab = remoteScopedId(target, "pty-1");
+      let output = "", ended = 0;
+      cleanup.push(onRemoteRouterChange(frame => {
+        if (frame?.type === "PTY_DATA") output += String(frame.data);
+        if (frame?.type === "PTY_EXIT") ended += 1;
+      }));
+      const hide = bridge.terminals.watch(tab);
+      await bridge.terminals.create(tab, key, { cols: 80, rows: 24 });
+      bridge.terminals.write(tab, "echo first-$((40 + 2))\r");
+      await expect.poll(() => output, { timeout: 10_000 }).toContain("first-42");
+      hide();
+      bridge.terminals.write(tab, "echo second-$((40 + 3))\r");
+      expect(await bridge.terminals.create(tab, key, { cols: 100, rows: 30 })).toMatchObject({ reattached: true, replay: expect.stringContaining("first-42") });
+      bridge.terminals.watch(tab);
+      bridge.terminals.write(tab, "until [ \"$(stty size)\" = '30 100' ]; do :; done; echo wide-$((40 + 4))\r");
+      await expect.poll(() => output, { timeout: 10_000 }).toContain("wide-44");
+      bridge.terminals.write(tab, "exit\r");
+      await expect.poll(() => ended, { timeout: 10_000 }).toBe(1);
+      await bridge.terminals.create(tab, key, { cols: 80, rows: 24 });
+      expect(await bridge.terminal(key, {})).toMatchObject({ terminals: [{ terminalId: expect.any(String) }] });
+      bridge.terminals.kill(tab);
+      await expect.poll(() => bridge.terminal(key, {}), { timeout: 10_000 }).toEqual({ terminals: [] });
+    } finally {
+      for (const close of cleanup) close();
       host.cleanup();
     }
   }, 90_000);

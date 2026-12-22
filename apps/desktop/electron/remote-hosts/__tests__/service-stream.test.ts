@@ -134,7 +134,7 @@ describe("the window's stream of a host's content", () => {
     const resync = vi.fn(async () => ({ ok: true }));
     const unused = async () => { throw new Error("The window sent this by itself."); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, read: unused, operate: unused, answer: unused, pending: unused,
+      list: async () => service.hosts(OWNER), connect: unused, open: unused, operations: unused, read: unused, operate: unused, answer: unused, pending: unused,
       resync, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     const show = () => { for (const event of emitted.splice(0)) view.apply(event as RemoteHostsMessage); };

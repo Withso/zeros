@@ -47,6 +47,7 @@ import {
   checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
+import type { OperationCatalog } from "@zeros/protocol/remote-operation-catalog";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import { WorkspaceLimitReached } from "./host-directory";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
@@ -54,6 +55,7 @@ import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, sessionResponses, type SessionCommand, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
 } from "./operation-params";
+import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
@@ -110,6 +112,9 @@ export interface HostEnginePort {
   /** `seen`: leaves out names that work in any other workspace gave the shared repository. */
   readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces): Promise<unknown>;
   readonly publishingEnabled?: boolean;
+  /** False on a host without terminals, or without the providers' own logins. */
+  readonly terminalsEnabled?: boolean;
+  readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }): Promise<unknown>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean): Promise<{ nativeWorkspaceId: string }>;
@@ -1737,6 +1742,19 @@ export class HostAdapter {
     const refused = this.refusedDevice(session);
     if (refused) return { ok: false, reason: refused };
     return authorizeRemoteHost(this.deps.grant(session.controllerId), session, authority, this.now());
+  }
+
+  /** What this host can do. It names no workspace, repository or person, and grants nothing. */
+  operationCatalog(): OperationCatalog {
+    const { port, transcript } = this.deps;
+    const terminals = !!port.terminal && port.terminalsEnabled !== false, signIn = !!port.signIn && port.signInEnabled !== false;
+    const has: Record<HostFeature, boolean> = {
+      publishing: !!port.publishingEnabled, preparation: this.offersPreparation(),
+      terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
+      agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
+      history: !!transcript, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
+    };
+    return hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
   }
 
   private offersPreparation(): boolean {

@@ -14,7 +14,9 @@ import {
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
+import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
+import { forgetRemoteWorkspaces } from "./open-remote-workspace";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -23,6 +25,8 @@ type CallResult = { ok: boolean; reason?: string; result?: unknown };
 export const nativeRemoteHostCommands: RemoteHostCommands = {
   list: () => nativeInvoke<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>("remote_hosts_list"),
   connect: hostId => nativeInvoke<CallResult>("remote_hosts_connect", { hostId }),
+  open: (hostId, workspaceId) => nativeInvoke<CallResult>("remote_hosts_open_workspace", { hostId, workspaceId }),
+  operations: hostId => nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation: REMOTE_OPERATION_CATALOG_READ, params: {} }),
   read: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation, ...(destination ? { destination } : {}), params }),
   operate: (hostId, operation, destination, params) =>
@@ -118,6 +122,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   void runtime.listen(message => {
     if (!live) return;
     bridge.apply(message);
+    // Forgetting a computer takes what it sent out of the window.
+    if (message.kind === "hosts") forgetRemoteWorkspaces(hostId => bridge.host(hostId) !== undefined);
     pairing.apply(message);
   }).then(stop => {
     if (live) unlisten = stop;
@@ -160,6 +166,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     bridge.close();
     pairing.close();
     setRemoteRouter(null);
+    forgetRemoteWorkspaces();
     setActivePairing(null);
     unlisten?.();
     void runtime.report(false).catch(() => {});

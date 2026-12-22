@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
+import { OperationCatalogSchema } from "@zeros/protocol/remote-operation-catalog";
 import {
   admitted, Client, FULL, operation, startHarness, startTurn, tempDir, workspaceDestination, type EventFrame, type Harness,
 } from "./remote-host-fixtures";
@@ -73,6 +74,27 @@ describe("session capabilities", () => {
     expect(await next.client.call("resume", {})).toMatchObject({ ok: true });
     expect(await next.client.call("read", { request, includeTranscriptBinding: true }))
       .toEqual({ ok: false, reason: "not-available" });
+  });
+
+  it("says what the host supports, the same to every session that negotiated it and to no other", async () => {
+    const h = await host();
+    const catalog = (principal: RemotePrincipal, more: object = {}) => ({ request: { principal, operation: "session.operations", params: {}, ...more } });
+    const answers: unknown[] = [];
+    for (const grant of [["read"], AGENT] as (typeof FULL)[]) {
+      const issued = h.controllers.issue({ repositories: { web: grant } });
+      const { client, principal } = await admit(h, issued.controllerId, issued.secret);
+      expect(await client.call("read", capabilities(principal, ["operation-catalog", "later-thing"]))).toEqual({ ok: true, result: { accepted: ["operation-catalog"] } });
+      const answer = await client.call("read", catalog(principal));
+      expect(OperationCatalogSchema.parse(answer.result).operations).toContainEqual({ operation: "git.diff", revision: 1, state: "available" });
+      answers.push(answer.result);
+      expect(await client.call("read", catalog({ ...principal, controllerId: SIGN_IN_ID }))).toEqual({ ok: false, reason: "identity-changed" });
+      for (const more of [{ destination: workspaceDestination(SIGN_IN_ID) }, { params: { all: true } }])
+        expect(await client.call("read", catalog(principal, more))).toEqual({ ok: false, reason: "invalid-request" });
+      await client.close();
+      const earlier = await admit(h, issued.controllerId, issued.secret);
+      expect(await earlier.client.call("read", catalog(earlier.principal))).toEqual({ ok: false, reason: "not-available" });
+    }
+    expect(answers[0]).toEqual(answers[1]);
   });
 
   it("leaves a session that announces nothing as it was: no agent sessions", async () => {

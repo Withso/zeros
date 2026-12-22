@@ -5,7 +5,9 @@
 
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { acquireExclusiveLock } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { createWorkspaceStorage } from "../workspace-storage";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
@@ -145,7 +147,7 @@ describe("a request leaves only in a shape the host admits", () => {
       [session.operate("workspace.create", repo, { agentId: "cursor" }), "invalid-params", "agent the host does not run"],
       [session.operate("chats.upsert", ws, { chat: { chatId: chatId.toUpperCase() } }), "invalid-params", "uppercase chat id"],
       [session.read("messages.window", ws, { chatId, limit: 500 }), "invalid-params", "window too large"],
-      [session.read("git.diff", ws, { path: "../README.md" }), "invalid-params", "diff params"],
+      [session.read("git.diff", ws, { path: "../README.md" }), "invalid-params", "diff of a path outside the workspace"],
       [session.read("workspace.list", undefined, { all: true }), "invalid-params", "list params"],
     ];
     for (const [work, reason, what] of cases) expect(await work, what).toEqual({ ok: false, reason });
@@ -789,7 +791,7 @@ describe("account-bound queued delivery", () => {
     const back = createWorkspaceStorage(c.profile.root, c.sealing).queue;
     expect(await back.list(scope)).toEqual([{ ...later, state: "unsent" }]);
     expect(await back.failedDrafts(scope)).toEqual([draft]);
-    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([]);
+    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([draft]);
     expect(await back.dismissFailedDraft(scope, draft.operationId)).toBe(true);
     expect(await queue.failedDrafts(scope)).toEqual([]);
   });
@@ -808,6 +810,67 @@ describe("account-bound queued delivery", () => {
     expect(await session.deliverQueuedPrompt(raced, scope, () => scope)).toMatchObject({ ok: false, reason: "superseded" });
     expect(s.sent.operate).toBe(count);
     expect(await other.list(scope)).toEqual([{ ...edited, state: "unsent" }]);
+  });
+
+  it.each(["unsent", "accepted"] as const)("follows a %s prompt through a changed grant without sending it twice", async state => {
+    const { h, s, c, session, scope, draft, queue } = await queued();
+    const next = { operationId: randomUUID(), text: "next" };
+    const count = s.sent.operate!;
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, next);
+    if (state === "accepted") {
+      s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false });
+    }
+    h.controllers.regrant(scope.deviceId, { repositories: { web: FULL } });
+    await session.ended;
+    const back = await connected(c);
+    await back.read("workspace.list");
+    const changed = { ...scope, grantEpoch: back.principal.grantEpoch, accessRevision: "r2" };
+    expect(changed.grantEpoch).toBe(scope.grantEpoch + 1);
+    if (state === "accepted") {
+      // The earlier receipt is readable only under the access it was accepted with.
+      for (const retry of [undefined, draft.operationId])
+        expect(await back.deliverQueuedPrompt(queue, changed, () => changed, retry)).toMatchObject({ ok: false });
+      expect(await queue.dismissUncertain(changed, draft.operationId)).toBe(true);
+    } else expect(await back.deliverQueuedPrompt(queue, changed, () => changed)).toMatchObject({ ok: true });
+    expect(s.sent.operate).toBe(count + 1);
+    expect(await back.deliverQueuedPrompt(queue, changed, () => changed)).toMatchObject({ ok: true });
+    expect(await queue.list(changed)).toEqual([]);
+    const said = h.db.prepare("SELECT body FROM host_transcript WHERE chat_id = ? AND kind = 'user'").all(scope.chatId);
+    expect(said.map(row => (row as { body: string }).body).sort()).toEqual([next.text, draft.text].sort());
+  });
+
+  it.each(["forgotten", "revoked"] as const)("clears a %s host's saved history and keeps its unsent prompts", async how => {
+    const { h, c, session, scope, draft, queue } = await queued();
+    const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    const other = { ...scope, hostId: randomUUID() };
+    const page = { method: "history" as const, messages: [{ id: "m1", role: "agent" as const, text: "answer" }], before: null };
+    for (const target of [scope, { ...scope, accessRevision: "r2" }, other]) await cache.store(target, page);
+    await queue.putUnsent(scope, draft);
+    if (how === "revoked") {
+      h.controllers.revoke(scope.deviceId);
+      await session.ended;
+    } else c.controller.forget(HOST);
+    await until(() => (c.controller.status(HOST).reading?.state ?? "") === (how === "revoked" ? "access-revoked" : "not-set-up"), "the lost access");
+    expect(await cache.read(scope)).toBeNull();
+    expect(await cache.read({ ...scope, accessRevision: "r2" })).toBeNull();
+    expect(await cache.read(other)).toEqual(page);
+    expect(await queue.list(scope)).toEqual([{ ...draft, state: "unsent" }]);
+  });
+
+  it("clears again on the next pairing change when saved history could not be cleared", async () => {
+    const { c, scope } = await queued();
+    const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    await cache.store(scope, { method: "history", messages: [], before: null });
+    const lock = acquireExclusiveLock({
+      file: join(c.profile.root, "workspace-history.lock"), record: { kind: "zeros.workspace.storage.v1" }, classify: () => "live",
+    });
+    c.controller.forget(HOST);
+    expect(await cache.read(scope)).not.toBeNull();
+    lock();
+    c.controller.abandonPairing("none");
+    expect(await cache.read(scope)).toBeNull();
   });
 
   it("delivers a full host prompt without cutting a multibyte character", async () => {

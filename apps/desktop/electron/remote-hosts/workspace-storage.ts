@@ -13,8 +13,16 @@ import {
 } from "./controller-identity";
 
 const HISTORY_LIMIT = 32;
-const historyName = /^workspace-history-[a-f0-9]{64}\.sealed$/;
-const unavailable = () => new Error("Workspace storage unavailable.");
+const historyName = /^workspace-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
+/** Room kept in a full queue, so its first prompt can still be marked sent. */
+const STATE_ROOM = 256;
+/** Tells the person what to do without repeating what was being saved. */
+export class WorkspaceStorageError extends Error {
+  constructor(readonly code: "unavailable" | "full" | "locked") {
+    super(code === "full" ? "Workspace storage is full." : "Workspace storage unavailable.");
+  }
+}
+const unavailable = () => new WorkspaceStorageError("unavailable");
 
 // Reuse the portable validators without inventing a connection or request ID.
 function promptFields() {
@@ -28,14 +36,31 @@ function promptFields() {
 const draft = z.strictObject(promptFields());
 type Draft = z.infer<typeof draft>;
 type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
+const target = z.strictObject({ pairingId: z.string(), deviceId: z.string(), bindingGeneration: z.int() });
+const targetOf = ({ pairingId, deviceId, bindingGeneration }: RemoteScope) => ({ pairingId, deviceId, bindingGeneration });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
-const row = draft.extend({ state: z.enum(["unsent", "uncertain"]), receiptHeld: z.literal(true).optional() })
+const row = draft.extend({ state: z.enum(["unsent", "uncertain"]), receiptHeld: z.literal(true).optional(), target })
   .refine(item => !item.receiptHeld || item.state === "uncertain");
 type Row = z.infer<typeof row>;
 const rows = z.array(row).refine(items =>
   new Set(items.map(item => item.operationId)).size === items.length &&
   items.every((item, index) => !index || item.state === "unsent"));
 const history = WorkspaceReplySchema.shape.result;
+
+/** Why a saved prompt waits for the person: it was written for a pairing or workspace binding that is no longer the current one. */
+export type PromptHold = "pairing-changed" | "workspace-changed";
+function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
+  if (item.target.pairingId !== scope.pairingId || item.target.deviceId !== scope.deviceId) return "pairing-changed";
+  return item.target.bindingGeneration !== scope.bindingGeneration ? "workspace-changed" : undefined;
+}
+
+/**
+ * Names one chat's prompts. Access changes are left out, so they never hide a
+ * prompt; delivery checks access itself, and `PromptHold` a changed target.
+ */
+export function promptQueueKey({ accountId, hostId, profileId, workspaceId, chatId }: RemoteScope): string {
+  return JSON.stringify([accountId, hostId, profileId, workspaceId, chatId]);
+}
 
 function page(value: unknown) {
   const result = history.parse(value);
@@ -45,7 +70,8 @@ function page(value: unknown) {
 
 async function protect<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
-  catch { throw unavailable(); } // Neither schema errors nor sealing errors may echo content.
+  // Neither schema errors nor sealing errors may echo content.
+  catch (error) { throw error instanceof WorkspaceStorageError ? error : unavailable(); }
 }
 
 function replace(file: string, value: string) {
@@ -94,13 +120,43 @@ async function serialize<T>(file: string, operation: () => Promise<T>) {
   }
 }
 
+/** What lost access takes away: everything of an account, or of one host, workspace or chat of it. */
+export type HistoryOwner = { accountId: string | null } & (
+  { hostId?: undefined } | { hostId: string; workspaceId?: undefined } | { hostId: string; workspaceId: string; chatId?: string });
+
+/** Leads a saved page's file name with its owners, so clearing them needs neither the keychain nor an index. */
+function historyPrefix(root: string, owner: HistoryOwner): string {
+  const { accountId, hostId, workspaceId, chatId } = { workspaceId: undefined, chatId: undefined, ...owner };
+  let prefix = "workspace-history-";
+  const parts = ["zeros.workspace.v1", root, "history"] as (string | null)[];
+  for (const part of [accountId, hostId, workspaceId, chatId]) {
+    if (part === undefined) break;
+    parts.push(part);
+    prefix += createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 12) + "-";
+  }
+  return prefix;
+}
+
+/** The place that keeps a scope's workspace: a computer, a Cloud owner or this app's profile. */
+const placeOf = (scope: WorkspaceScope) =>
+  scope.placement === "remote" ? scope.hostId : scope.placement === "cloud" ? scope.ownerId : scope.profileId;
+
+export interface StoredHistoryCache extends WorkspaceHistoryCache {
+  clear(owner: HistoryOwner): void;
+}
+
+type StoredPrompt = Omit<Row, "target"> & { held?: PromptHold };
+
 /** Host receipt knowledge survives a controller restart and can only advance. */
 export interface StoredPromptQueue extends RemotePromptQueue {
+  list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
   putUnsent(scope: RemoteScope, draft: Draft, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Draft | null>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
+  /** The person's own choice to stop following a send that may have run. */
+  dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
   dismissFailedDraft(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
@@ -108,15 +164,19 @@ export interface StoredPromptQueue extends RemotePromptQueue {
 
 export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): {
   queue: StoredPromptQueue;
-  cache: WorkspaceHistoryCache;
+  cache: StoredHistoryCache;
 } {
   const root = realpathSync(ensurePrivateDirectory(dir));
   const initial = lstatSync(root, { bigint: true });
   function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed") {
     const scopeKey = workspaceScopeKey(scope);
     if (kind !== "history" && scope.placement !== "remote") throw unavailable();
-    const key = createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, scopeKey])).digest("hex");
-    const file = path.join(root, `workspace-${kind}-${key}.sealed`);
+    const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
+    const key = createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, owner])).digest("hex");
+    const { accountId, workspaceId, chatId } = scope;
+    const name = kind === "history"
+      ? historyPrefix(root, { accountId, hostId: placeOf(scope), workspaceId, chatId }) + key.slice(0, 32) : `workspace-${kind}-${key}`;
+    const file = path.join(root, `${name}.sealed`);
     function verify() {
       const stat = lstatSync(root, { bigint: true });
       if (stat.dev !== initial.dev || stat.ino !== initial.ino || stat.uid !== initial.uid ||
@@ -124,18 +184,20 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
           realpathSync(dir) !== root || workspaceScopeKey(scope) !== scopeKey) throw unavailable();
     }
     verify();
-    async function encode(data: unknown) {
-      if (!await sealing.available()) throw unavailable();
+    async function encode(data: unknown, room = 0) {
+      if (!await sealing.available()) throw new WorkspaceStorageError("locked");
       const text = JSON.stringify({ version: 1, key, data });
-      if (Buffer.byteLength(text) > CONTROLLER_FILE_LIMIT) throw unavailable();
+      const limit = CONTROLLER_FILE_LIMIT - room;
+      if (Buffer.byteLength(text) > limit) throw new WorkspaceStorageError("full");
       const encrypted = await sealing.seal(text);
       const value = encrypted.toString("base64");
-      if (!value || value.length > CONTROLLER_FILE_LIMIT || (await sealing.unseal(encrypted)).plainText !== text)
+      if (value.length > limit) throw new WorkspaceStorageError("full");
+      if (!value || (await sealing.unseal(encrypted)).plainText !== text)
         throw unavailable();
       return value;
     }
     async function decode(value: string) {
-      if (!await sealing.available()) throw unavailable();
+      if (!await sealing.available()) throw new WorkspaceStorageError("locked");
       const bytes = Buffer.from(value, "base64");
       if (!value || bytes.toString("base64") !== value) throw unavailable();
       const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
@@ -148,7 +210,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 
   async function editList<T, R>(
     scope: RemoteScope, kind: "queue" | "failed", schema: z.ZodType<T[]>, edit: (items: T[]) => R | Promise<R>,
-    writable?: () => boolean,
+    writable?: () => boolean, room?: number,
   ) {
     const entry = record(scope, kind);
     return serialize(entry.file, async () => {
@@ -159,7 +221,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       entry.verify();
       const result = await edit(items);
       const changed = before !== JSON.stringify(items);
-      const next = changed && items.length ? await entry.encode(items) : null;
+      const next = changed && items.length ? await entry.encode(items, room) : null;
       entry.verify();
       if (readPrivateFile(entry.file) !== original) throw unavailable();
       if (changed) changeDirectory(root, () => {
@@ -174,8 +236,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     });
   }
 
-  function update<T>(scope: RemoteScope, edit: (items: Row[]) => T | Promise<T>, writable?: () => boolean) {
-    return editList(scope, "queue", rows, edit, writable);
+  function update<T>(scope: RemoteScope, edit: (items: Row[]) => T | Promise<T>, writable?: () => boolean, room?: number) {
+    return editList(scope, "queue", rows, edit, writable, room);
   }
 
   // Only the head can leave. Its durable uncertain state blocks later
@@ -199,7 +261,11 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
           entry.verify();
           if (readPrivateFile(entry.file) !== rotated) continue;
         }
-        return items;
+        return items.map(item => {
+          const { target: _, ...prompt } = item;
+          const held = heldFor(item, scope);
+          return held ? { ...prompt, held } : prompt;
+        });
       }
       throw unavailable();
     }),
@@ -208,9 +274,9 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       return update(scope, items => {
         const existing = items.find(row => row.operationId === item.operationId);
         if (existing?.state === "uncertain") throw unavailable();
-        if (existing) existing.text = item.text;
-        else items.push({ ...item, state: "unsent" });
-      }, writable);
+        if (existing) Object.assign(existing, { text: item.text, target: targetOf(scope) });
+        else items.push({ ...item, state: "unsent", target: targetOf(scope) });
+      }, writable, STATE_ROOM);
     }),
     cancelUnsent: (scope, id, writable) => protect(() => update(scope, items => {
       const index = items.findIndex(item => item.operationId === id && item.state === "unsent");
@@ -220,7 +286,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     }, writable)),
     claimUnsent: (scope, id, expectedText, writable) => protect(() => update(scope, items => {
       const head = items[0];
-      if (!head || head.operationId !== id || head.state !== "unsent") return null;
+      if (!head || head.operationId !== id || head.state !== "unsent" || heldFor(head, scope)) return null;
       if (expectedText !== undefined && head.text !== expectedText) return null;
       head.state = "uncertain";
       return Object.freeze({ operationId: head.operationId, text: head.text });
@@ -231,8 +297,13 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     })),
     canRetry: (scope, id) => protect(() => update(scope, items => {
       const head = items[0];
-      return head?.operationId === id && head.state === "uncertain" && !head.receiptHeld;
+      return head?.operationId === id && head.state === "uncertain" && !head.receiptHeld && !heldFor(head, scope);
     })),
+    dismissUncertain: (scope, id, writable) => protect(() => update(scope, items => {
+      if (items[0]?.operationId !== id || items[0].state !== "uncertain") return false;
+      items.shift();
+      return true;
+    }, writable)),
     retainFailedDraft: (scope, id) => protect(() => update(scope, async items => {
       const head = items[0];
       if (head?.operationId !== id || !head.receiptHeld) return;
@@ -276,7 +347,13 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 
   // Only explicitly stored history is cached. Purge needs no Keychain and
   // invalidates even a first write still waiting for encryption.
-  const cache: WorkspaceHistoryCache = {
+  const cache: StoredHistoryCache = {
+    clear: owner => {
+      const prefix = historyPrefix(root, owner);
+      changeHistory(() => {
+        for (const name of readdirSync(root)) if (name.startsWith(prefix)) remove(path.join(root, name));
+      });
+    },
     read: scope => protect(async () => {
       const entry = record(scope, "history");
       const value = readPrivateFile(entry.file);

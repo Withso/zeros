@@ -281,6 +281,7 @@ function Harness() {
         ? `${link.kind}:${link.workspaceId}`
         : link.kind === "create"
           ? `${link.kind}:${link.repository}`
+          : link.kind === "remote" ? link.destination
           : `${link.kind}:${link.id}`),
     ).then((off) => {
       if (current) stop = off;

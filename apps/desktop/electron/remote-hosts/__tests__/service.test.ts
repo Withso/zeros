@@ -5,6 +5,7 @@
 // the gate goes off, connects only on an explicit Connect, and keeps nothing
 // a host sends for a second read.
 
+import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -250,6 +251,46 @@ describe("paired transcript delivery", () => {
   });
 });
 
+describe("opening a workspace for the window's panels", () => {
+  it("names the host's binding, this pairing and this grant, with and without a chat", async () => {
+    const { service, c } = await connectedService();
+    const workspaceId = await workspace(service);
+    const [host] = c.controller.paired();
+    const scope = {
+      placement: "remote", accountId: A.account, owner: "personal", ownerId: A.account, projectId: "web", repositoryId: "web",
+      hostId: HOST, workspaceId, chatId: workspaceId, pairingId: host!.pairingAlias, profileId: host!.profileId,
+      deviceId: host!.controllerId, grantEpoch: host!.grant.grantEpoch, bindingGeneration: 1, accessRevision: `grant-${host!.grant.grantEpoch}`,
+    };
+    const opened = { ok: true, result: { scope, workspace: expect.objectContaining({ workspaceId, repository: expect.objectContaining({ repositoryId: "web" }) }) } };
+    expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toEqual(opened);
+    await service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: uuid(313) } });
+    const again = await service.openWorkspace(OWNER, HOST, workspaceId);
+    expect(again).toEqual(opened);
+    expect((again.result as { workspace: object }).workspace).not.toHaveProperty("promptTarget");
+  });
+
+  it("refuses an unknown workspace, a host that is not connected and another window", async () => {
+    const { service } = await connectedService();
+    const workspaceId = await workspace(service);
+    expect(await service.openWorkspace(OWNER, HOST, uuid(999))).toMatchObject({ ok: false });
+    expect(await service.openWorkspace(RELOADED, HOST, workspaceId)).toMatchObject({ ok: false });
+    service.setEnabled(OWNER, false);
+    expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toEqual({ ok: false, reason: "feature-off" });
+  });
+
+  it("hands out no scope once the session it was read on was replaced", async () => {
+    const { service, h } = await connectedService();
+    const workspaceId = await workspace(service);
+    const gate = h.port.holdGets();
+    const opening = service.openWorkspace(OWNER, HOST, workspaceId);
+    await gate.entered;
+    const resync = service.resync(OWNER, HOST);
+    gate.release();
+    expect(await opening).toMatchObject({ ok: false });
+    expect(await resync).toMatchObject({ ok: true });
+  });
+});
+
 describe("main-process draft attachments", () => {
   async function open(options: SetupOptions = {}) {
     const c = await connectedService(options);
@@ -265,7 +306,7 @@ describe("main-process draft attachments", () => {
     const drafts = await c.service.openPromptQueue(OWNER, current);
     if (!drafts) throw new Error("missing chat attachment");
     const draft = { operationId: uuid(412), text: "message for this binding" };
-    expect(await drafts.putUnsent(draft)).toBe(true);
+    expect(await drafts.putUnsent(draft)).toEqual({ ok: true });
     return { ...c, current, view, drafts, draft };
   }
 
@@ -326,7 +367,7 @@ describe("main-process draft attachments", () => {
     await until(() => seal.mock.calls.length > 0, "draft update to reach sealing");
     expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
     release();
-    expect(await editing).toEqual(action === "edit" ? false : expect.objectContaining({ ok: false }));
+    expect(await editing).toMatchObject({ ok: false });
     const next = await service.openPromptQueue(OWNER, current);
     expect(await next?.list()).toEqual([{ ...draft, state: "unsent" }]);
     expect(h.port.turns.size).toBe(0);
@@ -470,17 +511,21 @@ describe("main-process draft attachments", () => {
     expect((await service.pending(OWNER, HOST)).ok).toBe(true);
   });
 
-  it("keeps drafts with the verified binding and retires the previous connection on a fresh sync", async () => {
-    const { service, h, drafts, view, current } = await open();
+  it("holds a draft written for the previous binding after a fresh sync until it is saved again", async () => {
+    const { service, h, drafts, draft, view, current } = await open();
     const old = h.bindings.get(view.workspaceId)!;
     h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
     expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
     const next = await service.openPromptQueue(OWNER, current);
     if (!next) throw new Error("missing new binding");
-    expect(await next.list()).toEqual([]);
+    expect(await next.list()).toEqual([{ ...draft, state: "unsent", held: "workspace-changed" }]);
+    expect(await next.deliver()).toMatchObject({ ok: false, reason: "binding-changed" });
     expect(await drafts.list()).toBeNull();
     expect(await drafts.deliver()).toMatchObject({ ok: false });
     expect(h.port.turns.size).toBe(0);
+    expect(await next.putUnsent(draft)).toEqual({ ok: true });
+    expect(await next.deliver()).toMatchObject({ ok: true });
+    expect(h.port.turns.size).toBe(1);
   });
 
   it("reconciles the original receipt after the document closes before the reply arrives", async () => {
@@ -509,12 +554,22 @@ describe("main-process draft attachments", () => {
     h.controllers.revoke(host.controllerId);
     await until(() => c.controller.status(HOST).reading?.state === "access-revoked", "the controller revocation");
     expect(await drafts.list()).toBeNull();
-    expect(await drafts.putUnsent(draft)).toBe(false);
+    expect(await drafts.putUnsent(draft)).toEqual({ ok: false, reason: "superseded" });
     expect(await drafts.deliver()).toMatchObject({ ok: false });
     await h.transport.stop();
     expect(await service.connect(OWNER, HOST)).toMatchObject({ ok: false });
     expect(await drafts.list()).toBeNull();
     expect(h.port.turns.size).toBe(0);
+  });
+
+  it("tells the window why a draft was not saved", async () => {
+    const { c, drafts } = await open();
+    const add = (text: string) => drafts.putUnsent({ operationId: randomUUID(), text });
+    let last = await add("x".repeat(90_000));
+    for (let i = 0; i < 20 && last.ok; i++) last = await add("x".repeat(90_000));
+    expect(last).toEqual({ ok: false, reason: "full" });
+    vi.spyOn(c.sealing, "available").mockResolvedValue(false);
+    expect(await add("short")).toEqual({ ok: false, reason: "storage-locked" });
   });
 
   it("withdraws draft access during revalidation and on account change", async () => {

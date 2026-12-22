@@ -111,6 +111,7 @@ import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
 import { useMergedArchiveCoordinator } from "./shell/pr/merged-archive";
 import { useProjectCapabilitiesRefresh } from "./shell/use-project-capabilities-refresh";
 import { useEditHistoryMenu } from "./shell/use-edit-history-menu";
+import { isRemoteDestinationValue } from "./state/remote-destination";
 import { workspaceIsReadOnly } from "./state/workspace-history";
 import { useCloudFolderIsReader } from "./state/cloud-workspace-creators";
 import {
@@ -458,7 +459,7 @@ function ChatsPersistence() {
             chats: reconciled.chats,
             confirmedCloudWorkspaces: snapshot.confirmedCloudWorkspaces ?? [],
             confirmedLocalChats: snapshot.confirmedLocalChats,
-            activeChatId: activeStillExists
+            activeChatId: activeStillExists || isRemoteDestinationValue(before.lastWorkspaceFolder)
               ? before.activeChatId
               : resolveBootActiveChatId(reconciled.chats, before.activeChatId, {
                   lastWorkspaceFolder: before.lastWorkspaceFolder,
