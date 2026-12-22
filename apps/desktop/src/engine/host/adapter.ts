@@ -109,6 +109,8 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  /** Only the engine that owns a desktop profile supplies this. A grant never selects the placement. */
+  readonly macOwner?: { accountId: string; current(repositoryId: string, binding?: RemoteWorkspaceBinding): boolean };
   openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
   scriptCheckout?(native: string, repository: string, start: boolean): Promise<{ cwd: string; current(): boolean } | null>;
   /** Whom its workspace terminals may serve. Absent: it has none. */
@@ -495,6 +497,12 @@ const samePrincipal = (a: RemotePrincipal, b: RemotePrincipal) =>
 
 const refuse = (reason: HostRefusal): HostResult => ({ ok: false, reason });
 
+const MAC_OPERATIONS = new Set<string>([
+  "workspace.list", "workspace.get", "workspace.access", "chats.list", "chats.queue", "chats.history", "chats.historyChanges",
+  "chats.upsert", "AGENT_PROMPT", "AGENT_CANCEL", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE",
+  "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
+]);
+
 /** The engine may or may not have kept what it started; only the host administrator can tell. */
 class OutcomeUnknown extends Error {}
 
@@ -713,10 +721,18 @@ export class HostAdapter {
         if (scope === "created") creator = this.deps.bindings.creator?.(binding);
         if (scope === "created" && creator !== session.controllerId) return denied;
       }
+      const mac = this.deps.port.macOwner;
+      if (mac) {
+        const directory = this.deps.access;
+        if (directory?.machine?.kind !== "personal" || directory.machine.id !== mac.accountId ||
+            directory.member(session.controllerId, repository)?.accountId !== mac.accountId ||
+            !mac.current(repository, binding) || (capability !== "read" && capability !== "run-agent")) return denied;
+      }
       if (!this.deps.access) return { ok: true };
       if (capability === "run-agent") {
         const grant = this.deps.grant(session.controllerId);
-        for (const needed of ["read", "edit", "terminal", "run-agent"] as const)
+        const required: RemoteCapability[] = mac ? ["read", "run-agent"] : ["read", "edit", "terminal", "run-agent"];
+        for (const needed of required)
           if (!authorizeRemote(grant, session, repository, needed, this.now()).ok) return denied;
       }
       return hostAccess(this.deps.access, session, repository, capability, binding);
@@ -791,6 +807,7 @@ export class HostAdapter {
     const request = parsed.data;
     if (!isOperation(request.operation))
       return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
+    if (this.deps.port.macOwner && (!authority || !MAC_OPERATIONS.has(request.operation))) return refuse("not-available");
     const checked = HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {});
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
@@ -974,6 +991,7 @@ export class HostAdapter {
     const { principal, operation, destination, params } = parsed.data;
     if (!samePrincipal(principal, session)) return refuse("identity-changed");
     if (!isRead(operation)) return refuse(remoteOperationCapability(operation) ? "not-available" : "unknown-operation");
+    if (this.deps.port.macOwner && !MAC_OPERATIONS.has(operation)) return refuse("not-available");
     if (includeTranscriptBinding && operation !== "messages.window") return refuse("invalid-params");
     const checked = HOST_READ_PARAMS[operation].safeParse(params === undefined ? {} : params);
     if (!checked.success) return refuse("invalid-params");
@@ -1672,6 +1690,12 @@ export class HostAdapter {
       const capabilities = granted.filter(capability => capability === "terminal" ? member?.capabilities.includes(capability)
         : this.permits(session, binding.repositoryId, capability, binding));
       const result = this.deps.access.view(session.controllerId, binding, capabilities);
+      if (this.deps.port.macOwner) {
+        const allowed = capabilities.filter(cap => cap === "read" || cap === "run-agent");
+        return { ok: true, result: { ...result, github: null, may: {
+          capabilities: allowed, share: false, terminal: "none", agents: allowed.includes("run-agent"), untrackedFiles: false,
+        } } };
+      }
       if (!(params as z.infer<(typeof HOST_READ_PARAMS)["workspace.access"]>).candidates) return { ok: true, result };
       const candidates = this.deps.access.candidates?.(session.controllerId, binding);
       return candidates ? { ok: true, result: { ...result, candidates } } : refuse("owner-required");
@@ -1868,7 +1892,11 @@ export class HostAdapter {
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
-    return hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
+    const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
+    if (!port.macOwner) return catalog;
+    return { operations: catalog.operations.map(row => MAC_OPERATIONS.has(row.operation) ? row : {
+      operation: row.operation, revision: row.revision, state: "unavailable", reason: "not-on-this-placement",
+    }) };
   }
 
   private offersPreparation(): boolean {
@@ -2265,7 +2293,7 @@ export class HostAdapter {
         throw new HostFailure("agent-unavailable");
       if (!admitted && this.prompts && authority) {
         const saved = this.deps.port.chatChoice?.(chatId);
-        const choice = { modeId: modeId === undefined ? saved?.modeId ?? null : modeId,
+        const choice = { modeId: this.deps.port.macOwner || modeId === undefined ? saved?.modeId ?? null : modeId,
           modelId: modelId === undefined ? saved?.modelId ?? null : modelId };
         const message = { workspaceId, target, chatId, sender, grantEpoch: session.grantEpoch, prompt, choice };
         if (operation === "AGENT_STEER") {

@@ -3020,6 +3020,55 @@ describe("shared host turns", () => {
     expect(host.ledger.get(prompt.input.operationId)).toBeUndefined();
   });
 
+  it("restricts the app engine to the personal owner's chat operations even with an overbroad device grant", async () => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    let selected = true;
+    Object.assign(host.port, { macOwner: { accountId: senderId, current: () => selected }, requiresCommandAccess: true,
+      chatChoice: () => ({ modeId: "plan", modelId: null }) });
+    const launch = host.send(me, "hello");
+    expect(await host.run(launch)).toMatchObject({ ok: false });
+    const capabilities: typeof ALL = [...COMMAND, "commit-local", "push-publish"];
+    host.directory.machine = { kind: "personal", id: senderId };
+    host.directory.member = controllerId => ({ accountId: controllerId === ME ? senderId : ownerId, projectId: null,
+      trustedMachine: true, otherWorkspaces: true, capabilities });
+    host.directory.launchFacts = () => ({ machine: "personal", person: { trusted: true, fullTerminal: false },
+      fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false });
+    host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null }, visibility: "private", sharedWith: [] });
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    for (const operation of ["PTY_CREATE", "checkout.write", "git.push", "git.commit", "workspace.share", "AGENT_SIGN_IN",
+      "AGENT_SET_MODE", "workspace.create", "repository.prepare"]) {
+      const change = request(operation, host.destination, {});
+      expect(await host.run(change), operation).toMatchObject({ ok: false, reason: "not-available" });
+      expect(host.ledger.get(change.input.operationId)).toBeUndefined();
+      expect(host.adapter.operationCatalog().operations.find(row => row.operation === operation))
+        .toMatchObject({ state: "unavailable", reason: "not-on-this-placement" });
+    }
+    expect(await host.adapter.read(me, { principal: me, operation: "PTY_LIST", destination: host.destination, params: {} }))
+      .toMatchObject({ ok: false, reason: "not-available" });
+    host.grants[ME] = grantFor(ME, { web: ["read", "run-agent"] });
+    expect((await host.run(host.send(other, "other"))).ok).toBe(false);
+    const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "personal", modeId: "default" });
+    expect((await host.run(prompt)).ok).toBe(true);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "personal"]);
+    expect(host.start.mock.calls[1]?.[0]).toMatchObject({ choice: { modeId: "plan" } });
+    const chats = () => host.adapter.read(me, { principal: me, operation: "chats.list", destination: host.destination, params: {} });
+    expect((await chats()).ok).toBe(true);
+    const list = host.port.listChats.bind(host.port);
+    host.port.listChats = async id => {
+      const rows = await list(id);
+      selected = false;
+      return rows;
+    };
+    expect(await chats()).toMatchObject({ ok: false, reason: "unknown-workspace" });
+    expect(host.adapter.eventAllowed(me, { hostId: HOST, profileId: PROFILE, repositoryId: "web", kind: "transcript" }, host.workspaceId)).toBe(false);
+    const allowed = host.adapter.operationCatalog().operations.filter(row => row.state === "available").map(row => row.operation);
+    expect(allowed.sort()).toEqual(["AGENT_CANCEL", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_UNQUEUE", "chats.list",
+      "chats.queue", "chats.upsert", "git.diff", "workspace.access", "workspace.get", "workspace.list"]);
+  });
+
   it("keeps checkout authorship for an enrolled personal computer's commits, merges and agents without GitHub", async () => {
     const host = await sharedChat();
     host.finish();

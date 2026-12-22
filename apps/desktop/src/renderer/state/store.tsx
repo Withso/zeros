@@ -416,7 +416,7 @@ export type ChatEffort =
  *                    sandbox) — the SAFE default every new chat is born with
  *    tool-approval → Claude "default" / Codex "ask" — prompt before tools run
  *    danger        → Claude "bypass" / Codex "full-access" — no checks at all */
-export type ChatPermissionMode = "plan" | "auto" | "tool-approval" | "danger";
+export type ChatPermissionMode = import("../../../shared/chat-permission-modes").ChatPermissionMode;
 
 export type ChatThread = {
   id: string;

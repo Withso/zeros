@@ -125,3 +125,59 @@ it("respects Local's remote restriction and Design exclusions even after discove
   expect(await mac.chatWorkspace(first!.chatId)).toBeNull();
   expect(mac.resolve(b.id, second!.chatId)).toBeNull();
 });
+
+it("uses this Mac's plan and remembered defaults for new chats, without changing an existing chat on upsert", async () => {
+  const { MacEnginePort } = await import("../mac-engine-port");
+  const a = local("a"), owner = randomUUID();
+  let plan = true;
+  const localPorts = { agentDisplayName: (id: string) => id, chatsChanged: vi.fn(),
+    userSettings: () => ({ models: { default_plan_mode: plan, permission_preferences: [{ agent: "claude", mode: "default" }] } }) };
+  const mac = new MacEnginePort({ accountId: owner, currentAccount: () => owner, projects: () => "all",
+    ports: localPorts as never, tripwire: new CredentialTripwire(), emit: vi.fn() });
+  const chatId = randomUUID();
+  const request = { chatId, agentId: "claude", title: "First", modeId: "bypass", permissionMode: "danger" };
+  expect(await mac.upsertChatIfOwnedOrAbsent(a.id, request)).toMatchObject({ status: "saved", chat: { chatId, agentId: "claude" } });
+  expect(mac.resolve(a.id, chatId)).toMatchObject({ permissionMode: "plan", lastModeId: "plan" });
+  plan = false;
+  await mac.upsertChatIfOwnedOrAbsent(a.id, { ...request, title: "Replacement" });
+  expect(mac.resolve(a.id, chatId)).toMatchObject({ title: "First", lastModeId: "plan" });
+  const another = randomUUID();
+  await mac.upsertChatIfOwnedOrAbsent(a.id, { ...request, chatId: another });
+  expect(mac.resolve(a.id, another)).toMatchObject({ permissionMode: "tool-approval", lastModeId: "default" });
+  expect(localPorts.chatsChanged).toHaveBeenCalledTimes(2);
+});
+
+it("admits only the same account and current personal placement, retaining the chat mode at dispatch", async () => {
+  const { MacEnginePort } = await import("../mac-engine-port");
+  const a = local("a"), owner = randomUUID();
+  upsertChat({ ...a.chat, permissionMode: "plan", lastModeId: "plan" });
+  let account = owner;
+  const start = vi.fn(async (input: { turnId: string }, claim: { current(): boolean; dispatch(): boolean }) => {
+    if (!claim.current() || !claim.dispatch()) return { kind: "failed" };
+    return { kind: "accepted", executionId: "session", turnId: input.turnId };
+  });
+  const mac = new MacEnginePort({ accountId: owner, currentAccount: () => account, projects: () => "all",
+    ports: { startTurn: start, liveChat: () => ({ activeTurn: null, modeId: null }), agentConnection: () => ({ connected: true }) } as never,
+    tripwire: new CredentialTripwire(), emit: vi.fn() });
+  const [chat] = await mac.listChats(a.id);
+  const scope = { repositoryId: a.repositoryId, hostId: randomUUID(), profileId: randomUUID(), controllerId: randomUUID(), grantEpoch: 1 };
+  const binding = { ...scope, nativeWorkspaceId: a.id, workspaceId: a.canonicalId, generation: 1 };
+  const input = { nativeWorkspaceId: a.id, chatId: chat!.chatId, turnId: randomUUID(), prompt: "hello", scope,
+    sender: { controllerId: scope.controllerId, accountId: owner, operationId: randomUUID() },
+    authorize: () => true, mayRunCommand: () => true, dispatch: vi.fn(() => true), choice: { modeId: "build", modelId: null } };
+  expect(await mac.startTurn({ ...input, sender: { ...input.sender, accountId: randomUUID() } })).toBe(false);
+  account = randomUUID();
+  expect(await mac.startTurn(input)).toBe(false);
+  expect(mac.macOwner.current(a.repositoryId, binding)).toBe(false);
+  account = owner;
+  expect(await mac.startTurn(input)).toBe(true);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start.mock.calls[0]![0]).toMatchObject({ chatId: a.chat.id, turnId: input.sender.operationId,
+    text: "hello", env: { ZEROS_PERMISSION_MODE: "plan" } });
+  const lease = start.mock.calls[0]![1];
+  expect(lease.current()).toBe(true);
+  openZerosDb().prepare("UPDATE workspaces SET organization_id = ? WHERE id = ?").run(randomUUID(), a.id);
+  expect(lease.current()).toBe(false);
+  expect(mac.macOwner.current(a.repositoryId, binding)).toBe(false);
+  expect(await mac.listChats(a.id)).toEqual([]);
+});

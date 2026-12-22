@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { homedir } from "node:os";
 import { getChat, listChatsForFolder, resolveWorkspaceIdForFolder, type ChatRow } from "../db/chats";
 import { projectForRoot } from "../db/projects";
@@ -13,7 +14,11 @@ export type ProjectSelection = "all" | ReadonlySet<string>;
 
 // Local ids predate the wire UUIDs. Bind the alias to this workspace so moving
 // a chat never makes a previous controller's cursor valid in another project.
+export const newMacChatId = (workspaceId: string, chatId: string) => `chat-mac-${workspaceId}-${chatId}`;
+
 function publicId(workspaceId: string, chatId: string) {
+  const prefix = newMacChatId(workspaceId, "");
+  if (chatId.startsWith(prefix) && z.uuid().safeParse(chatId.slice(prefix.length)).success) return chatId.slice(prefix.length);
   const hash = createHash("sha256").update(JSON.stringify(["zeros-mac-chat", workspaceId, chatId])).digest();
   hash[6] = (hash[6]! & 0x0f) | 0x80;
   hash[8] = (hash[8]! & 0x3f) | 0x80;
@@ -27,6 +32,10 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
   private readonly aliases = new Map<string, { native: string; local: string }>();
 
   constructor(private readonly selection: () => ProjectSelection | null, private readonly tripwire: HistoryProtection) {}
+
+  protected selectedWorkspace(native: string) {
+    return this.shared(getWorkspaceById(native));
+  }
 
   private shared(workspace: Workspace | null, selected = this.selection(), restricted = listRemoteRestrictedWorkspaceIds()): Shared | null {
     if (!selected || !workspace?.canonicalId || workspace.organizationId !== null || workspace.placement !== "local" ||
@@ -100,12 +109,14 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
     return row ?? null;
   }
 
-  async chatWorkspace(chatId: string) {
+  protected workspaceFor(chatId: string) {
     const cached = this.aliases.get(chatId);
     if (cached) return this.resolve(cached.native, chatId) ? cached.native : null;
     for (const { nativeWorkspaceId } of this.bindings()) if (this.resolve(nativeWorkspaceId, chatId)) return nativeWorkspaceId;
     return null;
   }
+
+  async chatWorkspace(chatId: string) { return this.workspaceFor(chatId); }
 
   openHistory(notify: Parameters<NonNullable<HostEnginePort["openHistory"]>>[0]) {
     return new StoredChatHistory({

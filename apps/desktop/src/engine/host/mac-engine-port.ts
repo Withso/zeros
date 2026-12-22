@@ -1,0 +1,167 @@
+import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
+import { z } from "zod";
+import { NATIVE_MODE_BY_POSTURE, PERMISSION_MODE_ORDER, POSTURE_BY_NATIVE } from "../../../shared/chat-permission-modes";
+import { openZerosDb } from "../db";
+import { getChat, resolveWorkspaceIdForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
+import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
+import { resolveChildSettings } from "../local-orchestration/spawn-settings";
+import type { HostAgentEvent, HostChatClaim, HostEnginePort } from "./adapter";
+import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
+import { HOST_SESSION_PROVIDERS } from "./operation-params";
+import type { HistoryProtection } from "./stored-history-row";
+
+type Options = {
+  accountId: string;
+  currentAccount(): string | null;
+  projects(): ProjectSelection | null;
+  tripwire: HistoryProtection;
+  ports: LocalEnginePorts;
+  emit(event: HostAgentEvent): void;
+};
+
+const models = z.object({
+  default_agent: z.string().optional(),
+  default: z.string().optional(),
+  default_plan_mode: z.boolean().optional(),
+  permission_preferences: z.array(z.object({ agent: z.string(), mode: z.string() })).optional(),
+});
+const supported = (agent: string | null | undefined): agent is typeof HOST_SESSION_PROVIDERS[number] =>
+  HOST_SESSION_PROVIDERS.some(id => id === agent);
+
+/** A new chat uses the same user settings that feed the Mac's new-chat menu.
+ * The incoming chat supplies no permission or provider launch settings. */
+function defaults(agent: string, settings: z.infer<typeof models>) {
+  const saved = settings.permission_preferences?.slice().reverse().find(row => row.agent.trim().toLowerCase() === agent)?.mode.trim();
+  const modes = NATIVE_MODE_BY_POSTURE[agent]!;
+  const lastModeId = settings.default_plan_mode && agent !== "codex" ? modes.plan!
+    : saved && PERMISSION_MODE_ORDER[agent]?.includes(saved) ? saved : modes.auto!;
+  return {
+    lastModeId, permissionMode: POSTURE_BY_NATIVE[agent]![lastModeId]!,
+    model: settings.default_agent === agent ? settings.default ?? null : null,
+  };
+}
+
+type Start = Parameters<HostEnginePort["startTurn"]>[0];
+type Cancel = Parameters<HostEnginePort["cancelTurn"]>[0];
+
+export class MacEnginePort extends MacWorkspaces {
+  readonly requiresCommandAccess = true;
+  readonly macOwner: NonNullable<HostEnginePort["macOwner"]>;
+  private readonly running = new Map<string, { local: string; operation: string; chat: string; native: string }>();
+
+  constructor(private readonly options: Options) {
+    super(() => options.accountId && options.currentAccount() === options.accountId ? options.projects() : null, options.tripwire);
+    this.macOwner = { accountId: options.accountId, current: (repo, binding) => this.current(repo, binding) };
+  }
+
+  private current(repo: string, binding?: RemoteWorkspaceBinding) {
+    if (!binding) return this.repositoryApproved(repo);
+    const item = this.selectedWorkspace(binding.nativeWorkspaceId);
+    return item?.workspaceId === binding.workspaceId && item.repositoryId === repo && binding.repositoryId === repo;
+  }
+
+  repositoryApproved(repo: string) {
+    return this.bindings().some(item => item.repositoryId === repo);
+  }
+
+  private chat(chatId: string) {
+    const native = this.workspaceFor(chatId);
+    return native ? this.resolve(native, chatId) : null;
+  }
+
+  chatProvider(chatId: string) {
+    const agent = this.chat(chatId)?.agentId;
+    return supported(agent) ? agent : null;
+  }
+
+  chatChoice(chatId: string) {
+    const row = this.chat(chatId);
+    return { modeId: row?.lastModeId ?? null, modelId: row?.model ?? null };
+  }
+
+  async agentAvailable(chatId: string) {
+    const agent = this.chatProvider(chatId);
+    return !!agent && this.options.ports.agentConnection(agent).connected;
+  }
+
+  async upsertChatIfOwnedOrAbsent(native: string, input: Parameters<HostEnginePort["upsertChatIfOwnedOrAbsent"]>[1]): Promise<HostChatClaim> {
+    const item = this.selectedWorkspace(native);
+    if (!item || !z.uuid().safeParse(input.chatId).success) return { status: "unbound" };
+    const folder = item.workspace.path;
+    if (resolveWorkspaceIdForFolder(folder) !== native) return { status: "unbound" };
+    const existing = this.resolve(native, input.chatId);
+    const { ports } = this.options;
+    if (!existing) {
+      const id = newMacChatId(item.workspaceId, input.chatId);
+      if (getChat(id)) return { status: "tombstoned" };
+      const settings = models.parse(ports.userSettings(folder).models ?? {});
+      const agent = input.agentId ?? settings.default_agent;
+      if (!supported(agent)) return { status: "unbound" };
+      const now = Date.now();
+      const claim = upsertChatIfOwnedOrAbsent(id, folder, () => ({
+        id, folder, title: input.title ?? "New chat", agentId: agent, agentName: ports.agentDisplayName(agent),
+        ...defaults(agent, settings), effort: "medium", fast: false, additionalDirectories: [], prePlanModeId: null,
+        createdAt: now, updatedAt: now, sessionId: null, archived: false, pinned: false, sourceChatId: null, kind: null,
+      }));
+      if (claim.status !== "saved") return claim;
+      ports.chatsChanged([id]);
+    }
+    const chat = (await this.listChats(native)).find(row => row.chatId === input.chatId);
+    return chat ? { status: "saved", chat } : { status: "unbound" };
+  }
+
+  private environment(chat: ChatRow, model: string | null) {
+    if (chat.agentId === "opencode") return {
+      ZEROS_PERMISSION_MODE: chat.lastModeId ?? chat.permissionMode,
+      ...(model ? { ZEROS_OPENCODE_MODEL: model } : {}),
+    };
+    const { ports } = this.options;
+    return resolveChildSettings({
+      parent: { ...chat, model }, parentLiveModeId: ports.liveChat(chat.id).modeId,
+      requested: {}, sameFolder: true, initialize: id => ports.initializeSnapshot(id),
+      isKnownAgent: supported, userSettings: ports.userSettings(chat.folder),
+    }).env;
+  }
+
+  async startTurn(input: Start) {
+    const { scope, sender, dispatch, nativeWorkspaceId: native, chatId, turnId } = input;
+    const { accountId, ports, emit } = this.options;
+    if (!scope || !sender || !dispatch || sender.accountId !== accountId || sender.controllerId !== scope.controllerId) return false;
+    const chat = this.resolve(native, chatId);
+    if (!chat || !supported(chat.agentId) || !ports.agentConnection(chat.agentId).connected) return false;
+    const operation = sender.operationId;
+    const current = () => {
+      const item = this.selectedWorkspace(native);
+      if (item?.repositoryId !== scope.repositoryId || !input.authorize() || !input.mayRunCommand?.()) return false;
+      const live = this.resolve(native, chatId);
+      return live?.id === chat.id && live.agentId === chat.agentId && live.folder === chat.folder &&
+        live.lastModeId === chat.lastModeId && live.permissionMode === chat.permissionMode;
+    };
+    if (!current() || ports.liveChat(chat.id).activeTurn) return false;
+    const result = await ports.startTurn({
+      chatId: chat.id, workspaceId: native, folder: chat.folder, agentId: chat.agentId,
+      text: input.prompt, turnId: operation, env: this.environment(chat, input.choice ? input.choice.modelId : chat.model),
+    }, {
+      current,
+      dispatch: () => {
+        if (openZerosDb().prepare("SELECT 1 FROM chat_messages WHERE chat_id = ? AND msg_id = ?").get(chat.id, operation)) return false;
+        if (!dispatch()) return false;
+        this.running.set(turnId, { local: chat.id, operation, chat: chatId, native });
+        return true;
+      },
+      settled: state => {
+        if (!this.running.delete(turnId)) return;
+        emit({ kind: "done", turnId, stopReason: state === "completed" ? "end_turn" : state });
+      },
+    });
+    return result.kind === "accepted";
+  }
+
+  async cancelTurn({ nativeWorkspaceId, chatId, turnId }: Cancel) {
+    const live = this.running.get(turnId);
+    const { ports } = this.options;
+    if (!live || nativeWorkspaceId !== live.native || live.chat !== chatId ||
+        ports.liveChat(live.local).activeTurn?.turnId !== live.operation) return { cancelled: false };
+    return { cancelled: await ports.cancelTurn(live.local) === "stopped" };
+  }
+}
