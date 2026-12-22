@@ -135,17 +135,28 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
     host.id = hostId;
     const git = (...args) => host.git("-C", cwd, ...args);
     const ctx = { host, cwd, git, dest, first, other, running, relay, read, change, commands, mark, step, cleanup };
-    const sshFailure = await trace.ssh(() => cloneOverSsh(ctx, bare, folder));
-    if (sshFailure) {
-      checks.sshFailure = sshFailure;
+    async function ssh() {
+      const failure = await trace.ssh(() => cloneOverSsh(ctx, bare, folder));
+      if (!failure) return;
+      checks.sshFailure = { ...failure, ...running.status() };
       mark("ssh", false);
+      checks.sshFailure.hostResponding = await running.admin("review").then(() => true, () => false);
+      try {
+        first.close();
+        await first.connect();
+        checks.sshFailure.reconnected = (await first.read("workspace.list")).ok;
+      } catch { checks.sshFailure.reconnected = false; }
+      Object.assign(checks.sshFailure, running.status());
+      step(windows ? "cleanup" : "open-chat");
     }
+    if (!windows) await ssh();
     await live.open();
     step("files");
     await gitCases(ctx, live.agent);
     await live.branches(git);
     await paging(ctx);
-    await scriptCases(ctx);
+    running = await scriptCases(ctx);
+    if (windows) await ssh();
   } catch (error) {
     save(error);
     throw error;

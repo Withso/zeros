@@ -447,9 +447,16 @@ async function gitChild(
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-STDERR_TAIL); });
   let force: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
+    if (force) return;
     killTree(child, "SIGTERM");
     force = setTimeout(() => killTree(child, "SIGKILL"), 2_000);
   };
+  let pipeFailed = false;
+  child.stderr.on("error", () => {
+    if (pipeFailed || child.exitCode !== null || child.signalCode !== null) return;
+    pipeFailed = true;
+    stop();
+  });
   const limit = setTimeout(timedOut, CLONE_LIMIT_MS);
   try {
     if (signal.aborted) stop();
@@ -460,7 +467,7 @@ async function gitChild(
       // A helper can hold the pipe open after Git exits, so the rest of the output gets a moment and no more.
       child.once("exit", value => { setTimeout(() => resolve(value), 1_000).unref(); });
     });
-    return { code, stderr };
+    return { code: pipeFailed ? null : code, stderr };
   } finally {
     clearTimeout(limit);
     clearTimeout(force);
