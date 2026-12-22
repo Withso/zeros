@@ -580,7 +580,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             const availability = await execution.deps.logins.refreshPresentation(workspace.id, tx);
             // A relay room can retain its workspace snapshot across Reassign.
             const { setup, target, baseCommit, creatorUserId, localCommandsEnabled: commandsAllowed, behavior } = await workerSourceConfiguration(tx, workspace);
-            const gitIdentity = creatorUserId ? await storedGitIdentity(tx, { organizationId: workspace.organizationId, userId: creatorUserId })
+            const commitOwner = v2.actorCommits ? null : creatorUserId;
+            const gitIdentity = commitOwner ? await storedGitIdentity(tx, { organizationId: workspace.organizationId, userId: commitOwner })
               .catch(error => {
                 // An N-1 membership writer can leave the old Creator until maintenance.
                 if (error instanceof HttpError && error.status === 404 && error.code === "not_found") return null;
@@ -589,7 +590,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             const localCommandsEnabled = v2.promptOutbox && commandsAllowed;
             const layout = await workerRepositories(tx, workspace, { forked: await readyCopies?.isForkSandbox(workspace) ?? false });
             return { t: "config", actingUser: 1, bootstrapContextId, agents: {}, ...availability?.presentation, gitIdentity,
-              gitIdentitySource: creatorUserId ? "creator" : "actor",
+              gitIdentitySource: commitOwner ? "creator" : "actor",
               loginRevision: availability?.loginRevision ?? workspace.loginRevision ?? "0",
               promptOutbox: 1, pushSignals: 1, notifyUser: 1, githubPullRequests: 1, githubUserTokens: 1, agentInteractions: 1, runtimeUpdate: 1,
               ...(localCommandsEnabled ? { localCommands: 1 } : {}),
