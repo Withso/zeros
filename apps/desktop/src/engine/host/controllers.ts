@@ -81,7 +81,7 @@ export interface DeviceRegistration extends DeviceApproval {
 export type WorkspaceScope = "repository" | "created";
 export type DeviceConsent = "full-terminal" | "untracked-files";
 /** `prepared`: the repositories it may use only because it brought them. */
-export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; allPersonalProjects?: RemoteGrant["repositories"][string] };
+export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; organizationProjects?: true; allPersonalProjects?: RemoteGrant["repositories"][string] };
 
 export interface IssuedController {
   controllerId: string;
@@ -508,7 +508,7 @@ export class HostControllers implements ControllerAuthority {
         if (derived === "list") Object.assign(parsed.data, { allPersonalProjects: extra.capabilities });
       }
     }
-    if (organization) return parsed.data;
+    if (organization) return derived === "list" && row.revoked_at === null ? { ...parsed.data, organizationProjects: true } : parsed.data;
     // Retiring a repository is final and ends everyone's access. The stored grant keeps naming it, under the same
     // epoch, and stands even when it names nothing else.
     return derived ? { ...parsed.data, repositories: Object.fromEntries(Object.entries(parsed.data.repositories).filter(([id]) => !this.retired(id))) } : parsed.data;
