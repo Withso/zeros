@@ -1109,35 +1109,41 @@ export interface StashSaveResult {
 
 export async function stashSave(
   opts: StashSaveOptions,
+  reviewed?: { paths: string[]; includeUntracked: boolean; beforeSpawn(): void },
 ): Promise<StashSaveResult> {
   const ws = getWorkspace(opts.workspaceId);
   // `stash push` is the modern name; `stash save` was the legacy. Use
   // `push -m` since it doesn't conflict with --include-untracked behavior.
-  const args = ["stash", "push", "--include-untracked"];
+  const args = ["stash", "push"];
+  if (!reviewed || reviewed.includeUntracked) args.push("--include-untracked");
   if (opts.message) {
     args.push("-m", opts.message);
   }
-  const designDirectories = await semanticDesignDirectories({
-    workspaceId: opts.workspaceId,
-    path: ws.path,
-    repoRoot: ws.repoRoot,
-  });
-  // A generic stash is a Code-lane operation. Positive `.` selects the whole
-  // checkout, then literal exclusions subtract every semantic Design root so
-  // staged, unstaged, and untracked draft work remains live.
-  args.push(
-    "--",
-    ".",
-    ...designDirectories.map(
-      (candidate) => `:(top,exclude,literal)${candidate}`,
-    ),
-  );
+  if (reviewed) {
+    args.push("--", ...reviewed.paths.map(candidate => `:(top,literal)${candidate}`));
+  } else {
+    const designDirectories = await semanticDesignDirectories({
+      workspaceId: opts.workspaceId,
+      path: ws.path,
+      repoRoot: ws.repoRoot,
+    });
+    // A generic stash is a Code-lane operation. Positive `.` selects the whole
+    // checkout, then literal exclusions subtract every semantic Design root so
+    // staged, unstaged, and untracked draft work remains live.
+    args.push(
+      "--",
+      ".",
+      ...designDirectories.map(
+        (candidate) => `:(top,exclude,literal)${candidate}`,
+      ),
+    );
+  }
   // Serialize push + `rev-parse stash@{0}` per repository so a concurrent stash
   // op on another worktree of the SAME repo can't shift the stack between them
   // (which would resolve the WRONG stash SHA → wrong restore later).
   return withStashLock(ws.repoRoot, async () => {
     const before = await currentStashTip(ws.path);
-    await runGit(ws.path, args);
+    await runGit(ws.path, args, { beforeSpawn: reviewed?.beforeSpawn });
     // `stash@{0}` is the freshest stash; resolve to a SHA so the caller has a
     // stable handle even if more stashes pile up.
     const { stdout } = await runGit(ws.path, ["rev-parse", "stash@{0}"]);
@@ -1235,7 +1241,7 @@ export interface StashPopResult {
   conflicts: string[];
 }
 
-export async function stashPop(opts: StashPopOptions): Promise<StashPopResult> {
+export async function stashPop(opts: StashPopOptions, beforeSpawn?: () => void): Promise<StashPopResult> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.stashRef, "stashPop.stashRef");
   // `git stash pop` doesn't accept SHAs — only `stash@{N}` indices. We
@@ -1270,6 +1276,7 @@ export async function stashPop(opts: StashPopOptions): Promise<StashPopResult> {
         : ["stash", "apply", stableRef];
 
     const result = await runGit(ws.path, applyArgs, {
+      beforeSpawn,
       treatAsExpected: ["conflict"] as ExpectedCategory[],
       mapErrorCode: () => "STASH_FAILED",
     });
@@ -1516,7 +1523,7 @@ export async function listStashes(workspaceId: string): Promise<StashEntry[]> {
 export async function applyStash(opts: {
   workspaceId: string;
   stashRef: string;
-}): Promise<{ conflicts: string[] }> {
+}, beforeSpawn?: () => void): Promise<{ conflicts: string[] }> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.stashRef, "applyStash.stashRef"); // (Low) parity with stashPop
   return withStashLock(ws.repoRoot, async () => {
@@ -1534,6 +1541,7 @@ export async function applyStash(opts: {
       operation: "Stash apply",
     });
     const result = await runGit(ws.path, ["stash", "apply", stableRef], {
+      beforeSpawn,
       treatAsExpected: ["conflict"] as ExpectedCategory[],
       mapErrorCode: () => "STASH_FAILED",
     });
@@ -1547,7 +1555,7 @@ export async function applyStash(opts: {
 export async function dropStash(opts: {
   workspaceId: string;
   stashRef: string;
-}): Promise<void> {
+}, beforeSpawn?: () => void): Promise<void> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.stashRef, "dropStash.stashRef");
   await withStashLock(ws.repoRoot, async () => {
@@ -1574,6 +1582,7 @@ export async function dropStash(opts: {
       ref = `stash@{${idx}}`;
     }
     await runGit(ws.path, ["stash", "drop", ref], {
+      beforeSpawn,
       mapErrorCode: () => "STASH_FAILED",
     });
   });
@@ -1619,8 +1628,8 @@ export async function listTags(workspaceId: string): Promise<string[]> {
 export async function deleteTag(opts: {
   workspaceId: string;
   name: string;
-}): Promise<void> {
+}, beforeSpawn?: () => void): Promise<void> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.name, "deleteTag.name"); // (Low) reject "-"-leading / NUL
-  await runGit(ws.path, ["tag", "-d", opts.name]);
+  await runGit(ws.path, ["tag", "-d", opts.name], { beforeSpawn });
 }

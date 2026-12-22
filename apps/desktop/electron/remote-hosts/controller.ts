@@ -1,7 +1,7 @@
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
-import { answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
+import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -1842,6 +1842,17 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return operation === "git.fetch" || (input.project === report.project &&
         (report.state !== "published" || report.sha === input.expectedHead));
     }
+    case "git.stashApply":
+    case "git.stashPop":
+    case "git.stashDrop":
+      return (result as { stashRef: string }).stashRef === (params as { expectedStash: string }).expectedStash;
+    case "git.renameBranch": {
+      const ref = result as { name: string; sha: string };
+      const input = params as { to: string; expectedTarget: string };
+      return ref.name === input.to && ref.sha === input.expectedTarget;
+    }
+    case "git.tagDelete":
+    case "git.deleteBranch":
     case "git.checkoutBranch": {
       const ref = result as { name: string; sha: string };
       const input = params as { name: string; expectedTarget: string };
@@ -1896,6 +1907,9 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       }
       return typeof content.text === "string" && file.digest === sha256(content.text);
     }
+    case "git.branches":
+    case "git.tagList":
+      return answersRefList(params, result);
     case "git.stashList":
       return answersStashPage(params, result as StashPage);
     case "git.clean":

@@ -231,11 +231,16 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
   if (target === current) {
     return target; // No-op rename.
   }
-  // Name the source explicitly so a concurrent checkout cannot redirect the rename.
-  await runGit(ws.path, ["branch", "-m", "--", current, target]);
+  await moveLocalBranch(ws.path, current, target);
   if (getWorkspaceMeta(ws.id, "owned_branch") === ws.branch) setWorkspaceMeta(ws.id, "owned_branch", target);
   updateWorkspace(opts.workspaceId, { branch: target });
   return target;
+}
+
+export async function moveLocalBranch(root: string, current: string, target: string, beforeSpawn?: () => void) {
+  assertSafeGitRef(current, "renameBranch.source");
+  assertSafeGitRef(target, "renameBranch.target");
+  await runGit(root, ["branch", "-m", "--", current, target], { beforeSpawn });
 }
 
 export interface CheckoutBranchOptions {
@@ -666,7 +671,7 @@ export interface DeleteBranchOptions {
 
 /** Delete a local branch (standalone — not tied to workspace deletion).
  *  Refuses to delete the branch currently checked out in this worktree. */
-export async function deleteBranch(opts: DeleteBranchOptions): Promise<void> {
+export async function deleteBranch(opts: DeleteBranchOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = getWorkspace(opts.workspaceId);
   if (!opts.branchName) {
     throw new GitError({
@@ -682,6 +687,7 @@ export async function deleteBranch(opts: DeleteBranchOptions): Promise<void> {
     });
   }
   await runGit(ws.path, ["branch", opts.force ? "-D" : "-d", opts.branchName], {
+    beforeSpawn,
     mapErrorCode: (stderr) =>
       /not fully merged/i.test(stderr)
         ? "VALIDATION_FAILED"

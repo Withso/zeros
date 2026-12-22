@@ -7,6 +7,7 @@ import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
 import { withImmediate } from "./host-db";
 import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform, type IdentityPlatform, type PersistentFolderIdentity } from "./persistent-identity";
 import { canonicalHostPath, within } from "./profile";
+import { HostWorkspaceRefs } from "./workspace-refs";
 import { HostRepositoryPreparations } from "./repository-preparation";
 
 export { HostRepositoryError } from "./stored-path";
@@ -59,6 +60,7 @@ export class HostRepositories {
   onChange?: () => void;
   /** Repositories a permitted controller brings to this host. */
   readonly preparations: HostRepositoryPreparations;
+  readonly refs: HostWorkspaceRefs;
 
   constructor(
     private readonly db: Database.Database,
@@ -66,6 +68,7 @@ export class HostRepositories {
     private readonly now: () => number = Date.now,
     private readonly identity: IdentityPlatform = systemIdentityPlatform,
   ) {
+    this.refs = new HostWorkspaceRefs(db, now);
     this.preparations = new HostRepositoryPreparations(db, this, protect, now);
   }
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { REMOTE_GIT_CHANGE_PARAMS, RemoteCheckoutPathSchema, RemoteGitInProgressParamsSchema } from "@zeros/protocol/remote-operation-catalog";
+import { REMOTE_GIT_CHANGE_PARAMS, RemoteCheckoutPathSchema, RemoteGitInProgressParamsSchema, RemoteRefListParamsSchema, RemoteRefTargetsSchema } from "@zeros/protocol/remote-operation-catalog";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
 // Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
@@ -32,6 +32,13 @@ const indexPaths = z.strictObject({ paths });
 const page = z.strictObject({ offset: z.int().min(0).max(1_000_000).optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() });
 const ref = z.string().min(1).max(2048);
 const names = z.strictObject({ names: z.array(ref).max(MAX_ENTRIES), truncated: z.boolean() });
+const refList = names.extend({ targets: RemoteRefTargetsSchema.optional() })
+  .refine(list => !list.targets || list.targets.length === list.names.length);
+
+export function answersRefList(params: unknown, result: unknown) {
+  return !!(params as { includeTargets?: boolean } | undefined)?.includeTargets === Object.hasOwn(result as object, "targets");
+}
+
 const file = z.strictObject({ path: checkoutPath, digest });
 
 const revisionFile = z.strictObject({ sha: oid, path: checkoutPath });
@@ -62,12 +69,12 @@ export const checkoutReads = {
   "git.hasChanges": empty,
   "git.log": page,
   "git.stashList": page,
-  "git.branches": empty,
-  "git.tagList": empty,
+  "git.branches": RemoteRefListParamsSchema,
+  "git.tagList": RemoteRefListParamsSchema,
 };
 
 export const checkoutSwitches = new Set(["git.checkoutBranch", "git.merge", "git.continue", "git.abort",
-  "git.reset", "git.cherryPick", "git.rebase", "git.revert"]);
+  "git.stashApply", "git.stashPop", "git.stashSave", "git.renameBranch", "git.reset", "git.cherryPick", "git.rebase", "git.revert"]);
 const abortable = z.enum(["merge", "cherry-pick", "revert", "rebase"]);
 const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() };
 
@@ -85,7 +92,18 @@ export const checkoutFileChanges = {
   "git.reset": REMOTE_GIT_CHANGE_PARAMS["git.reset"],
 };
 
+export const checkoutRefChanges = {
+  "git.deleteBranch": REMOTE_GIT_CHANGE_PARAMS["git.deleteBranch"],
+  "git.renameBranch": REMOTE_GIT_CHANGE_PARAMS["git.renameBranch"],
+  "git.tagDelete": REMOTE_GIT_CHANGE_PARAMS["git.tagDelete"],
+  "git.stashSave": REMOTE_GIT_CHANGE_PARAMS["git.stashSave"],
+  "git.stashApply": REMOTE_GIT_CHANGE_PARAMS["git.stashApply"],
+  "git.stashPop": REMOTE_GIT_CHANGE_PARAMS["git.stashPop"],
+  "git.stashDrop": REMOTE_GIT_CHANGE_PARAMS["git.stashDrop"],
+};
+
 export const checkoutWrites = {
+  ...checkoutRefChanges,
   ...checkoutFileChanges,
   "git.cherryPick": REMOTE_GIT_CHANGE_PARAMS["git.cherryPick"],
   "git.revert": REMOTE_GIT_CHANGE_PARAMS["git.revert"],
@@ -163,8 +181,8 @@ export const checkoutReadResults = {
     }).refine(row => row.ref === `stash@{${row.index}}`)).max(MAX_ENTRIES),
     truncated: z.boolean(),
   }),
-  "git.branches": names,
-  "git.tagList": names,
+  "git.branches": refList,
+  "git.tagList": refList,
 } satisfies Record<keyof typeof checkoutReads, z.ZodType>;
 
 export type StashPage = z.infer<(typeof checkoutReadResults)["git.stashList"]>;
@@ -182,7 +200,18 @@ const sequenceResult = (state: string) => z.union([
   z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
 ]);
 
+const stashResult = z.strictObject({ stashRef: oid });
+const appliedStash = stashResult.extend(conflicts);
+const deletedRef = z.strictObject({ name: ref, sha: oid });
+
 export const checkoutWriteResults = {
+  "git.deleteBranch": deletedRef,
+  "git.renameBranch": createdRef,
+  "git.tagDelete": deletedRef,
+  "git.stashSave": stashResult,
+  "git.stashPop": appliedStash,
+  "git.stashApply": appliedStash,
+  "git.stashDrop": stashResult,
   "git.discard": indexPaths,
   "git.restore": indexPaths,
   "git.clean": z.strictObject({ removed: paths }),
@@ -236,6 +265,7 @@ type Command<T extends Record<string, z.ZodType>> = {
   [K in keyof T]: { operation: K; params: z.infer<T[K]> }
 }[keyof T];
 export type CheckoutRead = Command<typeof checkoutReads>;
+export type CheckoutRefChange = Command<typeof checkoutRefChanges>;
 export type CheckoutFileChange = Command<typeof checkoutFileChanges>;
 export type CheckoutWrite = Command<typeof checkoutWrites>;
 

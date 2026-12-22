@@ -8,6 +8,7 @@ import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
+import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
 import { pathspecBatches } from "./checkout-pathspecs";
@@ -244,6 +245,8 @@ export class RealHostEnginePort implements HostEnginePort {
       ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
     });
+    const branch = getWorkspaceById(created.workspaceId)?.branch;
+    if (branch) this.repositories.refs.record(input, "branch", branch);
     return { nativeWorkspaceId: created.workspaceId };
   }
 
@@ -755,6 +758,9 @@ export class RealHostEnginePort implements HostEnginePort {
       const ws = getWorkspaceById(nativeWorkspaceId);
       if (!ws || !current()) throw new HostEnginePortError("Checkout changed.");
       return allChangesFloor(ws);
+    }, () => {
+      const workspaceId = hostWorkspaceId(nativeWorkspaceId);
+      return workspaceId ? this.repositories.refs.stashes({ workspaceId, repositoryId }) : new Set<string>();
     });
     return this.stillOwned(proof) && current() ? result : null;
   }
@@ -819,7 +825,7 @@ export class RealHostEnginePort implements HostEnginePort {
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
           () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
       }
-      const sequence = isFileChange(request) || request.operation === "git.continue" || request.operation === "git.abort" ||
+      const sequence = isRefChange(request) || isFileChange(request) || request.operation === "git.continue" || request.operation === "git.abort" ||
         request.operation === "git.rebase" || request.operation === "git.revert" || request.operation === "git.cherryPick";
       const branch = sequence ? branchIdentity(proof) : undefined;
       if (branch === null) return null;
@@ -841,6 +847,30 @@ export class RealHostEnginePort implements HostEnginePort {
           if (!root || !scope || !this.publishing) return null;
           return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn);
+        }
+        if (isRefChange(request)) {
+          const workspaceId = hostWorkspaceId(nativeWorkspaceId);
+          if (!scope || !workspaceId || scope.workspaceId !== workspaceId) return null;
+          let renamed = false;
+          const result = await changeOwnedRef({
+            nativeWorkspaceId, workspaceId, repositoryId, path: proof.path, refs: this.repositories.refs, beforeSpawn,
+            untracked: () => this.repositories.permitsUntracked(scope.controllerId),
+            watch: (...names) => {
+              const common = path.dirname(path.dirname(proof.admin));
+              const files = [...names, "packed-refs"].map(name => path.join(common, name));
+              return watchFiles(files);
+            },
+            watchFiles: names => watchFiles(names.map(name => path.join(proof.path, name))),
+            renaming: (from, name, expectedHead) => {
+              renamed = true;
+              setWorkspaceMeta(nativeWorkspaceId, BRANCH_INTENT, JSON.stringify({
+                repositoryId, name, from, expectedHead, expectedTarget: expectedHead, registration: registrationDigest(proof),
+              }));
+            },
+          }, request);
+          if (renamed ? !await this.reconcileBranch(nativeWorkspaceId, repositoryId) : dispatched && !this.stillOwned(proof))
+            throw new CheckoutUncertain();
+          return result;
         }
         if (isFileChange(request)) {
           const result = await changeReviewedFiles(nativeWorkspaceId, proof.path, request, beforeSpawn,
@@ -907,8 +937,13 @@ export class RealHostEnginePort implements HostEnginePort {
         }
         if (request.operation === "git.createBranch" || request.operation === "git.tagCreate") {
           const { name, expectedHead } = request.params;
+          const workspaceId = hostWorkspaceId(nativeWorkspaceId);
+          if (!workspaceId || (scope && scope.workspaceId !== workspaceId)) return null;
           const ref = (request.operation === "git.createBranch" ? "refs/heads/" : "refs/tags/") + name;
           await runGitRead(proof.path, ["check-ref-format", ref]);
+          const namespace = request.operation === "git.createBranch" ? "refs/heads" : "refs/tags";
+          const existing = await runGitRead(proof.path, ["for-each-ref", "--format=%(refname:strip=2)", namespace]);
+          if (existing.stdout.split("\n").some(other => other.toLowerCase() === name.toLowerCase())) return null;
           const head = await runGitRead(proof.path, ["rev-parse", "--verify", "HEAD"]);
           if (head.stdout.trim() !== expectedHead) return null;
           // Verify HEAD and create the new ref in one Git transaction.
@@ -917,6 +952,7 @@ export class RealHostEnginePort implements HostEnginePort {
             input: `verify HEAD ${expectedHead}\noption no-deref\ncreate ${ref} ${expectedHead}\n`,
             beforeSpawn, timeoutMs: 15_000,
           });
+          this.repositories.refs.record({ repositoryId, workspaceId }, request.operation === "git.createBranch" ? "branch" : "tag", name);
           return { name, sha: expectedHead };
         }
         if (request.operation !== "git.stage" && request.operation !== "git.unstage") return null;
@@ -1132,6 +1168,11 @@ function branchIdentity(proof: CheckoutProof) {
   return loose && packed ? JSON.stringify([branch, loose, packed]) : null;
 }
 
+function watchFiles(files: string[]) {
+  const versions = files.map(file => gitFileIdentity(file, true));
+  return () => files.every((file, i) => versions[i] && gitFileIdentity(file, true) === versions[i]);
+}
+
 function gitFileIdentity(file: string, optional = false): string | null {
   try {
     const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
@@ -1238,6 +1279,13 @@ function containedRelativePath(value: string): boolean {
   if (!value || value.length > 4096 || value.includes("\0") || path.isAbsolute(value) || value.includes("\\")) return false;
   const segments = value.split("/");
   return segments.every(segment => segment !== "" && segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git");
+}
+
+function hostWorkspaceId(nativeId: string): string | null {
+  const marker = getWorkspaceMeta(nativeId, HOST_OPERATION_META_KEY);
+  if (!marker) return null;
+  const id = JSON.parse(marker)?.workspaceId;
+  return typeof id === "string" && id ? id : null;
 }
 
 function sameOperation(marker: string | null, reservation: HostCreationReservation): boolean {
