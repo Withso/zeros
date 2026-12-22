@@ -9,7 +9,7 @@ import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { askFullTerminal } from "./full-terminal";
 import { callHostAdmin } from "./admin-channel";
 import { normalizeCode } from "./cli";
-import { runningDirectHosts, runningMacHosts } from "./direct-registration";
+import { macAdminRoot, runningDirectHosts, runningMacHosts } from "./direct-registration";
 import { readPrivateFile, writePrivateFile } from "./private-file";
 import { canonicalHostPath } from "./profile";
 import { hostServiceLabel } from "./service-definition";
@@ -32,7 +32,7 @@ function onlyHost(appOnly: boolean): Target {
   const apps = runningMacHosts();
   if (apps.length > 1 || (appOnly && !apps.length)) throw Error();
   const app = apps[0];
-  if (appOnly && app) return { root: app.profileRoot, app };
+  if (appOnly && app) return { root: macAdminRoot(app.profileRoot), app };
   const profiles = new Map<string, string>();
   const add = (id: string, root?: string) => {
     if (!root || !isAbsolute(root) || resolve(root) !== root || !z.uuid().safeParse(id).success ||
@@ -43,7 +43,7 @@ function onlyHost(appOnly: boolean): Target {
   for (const service of installedServices(prefix))
     add(service.label.slice(prefix.length), serviceCommand(service, ["host"], ["--profile"])?.selector[1]);
   if (process.platform !== "win32") for (const live of runningDirectHosts()) add(live.profileId, live.profileRoot);
-  if (app && !profiles.size) return { root: app.profileRoot, app };
+  if (app && !profiles.size) return { root: macAdminRoot(app.profileRoot), app };
   if (app || profiles.size !== 1) throw Error();
   const [profileId, root] = profiles.entries().next().value!;
   return { profileId, root };
@@ -74,7 +74,7 @@ async function permissions(root: string, profileId: string, enrolled: boolean, a
 
 async function inviteTarget({ root, profileId, app }: Target) {
   if (app) {
-    const live = runningMacHosts().find(row => row.profileRoot === root);
+    const live = runningMacHosts().find(row => row.profileRoot === app.profileRoot);
     if (live?.writerBootId !== app.writerBootId || live.profileId !== app.profileId || live.hostId !== app.hostId) return;
     return { profileId: app.profileId, hostId: app.hostId, bootId: app.writerBootId };
   }

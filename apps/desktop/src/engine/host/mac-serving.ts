@@ -5,13 +5,14 @@ import { RelayIngress } from "../transport/relay-ingress";
 import { createHostAdmin, type RelayPairingAdmin } from "./admin";
 import { HostAdminChannel } from "./admin-channel";
 import { HostCredentialTripwire } from "./credential-sources";
-import { registerMacHost } from "./direct-registration";
+import { macAdminRoot, prepareMacAdmin, registerMacHost } from "./direct-registration";
 import { HostDirectoryStore } from "./directory-store";
 import { enrollHost } from "./enrollment";
 import { openMacConnector } from "./mac-connector";
 import { composeMacHost } from "./mac-host";
 import { openMacLedger } from "./mac-ledger";
 import type { ProjectSelection } from "./mac-workspaces";
+import { hostProfileLayout } from "./profile";
 import { HostRepositories } from "./repositories";
 
 type Options = {
@@ -33,6 +34,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
   let host: ReturnType<typeof composeMacHost> | undefined;
   let ingress: RelayIngress | undefined;
   let channel: HostAdminChannel | undefined;
+  let cleanup: (() => void) | undefined;
   let unregister: (() => void) | undefined;
   let closed = false;
   const close = async () => {
@@ -41,6 +43,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
     finally {
       try { await channel?.stop(); }
       finally {
+        cleanup?.();
         try { await host?.stop(); }
         finally { tripwire.zero(); ledger.close(); }
       }
@@ -117,8 +120,10 @@ export async function startMacServing(options: Options, connect = openMacConnect
           },
         };
         const repositories = new HostRepositories(db, { profileRoot: root, desktopRoots: [data] });
+        cleanup = prepareMacAdmin(root);
+        const profileRoot = macAdminRoot(root);
         channel = new HostAdminChannel({
-          profileRoot: root, runtimeDir, admin: { ...createHostAdmin({ controllers: host.controllers, repositories }), relay },
+          profileRoot, runtimeDir: hostProfileLayout(profileRoot).runtimeDir, admin: { ...createHostAdmin({ controllers: host.controllers, repositories }), relay },
           macProjects: () => active() && host ? host.port.projectIds() : null,
           status: () => { throw new Error("No desktop access"); },
         });

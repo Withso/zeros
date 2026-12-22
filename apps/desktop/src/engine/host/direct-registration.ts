@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -79,6 +79,27 @@ export function runningDirectHosts(requested?: string) {
 // This locator contains public ids only and expires with the app writer.
 const appRecord = registration.extend({ hostId: z.uuid() });
 const appFile = (root: string) => fileName(root) + ".app";
+
+// The installed profile can already exceed Darwin's 103-byte socket path.
+// Keep only the private socket and its short-lived token here.
+export function macAdminRoot(profileRoot: string) {
+  return join(realpathSync("/tmp"), "zeros-mac-" + process.getuid!() + "-" + fileName(profileRoot).slice(0, 24));
+}
+
+export function prepareMacAdmin(profileRoot: string) {
+  const dir = macAdminRoot(profileRoot), runtime = join(dir, "runtime");
+  for (const path of [dir, runtime]) {
+    try { mkdirSync(path, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    const info = lstatSync(path);
+    if (!info.isDirectory() || info.uid !== process.getuid!() || (info.mode & 0o077)) throw new Error("Unsafe app socket directory.");
+  }
+  return () => {
+    for (const path of [join(runtime, "admin"), runtime, dir]) {
+      try { rmdirSync(path); } catch { /* Leave a nonempty directory untouched. */ }
+    }
+  };
+}
 
 export function registerMacHost(data: string, id: { hostId: string; profileId: string }) {
   const owner = inspectProfileOwner(data);

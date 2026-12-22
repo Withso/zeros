@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -555,12 +555,16 @@ it.skipIf(process.platform === "win32")("selects the app explicitly alongside a 
   const { HostAdminChannel } = await import("../admin-channel");
   const { inviteRelayDevice } = await import("../relay-host");
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "app-")));
-  const data = path.join(home, "local");
-  const root = path.join(data, "remote"), runtimeDir = path.join(root, "runtime");
+  const data = path.join(home, "Library", "Application Support", "com.zeros.dev._installed.zeros-installed-abcdef");
+  const profile = path.join(data, "remote");
+  const root = running.macAdminRoot(profile), runtimeDir = path.join(root, "runtime");
+  expect(Buffer.byteLength(path.join(profile, "runtime", "admin", "admin.sock"))).toBeGreaterThan(103);
+  expect(Buffer.byteLength(path.join(runtimeDir, "admin", "admin.sock"))).toBeLessThanOrEqual(103);
   vi.stubEnv("HOME", home);
   const { current, invite, pair, id } = fixture();
   const owner = claimProfile(data, "service");
-  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  const cleanup = running.prepareMacAdmin(profile);
   const auth = current.auth;
   const status = vi.fn(() => { throw Error("No desktop access"); });
   const channel = new HostAdminChannel({ profileRoot: root, runtimeDir, macProjects: () => ["notes"], status,
@@ -568,6 +572,8 @@ it.skipIf(process.platform === "win32")("selects the app explicitly alongside a 
       approve: auth.approve.bind(auth), refuse: auth.cancel.bind(auth) } } as unknown as import("../admin").HostAdmin });
   onTestFinished(async () => {
     await channel.stop();
+    cleanup();
+    expect(existsSync(root)).toBe(false);
     owner.release();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
