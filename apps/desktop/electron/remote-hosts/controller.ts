@@ -1,3 +1,6 @@
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
+import { githubDeclined } from "../../shared/remote-github-confirmation";
+import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
@@ -286,6 +289,8 @@ interface UncertainSend {
 type Frame = Record<string, unknown> & { type?: unknown };
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+// Access checks, scoped-token propagation and Git can consume separate waits on the host.
+const GIT_TRANSFER_TIMEOUT_MS = 100_000;
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
 /** Events held while a session catches up; a host that sends more is not following the protocol. */
@@ -437,6 +442,10 @@ export type RemoteHostSnapshot = z.infer<typeof AgentSessionSnapshotSchema>;
 
 /** The results of the operations this controller sends, as the host's adapter returns them. */
 const OPERATION_RESULTS = {
+  "workspace.rerunSetup": REMOTE_SCRIPT_CHANGES["workspace.rerunSetup"].result,
+  "workspace.startRun": REMOTE_SCRIPT_CHANGES["workspace.startRun"].result,
+  "workspace.stopSetup": REMOTE_SCRIPT_CHANGES["workspace.stopSetup"].result,
+  "workspace.stopRun": REMOTE_SCRIPT_CHANGES["workspace.stopRun"].result,
   ...checkoutWriteResults,
   ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
@@ -464,6 +473,11 @@ const isOperationName = (name: string): name is RemoteOperationName => Object.ha
 
 /** The results of the reads this controller sends. */
 const READ_RESULTS = {
+  "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].result,
+  "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].result,
+  "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].result,
+  "mcp.resolveComposed": REMOTE_SCRIPT_READS["mcp.resolveComposed"].result,
+  "mcp.gateway.status": REMOTE_SCRIPT_READS["mcp.gateway.status"].result,
   ...remoteHistoryResults,
   ...checkoutReadResults,
   PTY_LIST: terminalView,
@@ -1850,9 +1864,22 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
  * chat upserted or read. A well-formed answer about another id settles
  * nothing and is never learned or delivered.
  */
-function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
+function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown, operationId?: string): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "workspace.startRun":
+    case "workspace.rerunSetup": {
+      const start = result as { alreadyRunning: boolean; operationId?: string };
+      return start.alreadyRunning || start.operationId === operationId;
+    }
+    case "workspace.stopSetup":
+    case "workspace.stopRun":
+    case "workspace.runLog":
+      return (params as { operationId: string }).operationId === (result as { operationId: string }).operationId;
+    case "workspace.setupInfo": {
+      const id = (params as { operationId?: string }).operationId;
+      return !id || (result as { latest?: { operationId: string } }).latest?.operationId === id;
+    }
     case "AGENT_COMPACT":
     case "AGENT_STOP_BACKGROUND_TASK":
     case "AGENT_BACKGROUND_TASK_OUTPUT": {
@@ -1873,8 +1900,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
     }
     case "repository.prepare": {
-      const chosen = (params as { repositoryId?: string }).repositoryId;
-      return chosen === undefined || (result as { repositoryId?: string }).repositoryId === chosen;
+      const { repositoryId, cloneAgain } = params as { repositoryId?: string; cloneAgain?: true };
+      const prepared = result as z.infer<typeof RepositoryPrepareResultSchema>;
+      if (cloneAgain) return prepared.state === "ready" && prepared.origin === "cloned";
+      return repositoryId === undefined || (prepared.state === "ready" && prepared.repositoryId === repositoryId);
     }
     case "git.merge": {
       const report = result as { state: string; sha: string; paths?: string[]; truncated?: boolean };
@@ -2379,10 +2408,10 @@ export class RemoteHostSession {
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
-  private async call(type: string, body: Record<string, unknown>): Promise<RemoteCallResult | null> {
+  private async call(type: string, body: Record<string, unknown>, timeoutMs = this.options.timeoutMs): Promise<RemoteCallResult | null> {
     const id = `c${++this.ids}`;
     if (!this.link.send({ type, id, ...body })) return null;
-    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, this.options.timeoutMs);
+    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
     if (!frame) return null;
     const outer = ResultFrameSchema.safeParse(frame);
     const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
@@ -2561,7 +2590,7 @@ export class RemoteHostSession {
    * send stays visible as uncertain. Only its status is asked for afterwards
    * (see {@link statusOf}); it is never sent again implicitly.
    */
-  async operate(operation: string, destination: RemoteDestination, params: unknown = {}): Promise<RemoteCallResult & { operationId?: string }> {
+  async operate(operation: string, destination: RemoteDestination, params: unknown = {}, ask?: GithubDialog): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
     if (!isOperationName(operation)) return refuse("not-available");
@@ -2598,10 +2627,10 @@ export class RemoteHostSession {
       hostId: this.host.hostId, alias: this.host.pairingAlias, controllerId: this.principal.controllerId,
       operationId: request.operationId, operation, sentAt, status: "sent", request, params: frozen, issued: 0, applied: 0,
     });
-    return this.deliver(request, operation, frozen);
+    return this.deliver(request, operation, frozen, ask);
   }
 
-  private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown): Promise<RemoteCallResult & { operationId: string }> {
+  private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown, ask?: GithubDialog): Promise<RemoteCallResult & { operationId: string }> {
     const operationId = request.operationId;
     const uncertain = { ok: false as const, reason: "uncertain", operationId };
     const listed = this.controller.listRevision(this.host.hostId);
@@ -2627,7 +2656,16 @@ export class RemoteHostSession {
       const agreement = { hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId };
       const refusal = operation === "git.push" ? "publish-refused" : "fetch-refused";
       if (github !== project.data) return denied(github ? refusal : "github-not-set");
-      if (!await this.controller.github.allows({ ...agreement, project: github })) return denied(refusal);
+      const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
+        if (this.refusal()) return false;
+        const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
+        return await ask(this.host.label, name, project) && !this.refusal();
+      });
+      if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
+        const ended = this.refusal();
+        if (ended) return denied(ended.reason ?? "not-connected");
+        return { ...denied(githubDeclined.code), error: githubDeclined };
+      }
       const latest = await this.read("workspace.access", destination);
       if (!latest.ok || RemoteWorkspaceAccessSchema.parse(latest.result).github !== github || !this.access?.account ||
           !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
@@ -2636,12 +2674,13 @@ export class RemoteHostSession {
         project: project.data, use: operation === "git.push" ? "push" : "fetch" } satisfies RemoteGithubIntent);
       delivery = { ...params as object, intent: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) } };
     }
-    const result = await this.call("operate", { request, params: delivery });
+    const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);
       // A success without its result, or about another id, is no conclusion: the send stays uncertain.
-      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data)) return this.malformed() ?? uncertain;
+      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed() ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
       if ((operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
@@ -2718,7 +2757,7 @@ export class RemoteHostSession {
     if (!result.ok) return result;
     const parsed = statusSchema(operation).safeParse(result.result);
     if (!parsed.success || (parsed.data.state === "unconfirmed" && parsed.data.operationId !== operationId) ||
-      (parsed.data.state === "succeeded" && !answersRequest(operation, request.destination, send.params, parsed.data.result)))
+      (parsed.data.state === "succeeded" && !answersRequest(operation, request.destination, send.params, parsed.data.result, operationId)))
       return this.malformed() ?? refuse("invalid-response");
     const status = parsed.data;
     // A retry since this lookup was asked makes its answer stale; a held receipt never reads as unconfirmed again.
@@ -2744,7 +2783,7 @@ export class RemoteHostSession {
    * the host reported it `unconfirmed` (no receipt): a send that is
    * `accepted`, `unknown`, `outcome-unknown` or may have run is never resent.
    */
-  async retry(operationId: string): Promise<RemoteCallResult> {
+  async retry(operationId: string, ask?: GithubDialog): Promise<RemoteCallResult> {
     const send = this.controller.uncertain.get(operationId);
     if (!send || send.hostId !== this.host.hostId) return refuse("unknown-operation");
     if (send.status !== "unconfirmed" || !send.request) return refuse("not-unconfirmed");
@@ -2755,7 +2794,7 @@ export class RemoteHostSession {
     send.status = "sent";
     // Any lookup still in flight was asked before this send: its answer no longer applies.
     send.applied = ++send.issued;
-    return this.deliver(send.request, operation, send.params);
+    return this.deliver(send.request, operation, send.params, ask);
   }
 
   /**
@@ -2779,7 +2818,9 @@ export class RemoteHostSession {
         : operation === "agents.list" && !Object.values(this.grant.repositories).some(allowed => allowed.includes("run-agent"))
           ? refuse("capability-not-granted") : null;
     } else {
-      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : AGENT_SESSION_OPERATIONS.has(operation) ? "run-agent" : "read");
+      const required = operation === "PTY_LIST" || operation === "workspace.runLog" ? "terminal"
+        : AGENT_SESSION_OPERATIONS.has(operation) || operation === "mcp.resolveComposed" || operation === "mcp.gateway.status" ? "run-agent" : "read";
+      refused = this.authorizeLocally(operation, target, required);
     }
     if (refused) return refused;
     if (!isReadName(operation)) return refuse("not-available");

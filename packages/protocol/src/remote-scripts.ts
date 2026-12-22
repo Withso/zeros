@@ -25,12 +25,12 @@ export type RemoteScriptLog = z.infer<typeof RemoteScriptLogSchema>;
 const page = z.strictObject({ operationId, cursor: count.optional() });
 const setup = z.strictObject({
   hasCommand: z.boolean(),
-  latest: z.strictObject({ operationId, state: z.enum(['running', 'passed', 'failed', 'stopped']) }).nullable(),
+  latest: z.strictObject({ operationId, mayStop: z.boolean(), state: z.enum(['running', 'passed', 'failed', 'stopped']) }).nullable(),
   output: RemoteScriptLogSchema.optional(),
 }).refine(info => !info.output || info.output.operationId === info.latest?.operationId);
 const action = z.strictObject({
   actionId, name: label, oneShot: z.boolean(),
-  latest: z.strictObject({ operationId, state: z.enum(['running', 'finished', 'failed', 'stopped']) }).nullable(),
+  latest: z.strictObject({ operationId, mayStop: z.boolean(), state: z.enum(['running', 'finished', 'failed', 'stopped']) }).nullable(),
 });
 const server = z.strictObject({ name: label, transport: z.enum(['stdio', 'http', 'sse']) });
 const status = z.discriminatedUnion('state', [
@@ -65,7 +65,7 @@ export const REMOTE_SCRIPT_READS = {
 } as const;
 
 // A host claims the start receipt and the workspace/action slot together. A second start cannot adopt the first.
-// Recheck decideLaunch before dispatch and throughout execution. Only the original starter may stop that run.
+// Recheck decideLaunch and the starter's access throughout execution. Stop belongs to that person across devices and to the workspace owner.
 const start = z.discriminatedUnion('alreadyRunning', [
   z.strictObject({ alreadyRunning: z.literal(false), operationId }),
   z.strictObject({ alreadyRunning: z.literal(true) }),
@@ -81,5 +81,5 @@ export const REMOTE_SCRIPT_CHANGES = {
 export const REMOTE_SCRIPT_FAILURES = {
   'script-not-configured': 'This action is not configured on the host.',
   'script-dependency-missing': 'A dependency is missing on the host.',
-  'script-not-owned': 'Only the person who started this run can stop it.',
+  'script-not-owned': 'Only the person who started this run or the workspace owner can stop it.',
 } as const;

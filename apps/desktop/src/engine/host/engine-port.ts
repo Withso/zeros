@@ -147,6 +147,7 @@ const chatWorkspaceId = (chatId: string) => {
  */
 export class RealHostEnginePort implements HostEnginePort {
   readonly provider: FixtureProvider;
+  readonly scriptDetector?: HostSessionsOptions["tripwire"];
   /** Edits the provider asked for and the host has not decided yet, by provider request id. */
   private readonly edits = new Map<string, { chatId: string; path: string; content: string }>();
   /** Tests only: runs on the open descriptor once the write is authorized, before any byte changes. */
@@ -189,6 +190,7 @@ export class RealHostEnginePort implements HostEnginePort {
   ) {
     if (agents) this.listAgents = params => this.agentRows(agents, params);
     this.signIns = signIns ?? null;
+    this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot;
     this.sessions = agents && sessions && !textTurns
       ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
@@ -276,24 +278,25 @@ export class RealHostEnginePort implements HostEnginePort {
     return { nativeWorkspaceId: created.workspaceId };
   }
 
-  async createFromBranch(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: SeenWorkspaces) {
+  async createFromBranch(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces) {
     const { repositoryId, nativeWorkspaceId } = reservation;
     const root = this.repositories.root(repositoryId);
     if (!root) throw new HostEnginePortError("Repository unavailable.");
     return withWorkspaceGitMutation(root, async () => {
       const ref = "refs/heads/" + input.branch;
       await runGitRead(root, ["check-ref-format", ref]);
-      const current = watchFiles([path.join(root, ".git", ref), path.join(root, ".git/packed-refs")]);
+      const start = seen ? await branchStart(root, this.shown(repositoryId, seen())!, input.branch) : ref;
+      if (!start) throw new HostEnginePortError("Branch unavailable.");
+      const current = watchFiles([ref, start, "packed-refs"].map(file => path.join(root, ".git", file)));
+      if (start !== ref && (await runGitRead(root, ["rev-parse", "--verify", start])).stdout.trim() !== input.expectedTarget)
+        throw new HostEnginePortError("Branch unavailable.");
       const check = () => {
-        if (!authorize() || root !== this.repositories.recordedRoot(repositoryId) || !current())
+        if (!authorize() || (seen && start === ref && !this.shown(repositoryId, seen())?.branch.has(input.branch)) ||
+            root !== this.repositories.recordedRoot(repositoryId) || !current())
           throw new HostEnginePortError("Branch or access changed.");
       };
       const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref]);
-      const shown = this.shown(repositoryId, seen);
-      const start = shown ? await branchStart(root, shown, input.branch) : ref;
-      if (!start || stdout !== ref + "\0" + input.expectedTarget + "\0\0\n" ||
-          (start !== ref && (await runGitRead(root, ["rev-parse", "--verify", start])).stdout.trim() !== input.expectedTarget))
-        throw new HostEnginePortError("Branch unavailable.");
+      if (stdout !== ref + "\0" + input.expectedTarget + "\0\0\n") throw new HostEnginePortError("Branch unavailable.");
       await createHostWorkspaceFromBranch(root, hostRepositorySlug(repositoryId), input.branch,
         { ...reservation, expectedTarget: input.expectedTarget, agentId: FIXTURE_AGENT, check });
       this.pinWorktree(nativeWorkspaceId, repositoryId);
@@ -378,6 +381,11 @@ export class RealHostEnginePort implements HostEnginePort {
     const proof = this.shapeUnder(id, repositoryId, this.repositories.recordedRoot(repositoryId));
     if (!proof) throw new HostEnginePortError("Registration unavailable.");
     setWorkspaceMeta(id, WORKTREE_LINK, proof.link);
+  }
+
+  async scriptCheckout(native: string, repository: string, start: boolean) {
+    const proof = start ? await this.programCheckout(native, repository) : await this.ownedCheckout(native, repository, true);
+    return proof && { cwd: proof.path, current: () => this.sameWorktree(proof) };
   }
 
   private async programCheckout(id: string, repositoryId: string) {

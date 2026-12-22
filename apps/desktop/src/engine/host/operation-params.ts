@@ -1,8 +1,9 @@
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
-import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
+import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
   RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
@@ -77,6 +78,10 @@ export type SessionCommand =
   | { operation: "AGENT_STOP_BACKGROUND_TASK" | "AGENT_BACKGROUND_TASK_OUTPUT"; params: z.infer<typeof task> };
 
 export const HOST_OPERATION_PARAMS = {
+  "workspace.rerunSetup": REMOTE_SCRIPT_CHANGES["workspace.rerunSetup"].params,
+  "workspace.startRun": REMOTE_SCRIPT_CHANGES["workspace.startRun"].params,
+  "workspace.stopSetup": REMOTE_SCRIPT_CHANGES["workspace.stopSetup"].params,
+  "workspace.stopRun": REMOTE_SCRIPT_CHANGES["workspace.stopRun"].params,
   ...checkoutWrites,
   ...terminalChanges,
   "workspace.createFromBranch": z.strictObject({ branch: branchName, expectedTarget: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/) }),
@@ -109,7 +114,7 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkParamsSchema,
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
   /** On the host itself, under its own permission: finds or clones the repository a workspace then starts in. */
-  "repository.prepare": RepositoryPrepareParamsSchema,
+  "repository.prepare": RepositoryPrepareV2ParamsSchema,
   "repository.cancelPrepare": RepositoryCancelPrepareParamsSchema,
 } as const;
 
@@ -117,6 +122,11 @@ export const TRANSCRIPT_WINDOW_LIMIT = 200;
 
 const historyChatIds = z.array(uuid).max(REMOTE_HISTORY_CHAT_LIMIT).refine(ids => new Set(ids).size === ids.length);
 export const HOST_READ_PARAMS = {
+  "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].params,
+  "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].params,
+  "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].params,
+  "mcp.resolveComposed": REMOTE_SCRIPT_READS["mcp.resolveComposed"].params,
+  "mcp.gateway.status": REMOTE_SCRIPT_READS["mcp.gateway.status"].params,
   ...checkoutReads,
   PTY_LIST: terminalQuery,
   AGENT_BACKGROUND_TASK_OUTPUT: task,

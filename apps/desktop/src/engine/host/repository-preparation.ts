@@ -28,6 +28,7 @@ export interface PrepareRepositoryRequest {
   grantEpoch: number;
   source: string;
   repositoryId?: string;
+  cloneAgain?: true;
   /** The controller's permission as it stands now, or undefined once it has none. Read throughout the clone. */
   permission(): RemotePreparation | undefined;
   /** Whether this controller may start workspaces in an approved repository. */
@@ -160,7 +161,7 @@ export class HostRepositoryPreparations {
     if (!source || !allowedNow(request, source)) throw new RepositoryPrepareRefused("repository-source-not-allowed");
 
     const key = sourceKey(source);
-    const matches = this.repositories.approvedIds().filter(id => request.usable(id) && this.cameFrom(id, key));
+    const matches = request.cloneAgain ? [] : this.repositories.approvedIds().filter(id => request.usable(id) && this.cameFrom(id, key));
     if (request.repositoryId !== undefined) {
       if (!matches.includes(request.repositoryId)) throw new RepositoryPrepareRefused("repository-not-available");
       withImmediate(this.db, () => this.db.prepare(`INSERT INTO host_repository_choices (controller_id, source, repository_id) VALUES (?, ?, ?)

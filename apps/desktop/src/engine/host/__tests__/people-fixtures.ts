@@ -77,9 +77,10 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     new HostDirectoryStore(setup.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
   } finally { setup.release(); }
 
-  const running = await serveHost({ ...steps, composeServices: profile => composeHostServices(profile, {
+  const boot = () => serveHost({ ...steps, composeServices: profile => composeHostServices(profile, {
     ...profile.identity, deviceAdmission: { store }, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
   }) });
+  const running = await boot();
   after(() => running.stop());
   const { services } = running, db: Database.Database = running.profile.hostDb;
   services.repositories.approve("web", repo);
@@ -117,5 +118,5 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     const { sharing } = await must<{ sharing: { revision: number } }>(read(name, "workspace.access", workspaceId));
     await must(operate(name, "workspace.share", workspaceId, { visibility, accounts: to.map(other => people[other].accountId), expectedRevision: sharing.revision }));
   };
-  return { running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, checkout, share, connect, hostId };
+  return { boot, running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, checkout, share, connect, hostId };
 }

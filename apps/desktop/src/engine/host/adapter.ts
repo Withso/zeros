@@ -1,3 +1,5 @@
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
+import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
 import type { HostGithubAccess } from "./github-access";
 import type { PublishBinding } from "./publish-branch";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
@@ -6,7 +8,7 @@ import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueu
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
-import type { TerminalIsolation } from "./launch-decision";
+import { decideLaunch, type TerminalIsolation } from "./launch-decision";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -105,6 +107,7 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  scriptCheckout?(native: string, repository: string, start: boolean): Promise<{ cwd: string; current(): boolean } | null>;
   /** Whom its workspace terminals may serve. Absent: it has none. */
   readonly terminalIsolation?: TerminalIsolation;
   terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
@@ -117,7 +120,7 @@ export interface HostEnginePort {
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }): Promise<unknown>;
-  createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
+  createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
@@ -352,6 +355,7 @@ export interface HostAdapterDeps {
   /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
   access?: HostAccessDirectory;
+  scripts?: HostScripts;
   github?: HostGithubAccess;
   promptStore?: HostPromptStore;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
@@ -397,6 +401,7 @@ const FAILURES = {
   "agent-unavailable": "This chat’s agent is not available on this computer. Check its installation and permissions.",
   "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
   "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
+  ...REMOTE_SCRIPT_FAILURES,
   ...CHECKOUT_REFUSALS,
   ...REPOSITORY_PREPARE_FAILURES,
 } as const;
@@ -417,7 +422,7 @@ class AccessChanged extends HostFailure {
 
 const failureOutcome = (error: unknown): RemoteOperationOutcome => {
   const code: FailureCode = error instanceof HostFailure ? error.failure 
-    : error instanceof CheckoutRefused || error instanceof RepositoryPrepareRefused ? error.code : "host-operation-failed";
+    : error instanceof ScriptFailure || error instanceof CheckoutRefused || error instanceof RepositoryPrepareRefused ? error.code : "host-operation-failed";
   return { error: { code, message: FAILURES[code] } };
 };
 
@@ -772,10 +777,18 @@ export class HostAdapter {
     if (Object.hasOwn(sessionResponses, request.operation) && !this.deps.port.sessionCommand) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
+    if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, request.operation) && !this.deps.scripts) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
     if (expectedBindingGeneration !== undefined && request.operation !== "AGENT_PROMPT") return refuse("invalid-request");
     const login = this.loginTerminal(request.operation, checked.data);
+    if ((request.operation === "workspace.startRun" || request.operation === "workspace.rerunSetup") && request.destination.kind === "workspace") {
+      const binding = this.visibleBinding(session, request.destination.workspaceId);
+      if (binding) {
+        const decision = this.scriptDecision(session, binding, REMOTE_SCRIPT_CHANGES[request.operation].launch);
+        if (!decision.ok) return refuse(decision.reason);
+      }
+    }
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
       input,
@@ -1163,7 +1176,7 @@ export class HostAdapter {
 
   idleForUpdate(): boolean {
     return !this.stopping && !this.turns.size && !this.starting.size && !this.creating.size &&
-      !this.editing.size && !this.redactions.size && !this.deps.port.busyForUpdate?.();
+      !this.deps.scripts?.busy && !this.editing.size && !this.redactions.size && !this.deps.port.busyForUpdate?.();
   }
 
   get outstandingEdits(): number {
@@ -1172,7 +1185,7 @@ export class HostAdapter {
 
   /** A turn in this native workspace has not finished, whatever became of its binding. */
   hasTurnIn(nativeWorkspaceId: string): boolean {
-    return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
+    return !!this.deps.scripts?.inWorkspace(nativeWorkspaceId) || [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
   }
 
   /** An attachment stays in use until its originating turn ends. */
@@ -1301,6 +1314,7 @@ export class HostAdapter {
    * with no grant change.
    */
   async endTurnsWithoutAccess(controllerId?: string): Promise<void> {
+    this.deps.scripts?.recheck();
     this.prompts?.recheck();
     for (const turn of [...this.turns.values()]) {
       if (controllerId !== undefined && turn.sender.controllerId !== controllerId) continue;
@@ -1538,6 +1552,20 @@ export class HostAdapter {
     const before = this.recheck(session, "read", target, binding.workspaceId);
     if (!before.ok) return refuse(before.reason);
 
+    if (Object.hasOwn(REMOTE_SCRIPT_READS, operation)) {
+      if (!this.deps.scripts) return refuse("not-available");
+      const name = operation as keyof typeof REMOTE_SCRIPT_READS;
+      const { launch, result } = REMOTE_SCRIPT_READS[name];
+      const required = launch === "mcp" || name === "workspace.runLog" || Object.hasOwn(params as object, "operationId");
+      const scope = await this.scriptScope(session, target, binding.workspaceId, launch, false);
+      if (!scope || !scope.current()) return refuse("not-available");
+      if (required && !scope.launch()) return refuse(launch === "mcp" ? "capability-not-granted" : "full-terminal-required");
+      const value = await this.deps.scripts.read(scope, name, params as z.infer<(typeof HOST_READ_PARAMS)[typeof name]>);
+      if (!scope.current() || ((required || (value && "output" in value)) && !scope.launch())) return refuse("not-available");
+      const parsed = result.safeParse(value);
+      return parsed.success ? { ok: true, result: parsed.data } : refuse("not-available");
+    }
+
     if (operation === "AGENT_BACKGROUND_TASK_OUTPUT") {
       const port = this.deps.port;
       if (!port.sessionCommand) return refuse("not-available");
@@ -1768,7 +1796,7 @@ export class HostAdapter {
     const { port, transcript } = this.deps;
     const terminals = !!port.terminal && port.terminalsEnabled !== false, signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      publishing: !!port.publishingEnabled, preparation: this.offersPreparation(),
+      scripts: !!this.deps.scripts, publishing: !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       history: !!transcript, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -1824,6 +1852,36 @@ export class HostAdapter {
    */
   private finalCheck(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): Allowed {
     return this.recheck(session, capability, target, workspaceId, () => true);
+  }
+
+  private scriptDecision(session: RemotePrincipal, binding: RemoteWorkspaceBinding, launch: "setup" | "run" | "mcp"): Allowed {
+    const { access } = this.deps;
+    const person = access?.member(session.controllerId, binding.repositoryId), sharing = access?.sharing(binding);
+    if (!person || !sharing || !access) return { ok: false, reason: "capability-not-granted" };
+    const grant = this.deps.grant(session.controllerId);
+    const capabilities = person.capabilities.filter(capability =>
+      authorizeRemote(grant, session, binding.repositoryId, capability, this.now()).ok);
+    return decideLaunch(launch, { ...access.launchFacts(session.controllerId, sharing), capabilities });
+  }
+
+  private async scriptScope(session: RemotePrincipal, target: WorkspaceTarget, workspaceId: string,
+    launch: "setup" | "run" | "mcp", start: boolean): Promise<ScriptScope | null> {
+    const { access, port } = this.deps;
+    const { repositoryId, nativeWorkspaceId: native, bindingGeneration: generation } = target;
+    const account = access?.member(session.controllerId, repositoryId)?.accountId;
+    if (!access || !account || !port.scriptCheckout) return null;
+    const current = () => this.finalCheck(session, "read", target, workspaceId).ok &&
+      access.member(session.controllerId, repositoryId)?.accountId === account;
+    const allowed = () => {
+      const binding = this.visibleBinding(session, workspaceId);
+      return !!binding && this.scriptDecision(session, binding, launch).ok;
+    };
+    if (!current() || (start && !allowed())) return null;
+    const checkout = await port.scriptCheckout(native, repositoryId, start);
+    const binding = this.visibleBinding(session, workspaceId);
+    if (!checkout || !binding || !current()) return null;
+    return { native, generation, cwd: checkout.cwd, account, owner: access.sharing(binding)?.owner === account,
+      current: () => current() && checkout.current(), launch: allowed };
   }
 
   private terminalAllowed(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
@@ -1892,6 +1950,8 @@ export class HostAdapter {
     else this.waiting.delete(chatId);
   }
 
+  async stopScripts() { await this.deps.scripts?.close(); }
+
   stopQueuedTurns(): void {
     this.deps.port.stopPreparations?.();
     this.queueClosed = true;
@@ -1954,9 +2014,9 @@ export class HostAdapter {
       const from = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.createFromBranch"]>;
       const authorize = () => this.finalCheck(session, "read", target, null).ok && this.finalCheck(session, "create-workspace", target, null).ok;
       if (!authorize()) throw new HostFailure("access-changed");
-      const seen = this.seenIn(session, target.repositoryId);
-      return { workspaceId: await this.create(operationId, target.repositoryId, {}, seen, reservation =>
-        this.deps.port.createFromBranch!(reservation, from, authorize, seen)) };
+      return { workspaceId: await this.create(operationId, target.repositoryId, {}, undefined, reservation =>
+        this.deps.port.createFromBranch!(reservation, from, authorize, this.deps.access?.machine?.kind === "organization"
+          ? () => this.seenIn(session, target.repositoryId) ?? [] : undefined)) };
     }
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
@@ -1964,6 +2024,15 @@ export class HostAdapter {
     }
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
+
+    if (Object.hasOwn(REMOTE_SCRIPT_CHANGES, operation)) {
+      const scripts = this.deps.scripts;
+      const { actionId, operationId: previous } = params as { actionId?: string; operationId?: string };
+      const { launch } = REMOTE_SCRIPT_CHANGES[operation as keyof typeof REMOTE_SCRIPT_CHANGES];
+      const scope = await this.scriptScope(session, target, workspaceId, launch, !previous);
+      if (!scripts || !scope) throw new HostFailure("access-changed");
+      return previous ? scripts.stop(scope, previous, actionId) : scripts.start(scope, operationId, actionId);
+    }
 
     if (operation === "workspace.share" || operation === "workspace.reassign") {
       const binding = this.visibleBinding(session, workspaceId), { access } = this.deps;
@@ -2256,7 +2325,6 @@ export class HostAdapter {
     }
     if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK" ||
         operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
-      // A choice for the chat's real agent turns, under every grant such a turn takes.
       if (!this.deps.access) this.assertAgentDeviceGrants(session, target, workspaceId);
       const { chatId } = params as { chatId: string };
       await this.requireChatIn(chatId, native);
@@ -2265,7 +2333,10 @@ export class HostAdapter {
       if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK") {
         const command = { operation, params } as SessionCommand;
         const value = await this.deps.port.sessionCommand!(native, session.controllerId, command, authorize)
-          .catch(() => { throw new OutcomeUnknown(); });
+          .catch(() => { throw new OutcomeUnknown(); })
+          .finally(() => {
+            if (operation === "AGENT_COMPACT") this.prompts?.recheck();
+          });
         if (!value) throw new HostFailure("turn-not-owned");
         const response = sessionResponses[operation].safeParse(value);
         if (!response.success) throw new OutcomeUnknown();
@@ -2339,8 +2410,8 @@ export class HostAdapter {
    * creates anything, so a crash at any point leaves a record naming both. A
    * create the engine cannot prove finished or absent reports `unknown`.
    */
-  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>, seen: SeenWorkspaces | undefined,
-    fromBranch?: (reservation: HostCreationReservation) => Promise<{ nativeWorkspaceId: string }>): Promise<string> {
+  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>,
+    seen: SeenWorkspaces | undefined, fromBranch?: (reservation: HostCreationReservation) => Promise<{ nativeWorkspaceId: string }>): Promise<string> {
     let reservation: WorkspaceReservation;
     try {
       reservation = this.deps.bindings.reserve({

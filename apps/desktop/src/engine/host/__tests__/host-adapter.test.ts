@@ -285,8 +285,9 @@ describe("host adapter", () => {
       "git.discard", "git.discardHunk", "git.fetch", "git.hasChanges", "git.listAllBranches", "git.log", "git.merge", "git.push", "git.rebase",
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.unstage",
-      "git.unstageHunk", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
-      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.share",
+      "git.unstageHunk", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
+      "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -2572,6 +2573,57 @@ describe("shared host turns", () => {
     return { ...host, accounts, directory, workspaceId, chatId, destination, first, result, turnId,
       run, send, stop, steer, start, prompts, finish, answer };
   }
+
+  it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT"])(
+    "uses Run agent for enrolled agent commands without an interactive terminal (%s)", async operation => {
+      const host = await sharedChat();
+      host.finish();
+      await flush();
+      const params = { chatId: host.chatId, turnId: host.turnId, ...(operation === "AGENT_COMPACT" ? {} : { taskId: "job" }) };
+      const result = operation === "AGENT_COMPACT" ? { ...params, started: true } :
+        operation === "AGENT_STOP_BACKGROUND_TASK" ? { ...params, stopped: true } : { ...params, output: "ok", totalBytes: 2, truncated: false };
+      const command = vi.fn(async (_native, _id, _command, authorize) => authorize() ? result : null);
+      Object.assign(host.port, { sessionCommand: command });
+      const send = () => operation === "AGENT_BACKGROUND_TASK_OUTPUT"
+        ? host.adapter.read(me, { principal: me, operation, destination: host.destination, params })
+        : host.run(request(operation, host.destination, params));
+      expect(await send()).toMatchObject({ ok: true, result });
+      const member = host.directory.member;
+      for (const missing of ["read", "edit", "terminal", "run-agent"]) {
+        host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(capability => capability !== missing) });
+        expect((await send()).ok, missing).toBe(false);
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])("starts the waiting message immediately after compaction, failure=%s", async failure => {
+    const host = await sharedChat(undefined, false);
+    host.finish();
+    await flush();
+    const gate = deferred();
+    const params = { chatId: host.chatId, turnId: host.turnId };
+    let compacting = false;
+    Object.assign(host.port, { sessionCommand: async () => {
+      compacting = true;
+      await gate.promise;
+      compacting = false;
+      if (failure) throw new Error("interrupted");
+      return { ...params, started: true };
+    } });
+    const compact = host.run(request("AGENT_COMPACT", host.destination, params));
+    await flush();
+    expect(compacting).toBe(true);
+    host.start.mockResolvedValueOnce(false);
+    await host.run(host.send(me, "after"));
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    gate.release();
+    expect((await compact).ok).toBe(!failure);
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+    expect(host.port.provider.invocations).toBe(2);
+  });
 
   it.each([true, false])("pauses before Stop and keeps follow-ups behind the stopper's send, enrolled=%s", async enrolled => {
     const host = await sharedChat(undefined, enrolled);

@@ -32,7 +32,7 @@ it('binds a log cursor to the exact start receipt and advances by sanitized UTF-
   expect(setup.params.safeParse({ operationId, cursor: 0 }).success).toBe(true);
   const page = { operationId, cursor: 2, nextCursor: 6, truncated: true, more: false, log: '🚀' };
   expect(RemoteScriptLogSchema.parse(page)).toEqual(page);
-  const info = { hasCommand: true, latest: { operationId, state: 'running' }, output: page };
+  const info = { hasCommand: true, latest: { operationId, mayStop: true, state: 'running' }, output: page };
   expect(setup.result.parse(info)).toEqual(info);
   expect(setup.result.safeParse({ ...info, latest: null }).success).toBe(false);
   expect(setup.result.safeParse({ ...info, output: { ...page, operationId: '00000000-0000-4000-8000-000000000002' } }).success).toBe(false);
@@ -69,4 +69,17 @@ it('lists and reports MCP state without returning a launch command, endpoint or 
   expect(status.result.parse(result)).toEqual(result);
   expect(status.result.safeParse({ ...result, callbackUrl: 'https://example.test' }).success).toBe(false);
   expect(status.result.safeParse({ ...result, error: 'raw stderr' }).success).toBe(false);
+});
+
+it('requires the current Stop permission on each setup and run observation', () => {
+  const setup = reads['workspace.setupInfo'].result, run = reads['workspace.runInfo'].result;
+  const latest = { operationId, state: 'running' };
+  const info = (current: object) => ({ actions: [{ actionId, name: 'Serve', oneShot: false, latest: current }] });
+  for (const mayStop of [true, false]) {
+    const current = { ...latest, mayStop };
+    expect(setup.safeParse({ hasCommand: true, latest: current }).success).toBe(true);
+    expect(run.safeParse(info(current)).success).toBe(true);
+  }
+  expect(setup.safeParse({ hasCommand: true, latest }).success).toBe(false);
+  expect(run.safeParse(info(latest)).success).toBe(false);
 });

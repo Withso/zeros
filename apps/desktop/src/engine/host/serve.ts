@@ -1,3 +1,5 @@
+import { HostScripts } from "./scripts";
+import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
 import { getWorkspaceByPath } from "../git/state";
@@ -60,7 +62,7 @@ export interface HostServeProfile {
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
   port?: HostEnginePort;
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "recoverPrompts">>;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
   /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
@@ -135,6 +137,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     await services?.directoryRequests?.stop();
     services?.adapter.stopQueuedTurns?.();
     if (transportStarted && services) await services.transport.stop();
+    await services?.adapter.stopScripts?.();
     await services?.port?.stopTurns?.();
     // A controlled edit runs on after the request that raised it: it settles
     // (and is recorded) before its Git, databases or profile are released.
@@ -327,8 +330,11 @@ export function composeHostServices(
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
     repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );
+  const detector = access && port instanceof RealHostEnginePort ? port.scriptDetector ?? new HostCredentialTripwire() : undefined;
+  detector?.useRuntime?.(profile.layout.runtimeDir);
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
+    scripts: detector && new HostScripts(detector),
     ...(access ? { access } : {}),
     github: directory && signer ? new HostGithubAccess({
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),

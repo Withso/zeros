@@ -41,7 +41,9 @@ describe("operation catalogue", () => {
     const known = new Set([...REMOTE_BASE_OPERATIONS, ...REMOTE_EXCLUDED_OPERATIONS, ...Object.keys(REMOTE_GIT_CHANGE_PARAMS)]);
     expect(Object.keys(REMOTE_OPERATIONS).filter(name => !known.has(name)).sort()).toEqual([
       "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_COMPACT", "AGENT_RESUME_QUEUE", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE",
-      "chats.createChild", "chats.queue", "workspace.access", "workspace.createFromBranch", "workspace.reassign", "workspace.share",
+      "chats.createChild", "chats.queue", "mcp.gateway.status", "mcp.resolveComposed", "workspace.access", "workspace.createFromBranch",
+      "workspace.reassign", "workspace.rerunSetup", "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share",
+      "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of [...known, ...Object.keys(REMOTE_OPERATION_REVISIONS)])
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);

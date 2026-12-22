@@ -29,16 +29,18 @@ afterEach(async () => { decision.refuse = false; for (const clean of cleanups.sp
  */
 const STARTS: Record<HostOperationName, HostLaunch | null> = {
   AGENT_PROMPT: "agent", AGENT_STEER: "agent", AGENT_RESUME_QUEUE: "agent", AGENT_UNQUEUE: "agent", AGENT_CANCEL: "agent", AGENT_SET_MODE: "agent", AGENT_SET_MODEL: "agent",
-  AGENT_COMPACT: "agent", AGENT_STOP_BACKGROUND_TASK: "agent", "chats.createChild": "agent", "workspace.createFromBranch": null,
+  AGENT_COMPACT: "agent", AGENT_STOP_BACKGROUND_TASK: "agent", "chats.createChild": "agent",
   AGENT_SIGN_IN: "agent", AGENT_SIGN_IN_LINK: "agent", AGENT_SIGN_IN_CANCEL: "agent", "chats.upsert": "agent",
   PTY_CREATE: "terminal", PTY_WRITE: "terminal", PTY_RESIZE: "terminal", PTY_KILL: "terminal",
-  "workspace.create": null, "workspace.share": null, "workspace.reassign": null, "repository.prepare": null, "repository.cancelPrepare": null,
+  "workspace.rerunSetup": "setup", "workspace.startRun": "run", "workspace.stopSetup": null, "workspace.stopRun": null,
+  "workspace.createFromBranch": null, "workspace.create": null, "workspace.share": null, "workspace.reassign": null, "repository.prepare": null, "repository.cancelPrepare": null,
   "checkout.create": null, "checkout.write": null, "checkout.delete": null, "checkout.rename": null, "checkout.upload": null,
   "git.stage": null, "git.unstage": null, "git.commit": null, "git.createBranch": null, "git.tagCreate": null, "git.checkoutBranch": null,
-  "git.merge": null, "git.continue": null, "git.abort": null, "git.fetch": null, "git.push": null,
-  "git.stageHunk": null, "git.unstageHunk": null, "git.discardHunk": null, "git.discard": null, "git.clean": null, "git.restore": null, "git.reset": null,
-  "git.rebase": null, "git.revert": null, "git.cherryPick": null, "git.stashSave": null, "git.stashPop": null, "git.stashApply": null, "git.stashDrop": null,
+  "git.stageHunk": null, "git.unstageHunk": null, "git.discardHunk": null, "git.clean": null, "git.discard": null, "git.restore": null,
+  "git.cherryPick": null, "git.revert": null, "git.rebase": null, "git.reset": null,
+  "git.stashSave": null, "git.stashApply": null, "git.stashPop": null, "git.stashDrop": null,
   "git.deleteBranch": null, "git.renameBranch": null, "git.tagDelete": null,
+  "git.merge": null, "git.continue": null, "git.abort": null, "git.fetch": null, "git.push": null,
 };
 
 describe("everything that can start a program on an enrolled host", () => {
@@ -54,7 +56,9 @@ describe("everything that can start a program on an enrolled host", () => {
       decision.asked = [];
       const reply = await host.operate("arun", name, id, params);
       if (launch === null) expect(reply, name).not.toMatchObject({ reason: "isolation-unavailable" });
-      else if (!/^AGENT_(SET_|COMPACT|STOP_)/.test(name)) {
+      else if (["AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK"].includes(name))
+        expect(reply, name).toEqual({ ok: false, reason: "not-available" });
+      else {
         expect(reply, name).toEqual({ ok: false, reason: "isolation-unavailable" });
         expect(decision.asked, name).toContain(launch);
       }

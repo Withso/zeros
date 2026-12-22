@@ -87,8 +87,8 @@ describe("a workspace someone can't see", () => {
       if ("reason" in hidden.answer && hidden.answer.reason === "not-available") skipped.push(name);
       else if ("reason" in hidden.answer) expect(hidden.answer.reason, name).toBe("unknown-workspace");
     }
-    // This host runs no agent, so it has none of these for anyone.
-    expect(skipped.sort()).toEqual(["AGENT_COMPACT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_STOP_BACKGROUND_TASK"]);
+    // This host runs no agent.
+    expect(skipped).toEqual(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_SET_MODE", "AGENT_SET_MODEL"]);
     expect(w.db.prepare("SELECT count(*) FROM remote_receipts WHERE controller_id = ?").pluck().get(w.principals.priya.controllerId)).toBe(1);
   }, 120_000);
 
@@ -120,10 +120,11 @@ describe("a workspace someone can see", () => {
   itDirectHost("answers its owner and a teammate alike, and nobody once they are off the list", async () => {
     const w = await world();
     await w.share("arun", w.his, "shared", ["priya"]);
-    const asked = Object.entries(w.ask.reads).filter(([name]) => name !== "PTY_LIST" && name !== "agents.signIn" && name !== "AGENT_BACKGROUND_TASK_OUTPUT");
+    const asked = Object.entries(w.ask.reads).filter(([name]) => name !== "PTY_LIST" && name !== "agents.signIn");
     for (const [name, params] of asked) {
       const his = await w.read("arun", name, w.his, params), hers = await w.read("priya", name, w.his, params);
-      expect(his, name).toMatchObject({ ok: true });
+      expect(his, name).toMatchObject(name === "workspace.runLog" ? { ok: false, reason: "full-terminal-required" }
+        : name === "AGENT_BACKGROUND_TASK_OUTPUT" ? { ok: false, reason: "not-available" } : { ok: true });
       if (name === "workspace.access") expect(hers).toMatchObject({ ok: true, result: { may: { share: false } } });
       else if (!["git.branches", "git.listAllBranches"].includes(name)) expect({ name, answer: hers }).toEqual({ name, answer: his });
       expect(await w.read("sam", name, w.his, params), name).toEqual({ ok: false, reason: "unknown-workspace" });
