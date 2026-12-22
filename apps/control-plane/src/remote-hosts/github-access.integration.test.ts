@@ -45,12 +45,17 @@ function setup(named = "owner/web") {
   const owner = named.split("/")[0]!;
   const calls: unknown[] = [];
   const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, scopedStatus: 0, pat: false, workflows: false };
+  const fresh = { refuseFor: 0, reads: [] as number[] };
   const source = vi.fn(async () => state.pat ? null : { accessToken: account, assertCurrent: async () => {} });
   const fetcher: typeof fetch = async (url, init) => {
     if (init?.method === "DELETE") {
       state.attempts++;
       if (JSON.parse(String(init.body)).access_token !== scoped) throw new Error("Wrong revocation");
       return new Response(null, { status: state.revoked ? 204 : state.revokeFailure });
+    }
+    if (new Headers(init?.headers).get("authorization") === "Bearer " + scoped) {
+      fresh.reads.push(performance.now());
+      if (fresh.reads.at(-1)! - fresh.reads[0]! < fresh.refuseFor) return new Response(null, { status: 401 });
     }
     if (state.fail === 200) return Response.json(null);
     if (state.fail === 408) throw new Error(scoped);
@@ -69,7 +74,7 @@ function setup(named = "owner/web") {
   };
   const restart = () => new RemoteGithubAccess(pool, keys, config, source, fetcher);
   const send = (body: string) => githubRoute(restart()).request("/v1/remote-hosts/github-access", { method: "POST", body });
-  return { send, restart, calls, state, source, scoped, account };
+  return { send, restart, calls, state, source, scoped, account, fresh };
 }
 
 test("checks both proofs, clock and membership before using the person's selected connection", async () => {
@@ -202,6 +207,25 @@ test("reports installation suspension, denied access and required SSO as reposit
   }
   expect(f.calls).toHaveLength(0);
 });
+
+test("gives a newly issued token time to become readable without minting twice", async () => {
+  await Promise.all([3_000, Infinity].map(async refusedFor => {
+    const f = setup();
+    f.fresh.refuseFor = refusedFor;
+    const reply = await f.send(request());
+    const reads = f.fresh.reads;
+    expect(reads.at(-1)! - reads[0]!).toBeGreaterThanOrEqual(Math.min(refusedFor, 9_000));
+    expect(reads.length).toBeLessThanOrEqual(11);
+    expect(f.calls).toHaveLength(1);
+    if (refusedFor === Infinity) {
+      expect(reply.status).toBe(503);
+      expect((await reply.text()).includes(f.scoped)).toBe(false);
+    } else {
+      expect(reply.status).toBe(200);
+      expect((await reply.json() as { token: string }).token === f.scoped).toBe(true);
+    }
+  }));
+}, 30_000);
 
 test("a 401 from the scoped-token endpoint is a service failure", async () => {
   const f = setup();
