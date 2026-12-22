@@ -1,6 +1,6 @@
 import { PersonalProjectChoiceSchema, type PersonalProjectView } from "./personal-projects";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, type Stats, writeSync,
 } from "node:fs";
@@ -8,14 +8,14 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import path from "node:path";
 import { z } from "zod";
 import { RemoteCapabilitySchema, RemotePreparationSchema, type RemoteGrant } from "@zeros/protocol/remote-host";
-import { RemoteDeviceKeySchema } from "@zeros/protocol/remote-pairing";
+import { RemoteDeviceNameSchema, RemoteDeviceKeySchema } from "@zeros/protocol/remote-pairing";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
   type ControllerSocketLocation,
 } from "../transport/remote-host";
 import type { HostAdmin, RelayOffer } from "./admin";
-import type { ListedController } from "./controllers";
+import { HostControllerError, type ListedController } from "./controllers";
 import type { DesktopStanding } from "./desktop-attachment";
 import { EnrollmentError, type Assigned, type EditableWorkspace, type EnrollmentView, type OwnedWorkspace } from "./enrollment";
 import type { PairingView } from "./pairing";
@@ -75,6 +75,10 @@ export type HostAdminResult =
   | { ok: true; grants: ListedController[] }
   | { ok: true; projects: PersonalProjectView }
   | { ok: true; grant: RemoteGrant | null }
+  | { ok: true; listening: true }
+  | { ok: true; decision: ConsentDecision }
+  | { ok: true; fullTerminal: boolean }
+  | { ok: true; untrackedFiles: boolean }
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
   | { ok: true; refused: true }
@@ -115,6 +119,7 @@ const envelope = {
   mac: z.string().regex(TOKEN).optional(),
   profileRoot: z.string().min(1).max(4096),
 };
+const expectedGrant = z.strictObject({ hostId: uuid, profileId: uuid, epoch: z.int().positive() }).optional();
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
   z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid }).strict(),
@@ -122,6 +127,11 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
   z.strictObject({ ...envelope, op: z.literal("devices.projects"), controllerId: uuid, choice: PersonalProjectChoiceSchema.optional() }),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
+  z.strictObject({ ...envelope, op: z.literal("grants.watch"), hostId: uuid, profileId: uuid }),
+  z.strictObject({ ...envelope, op: z.literal("grants.ask"), controllerId: uuid, epoch: z.int().positive(), consent: z.enum(["full-terminal", "untracked-files"]) }),
+  z.strictObject({ ...envelope, op: z.literal("grants.answer"), questionId: uuid, decision: z.enum(["allow", "deny", "terminal"]) }),
+  z.strictObject({ ...envelope, op: z.literal("grants.untracked-files"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
+  z.strictObject({ ...envelope, op: z.literal("grants.full-terminal"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
   z.object({ ...envelope, op: z.literal("pairing.pending") }).strict(),
   z.object({
     ...envelope, op: z.literal("pairing.approve"), pairingId: uuid,
@@ -318,6 +328,33 @@ export class HostAdminChannel {
     }
   }
 
+  private desktop?: Socket;
+  private question?: { id: string; end(choice: ConsentDecision): void };
+
+  private ask(owner: Socket, request: Extract<AdminRequest, { op: "grants.ask" }>): Promise<HostAdminResult> {
+    const desktop = this.desktop;
+    if (!desktop) return Promise.resolve({ ok: true, decision: "terminal" });
+    const device = this.deps.admin.listControllers().find(row => row.controllerId === request.controllerId &&
+      row.epoch === request.epoch && !row.revokedAt && (row.expiresAt === undefined || row.expiresAt > Date.now()));
+    if (!device?.deviceName || this.question) return Promise.resolve({ ok: true, decision: "deny" });
+    const id = randomUUID();
+    return new Promise(resolve => {
+      const end = (decision: ConsentDecision) => {
+        if (this.question?.id !== id) return;
+        this.question = undefined;
+        clearTimeout(timer);
+        owner.off("close", cancel);
+        if (!desktop.destroyed) desktop.write(encodeRemoteFrame({ type: "dismiss", id }));
+        resolve({ ok: true, decision });
+      };
+      const cancel = () => end("deny");
+      const timer = setTimeout(cancel, 90_000);
+      owner.once("close", cancel);
+      this.question = { id, end };
+      desktop.write(encodeRemoteFrame({ type: "question", id, consent: request.consent, device: device.deviceName }));
+    });
+  }
+
   private accept(socket: Socket): void {
     if (!this.server) {
       socket.destroy();
@@ -350,7 +387,7 @@ export class HostAdminChannel {
         const answer = answering = answering.then(async () => {
           if (socket.destroyed) return;
           socket.setTimeout(0);
-          const result = await this.handle(request);
+          const result = await this.handle(request, socket);
           if (socket.destroyed) {
             if (result.ok && "stopping" in result && request.op === "stop-if-idle") this.deps.requestStop?.();
             return;
@@ -363,7 +400,7 @@ export class HostAdminChannel {
             return;
           }
           socket.write(reply);
-          socket.setTimeout(this.idleMs);
+          if (socket !== this.desktop) socket.setTimeout(this.idleMs);
         }).catch(() => {
           // An answer that cannot be sent ends only this connection; the chain stays settled.
           socket.destroy();
@@ -388,7 +425,7 @@ export class HostAdminChannel {
     return sameHex(request.token, expected) ? expected : null;
   }
 
-  private async handle(request: AdminRequest): Promise<HostAdminResult> {
+  private async handle(request: AdminRequest, socket: Socket): Promise<HostAdminResult> {
     try {
       switch (request.op) {
         case "stop":
@@ -413,6 +450,39 @@ export class HostAdminChannel {
           const grant = this.deps.admin.revokeController(request.controllerId);
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
         }
+        case "grants.watch": {
+          const { hostId, profileId } = this.deps.status();
+          if (this.desktop || request.hostId !== hostId || request.profileId !== profileId) return { ok: false, reason: "not-available" };
+          this.desktop = socket;
+          socket.once("close", () => {
+            this.desktop = undefined;
+            this.question?.end("deny");
+          });
+          return { ok: true, listening: true };
+        }
+        case "grants.ask":
+          return this.ask(socket, request);
+        case "grants.answer":
+          if (socket !== this.desktop || this.question?.id !== request.questionId) return { ok: false, reason: "not-available" };
+          this.question.end(request.decision);
+          return { ok: true, listening: true };
+        case "grants.untracked-files":
+        case "grants.full-terminal":
+          try {
+            const expected = request.expect;
+            if (expected && !this.deps.admin.listControllers().some(row => row.controllerId === request.controllerId &&
+              row.hostId === expected.hostId && row.profileId === expected.profileId && row.epoch === expected.epoch))
+              return { ok: false, reason: "unknown-controller", message: "The device changed. Try again." };
+            if (request.op === "grants.untracked-files") {
+              this.deps.admin.setUntrackedFiles(request.controllerId, request.allowed);
+              return { ok: true, untrackedFiles: request.allowed };
+            }
+            this.deps.admin.setFullTerminal(request.controllerId, request.allowed);
+          } catch (error) {
+            if (!(error instanceof HostControllerError)) throw error;
+            return { ok: false, reason: "unknown-controller", message: error.message };
+          }
+          return { ok: true, fullTerminal: request.allowed };
         case "pairing.pending":
           return { ok: true, pairings: this.deps.admin.pendingPairings() };
         case "pairing.approve": {
@@ -649,6 +719,58 @@ export async function callHostAdmin(
       } catch (error) {
         finish(error as Error);
       }
+    });
+  });
+}
+
+const question = z.strictObject({ type: z.literal("question"), id: uuid, consent: z.enum(["untracked-files", "full-terminal"]), device: RemoteDeviceNameSchema });
+export type DeviceQuestion = z.infer<typeof question>;
+export type ConsentDecision = "allow" | "deny" | "terminal";
+
+// The host's private admin socket is separate from both controller transports. A reply only answers
+// the command waiting on that host. The app can't pick a device or issue a grant through this channel.
+export async function watchDeviceConsent(
+  root: string, identity: { profileId: string; hostId: string }, signal: AbortSignal,
+  ask: (question: DeviceQuestion, signal: AbortSignal) => Promise<ConsentDecision>,
+): Promise<void> {
+  const layout = hostProfileLayout(root);
+  assertHostProfilePathsSafe(layout);
+  const { token, socketPath } = readUnixEndpoint(layout);
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    const decoder = new RemoteFrameDecoder();
+    let active: AbortController | undefined;
+    const stop = () => { active?.abort(); socket.destroy(); };
+    signal.addEventListener("abort", stop, { once: true });
+    socket.on("error", stop);
+    socket.on("close", () => {
+      active?.abort();
+      signal.removeEventListener("abort", stop);
+      reject(new HostAdminChannelError("Consent channel closed."));
+    });
+    const send = (request: HostAdminOp) => socket.write(encodeRemoteFrame({ type: "admin", id: "owner", token, profileRoot: root, ...request }));
+    socket.setTimeout(5000, stop);
+    socket.once("connect", () => send({ op: "grants.watch", hostId: identity.hostId, profileId: identity.profileId }));
+    socket.on("data", (chunk: Buffer) => {
+      try {
+        for (const frame of decoder.push(chunk) as Array<{ type: string; result?: HostAdminResult }>) {
+          if (frame.type === "result") {
+            if (!frame.result?.ok) return stop();
+            socket.setTimeout(0);
+            resolve();
+          } else if (frame.type === "dismiss") {
+            active?.abort();
+            active = undefined;
+          } else {
+            const query = question.parse(frame);
+            const held = active = new AbortController();
+            void ask(query, held.signal).catch(() => "deny" as const).then(decision => {
+              if (!held.signal.aborted) send({ op: "grants.answer", questionId: query.id, decision });
+            });
+          }
+        }
+      } catch { stop(); }
     });
   });
 }

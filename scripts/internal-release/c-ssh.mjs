@@ -1,23 +1,24 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { expect } from "vitest";
-import { assertWindowsStorage, createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
+import { inspectWindowsStorage, createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
 
 const windows = process.platform === "win32";
 const bin = windows && join(process.env.SystemRoot, "System32", "OpenSSH");
 const sshd = windows ? join(bin, "sshd.exe") : "/usr/sbin/sshd";
 const keygen = windows ? join(bin, "ssh-keygen.exe") : "/usr/bin/ssh-keygen";
 
-export function protectClientKey(dir) {
+export async function protectClientKey(dir) {
   const file = join(dir, "client"), stat = lstatSync(file);
   if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(file) !== file) throw Error("Unexpected client file");
   if (!windows) return;
   // Give only the freshly generated client key an explicit owner-only ACL, independent of ssh-keygen's defaults.
-  execFileSync(join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+  const protect = promisify(execFile)(join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe"),
     ["-NoProfile", "-NonInteractive", "-Command", `
 $ErrorActionPreference = 'Stop'
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -27,8 +28,27 @@ $acl.SetAccessRuleProtection($true, $false)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'FullControl', 'Allow'))
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [IO.File]::SetAccessControl([Console]::In.ReadToEnd(), $acl)
-`], { input: file, cwd: dir, timeout: 15_000, windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
-  assertWindowsStorage(dir, [file]);
+`], { cwd: dir, timeout: 15_000, windowsHide: true });
+  protect.child.stdin?.on("error", () => {});
+  protect.child.stdin?.end(file);
+  await protect;
+  await inspectWindowsStorage(dir, [file]);
+}
+
+async function diagnoseClient(host, dir, port, trace) {
+  const ssh = windows ? join(bin, "ssh.exe") : "/usr/bin/ssh";
+  const path = name => join(dir, name).replaceAll("\\", "/");
+  const args = ["-F", "none", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes",
+    "-oUpdateHostKeys=no", "-oPreferredAuthentications=publickey", "-oForwardAgent=no", "-oClearAllForwardings=yes",
+    '-oUserKnownHostsFile="' + path("known_hosts") + '"', '-oIdentityFile="' + path("client") + '"',
+    "-p", String(port), userInfo().username + "@127.0.0.1", "git-upload-pack '/org/web.git'"];
+  try {
+    const probe = promisify(execFile)(ssh, args, { cwd: dir, env: host.env, timeout: 10_000, windowsHide: true });
+    probe.child.stdin?.on("error", () => {});
+    probe.child.stdin?.end();
+    await probe;
+    trace.sshProbe(0, "");
+  } catch (error) { trace.sshProbe(error.code, error.stderr ?? error.code ?? ""); }
 }
 
 async function portNumber() {
@@ -40,17 +60,17 @@ async function portNumber() {
   return port;
 }
 
-export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, folder) {
+export async function cloneOverSsh({ host, first, mark, step, cleanup, trace }, bare, folder) {
   if (!existsSync(sshd)) return mark("ssh", "not available");
   step("ssh-keygen");
   const dir = join(host.folder, ".ssh");
   if (windows) createPrivateWindowsProfile(dir);
   else mkdirSync(dir, { mode: 0o700 });
   const file = name => join(dir, name).replaceAll("\\", "/");
-  for (const name of ["server", "client"]) execFileSync(keygen, ["-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", file(name)],
-    { env: host.env, timeout: 10_000, windowsHide: true, stdio: "ignore" });
+  for (const name of ["server", "client"]) await promisify(execFile)(keygen, ["-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", file(name)],
+    { env: host.env, timeout: 10_000, windowsHide: true });
   step("ssh-key-acl");
-  protectClientKey(dir);
+  await protectClientKey(dir);
   step("ssh-config");
   const port = await portNumber();
   const git = host.gitBin.replaceAll("\\", "/");
@@ -80,20 +100,25 @@ export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, f
   }), { timeout: 10_000 }).toBe(true);
   expect(server.exitCode).toBeNull();
   const source = "ssh://" + userInfo().username + "@127.0.0.1:" + port + "/org/web.git";
-  const cli = (...args) => host.cli("host", ...args, "--profile", host.profile);
+  const cli = (...args) => host.command("host", ...args, "--profile", host.profile);
   step("ssh-select");
-  cli("clone-key", "set", join(dir, "client"));
+  await cli("clone-key", "set", join(dir, "client"));
   step("ssh-grant");
-  cli("preparation", "allow", first.controllerId, "--source", source, "--grant", "read,create-workspace");
+  await cli("preparation", "allow", first.controllerId, "--source", source, "--grant", "read,create-workspace");
   const clone = () => first.operate("repository.prepare", { kind: "host", hostId: host.id }, { source });
+  step("ssh-session");
+  expect((await first.read("workspace.list")).ok).toBe(true);
   step("ssh-unknown");
-  expect(await clone()).toMatchObject({ ok: false, error: { code: "repository-ssh-host-unknown" } });
+  const unknown = await clone();
+  if (unknown.error?.code !== "repository-ssh-host-unknown") await diagnoseClient(host, dir, port, trace);
+  expect(unknown).toMatchObject({ ok: false, error: { code: "repository-ssh-host-unknown" } });
   step("ssh-clone");
   writeFileSync(file("known_hosts"), "[127.0.0.1]:" + port + " " + readFileSync(file("server.pub"), "utf8"), { flag: "wx", mode: 0o600 });
   const reply = await clone();
+  if (!reply.ok) await diagnoseClient(host, dir, port, trace);
   expect(reply).toMatchObject({ ok: true, result: { origin: "cloned" } });
   expect(readFileSync(join(folder, reply.result.repositoryId, "shared.txt"), "utf8")).toBe("base\n");
   step("ssh-clear");
-  cli("clone-key", "clear");
+  await cli("clone-key", "clear");
   mark("ssh");
 }

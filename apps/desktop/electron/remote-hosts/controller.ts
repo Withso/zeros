@@ -8,12 +8,12 @@ import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
-  type RemoteAccessFrame, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
-  RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
+  REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
+  RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
-import { promptQueueKey, type StoredPromptQueue } from "./workspace-storage";
+import { promptQueueKey, type StoredHistoryCache, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
 import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
@@ -77,6 +77,7 @@ import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, typ
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -160,6 +161,7 @@ export interface RemoteControllerDeps {
   /** Sealed notices of sends that may have run. */
   notices: UncertainSendStore;
   promptQueue?: () => StoredPromptQueue;
+  historyCache?: () => StoredHistoryCache;
   /** Removes this account's saved chat history from one host. */
   clearHistory?: (hostId: string) => void;
   open: OpenCarrier;
@@ -755,15 +757,21 @@ export class RemoteHostController {
   private readonly unclearedHistory = new Set<string>();
 
   readonly github: GithubAgreements;
+  readonly reconnects: ReconnectList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
+    this.reconnects = new ReconnectList(deps.profile.root);
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   openPromptQueue(): StoredPromptQueue | undefined {
     return this.deps.promptQueue?.();
+  }
+
+  openHistoryCache(): StoredHistoryCache | undefined {
+    return this.deps.historyCache?.();
   }
 
   /** @internal A queued prompt must belong to this signed-in account. */
@@ -1056,7 +1064,7 @@ export class RemoteHostController {
   /** Every way a host reports lost access ends here, so none leaves its saved history behind. */
   private setReading(hostId: string, reading: RemoteHostStateReading): void {
     this.readings.set(hostId, reading);
-    if (reading.state === "access-revoked") this.clearHistory(hostId);
+    if (reading.state === "access-revoked" || reading.cause === "not-a-member") this.clearHistory(hostId);
   }
 
   /** Resolves with the owner's answer, "expired" at the pairing's deadline, or "aborted". */
@@ -1315,7 +1323,8 @@ export class RemoteHostController {
     return true;
   }
 
-  private disconnect(hostId: string) {
+  /** Ends the connection, or the attempt at one. The pairing, its key and what is kept of the host stay. */
+  disconnect(hostId: string): void {
     this.generations.set(hostId, this.generationOf(hostId) + 1);
     this.dialing.get(hostId)?.abort();
     this.dialing.delete(hostId);
@@ -1427,8 +1436,7 @@ export class RemoteHostController {
    * Connects wait until a random point in the ten minutes after it, so hosts
    * and devices refused together do not all dial at once. The room's own
    * `resetIn` is used when it gives one, since a skewed local clock would
-   * otherwise dial before the reset and be held a further day. The owner's
-   * Connect is still the only way a connection starts.
+   * otherwise dial before the reset and be held a further day.
    */
   private held(hostId: string, reading: RemoteHostStateReading): RemoteHostStateReading {
     if (reading.state !== "relay-allowance-used" || reading.retryAt !== undefined) return reading;
@@ -1568,7 +1576,9 @@ export class RemoteHostController {
       if (!started.ok || session.closed) {
         session.close();
         const reading = await session.ended;
-        const settled = !started.ok && reading.state === "unreachable" && reading.cause === "disconnected"
+        // What the host answered outlasts how its connection then ended, which each carrier names its own way.
+        const settled = !started.ok && reading.state === "unreachable" &&
+          (reading.cause === "disconnected" || Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, started.reason))
           ? { state: "unreachable" as const, cause: started.reason } : reading;
         return this.settle(hostId, settled, generation);
       }
@@ -1909,6 +1919,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return response.chatId === request.chatId && response.turnId === request.turnId && response.taskId === request.taskId;
     }
     case "workspace.access":
+      return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId &&
+        !!(result as RemoteWorkspaceAccess).candidates === !!(params as { candidates?: true } | undefined)?.candidates;
     case "workspace.share":
       return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId;
     case "chats.history":
@@ -2075,6 +2087,10 @@ export class RemoteHostSession {
   /** The host's state at the snapshot's cursor; in memory only, frozen. */
   snapshot: RemoteHostSnapshot | null = null;
   private access: RemoteAccessFrame | null = null;
+  /** The host knows people, so it keeps a revision of each one's access to a workspace. */
+  get enrolled(): boolean {
+    return !!this.access?.machine;
+  }
   private accessEnded: RemoteHostStateReading | null = null;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;

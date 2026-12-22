@@ -1,7 +1,7 @@
 import { closeSync, constants, existsSync, lstatSync, openSync } from "node:fs";
 import path from "node:path";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
-import { checkoutFileChanges, CheckoutUncertain, MAX_TRANSFER_BYTES, type CheckoutFileChange, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { checkoutFileChanges, CheckoutRefused, CheckoutUncertain, MAX_TRANSFER_BYTES, type CheckoutFileChange, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { repoPathOverlapsDesignRoot } from "../design/path-authority";
 import { designDirectoriesAtRef, semanticDesignDirectories } from "../git/design-draft-guard";
 import { runGitRead } from "../git/git-exec";
@@ -63,7 +63,8 @@ export async function changeReviewedFiles(
   const source = "expectedSource" in params ? params.expectedSource : head;
   if (request.operation === "git.restore" && !await ancestor(root, source, head)) return null;
   if (request.operation === "git.clean") {
-    if (!untracked() || paths.some(name => isSensitiveWorkspacePath(name, path.posix.normalize))) return null;
+    if (!untracked()) throw new CheckoutRefused("untracked-files-not-granted");
+    if (paths.some(name => isSensitiveWorkspacePath(name, path.posix.normalize))) return null;
     const visible = new Set(await listFiles(root, ["--others", "--exclude-standard"], paths, false));
     if (paths.some(name => !visible.has(name))) return null;
   } else {

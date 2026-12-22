@@ -55,3 +55,26 @@ it.each([
   }
   expect(onAnswer).toHaveBeenCalledTimes(3);
 });
+
+it("answers only the current local host question and drops a withdrawn one", async () => {
+  let receive!: (value: unknown) => void;
+  const invoke = vi.fn(async () => true);
+  const off = vi.fn();
+  vi.stubGlobal("__ZEROS_NATIVE__", { invoke, on: (event: string, handler: typeof receive) => {
+    expect(event).toBe("machine-permission");
+    receive = handler;
+    return off;
+  } });
+  const { MachinePermissionPrompt } = await import("../machine-permission-prompt");
+  mount(createElement(MachinePermissionPrompt));
+  await act(async () => receive({ id: "one", request: { kind: "terminal", device: "Office" } }));
+  expect(document.body.textContent).toContain("Office");
+  await act(async () => receive({ id: "one", request: null }));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+  await act(async () => receive({ id: "two", request: { kind: "untracked" } }));
+  await act(async () => receive({ id: "one", request: null }));
+  act(() => [...document.querySelectorAll("button")].find(x => x.textContent === "Show")!.click());
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("remote_hosts_consent_answer", { id: "two", allowed: true });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});

@@ -8,6 +8,7 @@ import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, typ
 import { hostApprovalCode, OWN_WORKSPACES_NOTICE } from "./approval-args";
 import type { PairingView } from "./pairing";
 import { HostControllers, type ListedController } from "./controllers";
+import { askFullTerminal } from "./full-terminal";
 import { deviceKeyFingerprint } from "./device-key-fingerprint";
 import { ensureHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
@@ -27,6 +28,7 @@ export interface HostCliIo {
 }
 
 export interface HostCliDeps {
+  platform?: NodeJS.Platform;
   launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
@@ -43,9 +45,11 @@ const USAGE = `Usage:
   zeros host start --profile <dir>
   zeros host stop --profile <dir>
   zeros host status --profile <dir> [--json]
+  zeros host devices [--json] --profile <dir>
   zeros host grants list --profile <dir> [--json]
   zeros host devices projects <controller-id> [--all-personal [--grant <capability,...>] | --selected] --profile <dir>
   zeros host grants revoke <controller-id> --profile <dir>
+  zeros host grants (full-terminal | untracked-files) (allow | withdraw | show) <controller-id> --profile <dir>
   zeros host pair <comparison-code> --profile <dir> [--own-workspaces]
   zeros host pairing review --profile <dir>
   zeros host repositories list --profile <dir> [--json]
@@ -70,6 +74,7 @@ type Command =
   | { kind: "grants-list"; profile: string; json: boolean }
   | { kind: "device-projects"; profile: string; controllerId: string; mode: "show" | "all" | "selected"; capabilities?: RemoteCapability[] }
   | { kind: "grants-revoke"; profile: string; controllerId: string }
+  | { kind: "grants-consent"; profile: string; controllerId: string; consent: "untracked-files" | "full-terminal"; action: "allow" | "withdraw" | "show" }
   | { kind: "pairing-review"; profile: string }
   | { kind: "repositories-list"; profile: string; json: boolean }
   | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string; github?: string }
@@ -161,6 +166,10 @@ export function parseHostArgs(args: readonly string[]): Command {
     if (!UUID.test(target)) throw new UsageError("A controller id is a lowercase UUID.");
     return { kind: "grants-revoke", profile: needProfile(), controllerId: target };
   }
+  if (verb === "grants" && (sub === "full-terminal" || sub === "untracked-files") && (target === "allow" || target === "withdraw" || target === "show") && rest.length === 1 && !json) {
+    if (!UUID.test(rest[0]!)) throw new UsageError("A controller id is a lowercase UUID.");
+    return { kind: "grants-consent", profile: needProfile(), controllerId: rest[0]!, consent: sub, action: target };
+  }
   if (verb === "pairing" && sub === "review" && positional.length === 2 && !json) return { kind: "pairing-review", profile: needProfile() };
   if (verb === "repositories" && sub === "list" && positional.length === 2) return { kind: "repositories-list", profile: needProfile(), json };
   if (verb === "repositories" && (sub === "approve" || sub === "github" || sub === "retire") && target && !json) {
@@ -224,6 +233,7 @@ export async function runDeviceCli(args: readonly string[], deps: HostCliDeps = 
 export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}): Promise<number> {
   const io = deps.io ?? consoleIo;
   // Approving a device's pairing with its comparison code; `zeros connect <code> --profile` is the older name.
+  if (args[0] === "devices" && args[1] !== "projects") return runDeviceCli(args, deps);
   if (args[0] === "pair") return runDeviceCli(["connect", ...args.slice(1)], deps);
   let command: Command;
   try {
@@ -259,6 +269,8 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return await deviceProjects(command, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined));
       case "grants-list":
         return await grantsList(command.profile, command.json, io);
+      case "grants-consent":
+        return await consentCommand(command, io, deps.prompt ?? terminalPrompt, deps.platform ?? process.platform);
       case "grants-revoke":
         return await grantsRevoke(command.profile, command.controllerId, io);
       case "pairing-review":
@@ -434,8 +446,9 @@ function describeGrant(grant: ListedController): string {
   const access = [personal, repositories, grant.preparation ? describePreparation(grant.preparation) : ""].filter(Boolean).join("  ");
   const state = grant.revokedAt !== undefined ? `revoked ${new Date(grant.revokedAt).toISOString()}`
     : grant.expiresAt !== undefined ? `expires ${new Date(grant.expiresAt).toISOString()}` : "no expiry";
-  const scope = grant.ownWorkspaces ? "  own workspaces only" : "";
-  return `${grant.controllerId}  epoch ${grant.epoch}  ${state}${scope}  ${access}`;
+  const scope = `${grant.ownWorkspaces ? "  own workspaces only" : ""}${grant.fullTerminal ? "  full terminal" : ""}${grant.untrackedFiles ? "  untracked files" : ""}`;
+  const wanted = grant.wanted ? `  last requested: ${grant.wanted}` : "";
+  return `${grant.controllerId}  epoch ${grant.epoch}  ${state}${scope}${wanted}  ${access}`;
 }
 
 async function deviceProjects(command: Extract<Command, { kind: "device-projects" }>, io: HostCliIo, prompt?: HostCliDeps["prompt"]) {
@@ -472,15 +485,76 @@ async function deviceProjects(command: Extract<Command, { kind: "device-projects
   return HOST_CLI_EXIT.ok;
 }
 
-async function grantsList(profile: string, json: boolean, io: HostCliIo, devicesOnly = false): Promise<number> {
+async function listedGrants(profile: string) {
   const outcome = await withGrants(profile, dir => callHostAdmin(dir, { op: "grants.list" }), controllers => controllers.list());
   let grants: ListedController[];
   if ("offline" in outcome) grants = outcome.offline;
   else if (outcome.online.ok && "grants" in outcome.online) grants = outcome.online.grants;
   else throw new Error("The host could not list its grants.");
+  return grants;
+}
+
+async function grantsList(profile: string, json: boolean, io: HostCliIo, devicesOnly = false): Promise<number> {
+  let grants = await listedGrants(profile);
   if (devicesOnly) grants = grants.filter(grant => grant.revokedAt === undefined);
   if (json) io.out(JSON.stringify({ grants }));
   else io.out(grants.length ? grants.map(describeGrant).join("\n") : "No controllers have been admitted to this host.");
+  return HOST_CLI_EXIT.ok;
+}
+
+async function consentCommand(command: Extract<Command, { kind: "grants-consent" }>, io: HostCliIo, ask: NonNullable<HostCliDeps["prompt"]>, platform: NodeJS.Platform) {
+  const { profile, controllerId, consent, action } = command;
+  const full = consent === "full-terminal", allowed = action === "allow";
+  const grant = (await listedGrants(profile)).find(row => row.controllerId === controllerId && row.revokedAt === undefined);
+  if (!grant?.deviceName) throw new Error("Choose a paired device.");
+  if (action === "show") {
+    io.out(`${consent}: ${(full ? grant.fullTerminal : grant.untrackedFiles) ? "allowed" : "not allowed"}`);
+    return HOST_CLI_EXIT.ok;
+  }
+  const capabilities = [...Object.values(grant.repositories).flat(), ...grant.preparation?.capabilities ?? [], ...grant.allPersonalProjects ?? []];
+  if (allowed && full && !capabilities.includes("terminal")) throw new Error("This device has no terminal access.");
+  const { hostId, profileId, epoch } = grant;
+  const change = async () => {
+    const outcome = await withGrants(profile, dir => callHostAdmin(dir, {
+      op: full ? "grants.full-terminal" : "grants.untracked-files", controllerId, allowed, expect: { hostId, profileId, epoch },
+    }), controllers => {
+      const current = controllers.record(controllerId);
+      if (current?.hostId !== hostId || current.profileId !== profileId || current.epoch !== epoch) throw new Error("The device changed. Try again.");
+      if (full) controllers.setFullTerminal(controllerId, allowed);
+      else controllers.setUntrackedFiles(controllerId, allowed);
+    });
+    if ("online" in outcome && !outcome.online.ok) throw new Error(outcome.online.message ?? "The host refused the change.");
+    return true;
+  };
+  if (allowed && platform === "darwin") {
+    const answer = await withGrants(profile, dir => callHostAdmin(dir, { op: "grants.ask", controllerId, epoch, consent }, 95_000), () => null);
+    if ("online" in answer) {
+      const reply = answer.online;
+      if (!reply.ok || !("decision" in reply) || reply.decision === "deny") {
+        io.out("Access unchanged.");
+        return HOST_CLI_EXIT.failed;
+      }
+      if (reply.decision === "allow") {
+        await change();
+        io.out(`${consent}: allowed`);
+        return HOST_CLI_EXIT.ok;
+      }
+    }
+  }
+  if (allowed && full) {
+    return await askFullTerminal({ device: grant.deviceName, capabilities, enrolled: true, ask, allow: change, out: io.out })
+      ? HOST_CLI_EXIT.ok : HOST_CLI_EXIT.failed;
+  }
+  if (allowed) {
+    io.out("Show untracked files?");
+    io.out("Paired devices see only files Git tracks. Untracked files can hold passwords and keys, such as .env.");
+    if ((await ask(`Type yes to show them to "${grant.deviceName}", or press Enter to keep them hidden: `)).trim() !== "yes") {
+      io.out("Kept hidden.");
+      return HOST_CLI_EXIT.failed;
+    }
+  }
+  await change();
+  io.out(`${consent}: ${allowed ? "allowed" : "not allowed"}`);
   return HOST_CLI_EXIT.ok;
 }
 
@@ -637,6 +711,12 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   }
   if (!("approved" in approved)) throw new Error("The host answered the approval unexpectedly.");
   io.out(`Approved "${pairing.controllerName}" as controller ${approved.approved.controllerId}: ${summary}.`);
+  const { controllerId } = approved.approved;
+  await askFullTerminal({
+    device: `"${pairing.controllerName}"`, capabilities: [...Object.values(repositories).flat(), ...(preparation?.capabilities ?? [])],
+    enrolled: status.enrollment !== null, ask: prompt, out: io.out,
+    allow: async () => (await callHostAdmin(layout.root, { op: "grants.full-terminal", controllerId, allowed: true })).ok,
+  });
   return HOST_CLI_EXIT.ok;
 }
 

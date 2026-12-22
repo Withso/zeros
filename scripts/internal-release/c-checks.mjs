@@ -1,16 +1,21 @@
 export const phases = [
   "installed", "paired", "cloneAgain", "publication", "files", "hunks", "stash", "refs", "reset",
   "cherryPick", "revert", "merge", "abort", "rebase", "agentBranch", "liveHistory", "paging",
-  "setup", "run", "accessLost", "hostKilled", "noSurvivors", "restart",
+  "terminal", "setup", "run", "accessLost", "hostKilled", "noSurvivors", "restart",
 ];
 
 const steps = new Set([...phases, "runner", "cleanup", "enroll", "resume", "reconnect", "access", "worktree", "open-chat",
-  "ssh-keygen", "ssh-key-acl", "ssh-config", "ssh-listen", "ssh-select", "ssh-grant", "ssh-unknown", "ssh-clone", "ssh-clear"]);
+  "ssh-keygen", "ssh-key-acl", "ssh-config", "ssh-listen", "ssh-select", "ssh-grant", "ssh-session", "ssh-unknown", "ssh-clone", "ssh-clear"]);
+const commands = new Set(["resolve-conflict", "create-branch", "rename-branch", "switch-branch", "unexpected"]);
+const tools = new Set(["entered", "not-found", "refused", "shell-error", "exit", "empty", "other", "no-result"]);
+const probes = new Set(["unknown-host", "permissions", "public-key", "configuration", "not-found", "connection", "negotiation", "other"]);
+const exit = code => Number.isInteger(code) && code >= 0 && code <= 0xffffffff;
+const effects = new Set(["not-started", "started", "git-failed", "git-ok", "conflict-remains", "crlf", "different-text"]);
 const files = new Set(["native-c.test.mjs", "shared-release.mjs", "shared-peers.mjs", "c-git.mjs", "c-ssh.mjs", "c-live.mjs", "c-scripts.mjs"]);
 
 // The parent rereads a file in a home where scripts have run. Only closed vocabularies may reach stdout.
 const operations = new Set(`clone-key.set clone-key.clear preparation.allow repository.prepare workspace.create workspace.access workspace.list chats.summariesForFolder
-chats.upsert messages.window AGENT_PROMPT answer connect workspace.setupInfo workspace.rerunSetup workspace.stopSetup
+chats.upsert messages.window AGENT_PROMPT answer connect PTY_CREATE PTY_WRITE PTY_LIST PTY_KILL workspace.setupInfo workspace.rerunSetup workspace.stopSetup
 workspace.startRun workspace.runInfo workspace.runLog workspace.stopRun git.fetch git.push git.status git.diff git.discard
 git.clean git.commit git.changeCounts git.changeLineCounts git.restore git.hasChanges git.show git.blame git.log git.stage
 git.unstage git.stageHunk git.unstageHunk git.discardHunk git.stashSave git.stashList git.stashApply git.stashPop git.stashDrop
@@ -46,10 +51,18 @@ reasons.add("command-failed");
 reasons.add("profile-permissions");
 
 function diagnostic(value) {
-  const { step, operation, reason, file, line, exitCode } = value ?? {};
+  const { step, operation, reason, file, line, exitCode, hostAlive, hostExitCode, reconnected } = value ?? {};
   return {
     step: steps.has(step) ? step : "runner",
     ...(Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 0xffffffff && { exitCode }),
+    ...(typeof hostAlive === "boolean" && { hostAlive,
+      hostExitCode: Number.isInteger(hostExitCode) && hostExitCode >= 0 && hostExitCode <= 0xffffffff ? hostExitCode : null,
+      hostResponding: value.hostResponding === true, relayEnded: value.relayEnded === true, reconnected: reconnected === true }),
+    ...(commands.has(value?.command) && { command: value.command }),
+    ...(tools.has(value?.tool) && { tool: value.tool, ...(exit(value.toolExit) && { toolExit: value.toolExit }) }),
+    ...(probes.has(value?.sshProbe) && { sshProbe: value.sshProbe, ...(exit(value.sshExit) && { sshExit: value.sshExit }) }),
+    ...(effects.has(value?.effect) && { effect: value.effect }),
+    ...(typeof value?.answered === "boolean" && { answered: value.answered, expired: value.expired === true, alreadyAnswered: value.alreadyAnswered === true }),
     ...(operations.has(operation) && { operation }),
     ...(reasons.has(reason) && { reason }),
     ...(files.has(file) && Number.isInteger(line) && line > 0 && line < 10000 && { file, line }),
@@ -58,16 +71,56 @@ function diagnostic(value) {
 
 export function journeyTrace() {
   let current = { step: "installed" };
+  const answered = new Set();
   return {
     step(step) { current = { step }; },
+    command(command) { current.command = command; },
+    tool(content) {
+      const text = typeof content === "string" ? content : JSON.stringify(content);
+      const code = /exit(?:ed)?(?:[ _-]?code| with (?:exit )?code| status)?["':= ]+(\d+)/i.exec(text ?? "");
+      current.toolExit = code ? Number(code[1]) : undefined;
+      current.tool = text === undefined ? "no-result" : !text.trim() ? "empty"
+        : /fixture-started/.test(text) ? "entered"
+        : /not found|cannot find|not recognized|no such file|enoent|could not find/i.test(text) ? "not-found"
+        : /refused|denied|reject|not allowed|disabled|access is denied/i.test(text) ? "refused"
+        : /syntax|unexpected token|invalid switch|cannot be processed|parsererror/i.test(text) ? "shell-error"
+        : code ? "exit" : "other";
+    },
+    sshProbe(code, text) {
+      current.sshExit = code;
+      current.sshProbe = /host key verification failed|host key is known for|host identification has changed/i.test(text) ? "unknown-host"
+        : /bad permissions|bad owner|unprotected private key|access is denied/i.test(text) ? "permissions"
+        : /permission denied|load key|authentication failed/i.test(text) ? "public-key"
+        : /config file|configuration option|bad configuration|unknown option|unsupported option|garbage at end/i.test(text) ? "configuration"
+        : /not found|no such file|enoent/i.test(text) ? "not-found"
+        : /unable to negotiate|no matching/i.test(text) ? "negotiation"
+        : /connection|kex_exchange|ssh_exchange|timed out/i.test(text) ? "connection" : "other";
+    },
+    effect(effect) { current.effect = effect; },
+    async attempt(step, check) {
+      this.step(step);
+      try { await check(); }
+      catch (error) { return this.failure(error); }
+    },
     watch(peer) {
       const device = { ...peer };
       for (const method of ["read", "operate", "answer", "connect"]) {
         device[method] = async (...args) => {
           const operation = method === "read" || method === "operate" ? args[0] : method;
-          const call = { step: current.step, operation };
+          const call = { step: current.step, operation, command: current.command };
+          if (method === "answer") {
+            call.tool = "no-result";
+            call.expired = args[0].expiresAt <= Date.now();
+            call.alreadyAnswered = answered.has(args[0].requestId);
+            call.answered = false;
+          }
           current = call;
           const reply = await peer[method](...args);
+          if (method === "answer") {
+            call.expired ||= reply?.reason === "expired";
+            call.answered = reply?.ok === true && reply.result?.answered === true;
+            if (call.answered) answered.add(args[0].requestId);
+          }
           if (reply?.ok === false) call.reason = reasons.has(reply.error?.code) ? reply.error.code : reply.reason;
           return reply;
         };
@@ -80,7 +133,7 @@ export function journeyTrace() {
     },
     failure(error) {
       const command = cliCommands.get(current.step);
-      const call = { ...current, exitCode: error?.status };
+      const call = { ...current, exitCode: error?.status ?? error?.code };
       if (command && error) {
         const message = String(error.stderr ?? "").trim().replace(/^zeros host: /, "");
         call.operation = command;
@@ -100,8 +153,10 @@ export function journeyTrace() {
 export function report(platform, observed, completed, cleaned) {
   const checks = Object.fromEntries(phases.map(name => [name, observed?.[name] === true]));
   const ssh = observed?.ssh === "not available" ? "not available" : observed?.ssh === true;
-  const passed = completed && cleaned && Object.values(checks).every(Boolean);
+  const failures = Array.isArray(observed?.failures) ? observed.failures.slice(0, phases.length).map(diagnostic) : [];
+  const passed = completed && cleaned && !failures.length && Object.values(checks).every(Boolean);
   const sshFailure = observed?.sshFailure && diagnostic(observed.sshFailure);
   return { platform, ok: passed && !!ssh && !sshFailure, checks, ssh, cleaned,
-    ...(sshFailure && { sshFailure }), ...((!passed || (!ssh && !sshFailure)) && { failure: diagnostic(observed?.failure) }) };
+    ...(sshFailure && { sshFailure }), ...(failures.length && { failures }),
+    ...((!passed || (!ssh && !sshFailure)) && { failure: failures[0] ?? diagnostic(observed?.failure) }) };
 }

@@ -124,7 +124,7 @@ it("rechecks the file and device consent at dispatch and never lets another devi
   writeFileSync(file, "work");
   consent();
   const params = { paths: ["extra"], expectedDigests: [digest("work")], expectedIndexFingerprint: (await c.status()).indexFingerprint };
-  expect((await run("git.clean", params, other)).ok).toBe(false);
+  expect(await run("git.clean", params, other)).toMatchObject({ ok: false, error: { code: "untracked-files-not-granted" } });
   for (const change of [() => writeFileSync(file, "new"), () => c.host.hostDb.prepare("DELETE FROM host_device_consents WHERE controller_id=?").run(first.controllerId)]) {
     writeFileSync(file, "work");
     let checks = 0;

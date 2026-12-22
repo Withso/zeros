@@ -62,7 +62,7 @@ it("points at the failed Git assertion in the source file", async () => {
     trace.step("files");
     const first = trace.watch({ operate: async () => ({ ok: false, reason: "binding-changed" }) });
     const unexpected = () => { throw Error("Expected the stale discard assertion first"); };
-    const failure = await gitCases({ cwd, first, read: async () => ({}), git: () => "", host: {}, dest: {},
+    const failure = await gitCases({ cwd, first, trace, read: async () => ({}), git: () => "", host: {}, dest: {},
       change: unexpected, mark: unexpected }, unexpected).catch(trace.failure);
     if (!failure) throw Error("Missing Git failure");
     expect(failure).toMatchObject({ step: "files", operation: "git.discard", reason: "binding-changed", file: "c-git.mjs" });
@@ -100,12 +100,72 @@ it("never reports arbitrary command output or a planted exit code", async () => 
   expect(JSON.stringify(report("linux", observed, false, false))).not.toContain("private");
 });
 
-it("never changes permissions on a key with another name", () => {
+it("never changes permissions on a key with another name", async () => {
   const dir = mkdtempSync(join(tmpdir(), "zeros-client-"));
   try {
     const file = join(dir, "client");
     writeFileSync(file, "fixture");
     linkSync(file, join(dir, "another"));
-    expect(() => protectClientKey(dir)).toThrow("Unexpected client file");
+    await expect(protectClientKey(dir)).rejects.toThrow("Unexpected client file");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("reports a live controller disconnect separately from a host exit", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-grant");
+  const diagnostic = await trace.ssh(async () => { throw { code: 2 }; });
+  const check = (hostAlive: boolean, hostExitCode: number | null, reconnected: boolean) => {
+    const sshFailure = { ...diagnostic, hostAlive, hostExitCode, reconnected, private: "hidden" };
+    return report("win32", { sshFailure }, false, true).sshFailure;
+  };
+  expect(check(true, null, true)).toMatchObject({ step: "ssh-grant", exitCode: 2, hostAlive: true, hostExitCode: null, reconnected: true });
+  expect(check(false, 7, false)).toMatchObject({ hostAlive: false, hostExitCode: 7, reconnected: false });
+  expect(JSON.stringify(check(false, 7, false))).not.toContain("hidden");
+});
+
+it("distinguishes an allowed command with a wrong effect from a refused answer and keeps the first failure", async () => {
+  const trace = journeyTrace();
+  const request = { expiresAt: Date.now() + 60_000, requestId: "private" };
+  const peer = trace.watch({ answer: async () => ({ ok: true, result: { answered: true } }) });
+  const failures = [];
+  const first = await trace.attempt("rebase", async () => {
+    trace.command("resolve-conflict");
+    await peer.answer(request);
+    trace.effect("git-failed");
+    throw Error("private");
+  });
+  failures.push(first);
+  const later = await trace.attempt("agentBranch", async () => {
+    trace.command("create-branch");
+    await trace.watch({ answer: async () => ({ ok: false, reason: "expired" }) }).answer({ ...request, expiresAt: 1 });
+    throw Error("private");
+  });
+  failures.push(later);
+  let continued = false;
+  await trace.attempt("paging", async () => { continued = true; });
+  expect(continued).toBe(true);
+  const summary = report("win32", { failures, paging: true, restart: true, ssh: true }, true, true);
+  expect(summary).toMatchObject({ ok: false, failure: { step: "rebase", command: "resolve-conflict", expired: false,
+    answered: true, alreadyAnswered: false, effect: "git-failed" }, failures: [first, {
+    step: "agentBranch", command: "create-branch", reason: "expired", expired: true, answered: false,
+  }] });
+  expect(JSON.stringify(summary)).not.toContain("private");
+});
+
+it("keeps only fixed shell and SSH outcomes, including tool and client exits", () => {
+  const trace = journeyTrace();
+  trace.step("rebase");
+  trace.tool([{ type: "text", text: "bash: C:/private/check.cmd: command not found\n<metadata>exit_code: 127</metadata>" }]);
+  expect(trace.failure()).toEqual({ step: "rebase", tool: "not-found", toolExit: 127 });
+  trace.tool("The user rejected permission to execute C:/private/name");
+  expect(trace.failure()).toEqual({ step: "rebase", tool: "refused" });
+  trace.tool("fixture-started\nCommand exited with code 1");
+  expect(trace.failure()).toEqual({ step: "rebase", tool: "entered", toolExit: 1 });
+  trace.step("ssh-unknown");
+  trace.sshProbe("255", "No ED25519 host key is known for [private] and you have requested strict checking.");
+  expect(trace.failure()).toEqual({ step: "ssh-unknown", sshProbe: "unknown-host" });
+  trace.sshProbe(255, "Bad permissions. Try removing permissions for user: private");
+  expect(trace.failure()).toEqual({ step: "ssh-unknown", sshProbe: "permissions", sshExit: 255 });
+  const untrusted = { step: "agentBranch", tool: "secret", toolExit: "private", sshExit: -1, sshProbe: "private" };
+  expect(report("win32", { failures: [untrusted] }, false, true).failure).toEqual({ step: "agentBranch" });
 });

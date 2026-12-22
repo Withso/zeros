@@ -915,6 +915,7 @@ describe("account-bound queued delivery", () => {
   it.each(["forgotten", "revoked"] as const)("clears a %s host's saved history and keeps its unsent prompts", async how => {
     const { h, c, session, scope, draft, queue } = await queued();
     const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    cache.keep(true);
     const other = { ...scope, hostId: randomUUID() };
     const page = { method: "history" as const, messages: [{ id: "m1", role: "agent" as const, text: "answer" }], before: null };
     for (const target of [scope, { ...scope, accessRevision: "r2" }, other]) await cache.store(target, page);
@@ -933,6 +934,7 @@ describe("account-bound queued delivery", () => {
   it("clears again on the next pairing change when saved history could not be cleared", async () => {
     const { c, scope } = await queued();
     const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    cache.keep(true);
     await cache.store(scope, { method: "history", messages: [], before: null });
     const lock = acquireExclusiveLock({
       file: join(c.profile.root, "workspace-history.lock"), record: { kind: "zeros.workspace.storage.v1" }, classify: () => "live",

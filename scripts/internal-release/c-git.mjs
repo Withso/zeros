@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 
-export async function gitCases({ host, cwd, git, read, change, first, dest, mark }, agent) {
+export async function gitCases({ host, cwd, git, read, change, first, dest, mark, trace }, agent) {
   const head = () => git("rev-parse", "HEAD");
   const base = head(), path = "shared.txt", file = join(cwd, path);
   const text = () => readFileSync(file, "utf8");
@@ -184,6 +184,7 @@ export async function gitCases({ host, cwd, git, read, change, first, dest, mark
     } else {
       expect(text()).toContain("<<<<<<<");
       await agent("Resolve the conflict", "git checkout --theirs -- shared.txt");
+      if (text() !== "ours\n") trace.effect(text() === "ours\r\n" ? "crlf" : text().includes("<<<<<<<") ? "conflict-remains" : "different-text");
       expect(text()).toBe("ours\n");
       await stage();
       await stale(finish, pending);

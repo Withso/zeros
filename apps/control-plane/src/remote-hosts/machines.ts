@@ -40,6 +40,13 @@ const proofInvalid = () => new HttpError(403, "machine_proof_invalid", "The key 
 const limited = (what: string) => new HttpError(409, "machine_limit", `This computer has reached its limit of ${what}`);
 const tooLarge = () => new HttpError(409, "machine_directory_full",
   "This computer has too many people and projects for one list. Remove some people or projects first.");
+const changed = () => new HttpError(409, "machine_changed", "Who can use this computer changed. Check it, then try again.");
+type PersonTerms = Pick<Input<typeof RemoteMachinePersonSchema>, "trusted" | "fullTerminal" | "projects">;
+const sameTerms = (one: PersonTerms | null, other: PersonTerms | null) => {
+  const text = (terms: PersonTerms | null) => JSON.stringify(terms && [terms.trusted, terms.fullTerminal, terms.projects
+    .map(row => [row.projectId, [...row.capabilities].sort(), row.otherWorkspaces, row.workspaceLimit]).sort(([a], [b]) => String(a) < String(b) ? -1 : 1)]);
+  return text(one) === text(other);
+};
 const kindOf = (row: Pick<MachineRow, "org_id">) => row.org_id ? "organization" as const : "personal" as const;
 
 /** A name as a host shows it: no character that hides or reorders others, and never an email address instead. */
@@ -259,15 +266,17 @@ export class RemoteMachines {
 
   settings(userId: string, machineId: string, input: Input<typeof RemoteMachineSettingsSchema>): Promise<void> {
     return this.edit(userId, machineId, "remote_machine.changed", async (tx, machine) => {
-      const { name, ...rules } = input;
+      const { name, expected, ...rules } = input;
       if (!machine.org_id && Object.keys(rules).length)
         throw new HttpError(409, "machine_personal", "Those settings are for an organization's computer");
+      if ((expected?.trustedPeople ?? machine.trusted_people) !== machine.trusted_people || (expected?.offlineHistory ?? machine.offline_history) !== machine.offline_history ||
+        (expected?.maxAgeMs !== undefined && expected.maxAgeMs !== Number(machine.max_age_ms))) throw changed();
       await tx.query(`UPDATE remote_machines SET name = coalesce($2, name), trusted_people = coalesce($3, trusted_people),
         offline_history = coalesce($4, offline_history), max_age_ms = coalesce($5, max_age_ms) WHERE id = $1`,
       [machineId, name ?? null, rules.trustedPeople ?? null, rules.offlineHistory ?? null, rules.maxAgeMs ?? null]);
       if (rules.trustedPeople === false)
         await tx.query("UPDATE remote_machine_people SET trusted = false, full_terminal = false WHERE machine_id = $1 AND trusted", [machineId]);
-      return { fields: Object.keys(input) };
+      return { fields: Object.keys(input).filter(field => field !== "expected") };
     });
   }
 
@@ -275,7 +284,15 @@ export class RemoteMachines {
   setPerson(userId: string, machineId: string, personId: string, input: Input<typeof RemoteMachinePersonSchema>): Promise<void> {
     return this.edit(userId, machineId, "remote_machine.person_set", async (tx, machine) => {
       if (!machine.org_id) throw new HttpError(409, "machine_personal", "A personal computer has only its owner");
-      if (input.trusted && !machine.trusted_people) throw new HttpError(409, "machine_trust_off", "Allow trusted people on this computer first");
+      if (input.expected !== undefined) {
+        const now = (await factsOf(tx, machine)).members.find(person => person.accountId === personId) ?? null;
+        if (!sameTerms(input.expected, now)) throw changed();
+      }
+      if (input.trusted && !machine.trusted_people) {
+        if (!input.allowTrust) throw new HttpError(409, "machine_trust_off", "Allow trusted people on this computer first");
+        await tx.query("UPDATE remote_machines SET trusted_people = true WHERE id = $1", [machineId]);
+        await audit(tx, machine.org_id, userId, "remote_machine.changed", { machine_id: machineId, fields: ["trustedPeople"] });
+      }
       const member = (await tx.query("SELECT 1 FROM organization_members WHERE org_id = $1 AND user_id = $2 FOR KEY SHARE", [machine.org_id, personId])).rowCount;
       if (!member) throw new HttpError(404, "not_found", "That person is not in this organization");
       const projects = input.projects.map(project => project.projectId);
@@ -301,6 +318,9 @@ export class RemoteMachines {
   removePerson(userId: string, machineId: string, personId: string): Promise<void> {
     return this.edit(userId, machineId, "remote_machine.person_removed", async (tx, machine) => {
       if (!machine.org_id) throw new HttpError(409, "machine_personal", "A personal computer has only its owner");
+      const people = (await factsOf(tx, machine)).members.filter(person => roleAtLeast(person.role, "admin"));
+      if (people.length === 1 && people[0]!.accountId === personId)
+        throw new HttpError(409, "machine_last_administrator", "This is the last person here who can administer this computer. Add another first.");
       await tx.query("DELETE FROM remote_machine_people WHERE machine_id = $1 AND user_id = $2", [machineId, personId]);
       return { user_id: personId };
     });

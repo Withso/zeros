@@ -1,7 +1,8 @@
-import { execFileSync, fork } from "node:child_process";
+import { execFile, execFileSync, fork } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { expect } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { bundle, config } from "../../apps/relay/test/staging-worker";
@@ -83,7 +84,10 @@ export async function install(root, mark, commands) {
     cli("agents", "install", "opencode");
     model = await scriptedOpenCodeModel({ folder, profile, executable: managedOpenCode(folder).executable }, commands);
   }
-  return { folder, repo, profile, node, script, cli, git, env, model };
+  // The fixture also pumps the Relay, including the host's control replies, on this event loop.
+  const command = (...args) => promisify(execFile)(node, ["--no-global-search-paths", script, ...args],
+    { cwd: folder, env, windowsHide: true, timeout: 150_000 });
+  return { folder, repo, profile, node, script, cli, command, git, env, model };
 }
 
 export async function localRelay(host, cleanup) {
@@ -132,7 +136,10 @@ export async function localRelay(host, cleanup) {
     child.on("message", value => { if (value.channel === "host-admin") replies.set(value.id, value); });
     async function admin(action, input = {}) {
       const id = randomUUID();
-      child.send({ channel: "host-admin", id, action, ...input });
+      if (!child.connected) throw Error("Host stopped");
+      child.send({ channel: "host-admin", id, action, ...input }, error => {
+        if (error) replies.set(id, { ok: false });
+      });
       await expect.poll(() => replies.has(id) || child.exitCode !== null, { timeout: 45_000 }).toBe(true);
       const reply = replies.get(id);
       replies.delete(id);
@@ -146,7 +153,10 @@ export async function localRelay(host, cleanup) {
     if (mode === "provision") await registerDevRoom(options, slot.ticket);
     connector = await RelayConnector.connect(options);
     await admin("publish");
-    return { identity, admin, pid: child.pid, provider: () => providerRunning(child.pid) };
+    let relayEnded = false;
+    void connector.ended.then(() => { relayEnded = true; });
+    const status = () => ({ relayEnded, hostAlive: child.exitCode === null && child.signalCode === null, hostExitCode: child.exitCode });
+    return { identity, admin, pid: child.pid, status, provider: () => providerRunning(child.pid) };
   }
   async function stop(crash = false) {
     if (!running) return;
