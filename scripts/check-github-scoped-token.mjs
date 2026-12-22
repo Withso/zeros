@@ -6,7 +6,7 @@
 //   GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET   the Dev App's
 //   GITHUB_USER_TOKEN     a test person's App user token (ghu_), not a PAT
 //   GITHUB_REPOSITORY     owner/name both may push to
-//   GITHUB_OTHER          a second repository of that owner the person can read
+//   GITHUB_OTHER          a second, private repository of that owner the person can read
 //
 // Run it from this checkout. It writes nothing to GitHub and prints results
 // and timings, never a token.
@@ -30,7 +30,14 @@ const call = (path, authorization, init = {}) => fetch(api + path, {
   headers: { accept: "application/vnd.github+json", "content-type": "application/json", "user-agent": "zeros-control-plane", authorization },
 });
 const status = async reply => { await reply.body?.cancel(); return reply.status; };
-const reads = async (token, target) => (await status(await call(`/repos/${target}`, "Bearer " + token))) === 200;
+/** Only GitHub's own refusal means no access. An outage or a rate limit looks the same as a limited token, so it ends the check. */
+async function reads(token, target) {
+  const reply = await call(`/repos/${target}`, "Bearer " + token);
+  if ([200, 401, 404].includes(reply.status)) return (await status(reply)) === 200;
+  const limited = reply.headers.get("x-ratelimit-remaining") === "0" || reply.headers.has("retry-after") || /rate limit/i.test(await reply.text());
+  if (reply.status === 403 && !limited) return false;
+  throw new Error(`can't tell: GitHub answered ${reply.status}`);
+}
 const revoke = async token => (await status(await call(`/applications/${id}/token`, basic,
   { method: "DELETE", body: JSON.stringify({ access_token: token }) }))) === 204;
 async function scoped() {
@@ -46,11 +53,15 @@ async function git(token) {
   const env = { PATH: process.env.PATH, HOME: "/nonexistent", GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: header, GIT_CONFIG_KEY_1: "credential.helper", GIT_CONFIG_VALUE_1: "" };
   try { await promisify(execFile)("git", ["push", "--dry-run", `${web}/${repository}.git`, "HEAD:refs/heads/zeros-token-check"], { env, timeout: 30_000 }); return true; }
-  catch { return false; }
+  catch (error) {
+    if (/Authentication failed|could not read Username|Invalid username or token|returned error: 40[134]|Repository not found/i.test(String(error?.stderr))) return false;
+    throw new Error("can't tell: Git got no answer about access");
+  }
 }
 
 const report = {}, live = [];
 try {
+  if (!await reads(user, other)) throw new Error("this person can't read GITHUB_OTHER, so it proves nothing about the limited token");
   const first = await scoped();
   live.push(first.token);
   report.separateToken = first.token !== user;

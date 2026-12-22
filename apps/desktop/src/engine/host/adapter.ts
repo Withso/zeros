@@ -3,6 +3,7 @@ import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueu
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
+import type { TerminalIsolation } from "./launch-decision";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -44,7 +45,7 @@ import {
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
-import { permitsHostAccess, type HostAccessDirectory } from "./workspace-access";
+import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
@@ -89,6 +90,8 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  /** Whom its workspace terminals may serve. Absent: it has none. */
+  readonly terminalIsolation?: TerminalIsolation;
   terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
     { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
   readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
@@ -274,7 +277,7 @@ export interface HostEventRouting {
 }
 
 export type HostRefusal =
-  | RemoteDenial | RemoteAuthorityRefusal | "not-available" | "invalid-params" | "outcome-unknown" | "failed" | "repository-unavailable";
+  | RemoteDenial | RemoteAuthorityRefusal | "full-terminal-required" | "not-available" | "invalid-params" | "outcome-unknown" | "failed" | "repository-unavailable";
 
 export type HostResult =
   | { ok: true; result: unknown; replayed?: true }
@@ -627,17 +630,22 @@ export class HostAdapter {
 
   /** Account policy can only narrow the existing paired grant. */
   private permits(session: RemotePrincipal, repository: string, capability: RemoteCapability, binding?: RemoteWorkspaceBinding): boolean {
+    return this.access(session, repository, capability, binding).ok;
+  }
+
+  private access(session: RemotePrincipal, repository: string, capability: RemoteCapability, binding?: RemoteWorkspaceBinding): Allowed {
+    const denied = { ok: false, reason: "capability-not-granted" } as const;
     try {
       let creator: string | undefined;
       if (binding) {
         const scope = this.deps.workspaceScope ? this.deps.workspaceScope(session.controllerId) : "repository";
-        if (scope !== "created" && scope !== "repository") return false;
+        if (scope !== "created" && scope !== "repository") return denied;
         if (scope === "created") creator = this.deps.bindings.creator?.(binding);
-        if (scope === "created" && creator !== session.controllerId) return false;
+        if (scope === "created" && creator !== session.controllerId) return denied;
       }
-      return !this.deps.access || permitsHostAccess(this.deps.access, session, repository, capability, binding);
+      return this.deps.access ? hostAccess(this.deps.access, session, repository, capability, binding) : { ok: true };
     } catch {
-      return false;
+      return denied;
     }
   }
 
@@ -663,6 +671,16 @@ export class HostAdapter {
     const repository = destination.kind === "repository" ? destination.repositoryId : binding?.repositoryId;
     const capability = remoteOperationCapability(request.operation);
     return repository && capability && this.permits(session, repository, capability, binding) ? grant : undefined;
+  }
+
+  /** Why an enrolled host's directory takes the grant away from this request. Null when it does not, or when the workspace is not theirs to see. */
+  private deniedByDirectory(session: RemotePrincipal, { operation, destination }: RemoteOperationRequest): HostRefusal | null {
+    if (!this.deps.access || destination.kind === "host") return null;
+    const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
+    const repository = destination.kind === "repository" ? destination.repositoryId : binding?.repositoryId;
+    const capability = remoteOperationCapability(operation);
+    const access = repository && capability ? this.access(session, repository, capability, binding) : null;
+    return access && !access.ok ? access.reason : null;
   }
 
   private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number): Promise<HostResult> {
@@ -703,7 +721,7 @@ export class HostAdapter {
     const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
     switch (decision.action) {
       case "reject":
-        return refuse(decision.reason);
+        return refuse(this.deniedByDirectory(session, request) ?? decision.reason);
       case "report-unknown":
         return refuse("outcome-unknown");
       case "replay": {
@@ -788,7 +806,7 @@ export class HostAdapter {
       digest: this.digest,
       now: this.now,
     });
-    if (!found.ok) return refuse(found.reason);
+    if (!found.ok) return refuse(this.deniedByDirectory(session, request) ?? found.reason);
     const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
     // Repository verification can run Git; recheck reads the grant again after it.
     const current = this.standing(session, found.capability, found.target, workspaceId);
@@ -1622,7 +1640,8 @@ export class HostAdapter {
         binding.generation !== target.bindingGeneration)
         return { ok: false, reason: "binding-changed" };
     }
-    if (!this.permits(session, target.repositoryId, capability, binding)) return { ok: false, reason: "capability-not-granted" };
+    const access = this.access(session, target.repositoryId, capability, binding);
+    if (!access.ok) return access;
     if (!approved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
     // Approval can run Git for seconds: the grant, and with it its expiry, is read again last.
     if (this.deps.access && (!this.permits(session, target.repositoryId, capability, binding) ||

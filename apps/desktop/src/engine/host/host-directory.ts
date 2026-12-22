@@ -12,6 +12,7 @@ import type { WorkspaceReservation } from "./bindings";
 import { DirectoryAge, type DirectoryClock } from "./directory-age";
 import { HostDirectoryStore } from "./directory-store";
 import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
+import { untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
 
 type Person = RemoteDirectory["members"][number];
@@ -26,6 +27,8 @@ export interface HostDirectoryDeps {
   /** Paired devices that may still connect, and the key each one proves. */
   devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined; pairedAt(controllerId: string): number | undefined };
   clock?: DirectoryClock;
+  /** Read when a terminal is asked for, since the host's shell is found after this. */
+  isolatedTerminal?: () => TerminalIsolation;
 }
 /** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
 export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
@@ -53,6 +56,8 @@ export class HostDirectory implements HostAccessDirectory {
   private people = new Map<string, Person>();
   private readonly listed = new Set<string>();
   private seen = new Map<string, string>();
+  /** The control plane knew less than this host, as after a restored backup. Told so, it answers with a higher revision. */
+  private behind = false;
 
   /** Null on a host nobody enrolled: grants alone decide there. */
   static open(deps: HostDirectoryDeps): HostDirectory | null {
@@ -166,6 +171,16 @@ export class HostDirectory implements HostAccessDirectory {
     return failure;
   }
 
+  launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities"> {
+    const person = this.person(controllerId) ?? null;
+    return {
+      machine: this.held?.machine.kind ?? "organization", person,
+      fullTerminalAccepted: this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = 'full-terminal'").get(controllerId) !== undefined,
+      isolatedTerminal: this.deps.isolatedTerminal?.() ?? "none",
+      untrustedCanEdit: this.held ? untrustedCanEdit(this.held, sharing) : true,
+    };
+  }
+
   /** Records whose a new workspace is, private to them, with its reservation. */
   reserved({ operationId, workspaceId, repositoryId }: Pick<WorkspaceReservation, "operationId" | "workspaceId" | "repositoryId">): void {
     const receipt = this.deps.db.prepare("SELECT controller_id FROM remote_receipts WHERE operation_id = ?").get(operationId) as { controller_id: string } | undefined;
@@ -182,7 +197,7 @@ export class HostDirectory implements HostAccessDirectory {
    */
   question(atOnce = false): DirectoryQuestion {
     const clock = this.clock;
-    const wait = !atOnce && this.held !== null && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4));
+    const wait = this.held !== null && (this.behind || !atOnce && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4)));
     const nonce = randomBytes(32).toString("base64url");
     const payload = canonicalRemoteJson({
       ...this.deps.identity, nonce, at: clock.wall(), formats: { ...REMOTE_DIRECTORY_FORMATS },
@@ -213,6 +228,7 @@ export class HostDirectory implements HostAccessDirectory {
       signed: parsed.data.directory, trust, nonce, held: this.held,
       audience: { ...this.deps.identity, hostKey: this.deps.signer.publicKey },
     });
+    this.behind = !answer.ok && answer.reason === "older";
     if (!answer.ok) return answer;
     if (answer.directory.machine.machineId !== this.machineId) return { ok: false, reason: "wrong-host" };
     this.trust = trust;

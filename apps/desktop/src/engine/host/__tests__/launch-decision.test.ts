@@ -12,7 +12,7 @@ const LETTERS: Record<string, string> = {
 const row = (facts: Partial<LaunchFacts>) => HOST_LAUNCHES.map(launch => {
   const answer = decideLaunch(launch, {
     capabilities: ALL, machine: "organization", person: { trusted: false, fullTerminal: false },
-    fullTerminalAccepted: false, isolatedTerminal: true, untrustedCanEdit: false, ...facts,
+    fullTerminalAccepted: false, isolatedTerminal: "anyone", untrustedCanEdit: false, ...facts,
   });
   return LETTERS[answer.ok ? answer.shell : answer.reason] ?? "?";
 }).join("");
@@ -24,38 +24,45 @@ const trustedFull = { trusted: true, fullTerminal: true };
 describe("every launch, for everyone who may use all of a repository", () => {
   it.each([
     // machine, person, accepted on the host, isolated terminal proven, an untrusted person can edit → agent mcp terminal setup run
-    [null, null, false, true, false, "FFIcc"],
-    [null, null, false, false, false, "FFxcc"],
-    [null, null, true, true, false, "FFFFF"],
-    [null, null, true, false, false, "FFFFF"],
+    [null, null, false, "anyone", false, "FFIcc"],
+    [null, null, false, "none", false, "FFxcc"],
+    [null, null, true, "anyone", false, "FFFFF"],
+    [null, null, true, "none", false, "FFFFF"],
 
-    ["personal", untrusted, false, true, false, "FFIcc"],
-    ["personal", untrusted, false, false, false, "FFxcc"],
-    ["personal", untrusted, true, true, false, "FFFFF"],
-    ["personal", untrusted, true, false, false, "FFFFF"],
+    ["personal", untrusted, false, "anyone", false, "FFIcc"],
+    ["personal", untrusted, false, "none", false, "FFxcc"],
+    ["personal", untrusted, true, "anyone", false, "FFFFF"],
+    ["personal", untrusted, true, "none", false, "FFFFF"],
 
-    ["organization", untrusted, false, true, false, "xxIxx"],
-    ["organization", untrusted, false, false, false, "xxxxx"],
-    ["organization", untrusted, true, true, false, "xxIxx"],
-    ["organization", untrusted, true, false, false, "xxxxx"],
-    ["organization", untrusted, true, true, true, "xxIxx"],
-    ["organization", untrusted, true, false, true, "xxxxx"],
+    ["organization", untrusted, false, "anyone", false, "xxIxx"],
+    ["organization", untrusted, false, "none", false, "xxxxx"],
+    ["organization", untrusted, true, "anyone", false, "xxIxx"],
+    ["organization", untrusted, true, "none", false, "xxxxx"],
+    ["organization", untrusted, true, "anyone", true, "xxIxx"],
+    ["organization", untrusted, true, "none", true, "xxxxx"],
 
-    ["organization", trusted, false, true, false, "FFIcc"],
-    ["organization", trusted, false, false, false, "FFxcc"],
-    ["organization", trusted, true, true, false, "FFIcc"],
-    ["organization", trusted, true, true, true, "FxIxx"],
-    ["organization", trusted, false, false, true, "Fxxxx"],
+    ["organization", trusted, false, "anyone", false, "FFIcc"],
+    ["organization", trusted, false, "none", false, "FFxcc"],
+    ["organization", trusted, true, "anyone", false, "FFIcc"],
+    ["organization", trusted, true, "anyone", true, "FxIxx"],
+    ["organization", trusted, false, "none", true, "Fxxxx"],
 
-    ["organization", trustedFull, false, true, false, "FFIcc"],
-    ["organization", trustedFull, false, false, false, "FFxcc"],
-    ["organization", trustedFull, true, true, false, "FFFFF"],
-    ["organization", trustedFull, true, false, false, "FFFFF"],
-    ["organization", trustedFull, true, true, true, "FxIxx"],
-    ["organization", trustedFull, true, false, true, "Fxxxx"],
+    ["organization", trustedFull, false, "anyone", false, "FFIcc"],
+    ["organization", trustedFull, false, "none", false, "FFxcc"],
+    ["organization", trustedFull, true, "anyone", false, "FFFFF"],
+    ["organization", trustedFull, true, "none", false, "FFFFF"],
+    ["organization", trustedFull, true, "anyone", true, "FxIxx"],
+    ["organization", trustedFull, true, "none", true, "Fxxxx"],
 
-    ["organization", null, true, true, false, "mmmmm"],
-    ["personal", null, true, true, false, "mmmmm"],
+    // A shell that runs, but isn't proved to keep people apart on this system.
+    [null, null, false, "trusted", false, "FFIcc"],
+    ["personal", untrusted, false, "trusted", false, "FFIcc"],
+    ["organization", trusted, false, "trusted", false, "FFIcc"],
+    ["organization", trusted, true, "trusted", true, "FxIxx"],
+    ["organization", untrusted, true, "trusted", false, "xxxxx"],
+
+    ["organization", null, true, "anyone", false, "mmmmm"],
+    ["personal", null, true, "anyone", false, "mmmmm"],
   ] as const)("%s machine, %o, accepted %s, isolated %s, untrusted editor %s: %s",
     (machine, person, fullTerminalAccepted, isolatedTerminal, editor, expected) => {
       expect(row({ machine, person, fullTerminalAccepted, isolatedTerminal, untrustedCanEdit: editor })).toBe(expected);
@@ -64,7 +71,7 @@ describe("every launch, for everyone who may use all of a repository", () => {
   it("never gives a full shell to someone not trusted, or where someone not trusted can edit", () => {
     const either = [true, false];
     for (const launch of HOST_LAUNCHES) for (const fullTerminal of either) for (const fullTerminalAccepted of either)
-      for (const isolatedTerminal of either) for (const editor of either) for (const isTrusted of either) {
+      for (const isolatedTerminal of ["none", "trusted", "anyone"] as const) for (const editor of either) for (const isTrusted of either) {
         if (isTrusted && (!editor || launch === "agent")) continue;
         const answer = decideLaunch(launch, {
           capabilities: ALL, machine: "organization", person: { trusted: isTrusted, fullTerminal },
@@ -81,7 +88,7 @@ describe("what the device was granted comes first", () => {
     ["terminal", ["read", "edit", "terminal"]], ["setup", ["read", "edit", "terminal"]], ["run", ["read", "edit", "terminal"]],
   ])("%s needs %o, each of them", (launch, needed) => {
     const facts: LaunchFacts = {
-      capabilities: needed, machine: "organization", person: trustedFull, fullTerminalAccepted: true, isolatedTerminal: true, untrustedCanEdit: false,
+      capabilities: needed, machine: "organization", person: trustedFull, fullTerminalAccepted: true, isolatedTerminal: "anyone", untrustedCanEdit: false,
     };
     expect(decideLaunch(launch, facts)).toEqual({ ok: true, shell: "full" });
     for (const missing of needed)
@@ -90,7 +97,7 @@ describe("what the device was granted comes first", () => {
 
   it("refuses a launch it doesn't know", () => {
     expect(decideLaunch("browser" as HostLaunch, {
-      capabilities: ALL, machine: null, person: null, fullTerminalAccepted: true, isolatedTerminal: true, untrustedCanEdit: false,
+      capabilities: ALL, machine: null, person: null, fullTerminalAccepted: true, isolatedTerminal: "anyone", untrustedCanEdit: false,
     })).toEqual({ ok: false, reason: "capability-not-granted" });
   });
 });

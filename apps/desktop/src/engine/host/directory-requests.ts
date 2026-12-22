@@ -24,15 +24,20 @@ const SLEPT_MS = 15_000;
 /** An answer with nothing new that came sooner did not wait, so asking again at once would never stop. */
 const HELD_MS = 5_000;
 const SPACING_MS = 250;
+/** The longest wait after refusals: how late a removal can be once the control plane answers again. */
+const LONGEST_WAIT_MS = 5 * 60_000;
 
-/** Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit and never follows a redirect. */
-export function askDirectoryAt(origin: string, fetcher: typeof fetch = fetch): AskDirectory {
+/**
+ * Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit
+ * and never follows a redirect. `headers`: a Dev preview names its lease.
+ */
+export function askDirectoryAt(origin: string, options: { headers?: Record<string, string>; fetcher?: typeof fetch } = {}): AskDirectory {
   const url = new URL("/host/v1/directory", origin);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("A directory is only asked for over HTTPS");
   return async (question, signal) => {
-    const response = await fetcher(url, {
-      method: "POST", redirect: "error", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(question),
+    const response = await (options.fetcher ?? fetch)(url, {
+      method: "POST", redirect: "error", signal, headers: { ...options.headers, "content-type": "application/json" }, body: JSON.stringify(question),
     });
     if (response.status !== 200 || !response.body) {
       await response.body?.cancel().catch(() => undefined);
@@ -129,7 +134,7 @@ export class DirectoryRequests {
         this.retry.next({ kind: "connected" });
         pause = changed ? SPACING_MS : Math.max(SPACING_MS, this.timing.held - (performance.now() - started));
       } catch (error) {
-        pause = this.hurry ? 0 : this.failed(error);
+        pause = this.hurry ? 0 : Math.min(this.failed(error), LONGEST_WAIT_MS);
       }
       if (!this.stopped && !this.hurry && pause > 0) await this.sleep(pause);
     }

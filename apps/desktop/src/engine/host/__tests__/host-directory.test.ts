@@ -11,7 +11,7 @@ import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir, works
 import { hostDeviceSigner, type HostKeyStore } from "../device-key-store";
 import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
-import { askDirectoryAt, type DirectoryProblem } from "../directory-requests";
+import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type DirectoryProblem } from "../directory-requests";
 import { openHostStateDb } from "../host-db";
 import { HostDirectory } from "../host-directory";
 import { composeHostServices, serveHost, type ComposedHostServices, type HostServeProfile } from "../serve";
@@ -169,9 +169,38 @@ describe("an enrolled host", () => {
     host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
     await answered(host);
     const workspaceId = await workspaceOf(host, host.people.priya), chatId = randomUUID();
-    expect(await run(host, host.people.priya, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } })).toMatchObject({ ok: false });
-    expect(await run(host, host.people.priya, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).toMatchObject({ ok: false });
+    const refused = { ok: false, reason: "isolation-unavailable" };
+    expect(await run(host, host.people.priya, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } })).toEqual(refused);
+    expect(await run(host, host.people.priya, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).toEqual(refused);
+    expect(await run(host, host.people.priya, "PTY_CREATE", workspaceDestination(workspaceId), { cols: 80, rows: 24 })).toEqual(refused);
     expect(host.port.starts).toBe(0);
+    expect(host.profile.hostDb.prepare("SELECT count(*) FROM remote_receipts").pluck().get()).toBe(1);
+    // Trusted from the next directory on, and until the one after.
+    host.plane.publish({ members: [host.arun, host.priya] });
+    await answered(host);
+    const { turnId } = await turnOf(host, host.people.priya, workspaceId);
+    host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
+    await vi.waitFor(() => expect(host.port.cancels).toEqual([turnId]));
+  });
+
+  it("opens the separated terminal for someone not trusted only where it is proved to keep people apart", async () => {
+    const host = await enrolledHost();
+    host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
+    await answered(host);
+    const theirs = await workspaceOf(host, host.people.priya), mine = await workspaceOf(host, host.people.arun);
+    const opened: string[] = [];
+    host.port.terminal = async (native, _repository, _scope, _command, authorized) => {
+      if (authorized()) opened.push(native);
+      return { terminalId: randomUUID() };
+    };
+    const open = (principal: RemotePrincipal, id: string) => run(host, principal, "PTY_CREATE", workspaceDestination(id), { cols: 80, rows: 24 });
+    host.port.terminalIsolation = "trusted";
+    expect(await open(host.people.priya, theirs)).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(await open(host.people.arun, mine)).toMatchObject({ ok: true });
+    host.port.terminalIsolation = "anyone";
+    expect(await open(host.people.priya, theirs)).toMatchObject({ ok: true });
+    expect(await open(host.people.priya, mine)).toEqual({ ok: false, reason: "unknown-workspace" });
+    expect(opened).toHaveLength(2);
   });
 
   it("follows a new signing key, and after a restart still knows which it follows", async () => {
@@ -288,8 +317,8 @@ describe("an answer", () => {
       db, signer, identity: { hostId: HOST, profileId: PROFILE }, clock: at.clock,
       devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone, pairedAt: () => 0 },
     })!;
-    const answer = (nonce: string) => ({ state: "directory", keys: [], directory: issuer.sign({
-      format: 1, audience: { hostId: HOST, profileId: PROFILE, hostKey: signer.publicKey }, revision: 1, nonce, issuedAt: 0, maxAgeMs: DAY,
+    const answer = (nonce: string, revision = 1) => ({ state: "directory", keys: [], directory: issuer.sign({
+      format: 1, audience: { hostId: HOST, profileId: PROFILE, hostKey: signer.publicKey }, revision, nonce, issuedAt: 0, maxAgeMs: DAY,
       machine: { machineId: MACHINE, kind: "organization", ownerId: ORG, trustedPeople: true, offlineHistory: "prohibited" }, projects: [],
       members: [{ accountId: ARUN, name: "Arun", role: "member", trusted: false, fullTerminal: false, git: null, devices: [phone], projects: [] }],
     }) });
@@ -315,12 +344,43 @@ describe("an answer", () => {
     expect(directory.refusal("phone")).toBe("directory-expired");
   });
 
+  it("older than what it holds makes the next question say what that is, so a restored control plane can pass it", () => {
+    const { directory, answer, at } = open();
+    const first = directory.question();
+    directory.take(answer(first.nonce, 7), first);
+    at.sleep(2 * HOUR);
+    const asked = () => { const question = directory.question(); return { question, after: (JSON.parse(question.signed.payload) as { after: number | null }).after }; };
+    const stale = asked();
+    expect(stale.after).toBe(null);
+    expect(directory.take(answer(stale.question.nonce, 3), stale.question)).toEqual({ ok: false, reason: "older" });
+    const next = asked();
+    expect(next.after).toBe(7);
+    expect(directory.take(answer(next.question.nonce, 8), next.question)).toMatchObject({ ok: true, fresh: true });
+  });
+
   it("about another machine is refused, though it is signed for this host", () => {
     const { directory, answer } = open(randomUUID());
     const question = directory.question();
     expect(directory.take(answer(question.nonce), question)).toEqual({ ok: false, reason: "wrong-host" });
     expect(directory.refusal("phone")).toBe("directory-required");
   });
+});
+
+it("asks at least every five minutes while it is refused, so a removal is not an hour late afterwards", async () => {
+  vi.useFakeTimers();
+  try {
+    let asked = 0, refused = true;
+    const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
+      async () => { asked++; if (refused) throw new DirectoryNotAnswered(403); return {}; }, { random: () => 1 });
+    requests.start();
+    await vi.advanceTimersByTimeAsync(2.5 * HOUR);
+    refused = false;
+    const before = asked;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(asked).toBeGreaterThan(before);
+    expect(before).toBeLessThan(40);
+    await requests.stop();
+  } finally { vi.useRealTimers(); }
 });
 
 describe("a personal machine", () => {

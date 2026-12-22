@@ -187,6 +187,7 @@ describeDirectHost("preparing a repository on an empty host", () => {
       member: (_controller, repositoryId) => repositoryId === "elsewhere" ? undefined
         : { accountId: "account", projectId: "project", otherWorkspaces: false, trustedMachine: true, capabilities: PREPARED },
       refusal: () => null, sharing: () => undefined,
+      launchFacts: () => ({ machine: kind, person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     };
     const steps = hostServeSteps({ root: profile });
     const running = await serveHost({ ...steps, composeServices: opened => composeHostServices(opened, { ...opened.identity, access }) });
