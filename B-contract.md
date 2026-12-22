@@ -282,23 +282,31 @@ Under `/v1/remote-hosts/machines`, signed in: list, enroll, read, change setting
 
 ### From the command line
 
-On the host itself: `zeros host enroll`, `release`, `enrollment`, `people list|set|remove|trust`, `projects create` and `repositories place`.
+On the host itself: `zeros host enroll`, `release`, `enrollment`, `people list|set|remove|trust`, `projects create`, `repositories place`, and `workspaces owners|assign`.
 
 - **A host is enrolled and released while it is stopped.** The rest work while it runs, and reach it in seconds.
 - **Enrolling is safe to repeat.** If the answer is lost, asking again names the same machine.
 - **Releasing** first ends every device's access, then forgets whose each workspace was, who it was shared with, its projects and the devices it listed. If Zeros can't be reached, `--this-computer-only` does the host's part.
+- **A workspace whose owner left, or made before the host was enrolled,** gets an owner with `workspaces assign`, only at the machine. `workspaces owners` lists each one's id, repository and owner, never its title, branch or files. Who else sees it stays, and the new owner's own limit doesn't stop it.
 - **Removing someone who wasn't trusted, or trusting them,** prints which workspaces they could change files in until then.
 
 ### What a device is told
 
-- **`accessRevision`** is made from what this person may read and since when: the workspace, how they see it (as owner, by share, by project) and their project's own revision, which moves only when Read or "other people's workspaces" changes. Allowing more, or changing someone else's access, never moves it.
+- **`accessRevision`** is made from what this person may read and since when: the workspace, how they see it (as owner, by share, by project) and their project's own revision, which moves only when Read or "other people's workspaces" changes. For someone who sees it by project, it counts from when the workspace opened to the project, so a new owner is nothing new to them. Allowing more, or changing someone else's access, never moves it.
 - **`changed` and `removed`** name only workspaces that connection was shown. While the host just can't tell who has access (`directory-expired`), both stay empty, so nothing is deleted.
 - **`not-a-member`** is only for a device that was listed here and no longer is. Any other device hears `device-not-listed`, and keeps what it saved.
 - **`expiresInMs`** is sent again each time the host proves its list, at least hourly.
 - **Someone who loses a project** loses what was shared with them in it, also when they get the project back.
 
+### A device and Zeros
+
+- **The app registers its key** when it pairs, and when an enrolled host says it doesn't list this device, which covers pairings made before enrollment. That same Connect goes on once the host hears it.
+- **Pairing never waits for it.** If Zeros can't be reached, the person sees `device-not-listed`, nothing saved is deleted, and the app tries again after 5 seconds, 30 seconds, 2 minutes, then every 5 minutes for about an hour. The next Connect starts it again.
+- **What Zeros learns:** only about enrolled computers. The app asks which ones this person may use, compares them on the device, by the key the person checked when pairing, and says nothing about any other paired computer.
+- **Signed out, or another account:** nothing is registered.
+- **Forgetting a computer** in the app takes its key off the list, if Zeros can be reached.
+
 ### Not built
 
-- **Registering a device from the app.** The route and the proof exist, but no app calls them. Until one does, no real device is let into an enrolled host.
 - The full terminal's question in the pairing step, waiting for the shell and its wording.
 - Real isolation for agents (milestone D).
