@@ -62,6 +62,10 @@ export function waitForInvitation(output: Readable): Promise<string> {
 export async function localModel() {
   const prompt = "Remote check " + randomUUID(), reply = "Reply " + randomUUID();
   const local = "Local check " + randomUUID(), again = "Still here " + randomUUID();
+  const step = (name: string) => ({ ask: `${name} ` + randomUUID(), done: "Done " + randomUUID(), write: randomUUID() });
+  /** Each asks for a command: one is sent from the other computer, one from this Mac. `slow` answers until it is stopped. */
+  const sent = step("Change remotely"), typed = step("Change locally"), slow = "Talk slowly " + randomUUID();
+  const talk = { started: false, ended: false };
   let seen = 0;
   const server = createServer(async (req, res) => {
     try {
@@ -76,11 +80,30 @@ export async function localModel() {
       const last = JSON.stringify(messages.filter((m: { role: string }) => m.role === "user").at(-1)) ?? "";
       const remote = tools?.length && last.includes(prompt);
       if (remote) seen++;
+      const say = (delta: object, finish_reason: string | null = null) => res.write("data: " + JSON.stringify({
+        id: "chat", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
+      if (tools?.length && last.includes(slow)) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.once("close", () => { talk.ended = true; });
+        talk.started = true;
+        for (let n = 0; n < 300 && !talk.ended; n++) { say({ role: "assistant", content: `word${n} ` }); await sleep(200); }
+        return void res.end();
+      }
+      const change = tools?.length ? [sent, typed].find(({ ask }) => last.includes(ask)) : undefined;
+      if (change) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        if (messages.at(-1)?.role === "tool") { say({ role: "assistant", content: change.done }); say({}, "stop"); }
+        else {
+          say({ role: "assistant", tool_calls: [{ index: 0, id: "call_" + change.write, type: "function",
+            function: { name: "shell", arguments: JSON.stringify({ command: `printf %s ${change.write} > README.md`, description: "Write local proof" }) } }] });
+          say({}, "tool_calls");
+        }
+        return void res.end("data: [DONE]\n\n");
+      }
       const content = remote ? reply : tools?.length && last.includes(local) ? again : "Local proof";
       res.writeHead(200, { "content-type": "text/event-stream" });
-      for (const [delta, finish_reason] of [[{ role: "assistant", content }, null], [{}, "stop"]])
-        res.write("data: " + JSON.stringify({ id: "chat", object: "chat.completion.chunk", created: 1, model,
-          choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
+      say({ role: "assistant", content });
+      say({}, "stop");
       res.end("data: [DONE]\n\n");
     } catch { res.destroy(); }
   });
@@ -94,7 +117,7 @@ export async function localModel() {
     provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
       options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
   };
-  return { prompt, reply, local, again, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
+  return { prompt, reply, local, again, sent, typed, slow, talk, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
     env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }
@@ -247,7 +270,8 @@ export async function runOwnMacProof(input: {
     await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
     await back(page);
     stage("open");
-    await page.getByRole("button", { name: /^Open workspace .*, / }).click({ timeout });
+    const openRemote = () => page.getByRole("button", { name: /^Open workspace .*, / }).first().click({ timeout });
+    await openRemote();
     const dock = page.locator("[data-remote-chat-dock]:visible");
     await dock.waitFor({ timeout });
     stage("remote");
@@ -255,6 +279,37 @@ export async function runOwnMacProof(input: {
     await dock.getByRole("button", exact("Send message")).click({ timeout });
     await visibleOnce(page, model.reply);
     await visibleOnce(page, model.prompt);
+    const card = page.locator("[data-permission-card]:visible");
+    const approve = async (done: string) => {
+      await card.getByRole("button", { name: /Approve once/ }).click({ timeout: 40_000 });
+      await visibleOnce(page, done);
+    };
+    stage("approve");
+    await dock.getByRole("textbox", exact("Message")).fill(model.sent.ask, { timeout });
+    await dock.getByRole("button", exact("Send message")).click({ timeout });
+    await approve(model.sent.done);
+    stage("changes");
+    await page.getByText("Changes", { exact: true }).first().click({ timeout });
+    await page.getByText(model.sent.write).filter({ visible: true }).last().waitFor({ timeout });
+    const editor = page.locator('[data-composer-ask] [contenteditable="true"]:visible');
+    const typeLocally = async (text: string) => {
+      await local.click({ timeout });
+      await dock.waitFor({ state: "hidden", timeout });
+      await editor.click({ timeout });
+      await page.keyboard.insertText(text);
+      await page.keyboard.press("Enter");
+    };
+    stage("stop");
+    await typeLocally(model.slow);
+    await until(() => model.talk.started, 40_000);
+    await openRemote();
+    await page.getByText(/word\d/).filter({ visible: true }).first().waitFor({ timeout });
+    await page.getByRole("button", exact("Stop agent")).first().click({ timeout });
+    await until(() => model.talk.ended);
+    stage("answer");
+    await typeLocally(model.typed.ask);
+    await openRemote();
+    await approve(model.typed.done);
     stage("local");
     await local.click({ timeout });
     await dock.waitFor({ state: "hidden", timeout });
@@ -267,7 +322,6 @@ export async function runOwnMacProof(input: {
     process.kill(pid, "SIGKILL");
     await until(() => connector(owner.pid, engine) !== pid);
     stage("survival");
-    const editor = page.locator('[data-composer-ask] [contenteditable="true"]:visible');
     await editor.click({ timeout });
     await page.keyboard.insertText(model.local);
     await page.keyboard.press("Enter");
