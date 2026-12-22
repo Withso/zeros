@@ -105,7 +105,7 @@ async function checkout() {
     indexFingerprint: string; files: { path: string; index: string; worktree: string }[];
     operation: { kind: string; target: string | null } | null;
   }>;
-  return { folder, repo, path, git, base, workspaceId, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
+  return { folder, repo, path, git, base, workspaceId, scope, nativeWorkspaceId, repositories, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
 }
 
 it("commits as each initiator without changing the checkout or earlier commits", async () => {
@@ -402,4 +402,17 @@ it("refuses a merge commit without a Git identity on the host, and still fast-fo
   c.git(c.repo, "config", "user.email", "test@example.invalid");
   expect(await c.change("git.continue", continuing)).toEqual({ state: "merged", sha: c.head() });
   expect(c.git(c.path, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([ours, conflicting]);
+});
+
+it("joins only the enrolled workspace's own fetched ref without a launch publisher", async () => {
+  const c = await checkout();
+  const port = new RealHostEnginePort(c.repositories, () => {});
+  const target = c.publish({ "downloaded.txt": "incoming" });
+  const change = { operation: "git.merge" as const, params: { mode: "ff-only" as const, expectedHead: c.base, expectedTarget: target } };
+  const merge = (workspaceId: string, enrolled: boolean) =>
+    port.changeCheckout(c.nativeWorkspaceId, "web", change, () => true, { ...c.scope, workspaceId, enrolled });
+  expect(await merge(c.workspaceId, false)).toBeNull();
+  expect(await merge(randomUUID(), true)).toBeNull();
+  expect(await merge(c.workspaceId, true)).toEqual({ state: "merged", sha: target });
+  expect(c.head()).toBe(target);
 });

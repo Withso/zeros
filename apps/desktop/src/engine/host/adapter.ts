@@ -110,7 +110,7 @@ export interface HostEnginePort {
   readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
   readonly publishingEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean }): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -739,7 +739,7 @@ export class HostAdapter {
         ("modeId" in checked.data || "modelId" in checked.data)))) return refuse("not-available");
     const transfer = request.operation === "git.fetch" || request.operation === "git.push";
     if (transfer && !this.deps.access && "intent" in checked.data) return refuse("invalid-params");
-    if (((transfer && !this.deps.access) || request.operation === "git.merge") &&
+    if (!this.deps.access && (transfer || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
@@ -1972,7 +1972,7 @@ export class HostAdapter {
       const scope = { ...session, workspaceId, bindingGeneration: target.bindingGeneration };
       const change = async (current: () => boolean, publishing?: PublishBinding) =>
         this.deps.port.changeCheckout?.(native, target.repositoryId, request, current, {
-          ...scope, ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
+          ...scope, ...(this.deps.access && { enrolled: true }), ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
         });
       let result;
       if (this.deps.access && (request.operation === "git.push" || request.operation === "git.fetch")) {

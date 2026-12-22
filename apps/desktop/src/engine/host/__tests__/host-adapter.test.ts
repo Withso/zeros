@@ -2897,6 +2897,29 @@ describe("shared host turns", () => {
     expect(host.ledger.get(prompt.input.operationId)).toBeUndefined();
   });
 
+  it("keeps checkout authorship for an enrolled personal computer's commits, merges and agents without GitHub", async () => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    const capabilities: typeof ALL = [...COMMAND, "commit-local"];
+    host.directory.machine = { kind: "personal", id: senderId };
+    host.directory.member = () => ({ accountId: senderId, projectId: null, trustedMachine: true, otherWorkspaces: true, capabilities, git: null });
+    host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: ME }, visibility: "private", sharedWith: [] });
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    const sha = "a".repeat(40);
+    const commit = vi.fn(async (...args: unknown[]) => (args[2] as { operation: string }).operation === "git.merge"
+      ? { state: "merged", sha } : { sha, branch: "main" });
+    Object.assign(host.port, { changeCheckout: commit });
+    const message = request("git.commit", host.destination, { message: "local", expectedIndexFingerprint: "a".repeat(64) });
+    expect.soft(await host.run(message)).toMatchObject({ ok: true });
+    const merge = request("git.merge", host.destination, { mode: "ff-only", expectedHead: sha, expectedTarget: sha });
+    expect.soft(await host.run(merge)).toMatchObject({ ok: true });
+    expect.soft(commit.mock.calls.every(call => !("gitActor" in (call[4] as object)))).toBe(true);
+    await host.run(host.send(me, "local author"));
+    await flush();
+    expect(host.start.mock.calls[1]?.[0]).toEqual(expect.objectContaining({ gitActor: undefined }));
+  });
+
   it("requires the sender's current Git identity and never trusts a supplied name", async () => {
     const host = await sharedChat();
     const capabilities: RemoteGrant["repositories"][string] = [...ALL, "commit-local"];

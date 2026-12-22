@@ -785,7 +785,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean }) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
     return withHostGitActor(scope?.gitActor, () => withWorkspaceGitMutation(proof.path, async () => {
@@ -854,7 +854,7 @@ export class RealHostEnginePort implements HostEnginePort {
         if (request.operation === "git.merge" || request.operation === "git.continue" || request.operation === "git.abort") {
           let result;
           if (request.operation === "git.merge") {
-            if (!scope || !this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })) return null;
+            if (!scope || (!scope.enrolled && (!this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })))) return null;
             const branch = "zeros/" + scope.workspaceId;
             result = await mergeIncoming(proof.path, "refs/remotes/" + branch, request.params,
               `Merge remote-tracking branch '${branch}'`, beforeSpawn);
