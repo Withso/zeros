@@ -848,6 +848,203 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN DELETE FROM host_prepared_repositories WHERE controller_id = NEW.controller_id; END;
     `,
   },
+  {
+    version: 21,
+    name: "people, visibility and the prompt queue",
+    sql: `
+      -- ── Messages ──
+      -- What became of every accepted prompt, for its receipt's answers.
+      -- 'running': given to an agent, however that turn ended. It says
+      -- nothing about the text, and may be deleted only once its receipt is.
+      CREATE TABLE host_prompt_states (
+        operation_id      TEXT PRIMARY KEY CHECK (operation_id = lower(operation_id)),
+        -- NULL on a host nobody enrolled: the sender is then the device.
+        sender_account    TEXT CHECK (sender_account = lower(sender_account)),
+        sender_controller TEXT NOT NULL,
+        state             TEXT NOT NULL CHECK (state IN ('queued', 'running', 'dropped')),
+        turn_id           TEXT UNIQUE,
+        CHECK (state <> 'queued' OR turn_id IS NULL),
+        CHECK (state <> 'running' OR turn_id IS NOT NULL)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_prompt_states_received BEFORE INSERT ON host_prompt_states
+        WHEN NOT EXISTS (SELECT 1 FROM remote_receipts WHERE operation_id = NEW.operation_id)
+          OR EXISTS (SELECT 1 FROM host_prompt_states WHERE operation_id = NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT, 'A prompt is recorded once, under its receipt'); END;
+      -- A start that never reached the agent is dropped after it was 'running'.
+      CREATE TRIGGER host_prompt_states_forward BEFORE UPDATE ON host_prompt_states
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.sender_account IS NOT OLD.sender_account
+          OR NEW.sender_controller IS NOT OLD.sender_controller OR OLD.state = 'dropped' OR (OLD.state = 'running' AND NEW.state = 'queued')
+          OR (NEW.state = 'running' AND OLD.state = 'running' AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A prompt only moves forward'); END;
+      CREATE TRIGGER host_prompt_states_kept BEFORE DELETE ON host_prompt_states
+        WHEN EXISTS (SELECT 1 FROM remote_receipts WHERE operation_id = OLD.operation_id)
+        BEGIN SELECT RAISE(ABORT, 'A prompt is known as long as its receipt'); END;
+
+      -- The text of the prompts still waiting or running, in order. A row goes
+      -- as soon as its prompt ends, in the same transaction as its state. One
+      -- left with a turn after a restart was interrupted.
+      CREATE TABLE host_prompt_queue (
+        operation_id        TEXT PRIMARY KEY REFERENCES host_prompt_states(operation_id),
+        workspace_id        TEXT NOT NULL,
+        binding_generation  INTEGER NOT NULL CHECK (binding_generation > 0),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT NOT NULL,
+        chat_id             TEXT NOT NULL,
+        -- Lowest first. A message that goes ahead of the others takes a lower one.
+        position            INTEGER NOT NULL,
+        grant_epoch         INTEGER NOT NULL CHECK (grant_epoch > 0),
+        -- The mode and model it was sent with; NULL is the agent's own default.
+        mode_id             TEXT,
+        model_id            TEXT,
+        prompt              TEXT NOT NULL CHECK (length(CAST(prompt AS BLOB)) BETWEEN 1 AND 100000),
+        -- Set once it runs.
+        turn_id             TEXT UNIQUE
+      ) WITHOUT ROWID;
+      CREATE UNIQUE INDEX host_prompt_queue_order ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id, position) WHERE turn_id IS NULL;
+      CREATE UNIQUE INDEX host_prompt_queue_running ON host_prompt_queue
+        (workspace_id, binding_generation, chat_id) WHERE turn_id IS NOT NULL;
+      CREATE TRIGGER host_prompt_queue_fixed BEFORE UPDATE ON host_prompt_queue
+        WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.repository_id IS NOT OLD.repository_id
+          OR NEW.native_workspace_id IS NOT OLD.native_workspace_id OR NEW.chat_id IS NOT OLD.chat_id
+          OR NEW.grant_epoch IS NOT OLD.grant_epoch OR NEW.mode_id IS NOT OLD.mode_id OR NEW.model_id IS NOT OLD.model_id
+          OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
+        BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
+
+      -- A chat someone stopped. Nothing waiting there starts until someone
+      -- resumes it or sends to it, which removes the row.
+      CREATE TABLE host_prompt_pauses (
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        paused_account     TEXT CHECK (paused_account = lower(paused_account)),
+        paused_controller  TEXT NOT NULL,
+        operation_id       TEXT NOT NULL REFERENCES remote_receipts(operation_id),
+        PRIMARY KEY (workspace_id, binding_generation, chat_id)
+      ) WITHOUT ROWID;
+
+      -- Who sent each 'user' entry: a steer can share a turn with someone
+      -- else's prompt. Beside the transcript, whose rows never change. An
+      -- entry from before this has none. Kept as long as the transcript.
+      CREATE TABLE host_transcript_senders (
+        turn_id           TEXT NOT NULL,
+        seq               INTEGER NOT NULL CHECK (seq > 0),
+        operation_id      TEXT NOT NULL REFERENCES remote_receipts(operation_id),
+        sender_account    TEXT CHECK (sender_account = lower(sender_account)),
+        sender_controller TEXT NOT NULL,
+        PRIMARY KEY (turn_id, seq)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_transcript_senders_fixed BEFORE UPDATE ON host_transcript_senders
+        BEGIN SELECT RAISE(ABORT, 'A message keeps its sender'); END;
+      CREATE TRIGGER host_transcript_senders_kept BEFORE DELETE ON host_transcript_senders
+        BEGIN SELECT RAISE(ABORT, 'A message keeps its sender'); END;
+
+      -- ── People ──
+      -- The one enrollment: the issuer key this host trusts, the last directory
+      -- it signed for this host, and how old that is. No row: nobody enrolled it.
+      CREATE TABLE host_directory (
+        singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
+        machine_id   TEXT NOT NULL CHECK (machine_id = lower(machine_id)),
+        key_sequence INTEGER NOT NULL CHECK (key_sequence > 0),
+        key          TEXT NOT NULL CHECK (length(key) = 43),
+        revision     INTEGER CHECK (revision > 0),
+        document     TEXT CHECK (json_valid(document) AND length(CAST(document AS BLOB)) <= 524288),
+        -- NULL: unknown, so it counts as over until the host is answered again.
+        age_ms       INTEGER CHECK (age_ms >= 0),
+        age_at       INTEGER,
+        enrolled_at  INTEGER NOT NULL,
+        CHECK ((revision IS NULL) = (document IS NULL)),
+        CHECK ((age_ms IS NULL) = (age_at IS NULL))
+      );
+      CREATE TRIGGER host_directory_forward BEFORE UPDATE ON host_directory
+        WHEN NEW.machine_id IS NOT OLD.machine_id OR NEW.enrolled_at IS NOT OLD.enrolled_at OR NEW.key_sequence < OLD.key_sequence
+          OR (NEW.key_sequence = OLD.key_sequence AND NEW.key IS NOT OLD.key)
+          OR (OLD.revision IS NOT NULL AND (NEW.revision IS NULL OR NEW.revision < OLD.revision))
+        BEGIN SELECT RAISE(ABORT, 'A directory and its key never go back'); END;
+      CREATE TRIGGER host_directory_not_replaced BEFORE INSERT ON host_directory
+        WHEN EXISTS (SELECT 1 FROM host_directory)
+        BEGIN SELECT RAISE(ABORT, 'This host is already enrolled'); END;
+      -- Without a directory each grant means what it says again, for every
+      -- workspace in the repository. So each device's access ends first.
+      CREATE TRIGGER host_directory_released BEFORE DELETE ON host_directory
+        WHEN EXISTS (SELECT 1 FROM host_controllers WHERE revoked_at IS NULL)
+        BEGIN SELECT RAISE(ABORT, 'End every device''s access before this host is released'); END;
+
+      -- The project each repository's workspaces belong to. An unplaced one is in none.
+      CREATE TABLE host_repository_projects (
+        repository_id TEXT PRIMARY KEY REFERENCES host_repositories(repository_id),
+        project_id    TEXT NOT NULL CHECK (project_id = lower(project_id)),
+        placed_at     INTEGER NOT NULL
+      ) WITHOUT ROWID;
+
+      -- Who made, owns and may see a workspace, written with the workspace's
+      -- reservation. One without a row is seen by nobody on an enrolled host.
+      CREATE TABLE remote_workspace_access (
+        workspace_id       TEXT PRIMARY KEY CHECK (workspace_id = lower(workspace_id)),
+        creator_account    TEXT NOT NULL CHECK (creator_account = lower(creator_account)),
+        -- NULL when the host's administrator assigned one made before enrollment.
+        creator_controller TEXT REFERENCES host_controllers(controller_id),
+        owner_account      TEXT NOT NULL CHECK (owner_account = lower(owner_account)),
+        owner_revision     INTEGER NOT NULL DEFAULT 1 CHECK (owner_revision > 0),
+        visibility         TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'shared', 'project')),
+        revision           INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER remote_workspace_access_forward BEFORE UPDATE ON remote_workspace_access
+        WHEN NEW.workspace_id IS NOT OLD.workspace_id OR NEW.creator_account IS NOT OLD.creator_account
+          OR NEW.creator_controller IS NOT OLD.creator_controller OR NEW.revision <> OLD.revision + 1
+          OR NEW.owner_revision <> OLD.owner_revision + (NEW.owner_account IS NOT OLD.owner_account)
+        BEGIN SELECT RAISE(ABORT, 'A workspace''s access changes one revision at a time'); END;
+      CREATE TRIGGER remote_workspace_access_kept BEFORE DELETE ON remote_workspace_access
+        BEGIN SELECT RAISE(ABORT, 'A workspace keeps its owner'); END;
+      -- 'since': the workspace's revision when this person was added, so being
+      -- removed and added again is never the same access.
+      CREATE TABLE remote_workspace_shares (
+        workspace_id TEXT NOT NULL REFERENCES remote_workspace_access(workspace_id),
+        account_id   TEXT NOT NULL CHECK (account_id = lower(account_id)),
+        since        INTEGER NOT NULL CHECK (since > 0),
+        PRIMARY KEY (workspace_id, account_id)
+      ) WITHOUT ROWID;
+
+      -- ── What a device may change or see beyond its grant ──
+      -- Branches, tags and stashes a workspace made, on every host. The
+      -- repository shares them between all its worktrees, so anything not here
+      -- is the host owner's. A stash is named by its commit, never its place.
+      CREATE TABLE host_workspace_refs (
+        repository_id TEXT NOT NULL REFERENCES host_repositories(repository_id),
+        kind          TEXT NOT NULL CHECK (kind IN ('branch', 'tag', 'stash')),
+        name          TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 1024),
+        workspace_id  TEXT NOT NULL,
+        recorded_at   INTEGER NOT NULL,
+        PRIMARY KEY (repository_id, kind, name),
+        CHECK (kind <> 'stash' OR (length(name) IN (40, 64) AND name NOT GLOB '*[^0-9a-f]*'))
+      ) WITHOUT ROWID;
+      CREATE INDEX host_workspace_refs_of ON host_workspace_refs (workspace_id);
+
+      -- What the host's owner accepted for one device, in words newer than the
+      -- ones it was paired under. No row: it keeps what it had. 'wording' is
+      -- the version of the text they were shown.
+      CREATE TABLE host_device_consents (
+        controller_id TEXT NOT NULL REFERENCES host_controllers(controller_id),
+        consent       TEXT NOT NULL CHECK (consent IN ('untracked-files', 'full-terminal')),
+        wording       INTEGER NOT NULL CHECK (wording > 0),
+        accepted_at   INTEGER NOT NULL,
+        PRIMARY KEY (controller_id, consent)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_device_consents_paired BEFORE INSERT ON host_device_consents
+        WHEN NOT EXISTS (SELECT 1 FROM host_controllers WHERE controller_id = NEW.controller_id AND revoked_at IS NULL)
+        BEGIN SELECT RAISE(ABORT, 'Only a paired device can be allowed more'); END;
+      CREATE TRIGGER host_device_consents_follow AFTER UPDATE OF revoked_at ON host_controllers WHEN NEW.revoked_at IS NOT NULL
+        BEGIN DELETE FROM host_device_consents WHERE controller_id = NEW.controller_id; END;
+
+      -- The one SSH key a personal host's owner named for cloning.
+      CREATE TABLE host_clone_key (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        file      TEXT NOT NULL CHECK (length(file) BETWEEN 2 AND 4096),
+        chosen_at INTEGER NOT NULL
+      );
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

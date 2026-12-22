@@ -55,8 +55,10 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * controller that holds the permission on a host whose owner chose a clone folder.
  * `grant-updates`: the host sends the grant as it stands (`RemoteGrantUpdateSchema` in remote-pairing.ts) once at the
  * start and after each change that keeps its epoch. A change of epoch still ends the session.
+ * `authority`: people, sharing, senders and the durable queue (remote-authority.ts). On a host someone enrolled, a session
+ * without it is refused with `update-required`.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

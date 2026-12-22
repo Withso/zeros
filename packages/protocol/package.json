@@ -17,6 +17,8 @@
     "./remote-pairing": "./src/remote-pairing.ts",
     "./remote-agents": "./src/remote-agents.ts",
     "./remote-repositories": "./src/remote-repositories.ts",
+    "./remote-authority": "./src/remote-authority.ts",
+    "./remote-directory": "./src/remote-directory.ts",
     "./relay/admission": "./src/relay/admission.ts",
     "./relay/pairing": "./src/relay/pairing.ts",
     "./relay/replies": "./src/relay/replies.ts",
