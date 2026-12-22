@@ -157,15 +157,59 @@ export async function stageArguments(root: string, paths: string[], stage: boole
   return write(["restore", "--staged", "--source=" + head]);
 }
 
+/** On a machine several people share: what was made in workspaces this person may see. */
+export interface ShownNames {
+  /** Read from Git's logs, so only a request about branches asks. */
+  branches(): Promise<ReadonlySet<string>>;
+  tag: ReadonlySet<string>;
+  stash: ReadonlySet<string>;
+}
+
+/** Branch names on the repository's remotes, each with the ref that holds what was pushed. */
+async function published(root: string): Promise<Map<string, string>> {
+  const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3) %(refname)%(if)%(symref)%(then) symbolic%(end)", "refs/remotes/"], options);
+  const refs = new Map<string, string>();
+  for (const [name, ref, symbolic] of stdout.split("\n").map(line => line.split(" ")))
+    if (name && ref && !symbolic && (!refs.has(name) || ref.startsWith("refs/remotes/origin/"))) refs.set(name, ref);
+  return refs;
+}
+/** The branch the repository's main folder has open. */
+const openInMain = async (root: string) => /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
+
+/**
+ * Whether a branch may be named to them: one of those, one on the
+ * repository's own remote, or the one its main folder has open. Any other is
+ * someone else's work, or the owner's, and is left out as if it were not there.
+ */
+export async function branchShown(root: string, shown: ShownNames): Promise<(name: string) => boolean> {
+  const pushed = await published(root), main = await openInMain(root), theirs = await shown.branches();
+  return name => theirs.has(name) || pushed.has(name) || name === main;
+}
+
+/**
+ * The one ref whose commits they may start from when they name a branch, or
+ * null as for one that does not exist. A branch they know only from the remote
+ * gives what was pushed: its newer commits here are still someone's own. The
+ * ref is whole, since Git reads a short name as a tag first.
+ */
+export async function branchStart(root: string, shown: ShownNames, name: string): Promise<string | null> {
+  const theirs = (await shown.branches()).has(name) || name === await openInMain(root), local = `refs/heads/${name}`;
+  if (theirs && (await runGitRead(root, ["for-each-ref", "--format=%(refname)", local], options)).stdout.split("\n").includes(local)) return local;
+  return (await published(root)).get(name) ?? null;
+}
+
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
-  floor: () => Promise<string>,
+  floor: () => Promise<string>, shown?: ShownNames,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
   const refs = async (namespace: "heads" | "remotes" | "tags") => {
-    const raw = await read("for-each-ref", "--count=" + (MAX_ENTRIES + 1), "--sort=refname", "--format=%(refname:strip=2)",
+    const hidden = shown && namespace !== "remotes";
+    const raw = await read("for-each-ref", ...(hidden ? [] : ["--count=" + (MAX_ENTRIES + 1)]), "--sort=refname", "--format=%(refname:strip=2)",
       "refs/" + namespace + "/");
-    const names = raw.split("\n").filter(Boolean);
+    const mayName = !hidden ? () => true : namespace === "tags" ? (name: string) => shown.tag.has(name) : await branchShown(root, shown);
+    // Left out before the limit, which would otherwise count them.
+    const names = raw.split("\n").filter(name => name && mayName(name));
     return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
   };
   switch (request.operation) {
@@ -289,10 +333,12 @@ export async function readCheckout(
     }
     case "git.stashList": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
+      if (shown && !shown.stash.size) return { stashes: [], truncated: false };
       const raw = await read("stash", "list", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%ct%x00%gs",
-        "--max-count=" + (limit + 1), "--skip=" + offset);
-      const fields = raw.split("\0");
+        ...(shown ? [] : ["--max-count=" + (limit + 1), "--skip=" + offset]));
+      let fields = raw.split("\0");
       if (fields.pop() !== "" || fields.length % 3) throw new Error("Invalid Git stash list");
+      if (shown) fields = fields.filter((_, i) => shown.stash.has(fields[i - i % 3]!)).slice(3 * offset);
       const stashes = [];
       for (let i = 0; i < fields.length && i < 3 * limit; i += 3) {
         const index = offset + i / 3;

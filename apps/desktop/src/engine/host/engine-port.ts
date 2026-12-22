@@ -1,4 +1,7 @@
+import { withHostGitActor } from "../git/host-git-environment";
+import type { HostGitActor } from "./git-actor";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
+import type { TerminalIsolation } from "./launch-decision";
 import type { HostTerminals, HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
@@ -8,7 +11,9 @@ import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { changeFile } from "./checkout-files";
-import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
+import { branchOrigins, sharedGitDir } from "./branch-origins";
+import { branchStart, bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
+import type { SeenWorkspaces } from "./adapter";
 import { pathspecBatches } from "./checkout-pathspecs";
 import { abortInProgress, concludeMerge, mergeIncoming } from "./checkout-merge";
 import { HostCheckoutUploads } from "./checkout-uploads";
@@ -150,6 +155,14 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   /**
+   * Nobody untrusted, on any system. The shell runs as the account that runs
+   * this host and everyone's agents, with no limit on its processes, memory or
+   * disk, so one person could stop the computer for all of them.
+   */
+  get terminalIsolation(): TerminalIsolation {
+    return this.terminals ? "trusted" : "none";
+  }
+  /**
    * Provider sign-ins, on a host with an inventory: terminals that run a
    * provider's own login outside any workspace sandbox. They need no terminal
    * backend; workspace shells stay in `terminals`.
@@ -222,12 +235,15 @@ export class RealHostEnginePort implements HostEnginePort {
    * that id is the record of how far this operation got. */
   async createWorkspace(input: {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
-    baseBranch?: string; prompt?: string; agentId?: string;
+    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces;
   }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT && !(this.sessions && isHostSessionProvider(input.agentId)))
       throw new HostEnginePortError("This host runs the fixture agent only.");
     const repoRoot = this.repositories.root(input.repositoryId);
     if (!repoRoot) throw new HostEnginePortError("That repository isn't approved on this host.");
+    const shown = this.shown(repoRoot, input.repositoryId, input.seen);
+    const baseBranch = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
+    if (baseBranch === null) throw new HostEnginePortError("That branch isn't here.");
     const created = await createWorkspace({
       repoRoot,
       repoSlug: hostRepositorySlug(input.repositoryId),
@@ -239,9 +255,11 @@ export class RealHostEnginePort implements HostEnginePort {
       agentId: FIXTURE_AGENT,
       preparedId: input.nativeWorkspaceId,
       hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
-      ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+      ...(baseBranch ? { baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
     });
+    const branch = getWorkspaceById(created.workspaceId)?.branch;
+    if (branch) this.repositories.refs.record(input, "branch", branch);
     return { nativeWorkspaceId: created.workspaceId };
   }
 
@@ -588,6 +606,32 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  get requiresCommandAccess() { return this.sessions !== null; }
+
+  promptScopeAllowed(scope: Parameters<HostTextTurns["allows"]>[0]) {
+    return this.textTurns?.allows(scope) ?? true;
+  }
+
+  async agentAvailable(chatId: string): Promise<boolean> {
+    const provider = this.chatProvider(chatId);
+    if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);
+    if (!this.agents || !isHostSessionProvider(provider)) return false;
+    await this.agents.list({ forLaunch: true });
+    return !!this.agents.runtime(provider);
+  }
+
+  chatProvider(chatId: string) {
+    return getChat(chatId)?.agentId ?? null;
+  }
+
+  chatChoice(chatId: string) {
+    return hostChatChoices.get(chatId);
+  }
+
+  async steerTurn(chatId: string, turnId: string, prompt: string, authorize: () => boolean) {
+    return this.sessions ? this.sessions.steer(chatId, turnId, prompt, authorize) : "queued" as const;
+  }
+
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
     if (this.sessions) return this.startSessionTurn(this.sessions, input);
     if (this.textTurns === null) return false;
@@ -609,7 +653,7 @@ export class RealHostEnginePort implements HostEnginePort {
       });
     }
     // Nothing is awaited between this check and the start.
-    if (!input.authorize()) return false;
+    if (!input.authorize() || input.dispatch?.() === false) return false;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
     return true;
   }
@@ -637,8 +681,8 @@ export class RealHostEnginePort implements HostEnginePort {
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
-      authorize,
+      prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, choice: input.choice, controllerId: input.scope?.controllerId,
+      authorize, dispatch: input.dispatch,
     });
   }
 
@@ -742,7 +786,38 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.stillOwned(proof) ? read : null;
   }
 
-  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead) {
+  /** `seen`: the workspaces of this repository a person may see, on a machine they share with others. */
+  private shown(root: string, repositoryId: string, seen: SeenWorkspaces | undefined): ShownNames | undefined {
+    if (!seen) return undefined;
+    const { tag, stash } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
+    return { tag, stash, branches: async () => this.branchesOf(await sharedGitDir(root), repositoryId, seen) };
+  }
+
+  private branchesOf(common: string, repositoryId: string, seen: SeenWorkspaces): ReadonlySet<string> {
+    const origins = branchOrigins(common), theirs = new Set<string>(), branch = new Set<string>();
+    for (const { workspaceId, nativeWorkspaceId } of seen) {
+      const checkout = getWorkspaceById(nativeWorkspaceId)?.path;
+      if (!checkout) continue;
+      theirs.add(checkout);
+      const { open, made } = origins.at(checkout);
+      if (open) branch.add(open);
+      // Kept, so the name stays theirs once the checkout and its log are gone.
+      for (const name of made) {
+        branch.add(name);
+        if (origins.madeIn(name) === checkout && !this.repositories.refs.owns({ repositoryId, workspaceId }, "branch", name)) this.repositories.refs.record({ repositoryId, workspaceId }, "branch", name);
+      }
+    }
+    const { branch: recorded } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
+    // A name can be deleted with Git and used again by someone else: a record is good only for the branch it was made for.
+    // Once Git no longer says when that was, as after 90 days, only having it open keeps it theirs.
+    for (const [name, at] of recorded) {
+      const maker = origins.madeIn(name), created = origins.created(name);
+      if (maker ? theirs.has(maker) : created !== null && created <= Math.floor(at / 1000)) branch.add(name);
+    }
+    return branch;
+  }
+
+  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
     const index = worktreeIndexIdentity(proof);
@@ -752,16 +827,16 @@ export class RealHostEnginePort implements HostEnginePort {
       const ws = getWorkspaceById(nativeWorkspaceId);
       if (!ws || !current()) throw new HostEnginePortError("Checkout changed.");
       return allChangesFloor(ws);
-    });
+    }, this.shown(proof.path, repositoryId, seen));
     return this.stillOwned(proof) && current() ? result : null;
   }
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
-    return withWorkspaceGitMutation(proof.path, async () => {
+    return withHostGitActor(scope?.gitActor, () => withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
       if (request.operation === "checkout.write") {
         const { path: name, expectedDigest } = request.params;
@@ -819,14 +894,15 @@ export class RealHostEnginePort implements HostEnginePort {
       try {
         if (request.operation === "git.fetch" || request.operation === "git.push") {
           const root = this.repositories.recordedRoot(repositoryId);
-          if (!root || !scope || !this.publishing) return null;
-          return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
+          const publishing = scope?.publishing ?? this.publishing;
+          if (!root || !scope || !publishing || !authorize()) return null;
+          return await exchangeBranch(publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn);
         }
         if (request.operation === "git.merge" || request.operation === "git.continue" || request.operation === "git.abort") {
           let result;
           if (request.operation === "git.merge") {
-            if (!scope || !this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })) return null;
+            if (!scope || (!scope.enrolled && (!this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })))) return null;
             const branch = "zeros/" + scope.workspaceId;
             result = await mergeIncoming(proof.path, "refs/remotes/" + branch, request.params,
               `Merge remote-tracking branch '${branch}'`, beforeSpawn);
@@ -840,6 +916,9 @@ export class RealHostEnginePort implements HostEnginePort {
           const ref = "refs/heads/" + name;
           const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
           await read("check-ref-format", ref);
+          const shown = this.shown(proof.path, repositoryId, scope?.seen);
+          const start = shown && await branchStart(proof.path, shown, name);
+          if (start === null || (start && start !== ref && await read("rev-parse", "--verify", start) !== expectedTarget)) return null;
           const branch = await read("symbolic-ref", "--quiet", "HEAD");
           if (branch !== "refs/heads/" + getWorkspaceById(nativeWorkspaceId)?.branch ||
               await read("rev-parse", "--verify", "HEAD") !== expectedHead ||
@@ -873,6 +952,9 @@ export class RealHostEnginePort implements HostEnginePort {
           const { name, expectedHead } = request.params;
           const ref = (request.operation === "git.createBranch" ? "refs/heads/" : "refs/tags/") + name;
           await runGitRead(proof.path, ["check-ref-format", ref]);
+          const namespace = request.operation === "git.createBranch" ? "refs/heads" : "refs/tags";
+          const existing = await runGitRead(proof.path, ["for-each-ref", "--format=%(refname:strip=2)", namespace]);
+          if (existing.stdout.split("\n").some(other => other.toLowerCase() === name.toLowerCase())) return null;
           const head = await runGitRead(proof.path, ["rev-parse", "--verify", "HEAD"]);
           if (head.stdout.trim() !== expectedHead) return null;
           // Verify HEAD and create the new ref in one Git transaction.
@@ -881,6 +963,7 @@ export class RealHostEnginePort implements HostEnginePort {
             input: `verify HEAD ${expectedHead}\noption no-deref\ncreate ${ref} ${expectedHead}\n`,
             beforeSpawn, timeoutMs: 15_000,
           });
+          if (scope) this.repositories.refs.record({ repositoryId, workspaceId: scope.workspaceId }, request.operation === "git.createBranch" ? "branch" : "tag", name);
           return { name, sha: expectedHead };
         }
         const { paths } = request.params;
@@ -901,7 +984,7 @@ export class RealHostEnginePort implements HostEnginePort {
         if (dispatched) throw new CheckoutUncertain();
         throw error;
       }
-    });
+    }));
   }
 
   private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView> {

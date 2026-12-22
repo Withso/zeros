@@ -7,6 +7,7 @@
  */
 import { z } from 'zod';
 import { messageSearchInput } from './message-search';
+import { RemoteSenderSchema } from './remote-people';
 import type { PermissionOptionKind, ToolCallStatus, ToolKind } from './agent-events';
 import {
   authorizeRemote,
@@ -55,8 +56,11 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * controller that holds the permission on a host whose owner chose a clone folder.
  * `grant-updates`: the host sends the grant as it stands (`RemoteGrantUpdateSchema` in remote-pairing.ts) once at the
  * start and after each change that keeps its epoch. A change of epoch still ends the session.
+ * `authority`: people, sharing, senders and the durable queue (remote-authority.ts). On a host someone enrolled, a session
+ * without it is refused with `update-required`.
+ * `operation-catalog`: the session may read which operations the host supports (remote-operation-catalog.ts).
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -391,6 +395,8 @@ export const RemoteMessageSearchParamsSchema = z.strictObject({
 
 const searchHit = z.strictObject({
   chatId: canonicalId, seq: z.int().positive(), recordedAt: time, text: z.string().min(1).max(REMOTE_SEARCH_MAX_BYTES),
+  /** Who wrote it, only to a session with `authority`. Null: written before the host kept senders. */
+  sender: RemoteSenderSchema.nullable().optional(),
 });
 export const RemoteMessageSearchResultSchema = z.strictObject({
   workspaceId: canonicalId, bindingGeneration: z.int().positive(),

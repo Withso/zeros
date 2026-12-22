@@ -305,7 +305,7 @@ describe('remote operation registry', () => {
   it('offers exactly the expected operations, each with its one capability', () => {
     const expected: Record<RemoteCapability, string[]> = {
       read: [
-        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'chats.list', 'chats.titleSeeds', 'chats.summariesForFolder',
+        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.list', 'chats.queue', 'chats.titleSeeds', 'chats.summariesForFolder',
         'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
         'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList',
@@ -319,7 +319,7 @@ describe('remote operation registry', () => {
       ],
       'push-publish': ['git.fetch', 'git.push'],
       'run-agent': [
-        'AGENT_PROMPT', 'AGENT_CANCEL', 'AGENT_STEER', 'AGENT_NEW_SESSION', 'AGENT_LOAD_SESSION', 'AGENT_CLOSE_SESSION',
+        'AGENT_PROMPT', 'AGENT_CANCEL', 'AGENT_STEER', 'AGENT_UNQUEUE', 'AGENT_RESUME_QUEUE', 'AGENT_NEW_SESSION', 'AGENT_LOAD_SESSION', 'AGENT_CLOSE_SESSION',
         'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'AGENT_BACKGROUND_TASK_OUTPUT', 'chats.upsert', 'chats.createChild',
         'agents.list', 'AGENT_SIGN_IN', 'AGENT_SIGN_IN_LINK', 'AGENT_SIGN_IN_CANCEL', 'agents.signIn',
       ],
@@ -327,7 +327,7 @@ describe('remote operation registry', () => {
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(82);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(88);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',

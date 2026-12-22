@@ -129,7 +129,7 @@ describeDirectHost("preparing a repository on an empty host", () => {
     expect(await prepare(plain, source)).toEqual({ ok: false, reason: "not-available" });
     // Past the session's own check, the adapter refuses it before any receipt.
     const { request, params } = prepareRequest(plain.principal, source);
-    expect(await running.services.adapter.operate(plain.principal, request, params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(await running.services.adapter.operate(plain.principal, request, params)).toEqual({ ok: false, started: false, reason: "capability-not-granted" });
     expect(running.profile.hostDb.prepare("SELECT COUNT(*) AS n FROM remote_receipts").get()).toEqual({ n: 0 });
     expect(left()).toEqual([]);
   });
@@ -185,8 +185,9 @@ describeDirectHost("preparing a repository on an empty host", () => {
     const access: HostAccessDirectory = {
       machine: { kind, id: kind === "personal" ? "account" : "organization" },
       member: (_controller, repositoryId) => repositoryId === "elsewhere" ? undefined
-        : { accountId: "account", epoch: 1, projectId: "project", otherWorkspaces: false, trustedMachine: true, capabilities: PREPARED },
-      creatorAccount: () => "account", sharing: () => undefined,
+        : { accountId: "account", projectId: "project", otherWorkspaces: false, trustedMachine: true, capabilities: PREPARED },
+      refusal: () => null, sharing: () => undefined,
+      launchFacts: () => ({ machine: kind, person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     };
     const steps = hostServeSteps({ root: profile });
     const running = await serveHost({ ...steps, composeServices: opened => composeHostServices(opened, { ...opened.identity, access }) });

@@ -69,3 +69,11 @@ describe("what each session's version is shown", () => {
     expect(readForSession({ operation: "agents.list" }, refused, true, false)).toBe(refused);
   });
 });
+
+it("sends search hit senders only to sessions speaking authority", () => {
+  const hit = { text: "hello", seq: 1, chatId: "chat", recordedAt: 1 };
+  const request = { operation: "messages.search" };
+  const read = { ok: true, result: { hits: [{ ...hit, sender: null }, { ...hit, sender: { name: "A" } }] } } as const;
+  expect(readForSession(request, read, true, true)).toEqual({ ok: true, result: { hits: [hit, hit] } });
+  expect(readForSession(request, read, true, true, true)).toEqual(read);
+});

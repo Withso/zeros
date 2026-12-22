@@ -1,3 +1,13 @@
+import { githubDeclined } from "../../shared/remote-github-confirmation";
+import type { GithubDialog } from "./github-dialog";
+import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
+import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
+import {
+  REMOTE_AUTHORITY_REFUSALS, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
+  RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
+  RemoteWorkspaceAccessSummarySchema,
+} from "@zeros/protocol/remote-authority";
+import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
@@ -134,6 +144,7 @@ export interface ControllerRelay {
 export type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
 
 export interface RemoteControllerDeps {
+  confirmGithub?: GithubConfirmation;
   account?: string;
   relay?: ControllerRelay;
   profile: ControllerProfile;
@@ -210,7 +221,7 @@ export type ConnectOutcome =
   | { ok: true; session: RemoteHostSession; reused?: true }
   | { ok: false; reading: RemoteHostStateReading };
 
-export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
+export type RemoteCallResult = { ok: boolean; started?: false; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
 
 export interface ConnectOptions {
   /**
@@ -274,6 +285,8 @@ interface UncertainSend {
 type Frame = Record<string, unknown> & { type?: unknown };
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+// Access checks, scoped-token propagation and Git can consume separate waits on the host.
+const GIT_TRANSFER_TIMEOUT_MS = 100_000;
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
 /** Events held while a session catches up; a host that sends more is not following the protocol. */
@@ -317,6 +330,7 @@ const RefusalSchema = z.object({
   ok: z.literal(false),
   reason: z.string().min(1).max(128),
   error: ErrorSchema.optional(),
+  started: z.literal(false).optional(),
 }).strict();
 const ResultSchema = z.union([
   z.object({ ok: z.literal(true), result: z.unknown().optional(), replayed: z.literal(true).optional() }).strict(),
@@ -335,6 +349,8 @@ const workspaceRow = {
   title: z.string().max(4096).nullable(),
   status: z.string().max(128),
   repository: z.object({ repositoryId: z.string().min(1).max(256), name: z.string().max(256) }).strict(),
+  /** On an enrolled host only. */
+  access: RemoteWorkspaceAccessSummarySchema.optional(),
 };
 const WorkspaceRowSchema = z.object(workspaceRow).strict();
 const PromptWorkspaceSchema = WorkspaceRowSchema.extend({
@@ -345,7 +361,7 @@ const SnapshotWorkspaceSchema = z.object({
 }).strict();
 const entry = { seq: count, turnId: uuid, recordedAt: time };
 const TranscriptEntrySchema = z.discriminatedUnion("kind", [
-  z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("user"), text: z.string(), sender: RemoteSenderSchema.nullable().optional() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("done"), stopReason: z.string().max(64) }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
@@ -376,14 +392,14 @@ const textEvent = z.object({ ...eventBase, kind: z.literal("text"), text: z.stri
 const refusedEvent = z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict();
 /** What a controller may see of agent activity on the host (`RemoteHostEvent`). */
 export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
-  textEvent,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
   refusedEvent,
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -427,7 +443,11 @@ const OPERATION_RESULTS = {
   ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
-  AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
+  AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
+  AGENT_UNQUEUE: RemoteUnqueueResultSchema,
+  AGENT_RESUME_QUEUE: RemoteResumeQueueResultSchema,
+  AGENT_STEER: RemoteSteerResultSchema,
+  "workspace.share": z.strictObject({ workspaceId: uuid }),
   AGENT_CANCEL: z.object({ cancelled: z.boolean() }).strict(),
   AGENT_SIGN_IN: terminalResults.PTY_CREATE,
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkResultSchema,
@@ -447,6 +467,8 @@ const READ_RESULTS = {
   PTY_LIST: terminalView,
   "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
   "workspace.get": WorkspaceRowSchema,
+  "workspace.access": RemoteWorkspaceAccessSchema,
+  "chats.queue": RemoteChatQueueSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file, whose line counts Git does not know.
@@ -490,13 +512,16 @@ export const RemoteAnswerResponseSchema = z.union([
 ]);
 
 /** A status answer for one operation; `unconfirmed` must name the operation asked about. */
-const statusSchema = (operation: RemoteOperationName) => z.discriminatedUnion("state", [
+const receiptStatus = (operation: RemoteOperationName) => z.discriminatedUnion("state", [
   z.object({ state: z.literal("unconfirmed"), operationId: uuid }).strict(),
   z.object({ state: z.literal("accepted") }).strict(),
   z.object({ state: z.literal("unknown") }).strict(),
   z.object({ state: z.literal("succeeded"), result: OPERATION_RESULTS[operation] }).strict(),
   z.object({ state: z.literal("failed"), error: ErrorSchema }).strict(),
 ]);
+
+const statusSchema = (operation: RemoteOperationName) => operation === "AGENT_PROMPT" || operation === "AGENT_STEER"
+  ? z.union([receiptStatus(operation), RemotePromptStatusSchema]) : receiptStatus(operation);
 
 /**
  * Refusals the host gives only before it claims a receipt, so the operation
@@ -702,7 +727,10 @@ export class RemoteHostController {
   /** Ended pairings whose pin or key could not be removed yet: retried on the next pairing change. */
   private readonly leftovers = new Set<string>();
 
+  readonly github: GithubAgreements;
+
   constructor(private readonly deps: RemoteControllerDeps) {
+    this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
@@ -1470,6 +1498,7 @@ export class RemoteHostController {
 
       const session = new RemoteHostSession(this, host, link, admitted.principal, admitted.grant, admitted.transcript, admitted.bootId, {
         timeoutMs: this.timeoutMs,
+        signer,
         alive: current,
         relay,
         announce: options.announce ?? CONTROLLER_SESSION_CAPABILITIES,
@@ -1494,7 +1523,9 @@ export class RemoteHostController {
       if (!started.ok || session.closed) {
         session.close();
         const reading = await session.ended;
-        const settled = !started.ok && reading.state === "unreachable" && reading.cause === "disconnected"
+        // What the host answered outlasts how its connection then ended, which each carrier names its own way.
+        const settled = !started.ok && reading.state === "unreachable" &&
+          (reading.cause === "disconnected" || Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, started.reason))
           ? { state: "unreachable" as const, cause: started.reason } : reading;
         return this.settle(hostId, settled, generation);
       }
@@ -1536,6 +1567,15 @@ export class RemoteHostController {
     const paired = this.deps.store.get(hostId);
     return !!paired && paired.pairingAlias === alias && paired.controllerId === controllerId &&
       (carrier === undefined || paired.carrier === carrier);
+  }
+
+  /** Proves this pairing's key to Zeros, for one account and enrolled computer (`remoteMachineDeviceProof`). Null once it can't. */
+  async machineProof(hostId: string, input: Parameters<typeof remoteMachineDeviceProof>[0]): Promise<string | null> {
+    const host = this.deps.store.get(hostId);
+    if (!host || !this.ownsAccount(input.accountId)) return null;
+    const signer = await this.deps.keys.load(host.pairingAlias).catch(() => null);
+    return signer && signer.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId)
+      ? signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input))) : null;
   }
 
   /** @internal The host's current grant as its session last confirmed it. A record that can't be kept is confirmed again at the next Connect. */
@@ -1721,6 +1761,7 @@ export class RemoteHostController {
 }
 
 export interface RemoteHostSessionOptions {
+  signer?: RemoteDeviceSigner;
   relay?: ControllerRelay;
   timeoutMs: number;
   /** See `ConnectOptions.announce`. */
@@ -1798,6 +1839,11 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
 function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "workspace.access":
+    case "workspace.share":
+      return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId;
+    case "chats.queue":
+      return asked.chatId === (result as { chatId: string }).chatId;
     case "PTY_LIST":
     case "PTY_RESIZE":
     case "PTY_WRITE":
@@ -1828,7 +1874,7 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const report = result as { branch: string; project: string; state: string; sha: string | null };
       const input = params as { expectedHead: string; project: string };
       if (destination?.kind !== "workspace" || report.branch !== "zeros/" + destination.workspaceId) return false;
-      return operation === "git.fetch" || (input.project === report.project &&
+      return (operation === "git.fetch" && !input.project) || (input.project === report.project &&
         (report.state !== "published" || report.sha === input.expectedHead));
     }
     case "git.checkoutBranch": {
@@ -1916,6 +1962,7 @@ export class RemoteHostSession {
   replayed = 0;
   /** The host's state at the snapshot's cursor; in memory only, frozen. */
   snapshot: RemoteHostSnapshot | null = null;
+  private access: z.infer<typeof RemoteAccessFrameSchema> | null = null;
   private accessEnded: RemoteHostStateReading | null = null;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
@@ -2079,6 +2126,13 @@ export class RemoteHostSession {
         this.controller.rememberGrant(this.host.hostId, grant);
         this.options.onGrant?.();
       }
+      return true;
+    }
+    if (frame.type === "access") {
+      const update = RemoteAccessFrameSchema.safeParse(frame);
+      if (!update.success || !this.options.announce?.includes("authority") ||
+          (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.link.close();
+      else this.access = update.data;
       return true;
     }
     if (frame.type === "access-ended") {
@@ -2263,10 +2317,10 @@ export class RemoteHostSession {
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
-  private async call(type: string, body: Record<string, unknown>): Promise<RemoteCallResult | null> {
+  private async call(type: string, body: Record<string, unknown>, timeoutMs = this.options.timeoutMs): Promise<RemoteCallResult | null> {
     const id = `c${++this.ids}`;
     if (!this.link.send({ type, id, ...body })) return null;
-    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, this.options.timeoutMs);
+    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
     if (!frame) return null;
     const outer = ResultFrameSchema.safeParse(frame);
     const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
@@ -2366,8 +2420,8 @@ export class RemoteHostSession {
           return this.malformed() ?? refuse("invalid-response");
         if (status.data.state !== "unconfirmed") {
           await queue.noteReceipt(scope, operationId);
-          if (status.data.state === "failed") await queue.retainFailedDraft(scope, operationId);
-          if (status.data.state === "succeeded") await queue.settle(scope, operationId);
+          if (status.data.state === "failed" || status.data.state === "dropped") await queue.retainFailedDraft(scope, operationId);
+          if (status.data.state === "succeeded" || status.data.state === "queued" || status.data.state === "running") await queue.settle(scope, operationId);
           return check() ?? reply;
         }
         if (!await queue.canRetry(scope, operationId)) return refuse("not-unconfirmed");
@@ -2389,6 +2443,10 @@ export class RemoteHostSession {
       if (reply.ok && !OPERATION_RESULTS.AGENT_PROMPT.safeParse(reply.result).success)
         return this.malformed() ?? refuse("invalid-response");
       if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
+      if (reply.started === false) {
+        await queue.restoreUnsent(scope, operationId);
+        return check() ?? reply;
+      }
       if (reply.ok || (reply.reason === "failed" && reply.error)) {
         await queue.noteReceipt(scope, operationId);
         if (reply.ok) await queue.settle(scope, operationId);
@@ -2407,12 +2465,22 @@ export class RemoteHostSession {
    * send stays visible as uncertain. Only its status is asked for afterwards
    * (see {@link statusOf}); it is never sent again implicitly.
    */
-  async operate(operation: string, destination: RemoteDestination, params: unknown = {}): Promise<RemoteCallResult & { operationId?: string }> {
+  async operate(operation: string, destination: RemoteDestination, params: unknown = {}, ask?: GithubDialog): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
     if (!isOperationName(operation)) return refuse("not-available");
-    const frozen = frozenJson(params);
-    if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
+    let frozen = frozenJson(params);
+    const transfer = operation === "git.fetch" || operation === "git.push";
+    if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
+    if (transfer && this.access?.machine && operation === "git.fetch") {
+      if (!z.strictObject({ project: RemoteGithubProjectSchema.optional() }).safeParse(frozen).success) return refuse("invalid-params");
+      const access = await this.read("workspace.access", destination);
+      if (!access.ok) return access;
+      const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
+      if (!github) return refuse("github-not-set");
+      if ((frozen as { project?: string }).project && (frozen as { project: string }).project !== github) return refuse("fetch-refused");
+      frozen = Object.freeze({ project: github });
+    } else if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
     const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
     const sentAt = this.controller.clock();
@@ -2434,14 +2502,55 @@ export class RemoteHostSession {
       hostId: this.host.hostId, alias: this.host.pairingAlias, controllerId: this.principal.controllerId,
       operationId: request.operationId, operation, sentAt, status: "sent", request, params: frozen, issued: 0, applied: 0,
     });
-    return this.deliver(request, operation, frozen);
+    return this.deliver(request, operation, frozen, ask);
   }
 
-  private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown): Promise<RemoteCallResult & { operationId: string }> {
+  private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown, ask?: GithubDialog): Promise<RemoteCallResult & { operationId: string }> {
     const operationId = request.operationId;
     const uncertain = { ok: false as const, reason: "uncertain", operationId };
     const listed = this.controller.listRevision(this.host.hostId);
-    const result = await this.call("operate", { request, params });
+    let delivery = params;
+    if (this.access?.machine && (operation === "git.push" || operation === "git.fetch")) {
+      const { signer } = this.options;
+      const project = RemoteGithubProjectSchema.safeParse((params as { project?: unknown }).project);
+      if (!project.success || !signer || !this.access.account) {
+        this.controller.settleSend(operationId);
+        return { ok: false, reason: "invalid-params", operationId };
+      }
+      const { hostId, profileId } = request.principal;
+      const { destination } = request;
+      const repositoryId = destination.kind === "workspace" && this.controller.repositoryOf(hostId, destination.workspaceId);
+      const denied = (reason: string) => {
+        this.controller.settleSend(operationId);
+        return { ok: false as const, reason, operationId };
+      };
+      if (!repositoryId || destination.kind !== "workspace") return denied("unknown-workspace");
+      const access = await this.read("workspace.access", destination);
+      if (!access.ok) return denied(access.reason ?? "not-available");
+      const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
+      const agreement = { hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId };
+      const refusal = operation === "git.push" ? "publish-refused" : "fetch-refused";
+      if (github !== project.data) return denied(github ? refusal : "github-not-set");
+      const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
+        if (this.refusal()) return false;
+        const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
+        return await ask(this.host.label, name, project) && !this.refusal();
+      });
+      if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
+        const ended = this.refusal();
+        if (ended) return denied(ended.reason ?? "not-connected");
+        return { ...denied(githubDeclined.code), error: githubDeclined };
+      }
+      const latest = await this.read("workspace.access", destination);
+      if (!latest.ok || RemoteWorkspaceAccessSchema.parse(latest.result).github !== github || !this.access?.account ||
+          !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
+          this.refusal() || this.authorizeLocally(operation, destination)) return denied("access-changed");
+      const payload = canonicalRemoteJson({ format: 1, hostId, profileId, operationId, at: this.controller.clock(),
+        project: project.data, use: operation === "git.push" ? "push" : "fetch" } satisfies RemoteGithubIntent);
+      delivery = { ...params as object, intent: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) } };
+    }
+    const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);
@@ -2460,7 +2569,7 @@ export class RemoteHostSession {
       return { ...result, operationId };
     }
     // A failure the host recorded for this operation (it carries the recorded error), or a refusal given before any receipt was claimed.
-    const definitive = (result.reason === "failed" && result.error !== undefined) || NOT_STARTED.has(result.reason ?? "");
+    const definitive = result.started === false || (result.reason === "failed" && result.error !== undefined) || NOT_STARTED.has(result.reason ?? "");
     if (definitive) this.controller.settleSend(operationId);
     else if (send) send.status = "may-have-run";
     return { ...result, operationId };
@@ -2529,7 +2638,7 @@ export class RemoteHostSession {
     // A retry since this lookup was asked makes its answer stale; a held receipt never reads as unconfirmed again.
     if (this.controller.uncertain.get(operationId) !== send || lookup < send.applied) return refuse("superseded");
     send.applied = lookup;
-    if (status.state === "succeeded" || status.state === "failed") {
+    if (status.state === "succeeded" || status.state === "failed" || status.state === "queued" || status.state === "running" || status.state === "dropped") {
       this.controller.settleSend(operationId);
       if (status.state === "succeeded" && this.options.alive()) this.learnPrepared(request, status.result);
       if (status.state === "succeeded" && operation === "workspace.create" && this.options.alive())
@@ -2549,7 +2658,7 @@ export class RemoteHostSession {
    * the host reported it `unconfirmed` (no receipt): a send that is
    * `accepted`, `unknown`, `outcome-unknown` or may have run is never resent.
    */
-  async retry(operationId: string): Promise<RemoteCallResult> {
+  async retry(operationId: string, ask?: GithubDialog): Promise<RemoteCallResult> {
     const send = this.controller.uncertain.get(operationId);
     if (!send || send.hostId !== this.host.hostId) return refuse("unknown-operation");
     if (send.status !== "unconfirmed" || !send.request) return refuse("not-unconfirmed");
@@ -2560,7 +2669,7 @@ export class RemoteHostSession {
     send.status = "sent";
     // Any lookup still in flight was asked before this send: its answer no longer applies.
     send.applied = ++send.issued;
-    return this.deliver(send.request, operation, send.params);
+    return this.deliver(send.request, operation, send.params, ask);
   }
 
   /**

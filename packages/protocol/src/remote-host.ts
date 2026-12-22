@@ -364,7 +364,9 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'checkout.list': 'read', 'checkout.read': 'read', 'checkout.write': 'edit',
     'checkout.create': 'edit', 'checkout.rename': 'edit', 'checkout.delete': 'edit', 'checkout.upload': 'edit',
     'workspace.get': 'read', 'workspace.list': 'read',
-    'chats.list': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
+    // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
+    'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
+    'chats.list': 'read', 'chats.queue': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
     'git.diff': 'read', 'git.show': 'read', 'git.blame': 'read', 'git.log': 'read', 'git.branches': 'read',
@@ -385,7 +387,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
 
     'git.fetch': 'push-publish', 'git.push': 'push-publish',
 
-    AGENT_PROMPT: 'run-agent', AGENT_CANCEL: 'run-agent', AGENT_STEER: 'run-agent',
+    AGENT_PROMPT: 'run-agent', AGENT_CANCEL: 'run-agent', AGENT_STEER: 'run-agent', AGENT_UNQUEUE: 'run-agent',
+    AGENT_RESUME_QUEUE: 'run-agent',
     AGENT_NEW_SESSION: 'run-agent', AGENT_LOAD_SESSION: 'run-agent', AGENT_CLOSE_SESSION: 'run-agent',
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
     AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',

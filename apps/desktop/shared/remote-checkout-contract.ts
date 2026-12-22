@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { RemoteGithubProjectSchema, RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
+import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
 // Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
@@ -24,13 +26,7 @@ const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const utf8 = z.string().max(MAX_TEXT_BYTES).refine(value =>
   !value.includes("\0") && new TextEncoder().encode(value).byteLength <= MAX_TEXT_BYTES && !/[\uD800-\uDFFF]/u.test(value));
 
-// One spelling for an index path on every host. No alternate streams,
-// Windows device names, directory selectors, metadata or abbreviated aliases.
-export const checkoutPath = z.string().min(1).max(2048).refine(value =>
-  !/[\uD800-\uDFFF]/u.test(value) && !/[\\:]/.test(value) && !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) &&
-  value.split("/").every(part => part && !/[. ]$/.test(part) &&
-    !/^(?:\.git|\.zeros|git~[0-9]+)$/i.test(part) &&
-    !/^(?:aux|nul|con|prn|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)));
+export const checkoutPath = RemoteCheckoutPathSchema;
 const paths = z.array(checkoutPath).min(1).max(50).refine(list =>
   new Set(list).size === list.length && list.join("").length <= 8192);
 const indexPaths = z.strictObject({ paths });
@@ -63,7 +59,7 @@ export const checkoutReads = {
     path: checkoutPath, encoding: encoding.optional(), maxBytes: z.int().positive().max(MAX_TRANSFER_BYTES).optional(),
     offset: z.int().min(0).max(MAX_RESUMABLE_BYTES).optional(),
   }).refine(params => (params.maxBytes === undefined && params.offset === undefined) || params.encoding === "base64"),
-  "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
+  "git.status": page.extend({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
   "git.hasChanges": empty,
   "git.log": page,
   "git.stashList": page,
@@ -74,12 +70,14 @@ export const checkoutReads = {
 const abortable = z.enum(["merge", "cherry-pick", "revert"]);
 const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() };
 
-const publishProject = z.string().max(140).regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/);
+const publishProject = RemoteGithubProjectSchema;
 const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
 const remoteBranch = { branch: publishedBranch, project: publishProject };
 
 export const checkoutWrites = {
-  "git.fetch": empty,
+  // `intent` is required on an enrolled host. Every other host refuses it, so it is sent only after an `access` frame that names a machine.
+  "git.fetch": z.strictObject({ project: publishProject, intent: RemoteSignedIntentSchema }).partial()
+    .refine(params => (params.project === undefined) === (params.intent === undefined)),
   // `merge` also joins diverged histories, and may stop with conflicts to resolve, then continue or abort.
   // `includeUntracked` asks for the `untracked` reply, which older controllers cannot parse; without it they are told `dirty`.
   // Older hosts refuse the field as invalid params, so a controller sends it only to a host whose protocol version accepts it.
@@ -89,7 +87,7 @@ export const checkoutWrites = {
   // Both name the in-progress operation and the index the controller reviewed, as `git.status` reported them.
   "git.continue": z.strictObject({ kind: z.literal("merge"), expectedTarget: oid, expectedIndexFingerprint: digest }),
   "git.abort": z.strictObject({ kind: abortable, expectedTarget: oid, expectedIndexFingerprint: digest }),
-  "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject }),
+  "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject, intent: RemoteSignedIntentSchema.optional() }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
   "git.tagCreate": createRef,

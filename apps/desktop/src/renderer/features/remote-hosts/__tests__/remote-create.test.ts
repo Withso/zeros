@@ -46,7 +46,7 @@ function fakeHost(script: Partial<Record<string, (sent: Sent) => RemoteCallResul
       if (settled.has(operationId)) return { ok: false, reason: "unknown-operation" };
       const reply = statuses.get(operationId) ?? { ok: false, reason: "uncertain" };
       const state = (reply.result as { state?: string } | undefined)?.state;
-      if (reply.ok && (state === "succeeded" || state === "failed")) settled.add(operationId);
+      if (reply.ok && (state === "succeeded" || state === "failed" || state === "running" || state === "queued" || state === "dropped")) settled.add(operationId);
       return reply;
     },
     retry: async (_hostId, operationId) => {
@@ -90,6 +90,35 @@ describe("remote create sequence", () => {
     expect(await flow.run()).toMatchObject({ phase: "done" });
     expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
     expect(host.checked).toEqual([promptId]);
+  });
+
+  it.each(["running", "queued", "dropped"])("settles a lost prompt once as %s and keeps dropped text recoverable", async state => {
+    const host = fakeHost({ AGENT_PROMPT: s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
+    const flow = new RemoteCreateFlow(host.ops, input);
+    await flow.run();
+    const prompt = host.sent[2]!.operationId;
+    const turnId = state === "running" ? TURN : null;
+    host.statuses.set(prompt, { ok: true, result: { state, turnId } });
+    const result = await flow.recover();
+    if (state === "dropped") expect(result).toMatchObject({
+      phase: "failed", steps: { prompt: { status: "failed", reason: "dropped" } }, input: { prompt: input.prompt },
+    });
+    else expect(result).toMatchObject({ phase: "done", steps: { prompt: { status: "done" } }, turnId });
+    expect(flow.stepActions("prompt")).toEqual([]);
+    await flow.recover();
+    expect(host.checked).toEqual([prompt]);
+    expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
+  });
+
+  it("keeps a prompt refused before queue admission out of recovery without losing its text", async () => {
+    const host = fakeHost({ AGENT_PROMPT: s => ({
+      ok: false, operationId: s.operationId, reason: "capability-not-granted",
+      started: false,
+    }) });
+    const flow = new RemoteCreateFlow(host.ops, input);
+    expect(await flow.run()).toMatchObject({ phase: "failed", input: { prompt: input.prompt },
+      steps: { prompt: { status: "failed", reason: "capability-not-granted" } } });
+    expect(flow.stepActions("prompt")).toEqual([]);
   });
 
   it("recovers an uncertain create by its id, then continues with the chat and prompt", async () => {

@@ -1,3 +1,4 @@
+import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
@@ -11,6 +12,7 @@ import {
 import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
+import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
@@ -75,7 +77,14 @@ let identity: () => RemoteHostsIdentity | null = signedInIdentity;
 /** The system's SSH steps: `ssh-keyscan` and the owner's `.pub` file. Only the signed-in service gets them, never a fixture. */
 const systemSsh = { scanSshHost: systemSshHostScanner(), readSshIdentity };
 
-service = new RemoteHostsService({ controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, ...systemSsh });
+/** Lets Zeros know this device for the enrolled computers it is paired with, as the account main holds. */
+const registrations = new DeviceRegistrations({
+  identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
+});
+
+service = new RemoteHostsService({
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, ...systemSsh,
+});
 
 let authWired = false;
 /**
@@ -340,9 +349,20 @@ export const remoteHostsConnect: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.connect(callerOf(event), hostId);
 };
+function githubQuestion(caller: RemoteHostsCaller) {
+  const window = getMainWindow();
+  if (!caller.appWindow || !window || window.webContents.id !== caller.contents) return undefined;
+  const navigation = navigations.get(caller.contents);
+  return githubDialog(window, () => getMainWindow() === window && !window.webContents.isDestroyed() &&
+    !navigating.has(caller.contents) && navigations.get(caller.contents) === navigation &&
+    documents.get(caller.contents) === caller.document);
+}
+
 export const remoteHostsOperate: CommandHandler = (args, event) => {
   const { hostId, operation, destination, params } = parsed(OperateArgs, args);
-  return service.operate(callerOf(event), hostId, operation, destination, params);
+  const caller = callerOf(event);
+  return service.operate(caller, hostId, operation, destination, params,
+    operation === "git.push" || operation === "git.fetch" ? githubQuestion(caller) : undefined);
 };
 export const remoteHostsRead: CommandHandler = (args, event) => {
   const { hostId, operation, destination, params } = parsed(ReadArgs, args);
@@ -408,7 +428,8 @@ export const remoteHostsUncertainStatus: CommandHandler = (args, event) => {
 };
 export const remoteHostsUncertainRetry: CommandHandler = (args, event) => {
   const { hostId, operationId } = parsed(UncertainArgs, args);
-  return service.retry(callerOf(event), hostId, operationId);
+  const caller = callerOf(event);
+  return service.retry(caller, hostId, operationId, githubQuestion(caller));
 };
 export const remoteHostsUncertainDismiss: CommandHandler = (args, event) => {
   const { hostId, operationId } = parsed(UncertainArgs, args);

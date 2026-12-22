@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { WorkspaceHistoryStateSchema, WorkspaceMessageRowSchema, transcriptFits } from "./workspace-transcript";
 import { RemoteAgentRowSchema, RemoteTranscriptTextSchema, REMOTE_AGENT_PROVIDERS } from "./remote-agents";
+import { RemoteOperationNameSchema, UnsupportedOperationSchema, type UnsupportedOperation } from "./remote-operation-catalog";
 import {
-  RemoteOperationReceiptSchema, RemotePrincipalSchema, RemoteWorkspaceBindingSchema,
+  RemoteOperationOutcomeSchema, RemoteOperationReceiptSchema, RemotePrincipalSchema, RemoteWorkspaceBindingSchema,
   canonicalRemoteJson, negotiateRemoteVersion,
 } from "./remote-host";
 
@@ -37,7 +38,7 @@ export function workspaceScopeKey(scope: WorkspaceScope): string {
 }
 
 const capability = z.enum([
-  "view", "history", "transcript", "snapshot", "replay", "pending", "answer", "status", "prompt", "runtime",
+  "view", "history", "transcript", "snapshot", "replay", "pending", "answer", "status", "prompt", "runtime", "operate",
   "notifications", "browser", "preview", "ports", "browser-use", "computer-use",
   "ios-simulator", "android-emulator", "design", "design-capture",
 ]);
@@ -46,7 +47,7 @@ export type WorkspaceCapability = z.infer<typeof capability>;
 function supports(names: readonly string[], name: WorkspaceCapability): boolean {
   if (!names.includes(name)) return false;
   // A lost acknowledgement must be recoverable without another send.
-  if (name === "prompt" || name === "answer") return names.includes("status");
+  if (name === "prompt" || name === "answer" || name === "operate") return names.includes("status");
   // A snapshot carries the view, a page of messages and the pending asks.
   return name !== "snapshot" || (names.includes("view") && names.includes("history") && names.includes("pending"));
 }
@@ -67,7 +68,7 @@ const failure = z.enum([
   "invalid-frame", "version-mismatch", "scope-changed", "stale-connection", "stale-request",
   "unsupported", "denied", "expired", "revoked", "offline", "resync-required", "unavailable",
 ]);
-type Failure = { ok: false; code: z.infer<typeof failure> };
+type Failure = { ok: false; code: z.infer<typeof failure>; unsupported?: UnsupportedOperation };
 export type WorkspaceClientResult<T> = { ok: true; value: T } | Failure;
 const fail = (code: Failure["code"]): Failure => ({ ok: false, code });
 const success = <T>(value: T) => ({ ok: true as const, value });
@@ -114,6 +115,16 @@ export type WorkspaceCursor = z.infer<typeof cursor>;
 const permission = z.strictObject({ permissionId: id, turnId: id, resolverEpoch: z.int().positive(), expiresAt: time });
 export type WorkspacePermission = z.infer<typeof permission>;
 const pending = z.array(permission).max(64).refine(rows => distinct(rows.map(row => row.permissionId)));
+/** The largest params or read answer one frame carries. */
+const jsonLimit = 4 * 1024 * 1024;
+function plainJson(value: unknown): boolean {
+  try { return canonicalRemoteJson(value).length <= jsonLimit; }
+  catch { return false; }
+}
+// Checked in place: parsing into a copy could drop a key the host's digest of the original covers.
+const json = z.custom<unknown>(value => value !== undefined && plainJson(value));
+const params = z.custom<Record<string, unknown>>(value => !!value && typeof value === "object" && !Array.isArray(value) && plainJson(value));
+const operation = { operation: RemoteOperationNameSchema, params };
 const prompt = z.strictObject({ operationId: uuid, text: RemoteTranscriptTextSchema.regex(/\S/) });
 const envelope = { ...channel, requestId: uuid };
 
@@ -132,8 +143,11 @@ export const WorkspaceRequestSchema = z.discriminatedUnion("method", [
     decision: z.enum(["allow-once", "deny"]),
   }),
   z.strictObject({ ...envelope, method: z.literal("prompt"), ...prompt.shape }),
-  z.strictObject({ ...envelope, method: z.literal("status"), operationId: uuid }),
+  // Only a session that negotiated `operate` sends or receives these fields: an earlier peer refuses them.
+  z.strictObject({ ...envelope, method: z.literal("status"), operationId: uuid, change: z.strictObject(operation).optional() }),
   z.strictObject({ ...envelope, method: z.literal("runtime") }),
+  z.strictObject({ ...envelope, method: z.literal("read"), ...operation }),
+  z.strictObject({ ...envelope, method: z.literal("operate"), operationId: uuid, ...operation }),
 ]);
 export type WorkspaceRequest = z.infer<typeof WorkspaceRequestSchema>;
 
@@ -167,6 +181,7 @@ const event = z.strictObject({
 const status = z.strictObject({
   operationId: uuid, state: z.union([RemoteOperationReceiptSchema.shape.state, z.literal("unconfirmed")]),
 });
+const outcome = { outcome: RemoteOperationOutcomeSchema.optional() };
 const runtime = z.strictObject({
   agent: RemoteAgentRowSchema,
   setup: z.array(z.enum(["existing", "verified-install", "host-terminal", "remote-sign-in", "update", "rollback"])).max(6).refine(distinct),
@@ -181,8 +196,11 @@ const result = z.discriminatedUnion("method", [
   z.strictObject({ method: z.literal("pending"), permissions: pending }),
   z.strictObject({ method: z.literal("answer"), ...status.shape }),
   z.strictObject({ method: z.literal("prompt"), ...status.shape }),
-  z.strictObject({ method: z.literal("status"), ...status.shape }),
+  z.strictObject({ method: z.literal("status"), ...status.shape, ...outcome }),
   z.strictObject({ method: z.literal("runtime"), providers: z.array(runtime).max(REMOTE_AGENT_PROVIDERS.length).refine(rows => distinct(rows.map(row => row.agent.provider))) }),
+  z.strictObject({ method: z.literal("read"), operation: RemoteOperationNameSchema, value: json }),
+  z.strictObject({ method: z.literal("operate"), ...status.shape, ...outcome }),
+  z.strictObject({ method: z.literal("unsupported"), ...UnsupportedOperationSchema.shape }),
   z.strictObject({ method: z.literal("error"), code: failure }),
 ]);
 export const WorkspaceReplySchema = z.strictObject({ ...envelope, result });
@@ -208,12 +226,39 @@ type QueuedPrompt = Readonly<z.infer<typeof prompt>>;
 /** Only the originating device keeps drafts. Mark a prompt uncertain durably
  * before handing its immutable id and text to a transport. */
 export interface RemotePromptQueue {
-  list(scope: RemoteScope): Promise<readonly (QueuedPrompt & { state: "unsent" | "uncertain" })[]>;
+  list(scope: RemoteScope): Promise<readonly (QueuedPrompt & { state: "unsent" | "uncertain" | "waiting" })[]>;
   putUnsent(scope: RemoteScope, draft: QueuedPrompt): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string): Promise<boolean>;
   claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string): Promise<QueuedPrompt | null>;
   settle(scope: RemoteScope, operationId: string): Promise<void>;
 }
+
+/** Why a saved prompt waits for the person: it was written for a pairing or workspace binding that is no longer the current one. */
+export type PromptHold = "pairing-changed" | "workspace-changed";
+/** `waiting`: the host has it in its own queue. The device keeps its copy until the turn starts or the host drops it. */
+export type DevicePrompt = QueuedPrompt & {
+  modeId?: string | null; modelId?: string | null; state: "unsent" | "uncertain" | "waiting"; held?: PromptHold;
+};
+
+/**
+ * The device's own queue. Its key is the account, host, profile, workspace and
+ * chat: a change of access never hides a prompt, and delivery checks access
+ * itself. A held prompt is sent only after the person saves it again.
+ * `putUnsent` rejects with a `WorkspaceStorageFailure` as the error's `code`.
+ */
+export interface DevicePromptQueue extends RemotePromptQueue {
+  list(scope: RemoteScope): Promise<readonly DevicePrompt[]>;
+  putUnsent(scope: RemoteScope, draft: Omit<DevicePrompt, "state" | "held">): Promise<void>;
+  /** The host queued it: later prompts may follow, and only the turn's start settles it. */
+  noteWaiting(scope: RemoteScope, operationId: string): Promise<void>;
+  /** The person's own choice to stop following a send that may have run. */
+  dismissUncertain(scope: RemoteScope, operationId: string): Promise<boolean>;
+  /** The host refused or dropped it. The text is kept, and sending it again is a new prompt with a new id. */
+  retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
+  failedDrafts(scope: RemoteScope): Promise<readonly QueuedPrompt[]>;
+  dismissFailedDraft(scope: RemoteScope, operationId: string): Promise<boolean>;
+}
+export type WorkspaceStorageFailure = "full" | "locked" | "unavailable";
 
 type HistoryPage = Extract<WorkspaceReply["result"], { method: "history" }>;
 export interface WorkspaceHistoryCache {
@@ -222,10 +267,24 @@ export interface WorkspaceHistoryCache {
   purge(scope: WorkspaceScope): Promise<void>;
 }
 
+/** Everything saved for an account, or for one host, workspace or chat of it. */
+export type HistoryOwner = { accountId: string | null } & (
+  { hostId?: undefined } | { hostId: string; workspaceId?: undefined } | { hostId: string; workspaceId: string; chatId?: string });
+
+/** Saved history a person turned on. Its key is the whole scope, access revision included. */
+export interface DeviceHistoryCache extends WorkspaceHistoryCache {
+  /** `openUntil`: an organization's page stops opening then, though the device stays offline. */
+  store(scope: WorkspaceScope, page: HistoryPage, options?: { openUntil?: number }): Promise<void>;
+  /** Lost access, whatever revision a page was saved under. Needs no keychain, and stops a page still being saved. */
+  clear(owner: HistoryOwner): void;
+}
+
 function requestMismatch(session: WorkspaceSession, request: WorkspaceRequest): Failure | undefined {
   const mismatch = channelMismatch(session, request);
   if (mismatch) return mismatch;
-  if (!supports(session.capabilities, request.method)) return fail("unsupported");
+  const { method } = request;
+  if (!supports(session.capabilities, method === "read" || (method === "status" && request.change) ? "operate" : method))
+    return fail("unsupported");
   if (request.method === "replay" && workspaceScopeKey(request.cursor.scope) !== workspaceScopeKey(session.scope))
     return fail("scope-changed");
 }
@@ -253,7 +312,7 @@ export function checkWorkspaceRequest(
 
 export function acceptWorkspaceReply(
   current: WorkspaceSession | null, sent: unknown, input: unknown,
-): WorkspaceClientResult<Exclude<WorkspaceReply["result"], { method: "error" }>> {
+): WorkspaceClientResult<Exclude<WorkspaceReply["result"], { method: "error" | "unsupported" }>> {
   if (!current) return fail("stale-connection");
   const request = WorkspaceRequestSchema.safeParse(sent);
   const reply = WorkspaceReplySchema.safeParse(input);
@@ -264,7 +323,17 @@ export function acceptWorkspaceReply(
   if (reply.data.requestId !== req.requestId) return fail("stale-request");
   const body = reply.data.result;
   if (body.method === "error") return fail(body.code);
+  if (body.method === "unsupported") {
+    if ((req.method !== "read" && req.method !== "operate") || body.operation !== req.operation) return fail("invalid-frame");
+    const { method: _, ...unsupported } = body;
+    return { ...fail("unsupported"), unsupported };
+  }
   if (body.method !== req.method) return fail("invalid-frame");
+  if (body.method === "read" && req.method === "read" && body.operation !== req.operation) return fail("invalid-frame");
+  if ("outcome" in body && body.outcome) {
+    const asked = req.method === "operate" || (req.method === "status" && req.change);
+    if (!asked || (body.state === "succeeded" ? body.outcome.error : body.state !== "failed")) return fail("invalid-frame");
+  }
   if ("operationId" in body && "operationId" in req && body.operationId !== req.operationId)
     return fail("stale-request");
   if ("messages" in body && !body.messages.length && body.before !== null) return fail("invalid-frame");
@@ -370,7 +439,7 @@ export async function openWorkspaceReader(
         return accepted;
       }
       const result = accepted.value;
-      if (result.method === "answer" || result.method === "prompt") return { ok: false, code: "unsupported" };
+      if (result.method === "answer" || result.method === "prompt" || result.method === "read" || result.method === "operate") return { ok: false, code: "unsupported" };
       return { ok: true, value: result };
     },
   } };

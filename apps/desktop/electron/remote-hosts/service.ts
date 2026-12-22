@@ -1,3 +1,6 @@
+import type { GithubDialog } from "./github-dialog";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
+import type { DeviceRegistrations } from "./device-registration";
 import { workspaceScopeKey } from "@zeros/protocol/workspace-client";
 import { openHostReader } from "./workspace-reader";
 import { selectedSsh } from "./paired-hosts";
@@ -224,7 +227,12 @@ export interface RemoteHostsServiceDeps {
   scanSshHost?: SshHostScanner;
   /** Reads the public half of the owner's SSH identity. Never defaulted either: without one the step is refused. */
   readSshIdentity?: (file: string) => SshIdentityResult;
+  /** Absent where there is no Zeros account to register a device with. */
+  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop">;
 }
+
+/** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
+const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
 
 /** One Add a Mac pairing in progress: bound to the document that started it and the generation it started under. */
 interface PairingRun {
@@ -280,6 +288,7 @@ function minimalOutcome(result: RemoteCallResult & { operationId?: string }): Re
   const state = receiptState(result.result);
   return {
     ok: result.ok,
+    ...(result.started === false && { started: false as const }),
     ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
     ...(state === undefined ? {} : { result: { state } }),
@@ -601,6 +610,7 @@ export class RemoteHostsService {
       run.stop.abort();
     }
     controller?.shutdown();
+    this.deps.registrations?.stop();
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
   }
@@ -694,6 +704,27 @@ export class RemoteHostsService {
    * host decides admission and the views show the grant it confirmed.
    */
   async connect(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
+    const { generation, suspensions } = this;
+    let reply = await this.dial(caller, hostId);
+    // Zeros may be listing this device right now: the owner's Connect goes on then, instead of having to be made again.
+    for (const ms of LISTED_WAITS_MS) {
+      if (reply.ok || reply.reason !== "device-not-listed" || await this.registerDevice(hostId) !== "listed") return reply;
+      await new Promise(resolve => setTimeout(resolve, ms));
+      if (this.generation !== generation || this.suspensions !== suspensions) return this.refusal(caller) ?? refuse("revalidating");
+      reply = await this.dial(caller, hostId);
+    }
+    return reply;
+  }
+
+  /** Lets Zeros know this device for an enrolled host (device-registration.ts). Only a Connect the host refused for it waits for it. */
+  private async registerDevice(hostId: string): Promise<string | undefined> {
+    const { registrations } = this.deps, { owner } = this, controller = this.current();
+    const host = controller?.paired().find(entry => entry.hostId === hostId);
+    return registrations && owner && controller && host
+      ? registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input)) : undefined;
+  }
+
+  private async dial(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
     const refused = this.refusal(caller);
     if (refused) return refused;
     const controller = this.current();
@@ -743,7 +774,7 @@ export class RemoteHostsService {
     let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["agent-sessions", "transcript-binding", "repository-preparation", "grant-updates"],
+        announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates"],
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
@@ -784,7 +815,9 @@ export class RemoteHostsService {
     }
     if (!outcome.ok) {
       this.publish();
-      return refuse(remoteHostStateBlocksExecution(outcome.reading.state) ? outcome.reading.state : "not-connected");
+      const { state, cause } = outcome.reading;
+      // An enrolled host's own word on this device's person, which only it can give.
+      return refuse(remoteHostStateBlocksExecution(state) ? state : cause !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, cause) ? cause : "not-connected");
     }
     const { session } = outcome;
     handedOut = true;
@@ -972,9 +1005,9 @@ export class RemoteHostsService {
   }
 
   async operate(
-    caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown,
+    caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown, ask?: GithubDialog,
   ): Promise<RemoteCallResult & { operationId?: string }> {
-    return this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params));
+    return this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params, ask));
   }
 
   async read(
@@ -1068,9 +1101,9 @@ export class RemoteHostsService {
   }
 
   /** Sends an `unconfirmed` send again, under its original id and exactly its original request; nothing else is ever resent. */
-  async retry(caller: RemoteHostsCaller, hostId: string, operationId: string): Promise<RemoteCallResult & { operationId?: string }> {
+  async retry(caller: RemoteHostsCaller, hostId: string, operationId: string, ask?: GithubDialog): Promise<RemoteCallResult & { operationId?: string }> {
     if (!this.refusal(caller) && !this.uncertainOf(hostId, operationId)) return refuse("unknown-operation");
-    return this.on(caller, hostId, undefined, "change", session => session.retry(operationId));
+    return this.on(caller, hostId, undefined, "change", session => session.retry(operationId, ask));
   }
 
   /** The owner has seen an uncertain send of this host and dismisses it; nothing is sent. */
@@ -1217,6 +1250,7 @@ export class RemoteHostsService {
       const view = this.views().find(host => host.hostId === outcome.host.hostId);
       this.progress(pairingId, run, view ? { step: "approved", host: view } : { step: "failed", reason: "not-paired" });
       this.publish();
+      void this.registerDevice(outcome.host.hostId);
     } else {
       this.progress(pairingId, run, {
         step: "failed", reason: outcome.reason,
@@ -1310,6 +1344,8 @@ export class RemoteHostsService {
     this.sessions.get(hostId)?.close();
     this.sessions.delete(hostId);
     this.draftStreams.delete(hostId);
+    const forgotten = controller.paired().find(host => host.hostId === hostId);
+    if (forgotten && this.owner) this.deps.registrations?.forget(forgotten, { account: this.owner.account, session: this.owner.session });
     controller.forget(hostId);
     this.publish();
     return { ok: true };

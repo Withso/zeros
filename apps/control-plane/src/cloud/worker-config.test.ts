@@ -18,6 +18,15 @@ it("fails closed when v2 is enabled without a valid worker signing key", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   expect(loadConfig({ ...env, CLOUD_V2_WORKER_SIGNING_KEY: key }).cloudV2).toMatchObject({ workerSigningKey: key });
 });
+it("uses the sender for Cloud commits only on explicit opt-in", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.actorCommits).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_ACTOR_COMMITS_ENABLED: "true" }).cloudV2?.actorCommits).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_ACTOR_COMMITS_ENABLED: "false" }).cloudV2?.actorCommits).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_ACTOR_COMMITS_ENABLED: "1" })).toThrow("CLOUD_V2_ACTOR_COMMITS_ENABLED");
+});
+
 it("keeps prompt delivery opt-in and refuses ambiguous rollout configuration", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

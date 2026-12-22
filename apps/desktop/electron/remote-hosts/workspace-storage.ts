@@ -99,6 +99,7 @@ export interface StoredPromptQueue extends RemotePromptQueue {
   putUnsent(scope: RemoteScope, draft: Draft, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Draft | null>;
+  restoreUnsent(scope: RemoteScope, operationId: string): Promise<void>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
@@ -225,6 +226,10 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       head.state = "uncertain";
       return Object.freeze({ operationId: head.operationId, text: head.text });
     }, writable)),
+    restoreUnsent: (scope, id) => protect(() => update(scope, items => {
+      const head = items[0];
+      if (head?.operationId === id && head.state === "uncertain" && !head.receiptHeld) head.state = "unsent";
+    })),
     noteReceipt: (scope, id) => protect(() => update(scope, items => {
       const head = items[0];
       if (head?.operationId === id && head.state === "uncertain") head.receiptHeld = true;

@@ -1,0 +1,40 @@
+import { createHash, randomUUID } from "node:crypto";
+import { expect } from "vitest";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostOperationName, type HostReadName } from "../operation-params";
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** Valid params for everything a device may name a workspace in: what the host refuses is then the workspace, not the request. */
+export function requests(at: { head: string; chatId: string; terminalId: string }) {
+  const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
+  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list">, unknown> = {
+    "workspace.get": {}, "workspace.access": {}, "checkout.list": {}, "checkout.read": { path: "README.md" }, "chats.list": {},
+    "chats.queue": { chatId }, "chats.titleSeeds": { chatIds: [chatId] }, "chats.summariesForFolder": {}, "messages.window": { chatId },
+    "messages.search": { query: "plan", limit: 5 }, "agents.signIn": { signInId: randomUUID() }, PTY_LIST: {},
+    "git.status": {}, "git.hasChanges": {}, "git.changeCounts": {}, "git.changeLineCounts": {}, "git.diff": {}, "git.log": {},
+    "git.show": { path: "README.md", sha: head }, "git.blame": { path: "README.md", sha: head },
+    "git.branches": {}, "git.remoteBranches": {}, "git.listAllBranches": {}, "git.tagList": {}, "git.stashList": {},
+  };
+  const name = { name: "topic", expectedHead: head }, size = { cols: 80, rows: 24 };
+  const operations: Record<Exclude<HostOperationName, "workspace.create" | "repository.prepare" | "repository.cancelPrepare">, unknown> = {
+    "workspace.share": { visibility: "private", accounts: [], expectedRevision: 1 },
+    "workspace.reassign": { toAccountId: randomUUID(), expectedOwnerAccountId: randomUUID(), expectedOwnerRevision: 1 },
+    "checkout.create": { path: "new.txt", text: "x" }, "checkout.write": { path: "README.md", text: "x", expectedDigest: digest },
+    "checkout.delete": { path: "README.md", expectedDigest: digest }, "checkout.rename": { path: "README.md", to: "b.md", expectedDigest: digest },
+    "checkout.upload": { uploadId: randomUUID(), path: "up.txt", size: 1, digest, offset: 0, encoding: "base64", base64: "eA==" },
+    "git.stage": { paths: ["README.md"] }, "git.unstage": { paths: ["README.md"] }, "git.commit": { message: "x", expectedIndexFingerprint: digest },
+    "git.createBranch": name, "git.tagCreate": name, "git.checkoutBranch": { ...name, expectedTarget: head },
+    "git.merge": { mode: "ff-only", expectedHead: head, expectedTarget: head },
+    "git.continue": { kind: "merge", expectedTarget: head, expectedIndexFingerprint: digest },
+    "git.abort": { kind: "merge", expectedTarget: head, expectedIndexFingerprint: digest },
+    "git.fetch": {}, "git.push": { expectedHead: head, expectedRemote: null, project: "zeros/web" },
+    "chats.upsert": { chat: { chatId } }, AGENT_PROMPT: { chatId, prompt: "go" }, AGENT_UNQUEUE: { chatId, operationId: randomUUID() },
+    AGENT_RESUME_QUEUE: { chatId }, AGENT_STEER: { chatId, prompt: "go", turnId }, AGENT_CANCEL: { chatId, turnId },
+    AGENT_SET_MODE: { chatId, modeId: "plan" }, AGENT_SET_MODEL: { chatId, modelId: null },
+    AGENT_SIGN_IN: { ...size, provider: "claude" }, AGENT_SIGN_IN_LINK: { provider: "codex" }, AGENT_SIGN_IN_CANCEL: { signInId: randomUUID() },
+    PTY_CREATE: size, PTY_WRITE: { terminalId, data: "x" }, PTY_RESIZE: { terminalId, ...size }, PTY_KILL: { terminalId },
+  };
+  for (const [name, params] of Object.entries(reads)) expect(HOST_READ_PARAMS[name as HostReadName].safeParse(params).success, name).toBe(true);
+  for (const [name, params] of Object.entries(operations)) expect(HOST_OPERATION_PARAMS[name as HostOperationName].safeParse(params).success, name).toBe(true);
+  return { reads, operations };
+}

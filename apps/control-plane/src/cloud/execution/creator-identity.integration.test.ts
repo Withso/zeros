@@ -1,3 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { configureGitIdentity } from "../../../../cloud-worker/src/credentials/git-identity.js";
+import { ContextCommitIdentities } from "../../../../cloud-worker/src/sharing/identity.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +71,59 @@ database("Creator commit identity and acting-person Git authority", () => {
     }, f.creator, { "X-Zeros-Team-Sharing": "1", "X-Zeros-Team-Ownership": "1" });
     expect(response.status).toBe(200);
   };
+
+  it("switches commit attribution to the sender and back while preserving the turn's acting person", async () => {
+    const boot = await ready();
+    expect(boot.config).toMatchObject({ gitIdentitySource: "creator", gitIdentity: creatorIdentity });
+    f.setActorCommits(true);
+    const enabled = await config();
+    expect(enabled).toMatchObject({ gitIdentitySource: "actor", gitIdentity: null, loginRevision: boot.config.loginRevision });
+    const turn = await f.dispatch(f.prompt(), f.viewer);
+    const lease = await f.worker("turn-lease", turn.lease, { features: features() });
+    expect(lease.status).toBe(200);
+    const actor = CloudV2TurnLeaseSchema.parse(await lease.json());
+    expect(actor.userId).toBe(f.viewer.id);
+    expect(actor.gitIdentity).toEqual(actorIdentity);
+    f.setActorCommits(false);
+    expect(await config()).toMatchObject({ gitIdentitySource: "creator", gitIdentity: creatorIdentity });
+  });
+
+  it("preserves the exact pre-switch Git commit bytes by default and after switching actor commits off", async () => {
+    const boot = await ready();
+    const turn = await f.dispatch(f.prompt(), f.viewer);
+    const reply = await f.worker("turn-lease", turn.lease, { features: features() });
+    expect(reply.status).toBe(200);
+    const actor = CloudV2TurnLeaseSchema.parse(await reply.json());
+    expect(actor.gitIdentity).toEqual(actorIdentity);
+    const home = await mkdtemp(join(tmpdir(), "cloud-commit-"));
+    try {
+      const identities = new ContextCommitIdentities(home);
+      const timestamp = "1700000000 +0000";
+      const git = (args: string[], env = {}) => execFileSync("git", args, {
+        cwd: home, input: "", stdio: ["pipe", "pipe", "pipe"],
+        env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1",
+          GIT_AUTHOR_DATE: timestamp, GIT_COMMITTER_DATE: timestamp, ...env },
+      });
+      git(["init", "-q", "--template="]);
+      const tree = git(["mktree"]).toString().trim();
+      const commit = async (frame: { gitIdentitySource: "creator" | "actor"; gitIdentity: typeof creatorIdentity | null }) => {
+        await configureGitIdentity(home, frame.gitIdentity, { managed: frame.gitIdentitySource === "creator" });
+        identities.configure(frame.gitIdentitySource, frame.gitIdentity);
+        const env = identities.environment(actor.contextId, actor.gitIdentity);
+        const oid = git(["commit-tree", tree, "-m", "Shared edit"], env).toString().trim();
+        return git(["cat-file", "commit", oid]);
+      };
+      const person = "Stored Creator <12+fixture@users.noreply.github.com> " + timestamp;
+      const baseline = Buffer.from(`tree ${tree}\nauthor ${person}\ncommitter ${person}\n\nShared edit\n`);
+      expect(await commit(boot.config)).toEqual(baseline);
+      f.setActorCommits(true);
+      expect(await commit(await config())).not.toEqual(baseline);
+      f.setActorCommits(false);
+      expect(await commit(await config())).toEqual(baseline);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 
   it("sends the stored Creator identity in config and a separate bootstrap person name", async () => {
     const boot = await ready();

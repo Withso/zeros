@@ -27,8 +27,14 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
   const preparing = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 19").get();
   if (preparing && db.prepare("SELECT 1 FROM host_controllers WHERE preparation IS NOT NULL").get())
     throw new Error("A schema 7 host cannot preserve the preparation permission.");
+  const people = db.prepare("SELECT 1 FROM schema_migrations WHERE version = 21").get();
+  if (people && db.prepare("SELECT 1 FROM host_directory UNION ALL SELECT 1 FROM host_prompt_states UNION ALL SELECT 1 FROM host_device_consents").get())
+    throw new Error("A schema 7 host cannot preserve an enrollment, a waiting message or a device's consents.");
   db.exec(`
     BEGIN IMMEDIATE;
+    ${people ? `DROP TRIGGER host_device_consents_follow;
+      ${["host_clone_key", "host_device_consents", "host_workspace_refs", "remote_workspace_shares", "remote_workspace_access", "host_repository_projects",
+        "host_repository_github", "host_people", "host_directory_devices", "host_directory", "host_transcript_senders", "host_turn_payers", "host_running", "host_prompt_pauses", "host_prompt_queue", "host_prompt_states"].map(name => `DROP TABLE ${name};`).join(" ")}` : ""}
     ${preparing ? `DROP TABLE host_repository_preparations; DROP TABLE host_repository_choices; DROP TABLE host_preparation_folder;
       DROP TRIGGER host_prepared_repositories_follow; DROP TABLE host_prepared_repositories;
       DROP TRIGGER host_controllers_epoch;

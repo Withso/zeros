@@ -10,6 +10,7 @@ import { setHostGitEnvironment } from "../../git/host-git-environment";
 import type { HostAdmin } from "../admin";
 import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
+import { HostDirectoryStore } from "../directory-store";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
@@ -799,6 +800,29 @@ posixOnly("zeros host pairing review and repositories", () => {
     expect(await host.end()).toBe(0);
   });
 
+  it("refuses enrolled Run agent pairings without Edit and Terminal", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const opened = openHostProfile({ root: profile });
+    try {
+      new HostDirectoryStore(opened.hostDb).enroll({ machineId: randomUUID(), personalOwner: null,
+        origin: "http://127.0.0.1:1", trust: { sequence: 1, key: generateDeviceKey().signer.publicKey } }, Date.now());
+    } finally { opened.release(); }
+    const host = await startHost(profile);
+    for (const extra of ["", " edit", " terminal", " edit terminal"]) {
+      const pairing = await requestPairing(host.status.controllerSocket!);
+      await confirmed(profile);
+      const answer = await review(profile, [pairing.code, "read create-workspace run-agent" + extra, "yes"]);
+      if (extra === " edit terminal") expect(answer.code).toBe(HOST_CLI_EXIT.ok);
+      else {
+        expect.soft(answer.code).toBe(HOST_CLI_EXIT.failed);
+        expect.soft(answer.err).toMatch(/run-agent on web also needs edit and terminal/i);
+      }
+      expect.soft(await pairing.verdict()).toMatchObject({ verdict: { kind: extra === " edit terminal" ? "approved" : "refused" } });
+      await pairing.client.close();
+    }
+  });
+
   it("approves only after the owner types the controller's code and picks capabilities from nothing", async () => {
     process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
     const { profile } = provisioned();
@@ -1068,6 +1092,33 @@ posixOnly("zeros host pairing review and repositories", () => {
     // An unmarked profile serves nothing, flag or not.
     fs.rmSync(path.join(stateRoot, "fixture-profile"));
     await expect(startHost(profile)).rejects.toThrow(/fixture/);
+  });
+
+  it("suggests an origin once and remembers only the owner's approved GitHub name online and offline", async () => {
+    const { profile, t } = provisioned();
+    const checkout = path.join(t, "docs");
+    fs.mkdirSync(checkout);
+    git(checkout, "init", "-q", "-b", "main");
+    git(checkout, "remote", "add", "origin", "git@github.com:owner/.github.git");
+    const run = (...args: string[]) => cli("repositories", ...args, "--profile", profile);
+    const list = async () => (JSON.parse((await run("list","--json")).out).repositories as { repositoryId: string; github?: string }[]);
+    const docs = async () => (await list()).find(row => row.repositoryId === "docs")?.github;
+    expect((await run("approve","docs",checkout)).out).toContain("repositories github docs owner/.github");
+    expect(await docs()).toBeUndefined();
+    expect((await run("github","docs","owner/.github")).code).toBe(0);
+    git(checkout, "remote", "set-url", "origin", "git@github.com:other/private.git");
+    expect(await docs()).toBe("owner/.github");
+    const web = path.join(t, "web2");
+    fs.mkdirSync(web);
+    git(web, "init", "-q", "-b", "main");
+    expect((await run("approve","web2",web,"owner/web")).code).toBe(0);
+    expect((await list()).find(row => row.repositoryId === "web2")?.github).toBe("owner/web");
+    await startHost(profile);
+    expect((await run("github","docs","org/other")).code).toBe(0);
+    expect(await docs()).toBe("org/other");
+    expect((await run("github","docs","owner/../bad")).code).not.toBe(0);
+    expect((await run("github","missing","owner/web")).code).not.toBe(0);
+    expect(await docs()).toBe("org/other");
   });
 
   it("approves, lists and retires repositories online and offline", async () => {

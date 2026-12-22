@@ -29,7 +29,8 @@ function earlierStopReason(stopReason: string): "end_turn" | "cancelled" {
   return stopReason === "end_turn" ? "end_turn" : "cancelled";
 }
 
-export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean): RemoteHostEvent | null {
+export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false): RemoteHostEvent | null {
+  if (!authority && (event.kind === "message" || event.kind === "queue")) return null;
   if (!agentSessions) {
     if (event.kind === "update") {
       const text = remoteUpdateText(event.update);
@@ -41,7 +42,11 @@ export function eventForSession(event: RemoteHostEvent, structured: boolean, age
   return { kind: "text", workspaceId: event.workspaceId, chatId: event.chatId, turnId: event.turnId, text: REMOTE_REFUSAL_FALLBACK_TEXT };
 }
 
-export function entryForSession(entry: HostTranscriptEntry, structured: boolean, agentSessions: boolean): HostTranscriptEntry | null {
+export function entryForSession(entry: HostTranscriptEntry, structured: boolean, agentSessions: boolean, authority = false): HostTranscriptEntry | null {
+  if (!authority && entry.kind === "user") {
+    const { sender: _sender, ...earlier } = entry;
+    return earlier;
+  }
   if (!agentSessions) {
     if (entry.kind === "update") {
       const text = remoteUpdateText(entry.update);
@@ -56,13 +61,13 @@ export function entryForSession(entry: HostTranscriptEntry, structured: boolean,
 }
 
 type WithEntries = { entries: HostTranscriptEntry[] };
-const entriesFor = <T extends WithEntries>(window: T, structured: boolean, agentSessions: boolean): T =>
-  ({ ...window, entries: window.entries.flatMap(entry => entryForSession(entry, structured, agentSessions) ?? []) });
+const entriesFor = <T extends WithEntries>(window: T, structured: boolean, agentSessions: boolean, authority: boolean): T =>
+  ({ ...window, entries: window.entries.flatMap(entry => entryForSession(entry, structured, agentSessions, authority) ?? []) });
 
-export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean): object {
+export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean, authority = false): object {
   const transcripts = (result as { transcripts?: unknown }).transcripts;
   if (!Array.isArray(transcripts)) return result;
-  return { ...result, transcripts: (transcripts as WithEntries[]).map(window => entriesFor(window, structured, agentSessions)) };
+  return { ...result, transcripts: (transcripts as WithEntries[]).map(window => entriesFor(window, structured, agentSessions, authority)) };
 }
 
 const operationOf = (request: unknown) => (request as { operation?: unknown } | null)?.operation;
@@ -73,8 +78,10 @@ const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
 ]);
 
 /** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
-export function operationForSession(request: unknown, agentSessions: boolean, repositoryPreparation = false): HostResult | null {
+export function operationForSession(request: unknown, agentSessions: boolean, repositoryPreparation = false, authority = false): HostResult | null {
   const operation = operationOf(request);
+  if (!authority && ["AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "AGENT_STEER", "chats.queue", "workspace.share", "workspace.access"].includes(String(operation)))
+    return { ok: false, reason: "not-available" };
   const spoken = (agentSessions || !AGENT_SESSION_OPERATIONS.has(operation)) &&
     (repositoryPreparation || typeof operation !== "string" || !remoteHostOperationPermission(operation));
   return spoken ? null : { ok: false, reason: "not-available" };
@@ -88,7 +95,7 @@ function rowForSession(row: Record<string, unknown>, agentSessions: boolean): Re
 }
 
 /** `messages.window` carries transcript entries, and `agents.list` rows may carry agent-session fields. */
-export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean): HostResult {
+export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean, authority = false): HostResult {
   if (!result.ok) return result;
   const operation = operationOf(request);
   if (operation === "agents.list") {
@@ -96,6 +103,21 @@ export function readForSession(request: unknown, result: HostResult, structured:
     if (!Array.isArray(list?.agents)) return result;
     return { ...result, result: { ...list, agents: (list.agents as Record<string, unknown>[]).map(row => rowForSession(row, agentSessions)) } };
   }
+  if (operation === "messages.search" && !authority) {
+    const search = result.result as { hits: { sender?: unknown }[] };
+    return { ...result, result: { ...search, hits: search.hits.map(({ sender: _sender, ...hit }) => hit) } };
+  }
   if (operation !== "messages.window") return result;
-  return { ...result, result: entriesFor(result.result as WithEntries, structured, agentSessions) };
+  return { ...result, result: entriesFor(result.result as WithEntries, structured, agentSessions, authority) };
+}
+
+/** An earlier app may encounter a receipt made by a newer session on the same pairing. */
+export function resultForSession(request: unknown, reply: HostResult, authority: boolean, status = false): HostResult {
+  if (authority || !reply.ok || operationOf(request) !== "AGENT_PROMPT") return reply;
+  const result = reply.result as { state?: string; result?: unknown };
+  const prompt = (status ? result.result : result) as { state?: string; turnId?: string } | undefined;
+  if (prompt?.state === "queued") return { ok: false, reason: "outcome-unknown" };
+  if (prompt?.state !== "started") return reply;
+  const earlier = { turnId: prompt.turnId };
+  return { ...reply, result: status ? { ...result, result: earlier } : earlier };
 }

@@ -6,6 +6,7 @@ import { agentCli, hostDoctor } from "./engine/host/agent-cli";
 import { appEngineCli } from "./engine/host/app-engine";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
+import { enrollmentCommand, runEnrollment } from "./engine/host/enrollment-cli";
 import { runInternalHost } from "./engine/host/internal-launch";
 import { runInstalledRelay } from "./engine/host/installed-relay";
 import { manageMirrorService } from "./engine/host/mirror-service";
@@ -20,6 +21,7 @@ async function main(args: string[]) {
     if (options[0] === "invite") return inviteRelayDevice(options.slice(1));
     if (options[0] === "doctor") return hostDoctor(options.slice(1));
     if (options[0] === "attach") return runHostAttach(options.slice(1), process);
+    if (enrollmentCommand(options)) return runEnrollment(options);
     return runInternalHost(options);
   }
   if (action === "agents") return agentCli(options);
@@ -35,6 +37,7 @@ async function main(args: string[]) {
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
     "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
+    "To say who may use a host, use host enroll --personal|--organization <id> --preview <slot>/<lease> --profile <folder>, then host people and host projects; host release undoes it.\n" +
     "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +
     "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.\n" +
     "For Linux terminals with a private Bubblewrap, use host bubblewrap set|status|clear --profile <folder>.\n" +

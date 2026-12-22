@@ -1,3 +1,4 @@
+import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant, type RemotePreparation } from "@zeros/protocol/remote-host";
@@ -25,7 +26,7 @@ export interface HostCliIo {
 }
 
 export interface HostCliDeps {
-  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort">;
+  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
   untilStopped?: () => Promise<void>;
@@ -46,7 +47,8 @@ const USAGE = `Usage:
   zeros host pair <comparison-code> --profile <dir> [--own-workspaces]
   zeros host pairing review --profile <dir>
   zeros host repositories list --profile <dir> [--json]
-  zeros host repositories approve <repository-id> <folder> --profile <dir>
+  zeros host repositories approve <repository-id> <folder> [owner/name] --profile <dir>
+  zeros host repositories github <repository-id> <owner/name> --profile <dir>
   zeros host repositories retire <repository-id> --profile <dir>
   zeros host preparation show --profile <dir> [--json]
   zeros host preparation folder (<folder> | --none) --profile <dir>
@@ -66,7 +68,8 @@ type Command =
   | { kind: "grants-revoke"; profile: string; controllerId: string }
   | { kind: "pairing-review"; profile: string }
   | { kind: "repositories-list"; profile: string; json: boolean }
-  | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string }
+  | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string; github?: string }
+  | { kind: "repositories-github"; profile: string; repositoryId: string; project: string }
   | { kind: "repositories-retire"; profile: string; repositoryId: string }
   | { kind: "preparation-show"; profile: string; json: boolean }
   | { kind: "preparation-folder"; profile: string; folder: string | null }
@@ -140,10 +143,14 @@ export function parseHostArgs(args: readonly string[]): Command {
   }
   if (verb === "pairing" && sub === "review" && positional.length === 2 && !json) return { kind: "pairing-review", profile: needProfile() };
   if (verb === "repositories" && sub === "list" && positional.length === 2) return { kind: "repositories-list", profile: needProfile(), json };
-  if (verb === "repositories" && (sub === "approve" || sub === "retire") && target && !json) {
+  if (verb === "repositories" && (sub === "approve" || sub === "github" || sub === "retire") && target && !json) {
     if (!REPOSITORY_ID.test(target)) throw new UsageError("A repository id is 1 to 256 letters, digits, dots, dashes or underscores.");
     if (sub === "retire" && rest.length === 0) return { kind: "repositories-retire", profile: needProfile(), repositoryId: target };
-    if (sub === "approve" && rest.length === 1) return { kind: "repositories-approve", profile: needProfile(), repositoryId: target, root: path.resolve(rest[0]) };
+    const project = sub === "github" ? rest[0] : rest[1];
+    if (project !== undefined && !RemoteGithubProjectSchema.safeParse(project).success) throw new UsageError("Use a GitHub repository name like owner/name.");
+    if (sub === "github" && rest.length === 1 && project) return { kind: "repositories-github", profile: needProfile(), repositoryId: target, project };
+    if (sub === "approve" && (rest.length === 1 || rest.length === 2))
+      return { kind: "repositories-approve", profile: needProfile(), repositoryId: target, root: path.resolve(rest[0]), ...(project && { github: project }) };
   }
   throw new UsageError(`Unknown command: zeros host ${positional.join(" ")}`);
 }
@@ -237,7 +244,9 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
       case "repositories-list":
         return await repositoriesList(command.profile, command.json, io);
       case "repositories-approve":
-        return await repositoriesApprove(command.profile, command.repositoryId, command.root, io);
+        return await repositoriesApprove(command.profile, command.repositoryId, command.root, io, command.github);
+      case "repositories-github":
+        return await repositoriesGithub(command.profile, command.repositoryId, command.project, io);
       case "repositories-retire":
         return await repositoriesRetire(command.profile, command.repositoryId, io);
       case "preparation-show":
@@ -520,6 +529,10 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
       "or let the device bring its own: choose where they go with `zeros host preparation folder`.");
   io.out(`Capabilities: ${RemoteCapabilitySchema.options.join(", ")}. Each is separate; none is implied by another.`);
   io.out(ownWorkspaces ? OWN_WORKSPACES_NOTICE : REMOTE_READ_SCOPE_NOTICE);
+  const status = await callHostAdmin(layout.root, { op: "enrollment.show" });
+  if (!status.ok || !("enrollment" in status)) return refuse("this host could not confirm its enrollment.");
+  const missingAgentGrants = (caps: readonly string[]) => status.enrollment !== null &&
+    caps.includes("run-agent") && (!caps.includes("edit") || !caps.includes("terminal"));
   const repositories: RemoteGrant["repositories"] = {};
   for (const row of active) {
     const typed = await prompt(`Capabilities for ${row.repositoryId} (Enter for none): `);
@@ -527,6 +540,8 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
     if (!capabilities) return refuse(`"${typed.trim()}" is not a list of capabilities.`);
     if (capabilities.includes("run-agent") && !capabilities.includes("read"))
       return refuse(`run-agent on ${row.repositoryId} needs read on the same repository. Choose both, or neither.`);
+    if (missingAgentGrants(capabilities))
+      return refuse(`run-agent on ${row.repositoryId} also needs edit and terminal on this enrolled host.`);
     if (capabilities.length) repositories[row.repositoryId] = capabilities;
   }
   let preparation: RemotePreparation | undefined;
@@ -537,6 +552,7 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
       const capabilities = parseCapabilities(typed);
       if (!capabilities) return refuse(`"${typed.trim()}" is not a list of capabilities.`);
       if (!capabilities.includes("create-workspace")) return refuse("bringing repositories needs create-workspace among the capabilities it gives.");
+      if (missingAgentGrants(capabilities)) return refuse("run-agent also needs edit and terminal on this enrolled host.");
       preparation = { sources, capabilities };
     }
   }
@@ -594,15 +610,32 @@ async function repositoriesList(profile: string, json: boolean, io: HostCliIo): 
   return HOST_CLI_EXIT.ok;
 }
 
-async function repositoriesApprove(profile: string, repositoryId: string, root: string, io: HostCliIo): Promise<number> {
+async function repositoriesGithub(profile: string, repositoryId: string, project: string, io: HostCliIo) {
   const outcome = await withRepositories(profile,
-    dir => callHostAdmin(dir, { op: "repositories.approve", repositoryId, root }),
-    repositories => repositories.approve(repositoryId, root));
+    dir => callHostAdmin(dir, { op: "repositories.github", repositoryId, project }),
+    repositories => repositories.confirmGithub(repositoryId, project));
+  if ("online" in outcome && !outcome.online.ok) {
+    io.err(outcome.online.message ?? outcome.online.reason);
+    return HOST_CLI_EXIT.failed;
+  }
+  io.out(`Confirmed GitHub repository ${project} for ${repositoryId}.`);
+  return HOST_CLI_EXIT.ok;
+}
+
+async function repositoriesApprove(profile: string, repositoryId: string, root: string, io: HostCliIo, github?: string): Promise<number> {
+  const outcome = await withRepositories(profile,
+    dir => callHostAdmin(dir, { op: "repositories.approve", repositoryId, root, github }),
+    repositories => {
+      repositories.approve(repositoryId, root, undefined, github);
+      return github ? null : repositories.suggestedGithub(repositoryId);
+    });
   if ("online" in outcome && !outcome.online.ok) {
     io.err(`Not approved: ${outcome.online.message ?? outcome.online.reason}`);
     return HOST_CLI_EXIT.failed;
   }
   io.out(`Approved repository ${repositoryId}.`);
+  const suggestion = "offline" in outcome ? outcome.offline : "suggestion" in outcome.online && outcome.online.suggestion;
+  if (suggestion) io.out(`To confirm its GitHub origin, run zeros host repositories github ${repositoryId} ${suggestion} --profile ${JSON.stringify(profile)}`);
   return HOST_CLI_EXIT.ok;
 }
 

@@ -1,6 +1,7 @@
 import type { RemoteGrant, RemotePreparation } from "@zeros/protocol/remote-host";
 import type { DeviceApproval, HostControllers, IssuedController, ListedController } from "./controllers";
 import type { AttachDesktopInput, AttachDesktopResult, DesktopAttachment, DesktopStanding } from "./desktop-attachment";
+import type { HostEnrollments } from "./enrollment";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
 import type { HostRelayAdmission } from "./relay-admission";
 import type { HostRepositories, RepositoryState } from "./repositories";
@@ -20,7 +21,9 @@ export interface HostAdmin {
   /** Takes effect at once: the epoch moves on and the controller's connections close. */
   revokeController(controllerId: string): RemoteGrant | undefined;
   listControllers(): ListedController[];
-  approveRepository(repositoryId: string, root: string): string;
+  approveRepository(repositoryId: string, root: string, github?: string): string;
+  confirmGithub(repositoryId: string, project: string): void;
+  suggestedGithub(repositoryId: string): string | null;
   retireRepository(repositoryId: string): boolean;
   listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }>;
   /** Where repositories a controller brings go. No controller may bring one while `folder` is null or not usable. */
@@ -34,6 +37,8 @@ export interface HostAdmin {
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
   approvePairing(pairingId: string, input: DeviceApproval): PairingApproval;
   refusePairing(pairingId: string): boolean;
+  /** What this host records of its enrollment. Who its people are comes from the control plane. */
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
   /** Absent when device admission is off. */
   desktop?: { standing(account: string): DesktopStanding; attach(input: AttachDesktopInput): AttachDesktopResult };
   /** Absent when the host's engine cannot remove checkouts. */
@@ -59,19 +64,22 @@ export interface RelayPairingAdmin {
 
 export function createHostAdmin(stores: {
   controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation">;
-  repositories: Pick<HostRepositories, "approve" | "retire" | "list"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> };
+  repositories: Pick<HostRepositories, "approve" | "retire" | "list" | "confirmGithub" | "suggestedGithub"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> };
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
   attachment?: Pick<DesktopAttachment, "standing" | "attach"> | null;
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
 }): HostAdmin {
-  const { controllers, repositories, pairings, workspaces, attachment } = stores;
+  const { controllers, repositories, pairings, workspaces, attachment, enrollment } = stores;
   const { preparations } = repositories;
   return Object.freeze({
     issueController: input => controllers.issue(input),
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
     revokeController: controllerId => controllers.revoke(controllerId),
     listControllers: () => controllers.list(),
-    approveRepository: (repositoryId, root) => repositories.approve(repositoryId, root),
+    approveRepository: (repositoryId, root, github) => repositories.approve(repositoryId, root, undefined, github),
+    confirmGithub: (repositoryId, project) => repositories.confirmGithub(repositoryId, project),
+    suggestedGithub: repositoryId => repositories.suggestedGithub(repositoryId),
     retireRepository: repositoryId => repositories.retire(repositoryId),
     listRepositories: () => repositories.list(),
     preparationFolder: () => preparations.chosen(),
@@ -84,6 +92,7 @@ export function createHostAdmin(stores: {
     pendingPairings: () => pairings?.pending() ?? [],
     approvePairing: (pairingId, input) => pairings ? pairings.approve(pairingId, input) : { ok: false, reason: "unknown" },
     refusePairing: pairingId => pairings?.refuse(pairingId) ?? false,
+    ...(enrollment ? { enrollment } : {}),
     ...(attachment ? { desktop: attachment } : {}),
     ...(workspaces ? { workspaces } : {}),
   } satisfies HostAdmin);

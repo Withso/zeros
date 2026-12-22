@@ -129,8 +129,8 @@ describe("host.db upgrades from every schema version", () => {
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(20);
-    for (const older of [18, 19]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 20 });
+    expect(latestHostSchemaVersion()).toBe(21);
+    for (const older of [18, 19, 20]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 21 });
   });
 
   it("keeps a schema 19 device's permission and what it brought, and lets it change without a new epoch", () => {
@@ -149,6 +149,188 @@ describe("host.db upgrades from every schema version", () => {
     const terms = { sources: ["https://git.example/org", "https://git.example/team"], capabilities: ["read" as const, "create-workspace" as const] };
     expect(upgraded.allowPreparation(controllerId, terms)).toMatchObject({ epoch: 2, repositories: { "app-1": ["read", "create-workspace"] } });
     expect(upgraded.withdrawPreparation(controllerId)).toEqual({ ...identity, controllerId, epoch: 2, repositories: { web: ["read"] }, issuedAt: 1 });
+  });
+
+  /** A schema 20 host with a paired device, its workspace and one accepted operation, upgraded. */
+  function peopled() {
+    const target = file();
+    hostDbAt(target, 20);
+    const before = openSqlite(target);
+    const { identity, controllerId } = legacyDevice(before);
+    before.prepare("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES ('web', '/r', '/r/.git', '1', '1', 1)").run();
+    before.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    const receipt = () => {
+      const id = randomUUID();
+      db.prepare(`INSERT INTO remote_receipts (operation_id, controller_id, host_id, profile_id, payload_digest, target_kind, repository_id,
+        native_workspace_id, binding_generation, state, boot_id, accepted_at, recorded_at)
+        VALUES (?, ?, ?, ?, ?, 'workspace', 'web', 'ws_abcdef-one', 1, 'accepted', ?, 1, 1)`)
+        .run(id, controllerId, identity.hostId, identity.profileId, "0".repeat(64), randomUUID());
+      return id;
+    };
+    return { db, controllerId, receipt };
+  }
+
+  it("gives a schema 20 host no people, no wider access and nothing waiting", () => {
+    const { db, controllerId } = peopled();
+    for (const table of ["host_directory", "remote_workspace_access", "remote_workspace_shares", "host_repository_projects", "host_workspace_refs",
+      "host_device_consents", "host_prompt_states", "host_prompt_queue", "host_prompt_pauses", "host_transcript_senders", "host_people", "host_turn_payers", "host_running", "host_clone_key",
+      "host_directory_devices", "host_repository_github"])
+      expect(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT repositories, grant_epoch, revoked_at FROM host_controllers WHERE controller_id = ?").get(controllerId))
+      .toEqual({ repositories: '{"web":["read"]}', grant_epoch: 1, revoked_at: null });
+  });
+
+  it("keeps a prompt's state after its text, its sender for good, and runs one at a time in a chat", () => {
+    const { db, controllerId, receipt } = peopled();
+    const [workspace, chat] = [randomUUID(), randomUUID()];
+    const record = (id = receipt(), state = "queued") => {
+      db.prepare("INSERT INTO host_prompt_states (operation_id, sender_controller, state) VALUES (?, ?, ?)").run(id, controllerId, state);
+      return id;
+    };
+    const save = (position: number, id = record()) => {
+      db.prepare(`INSERT INTO host_prompt_queue (operation_id, workspace_id, binding_generation, repository_id, native_workspace_id, chat_id, position,
+        grant_epoch, prompt) VALUES (?, ?, 1, 'web', 'ws_abcdef-one', ?, ?, 1, 'text')`).run(id, workspace, chat, position);
+      return id;
+    };
+    const change = (table: string) => (id: string, set: string, ...values: unknown[]) =>
+      db.prepare(`UPDATE ${table} SET ${set} WHERE operation_id = ?`).run(...values, id);
+    const state = change("host_prompt_states"), queue = change("host_prompt_queue");
+    const start = (id: string, turn = randomUUID()) => { queue(id, "turn_id = ?", turn); state(id, "state = 'running', turn_id = ?", turn); return turn; };
+    const end = (id: string) => db.prepare("DELETE FROM host_prompt_queue WHERE operation_id = ?").run(id);
+
+    const first = save(1), second = save(2);
+    expect(() => save(2, record())).toThrow(/UNIQUE/);
+    expect(() => save(3, receipt())).toThrow(/FOREIGN KEY/);
+    expect(() => record(randomUUID())).toThrow("under its receipt");
+    expect(() => record(first)).toThrow("under its receipt");
+    const turn = start(first);
+    expect(() => queue(second, "turn_id = ?", randomUUID())).toThrow(/UNIQUE/);
+    queue(second, "position = 0");
+    for (const set of ["prompt = 'other'", "mode_id = 'plan'", "chat_id = 'x'", "grant_epoch = 2"]) expect(() => queue(second, set)).toThrow("keeps what was sent");
+    expect(() => state(first, "state = 'queued', turn_id = NULL")).toThrow("moves forward");
+    expect(() => state(first, "turn_id = ?", randomUUID())).toThrow("moves forward");
+    expect(() => state(second, "sender_controller = 'x'")).toThrow("moves forward");
+    expect(() => state(second, "state = 'running'")).toThrow(/CHECK/);
+    end(first);
+    start(second);
+    state(second, "state = 'dropped', turn_id = NULL");
+    end(second);
+    expect(() => state(second, "state = 'running', turn_id = ?", randomUUID())).toThrow("moves forward");
+    expect(() => db.prepare("DELETE FROM host_prompt_states").run()).toThrow("as long as its receipt");
+    expect(db.prepare("SELECT operation_id, state, turn_id FROM host_prompt_states ORDER BY state DESC").all().filter(row => (row as { state: string }).state !== "queued"))
+      .toEqual([{ operation_id: first, state: "running", turn_id: turn }, { operation_id: second, state: "dropped", turn_id: null }]);
+  });
+
+  it("pauses a chat for a person or for the host itself, and keeps who paid for a turn", () => {
+    const { db, controllerId, receipt } = peopled();
+    const pause = (reason: string, controller: string | null, operation: string | null) => db.prepare(`INSERT INTO host_prompt_pauses
+      (workspace_id, binding_generation, chat_id, reason, paused_controller, operation_id) VALUES (?, 1, ?, ?, ?, ?)`).run(randomUUID(), randomUUID(), reason, controller, operation);
+    pause("stopped", controllerId, receipt());
+    pause("away", null, null);
+    expect(() => pause("stopped", null, null)).toThrow(/CHECK/);
+    expect(() => pause("stopped", controllerId, null)).toThrow(/CHECK/);
+    expect(() => pause("away", controllerId, null)).toThrow(/CHECK/);
+
+    const pay = (source: string, id: string | null) => db.prepare("INSERT INTO host_turn_payers (turn_id, source, payer_id, provider) VALUES (?, ?, ?, 'claude')").run(randomUUID(), source, id);
+    pay("machine", null);
+    pay("personal", randomUUID());
+    expect(() => pay("machine", randomUUID())).toThrow(/CHECK/);
+    expect(() => pay("organization", null)).toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE host_turn_payers SET source = 'machine', payer_id = NULL").run()).toThrow("keeps who paid");
+    expect(() => db.prepare("DELETE FROM host_turn_payers").run()).toThrow("keeps who paid");
+  });
+
+  it("keeps one sender for each message of a turn", () => {
+    const { db, controllerId, receipt } = peopled();
+    const turn = randomUUID();
+    const sent = (seq: number) => db.prepare("INSERT INTO host_transcript_senders (turn_id, seq, operation_id, sender_controller) VALUES (?, ?, ?, ?)").run(turn, seq, receipt(), controllerId);
+    sent(1);
+    sent(4);
+    expect(() => sent(4)).toThrow(/UNIQUE/);
+    expect(() => db.prepare("UPDATE host_transcript_senders SET sender_account = 'x'").run()).toThrow("keeps its sender");
+    expect(() => db.prepare("DELETE FROM host_transcript_senders").run()).toThrow("keeps its sender");
+  });
+
+  it("never takes a directory, its key or a workspace's access back, and releases a host only without devices", () => {
+    const { db, controllerId } = peopled();
+    const key = "A".repeat(43), other = "B".repeat(43);
+    db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, 'https://api.example.test', 2, ?, 1)").run(randomUUID(), key);
+    const set = (change: string, ...values: unknown[]) => db.prepare(`UPDATE host_directory SET ${change}`).run(...values);
+    set("revision = 5, document = '{}', age_ms = 0, age_at = 1");
+    expect(() => set("revision = 4")).toThrow("never go back");
+    expect(() => set("revision = NULL, document = NULL")).toThrow("never go back");
+    expect(() => set("key_sequence = 1")).toThrow("never go back");
+    expect(() => set("key = ?", other)).toThrow("never go back");
+    expect(() => set("origin = 'https://other.example.test'")).toThrow("never go back");
+    set("key_sequence = 3, key = ?", other);
+    set("revision = 6, age_ms = NULL, age_at = NULL");
+    expect(() => db.prepare("INSERT OR REPLACE INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, 'https://api.example.test', 1, ?, 1)").run(randomUUID(), key))
+      .toThrow("already enrolled");
+    expect(() => db.prepare("DELETE FROM host_directory").run()).toThrow("End every device");
+
+    const workspace = randomUUID(), [arun, priya] = [randomUUID(), randomUUID()];
+    db.prepare("INSERT INTO remote_workspace_access (workspace_id, creator_account, creator_controller, owner_account) VALUES (?, ?, ?, ?)").run(workspace, arun, controllerId, arun);
+    const move = (change: string, ...values: unknown[]) => db.prepare(`UPDATE remote_workspace_access SET ${change}`).run(...values);
+    expect(db.prepare("SELECT visibility, revision, owner_revision FROM remote_workspace_access").get()).toEqual({ visibility: "private", revision: 1, owner_revision: 1 });
+    expect(() => move("visibility = 'project'")).toThrow("one revision at a time");
+    expect(() => move("owner_account = ?, revision = 2", priya)).toThrow("one revision at a time");
+    expect(() => move("creator_account = ?, revision = 2", priya)).toThrow("one revision at a time");
+    move("owner_account = ?, owner_revision = 2, revision = 2", priya);
+    move("visibility = 'project', revision = 3");
+    expect(() => db.prepare("DELETE FROM remote_workspace_access").run()).toThrow("keeps its owner");
+
+    db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = 2 WHERE controller_id = ?").run(controllerId);
+    db.prepare("DELETE FROM host_directory").run();
+    db.prepare("DELETE FROM remote_workspace_access").run();
+  });
+
+  it("keeps the GitHub repository its owner named, as one owner and one name", () => {
+    const { db } = peopled();
+    const set = (project: string) => db.prepare("INSERT OR REPLACE INTO host_repository_github VALUES ('web', ?, 1)").run(project);
+    for (const project of ["withso/zeros", "withso/.github", "a/b"]) set(project);
+    for (const project of ["zeros", "/zeros", "withso/", "withso/a/b", "withso/ze ros", "-withso/zeros", "https://github.com/a/b", "withso/zeros?x"])
+      expect(() => set(project), project).toThrow(/CHECK/);
+    expect(() => db.prepare("INSERT INTO host_repository_github VALUES ('unknown', 'withso/zeros', 1)").run()).toThrow(/FOREIGN KEY/);
+  });
+
+  it("asks only a control plane named by its origin alone, over HTTPS or on this computer", () => {
+    const { db } = peopled();
+    const enroll = (origin: string) => db.transaction(() => {
+      db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, ?, 1, ?, 1)").run(randomUUID(), origin, "A".repeat(43));
+      throw new Error("kept nothing");
+    })();
+    for (const origin of ["https://api.example.test", "https://api.example.test:8443", "http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000",
+      "https://dev-api.zeros.build/p/zd-3/0123456789ab", "https://dev-api.zeros.build/p/zd-a1b2c3d4/0123456789ab"])
+      expect(() => enroll(origin), origin).toThrow("kept nothing");
+    for (const origin of ["https://dev-api.zeros.build/p/zd-3", "https://dev-api.zeros.build/p/zd-3/0123456789ab/v1", "https://dev-api.zeros.build/p/zd-3/x/0123456789ab",
+      "https://dev-api.zeros.build/p/zd-?/0123456789ab", "https://dev-api.zeros.build/p/zd-3/0123456789a", "https://other.example.test/p/zd-3/0123456789ab",
+      "http://api.example.test", "https://", "https://api.example.test/", "https://api.example.test/v1", "https://api.example.test?x", "https://api.example.test#x",
+      "https://me@api.example.test", "https://API.example.test", "http://127.0.0.1.example.test:80", "http://localhost.example.test:80", "http://127.0.0.1:4000/x"])
+      expect(() => enroll(origin), origin).toThrow(/CHECK/);
+  });
+
+  it("ends what the owner allowed a device with that device's access, and allows an unpaired one nothing", () => {
+    const { db, controllerId } = peopled();
+    const allow = (id: string, consent: string) => db.prepare("INSERT INTO host_device_consents (controller_id, consent, wording, accepted_at) VALUES (?, ?, 1, 1)").run(id, consent);
+    allow(controllerId, "untracked-files");
+    allow(controllerId, "full-terminal");
+    expect(() => allow(controllerId, "everything")).toThrow(/CHECK/);
+    expect(() => allow(randomUUID(), "full-terminal")).toThrow("Only a paired device");
+    db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = 2 WHERE controller_id = ?").run(controllerId);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM host_device_consents").get()).toEqual({ n: 0 });
+    expect(() => allow(controllerId, "full-terminal")).toThrow("Only a paired device");
+  });
+
+  it("names a stash by its commit, and each branch, tag or stash once", () => {
+    const { db } = peopled();
+    const made = (kind: string, name: string) => db.prepare("INSERT INTO host_workspace_refs (repository_id, kind, name, workspace_id, recorded_at) VALUES ('web', ?, ?, ?, 1)").run(kind, name, randomUUID());
+    made("branch", "zeros/w-1");
+    made("tag", "zeros/w-1");
+    made("stash", "a".repeat(40));
+    expect(() => made("branch", "zeros/w-1")).toThrow(/UNIQUE/);
+    expect(() => made("stash", "stash@{0}")).toThrow(/CHECK/);
   });
 
   it("keeps schema 9 routes usable until a new pass is presented and never changes their generation", () => {

@@ -1,0 +1,258 @@
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { HttpError } from "../authz.js";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { RemoteGithubAccess, githubRoute } from "./github-access.js";
+import { remoteGithubSigned } from "./github-contract.js";
+
+const pair = () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  return { key: publicKey.export({ format: "jwk" }).x!, privateKey };
+};
+const id = randomUUID;
+const host = pair(), device = pair(), hostId = id(), profileId = id(), user = id(), machine = id(), org = id(), project = id();
+const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+const config = { appId: 1234, apiBaseUrl: "https://api.github.test", clientId: id(), clientSecret: id() };
+const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 });
+const test = it.runIf(!!process.env.TEST_DATABASE_URL);
+beforeAll(async () => {
+  if (!process.env.TEST_DATABASE_URL) return;
+  await resetMigratedTestDatabase(pool);
+  await pool.query("INSERT INTO users(id,email) VALUES ($1,$2)", [user, user + "@example.test"]);
+  await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES ($1,$2,'Test',$3)", [org,"org-"+org,user]);
+  await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'owner')", [org,user]);
+  await pool.query("INSERT INTO cloud_projects(id,org_id,name,level) VALUES ($1,$2,'Web','organization')", [project,org]);
+  await pool.query(`INSERT INTO remote_machines(id,org_id,host_id,profile_id,host_key,name,offline_history,max_age_ms)
+    VALUES ($1,$2,$3,$4,$5,'Test','prohibited',900000)`, [machine,org,hostId,profileId,host.key]);
+  await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES ($1,$2,$3)", [machine,user,org]);
+  await pool.query("INSERT INTO remote_machine_devices(machine_id,user_id,device_key) VALUES ($1,$2,$3)", [machine,user,device.key]);
+  await pool.query(`INSERT INTO remote_machine_projects(machine_id,user_id,project_id,revision,capabilities,other_workspaces)
+    VALUES ($1,$2,$3,1,ARRAY['read','push-publish'],true)`, [machine,user,project]);
+});
+afterAll(() => pool.end());
+
+function request(use = "push", change = {}, signer = device, outer = host) {
+  const text = JSON.stringify({ format: 1, hostId, profileId, operationId: id(), use, project: "owner/web", at: Date.now(), ...change });
+  const intent = { payload: text, deviceKey: device.key, signature: sign(null, remoteGithubSigned("intent", text), signer.privateKey).toString("base64url") };
+  const payload = JSON.stringify({ format: 1, hostId, profileId, intent });
+  return JSON.stringify({ payload, keyId: createHash("sha256").update(host.key).digest("base64url").slice(0,16),
+    signature: sign(null, remoteGithubSigned("request", payload), outer.privateKey).toString("base64url") });
+}
+
+function setup(named = "owner/web") {
+  const scoped = randomBytes(32).toString("hex"), account = randomBytes(32).toString("hex");
+  const owner = named.split("/")[0]!;
+  const calls: unknown[] = [];
+  const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, scopedStatus: 0, pat: false, workflows: false };
+  const fresh = { refuseFor: 0, reads: [] as number[] };
+  const source = vi.fn(async () => state.pat ? null : { accessToken: account, assertCurrent: async () => {} });
+  const fetcher: typeof fetch = async (url, init) => {
+    if (init?.method === "DELETE") {
+      state.attempts++;
+      if (JSON.parse(String(init.body)).access_token !== scoped) throw new Error("Wrong revocation");
+      return new Response(null, { status: state.revoked ? 204 : state.revokeFailure });
+    }
+    if (new Headers(init?.headers).get("authorization") === "Bearer " + scoped) {
+      fresh.reads.push(performance.now());
+      if (fresh.reads.at(-1)! - fresh.reads[0]! < fresh.refuseFor) return new Response(null, { status: 401 });
+    }
+    if (state.fail === 200) return Response.json(null);
+    if (state.fail === 408) throw new Error(scoped);
+    if (state.fail) return Response.json({ message: "upstream " + scoped + " " + named }, { status: state.fail, headers: state.fail === 403 ? { "retry-after": "1" } : {} });
+    if (String(url).includes("/user/installations?")) return Response.json({ total_count: 2, installations: [
+      { app_id: 1234, account: { login: "other" }, permissions: { workflows: "write" } },
+      { app_id: 1234, account: { login: owner }, permissions: state.workflows ? { workflows: "write" } : {} },
+    ] });
+    if (String(url).endsWith("/repos/" + named)) return Response.json({ id: 42, full_name: named });
+    if (!String(url).endsWith("/applications/" + config.clientId + "/token/scoped")) throw new Error("Unexpected request");
+    const { access_token, ...body } = JSON.parse(String(init?.body));
+    if (access_token !== account) throw new Error("Wrong connection");
+    calls.push(body);
+    if (state.scopedStatus) return new Response(null, { status: state.scopedStatus });
+    return Response.json({ token: scoped, expires_at: new Date(Date.now()+3_600_000).toISOString() });
+  };
+  const restart = () => new RemoteGithubAccess(pool, keys, config, source, fetcher);
+  const send = (body: string) => githubRoute(restart()).request("/v1/remote-hosts/github-access", { method: "POST", body });
+  return { send, restart, calls, state, source, scoped, account, fresh };
+}
+
+test("checks both proofs, clock and membership before using the person's selected connection", async () => {
+  const f = setup();
+  for (const bad of [request("push", {}, pair()), request("push", {}, device, pair()), request("push", { hostId: id() })])
+    expect((await f.send(bad)).status).toBe(403);
+  for (const at of [Date.now()-310_000,Date.now()+310_000])
+    expect(await (await f.send(request("push", { at }))).json()).toEqual({ state: "refused", reason: "device-clock-wrong" });
+  await pool.query("UPDATE remote_machine_projects SET capabilities=ARRAY['read']");
+  const denied = await (await f.send(request())).json();
+  await pool.query("UPDATE remote_machine_projects SET capabilities=ARRAY['read','push-publish']");
+  expect(denied).toEqual({ state: "refused", reason: "not-allowed" });
+  expect(f.source).not.toHaveBeenCalled();
+  f.state.pat = true;
+  expect(await (await f.send(request())).json()).toEqual({ state: "refused", reason: "github-app-required" });
+});
+
+test("two replicas answer once, persist only ciphertext and retry revocation after restart", async () => {
+  const f = setup();
+  for (const use of ["push", "fetch"]) {
+    const body = request(use);
+    const responses = await Promise.all([f.send(body),f.send(body)]);
+    expect(responses.map(r => r.status).sort()).toEqual([200,409]);
+    const success = responses.find(r => r.ok)!;
+    expect(success.headers.get("cache-control")).toBe("no-store");
+    const reply = await success.json() as { token: string; expiresInMs: number };
+    expect(reply.token === f.scoped).toBe(true);
+    expect(reply.expiresInMs).toBeLessThanOrEqual(600_000);
+    expect(f.calls.at(-1)).toEqual({ target: "owner", repositories: ["web"], permissions: { metadata: "read", contents: use === "push" ? "write" : "read" } });
+    expect((await f.send(body)).status).toBe(409);
+  }
+  expect(f.calls).toHaveLength(2);
+  const rows = (await pool.query("SELECT * FROM remote_github_access JOIN remote_github_revocations USING (claim) WHERE result='issued'")).rows;
+  expect(rows).toHaveLength(1);
+  const claims = (await pool.query("SELECT * FROM remote_github_claims WHERE expires_at <= now() + interval '1 hour'")).rows;
+  expect(claims).toHaveLength(1);
+  expect(Object.keys(claims[0]).sort()).toEqual(["claim","expires_at"]);
+  await pool.query("UPDATE remote_github_claims SET expires_at=now() WHERE expires_at <= now()+interval '1 hour'");
+  expect(rows.every(r => r.repository_id === "42" && r.user_id === user && r.machine_id === machine && !r.ciphertext.includes(f.scoped))).toBe(true);
+  expect([f.scoped,f.account,"owner/web"].some(value => JSON.stringify(rows).includes(value))).toBe(false);
+  const count = async () => (await pool.query("SELECT 1 FROM remote_github_revocations")).rowCount;
+  await pool.query("UPDATE remote_github_access SET created_at=now()-interval '31 days'");
+  await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
+  await f.restart().revocations.sweep();
+  expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
+  expect(await count()).toBe(2);
+  expect((await pool.query("SELECT 1 FROM remote_github_claims WHERE expires_at <= now()")).rowCount).toBe(0);
+  f.state.revoked = true;
+  await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
+  await f.restart().revocations.sweep();
+  expect(await count()).toBe(0);
+  await pool.query("UPDATE remote_github_access SET created_at=now()-interval '31 days'");
+  await f.restart().revocations.sweep();
+  expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
+});
+
+test("only a clear refusal loses repository access, and a lost reply never allows another mint", async () => {
+  const f = setup();
+  for (const status of [403,429,500,503,408,200,404]) {
+    f.state.fail = status;
+    const body = request(), reply = await f.send(body);
+    expect(reply.status).toBe(status === 404 ? 200 : 503);
+    const text = await reply.text();
+    expect(text.includes(f.scoped)).toBe(false);
+    expect(text.includes("repository-refused")).toBe(status === 404);
+    expect((await f.send(body)).status).toBe(409);
+  }
+});
+
+test("requests workflows only on a push where this App installation has write", async () => {
+  const f = setup();
+  f.state.workflows = true;
+  expect((await f.send(request())).status).toBe(200);
+  expect(f.calls[0]).toMatchObject({ permissions: { contents: "write", workflows: "write" } });
+  expect((await f.send(request("fetch"))).status).toBe(200);
+  expect(f.calls[1]).toEqual({ target: "owner", repositories: ["web"], permissions: { metadata: "read", contents: "read" } });
+});
+
+test("a personal machine needs no projects, but only its owner may ask", async () => {
+  const f = setup();
+  await pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1",[machine]);
+  expect(await (await f.send(request())).json()).toEqual({ state: "refused", reason: "not-a-member" });
+  await pool.query("UPDATE remote_machines SET org_id=NULL, owner_user_id=$1, max_age_ms=NULL WHERE id=$2",[user,machine]);
+  await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES ($1,$2)",[machine,user]);
+  await pool.query("INSERT INTO remote_machine_devices(machine_id,user_id,device_key) VALUES ($1,$2,$3)",[machine,user,device.key]);
+  expect((await f.send(request("push"))).status).toBe(200);
+  expect(f.calls).toHaveLength(1);
+});
+
+test("distinguishes a renamed repository, a removed App and a sign-in that needs renewal", async () => {
+  const f = setup();
+  for (const [status, reason] of [[301, "repository-refused"], [401, "github-app-required"]] as const) {
+    f.state.fail = status;
+    const reply = await f.send(request());
+    expect.soft(reply.status).toBe(200);
+    expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason });
+  }
+  f.state.fail = 0;
+  for (const code of ["github_reconnect_required", "github_connection_required", "github_authorization_expired",
+    "github_refresh_uncertain", "github_installation_required"]) {
+    f.source.mockRejectedValueOnce(new HttpError(409, code, f.account));
+    const reply = await f.send(request());
+    expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason: "github-app-required" });
+  }
+  expect(f.calls).toHaveLength(0);
+});
+
+test("retries a 422 while the token is live and deletes the ciphertext without another request on natural expiry", async () => {
+  const f = setup();
+  f.state.revokeFailure = 422;
+  const operationId = id();
+  expect((await f.send(request("fetch", { operationId }))).status).toBe(200);
+  const claim = createHash("sha256").update(device.key + "/" + operationId).digest();
+  await pool.query("UPDATE remote_github_revocations SET revoke_at=now() WHERE claim=$1", [claim]);
+  await f.restart().revocations.sweep();
+  expect(f.state.attempts).toBe(1);
+  expect((await pool.query("SELECT 1 FROM remote_github_revocations WHERE claim=$1", [claim])).rowCount).toBe(1);
+  await pool.query("UPDATE remote_github_revocations SET revoke_at=now(), expires_at=now()-interval '1 second' WHERE claim=$1", [claim]);
+  await f.restart().revocations.sweep();
+  expect(f.state.attempts).toBe(1);
+  expect((await pool.query("SELECT 1 FROM remote_github_revocations WHERE claim=$1", [claim])).rowCount).toBe(0);
+});
+
+test("reports installation suspension, denied access and required SSO as repository refusals", async () => {
+  const f = setup();
+  for (const code of ["github_installation_suspended", "github_cloud_access_denied", "github_sso_required"]) {
+    f.source.mockRejectedValueOnce(new HttpError(403, code, f.account));
+    const reply = await f.send(request());
+    expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason: "repository-refused" });
+  }
+  expect(f.calls).toHaveLength(0);
+});
+
+test("gives a newly issued token time to become readable without minting twice", async () => {
+  await Promise.all([3_000, Infinity].map(async refusedFor => {
+    const f = setup();
+    f.fresh.refuseFor = refusedFor;
+    const reply = await f.send(request());
+    const reads = f.fresh.reads;
+    expect(reads.at(-1)! - reads[0]!).toBeGreaterThanOrEqual(Math.min(refusedFor, 9_000));
+    expect(reads.length).toBeLessThanOrEqual(11);
+    expect(f.calls).toHaveLength(1);
+    if (refusedFor === Infinity) {
+      expect(reply.status).toBe(503);
+      expect((await reply.text()).includes(f.scoped)).toBe(false);
+    } else {
+      expect(reply.status).toBe(200);
+      expect((await reply.json() as { token: string }).token === f.scoped).toBe(true);
+    }
+  }));
+}, 30_000);
+
+test("a 401 from the scoped-token endpoint is a service failure", async () => {
+  const f = setup();
+  f.state.scopedStatus = 401;
+  const reply = await f.send(request());
+  expect(reply.status).toBeGreaterThanOrEqual(500);
+  expect(f.calls).toHaveLength(1);
+});
+
+test("keeps a repository's name in no table and no log, whatever became of the request", async () => {
+  const named = "planted-owner/planted-repository", f = setup(named), said: unknown[][] = [];
+  const spies = (["log", "info", "warn", "error", "debug"] as const).map(level => vi.spyOn(console, level).mockImplementation((...args) => { said.push(args); }));
+  try {
+    for (const use of ["push", "fetch"]) expect((await f.send(request(use, { project: named }))).status).toBe(200);
+    for (const status of [500, 404, 403, 301]) {
+      f.state.fail = status;
+      await f.send(request("push", { project: named }));
+    }
+    f.state.fail = 0;
+    await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
+    await f.restart().revocations.sweep();
+  } finally { for (const spy of spies) spy.mockRestore(); }
+  const tables = (await pool.query("SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")).rows as { name: string }[];
+  expect(tables.length).toBeGreaterThan(100);
+  const kept = [...said.map(line => JSON.stringify(line, (_key, value) => value instanceof Error ? String(value.stack) : value))];
+  for (const { name } of tables) for (const { row } of (await pool.query(`SELECT to_jsonb(t)::text AS row FROM ${name} t`)).rows as { row: string }[]) kept.push(`${name} ${row}`);
+  expect(kept.some(row => row.includes(machine))).toBe(true);
+  for (const word of ["planted", Buffer.from("planted").toString("hex"), Buffer.from("planted-").toString("base64").slice(0, 8)])
+    expect(kept.filter(row => row.includes(word))).toEqual([]);
+});

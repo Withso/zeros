@@ -148,6 +148,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   // before a test starts an admission flight against the assembled router.
   await cp.loginChanges.start();
   return { ...seed, cp, app, call, token, boot, features, worker, hello, login, vault, keys, activate, prompt, send, dispatch, close,
+    setActorCommits(enabled: boolean) { Object.assign(config.cloudV2!, { actorCommits: enabled }); },
     workerPublicKeys: [signing.publicKey.export({ type: "spki", format: "pem" }).toString()] };
 }
 export type ExecutionFixture = Awaited<ReturnType<typeof executionFixture>>;

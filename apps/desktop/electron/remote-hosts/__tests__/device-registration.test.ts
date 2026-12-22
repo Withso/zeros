@@ -1,0 +1,264 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemoteMachineDeviceSchema, remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
+import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
+import { nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
+import { askDirectoryAt, DirectoryRequests } from "../../../src/engine/host/directory-requests";
+import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
+import { HostDirectory } from "../../../src/engine/host/host-directory";
+import { HostRepositories } from "../../../src/engine/host/repositories";
+import { startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { DeviceRegistrations, machineRequest, type MachineRequest, type RegisteredHost } from "../device-registration";
+import { RemoteHostsService, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
+import { pairWithHarness, socketCarrier, testController } from "./controller-fixtures";
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
+
+const key = (letter: string) => letter.repeat(43);
+const HOST: RegisteredHost = { hostId: randomUUID(), profileId: randomUUID(), hostKey: key("H"), controllerKey: key("D") };
+const ME: RemoteHostsIdentity = { account: randomUUID(), session: randomUUID() }, MACHINE = randomUUID();
+const machine = (change: Record<string, unknown> = {}) => ({ machineId: MACHINE, kind: "organization", organizationId: randomUUID(), name: "Build box",
+  hostId: HOST.hostId, profileId: HOST.profileId, hostKey: HOST.hostKey, lastAnsweredAt: null, administer: false, devices: [], ...change });
+
+describe("registering a device with Zeros", () => {
+  function setup(answer: (method: string, path: string, body?: unknown) => { status: number; code?: string; data?: unknown } | Promise<never>) {
+    let identity: RemoteHostsIdentity | null = ME;
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [], waits: number[] = [];
+    let release: (() => void) | null = null;
+    const request: MachineRequest = async (method, path, body) => {
+      calls.push({ method, path, ...(body === undefined ? {} : { body }) });
+      return { data: null, ...await answer(method, path, body) };
+    };
+    const registrations = new DeviceRegistrations({ request, identity: () => identity, now: () => 5, wait: (ms, signal) => {
+      waits.push(ms);
+      return new Promise(resolve => { release = resolve; signal.addEventListener("abort", () => resolve()); });
+    } });
+    const prove = vi.fn(async () => "S".repeat(86));
+    return { registrations, calls, waits, prove, posts: () => calls.filter(call => call.method === "POST"), next: () => { release!(); }, become: (next: RemoteHostsIdentity | null) => { identity = next; },
+      start: (host = HOST, owner = ME) => registrations.start(host, owner, prove) };
+  }
+  const list = (...machines: unknown[]) => ({ status: 200, data: { machines } });
+
+  it("proves this pairing's key once, for the computer whose key the person checked", async () => {
+    const t = setup(method => method === "GET" ? list(machine({ machineId: randomUUID(), hostKey: key("X") }), machine()) : { status: 204 });
+    expect(await Promise.all([t.start(), t.start()])).toEqual(["listed", "listed"]);
+    expect(await t.start()).toBe("listed");
+    expect(t.posts()).toEqual([{ method: "POST", path: `/v1/remote-hosts/machines/${MACHINE}/devices`, body: { deviceKey: HOST.controllerKey, at: 5, signature: "S".repeat(86) } }]);
+    expect(t.prove).toHaveBeenCalledExactlyOnceWith({ accountId: ME.account, machineId: MACHINE, at: 5 });
+  });
+
+  it.each([
+    ["no computer enrolled", []], ["another computer with this name", [machine({ hostId: randomUUID() })]], ["another profile", [machine({ profileId: randomUUID() })]],
+    ["the same ids with another key", [machine({ hostKey: key("X") })]], ["a computer they only administer", [machine({ devices: null })]],
+  ])("tells Zeros nothing of a paired computer it does not match: %s", async (_name, machines) => {
+    const t = setup(() => list(...machines));
+    expect(await t.start()).toBe("later");
+    expect(t.calls).toEqual([{ method: "GET", path: "/v1/remote-hosts/machines" }]);
+    expect(t.prove).not.toHaveBeenCalled();
+  });
+
+  it("does nothing more for a device Zeros already lists", async () => {
+    const t = setup(() => list(machine({ devices: [HOST.controllerKey] })));
+    expect(await t.start()).toBe("listed");
+    expect(t.posts()).toEqual([]);
+  });
+
+  it("tries again on its own while Zeros can't be reached, and answers the first caller at once", async () => {
+    let up = false;
+    const t = setup(method => !up ? Promise.reject(new TypeError("fetch failed")) : method === "GET" ? list(machine()) : { status: 204 });
+    expect(await t.start()).toBe("later");
+    await vi.waitFor(() => expect(t.waits).toEqual([5_000]));
+    t.next();
+    await vi.waitFor(() => expect(t.waits).toEqual([5_000, 30_000]));
+    up = true;
+    t.next();
+    await vi.waitFor(() => expect(t.posts()).toHaveLength(1));
+    await vi.waitFor(async () => expect(await t.start()).toBe("listed"));
+  });
+
+  it.each([429, 500, 503])("takes %i for no answer, never for a refusal", async status => {
+    const t = setup(method => method === "GET" ? list(machine()) : { status });
+    expect(await t.start()).toBe("later");
+    await vi.waitFor(() => expect(t.waits).toHaveLength(1));
+  });
+
+  it.each(["machine_device_removed", "machine_device_taken"])("never asks again once Zeros says this key is spent: %s", async code => {
+    const t = setup(method => method === "GET" ? list(machine()) : { status: 409, code });
+    expect(await t.start()).toBe("refused");
+    expect(await t.start()).toBe("refused");
+    expect(t.posts()).toHaveLength(1);
+    expect(t.waits).toEqual([]);
+  });
+
+  it("registers nothing signed out, as another account, or for a sign-in that ended while it waited", async () => {
+    const t = setup(method => method === "GET" ? list(machine()) : { status: 204 });
+    t.become(null);
+    expect(await t.start()).toBe("later");
+    t.become({ account: randomUUID(), session: randomUUID() });
+    expect(await t.start()).toBe("later");
+    expect(t.calls).toEqual([]);
+    t.become(ME);
+    t.prove.mockImplementationOnce(async () => { t.become({ account: randomUUID(), session: randomUUID() }); return "S".repeat(86); });
+    expect(await t.start()).toBe("later");
+    expect(t.posts()).toEqual([]);
+  });
+
+  it("stops at once when the person signs out, and starts anew for the next sign-in", async () => {
+    let up = false;
+    const t = setup(method => !up ? { status: 503 } : method === "GET" ? list(machine()) : { status: 204 });
+    await t.start();
+    await vi.waitFor(() => expect(t.waits).toHaveLength(1));
+    t.registrations.stop();
+    const asked = t.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(t.calls).toHaveLength(asked);
+    up = true;
+    expect(await t.start()).toBe("listed");
+  });
+
+  it("does not hold a new sign-in to a request the last one left open", async () => {
+    let answer!: (reply: { status: number; data: unknown }) => void, first = true;
+    const t = setup(method => {
+      if (method !== "GET") return { status: 204 };
+      if (!first) return list(machine());
+      first = false;
+      return new Promise<never>(resolve => { answer = resolve as never; });
+    });
+    void t.start();
+    await vi.waitFor(() => expect(t.calls).toHaveLength(1));
+    t.registrations.stop();
+    expect(await t.start()).toBe("listed");
+    answer(list(machine()));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(t.posts()).toHaveLength(1);
+  });
+
+  it("takes a forgotten pairing off the list, and lets the app forget it when Zeros is away", async () => {
+    const t = setup(method => method === "GET" ? list(machine({ devices: [HOST.controllerKey] })) : { status: 204 });
+    t.registrations.forget(HOST, ME);
+    await vi.waitFor(() => expect(t.calls.at(-1)).toEqual({ method: "POST", path: `/v1/remote-hosts/machines/${MACHINE}/devices/remove`, body: { deviceKey: HOST.controllerKey } }));
+    const away = setup(() => Promise.reject(new TypeError("fetch failed")));
+    expect(() => away.registrations.forget(HOST, ME)).not.toThrow();
+    await vi.waitFor(() => expect(away.calls).toHaveLength(1));
+  });
+
+  it("sends the sign-in only to the app's own control plane, never through a redirect", async () => {
+    const sent: Array<[string, RequestInit]> = [];
+    const request = machineRequest({ token: async () => "token", base: () => "https://api.example.test/p/x", fetch: async (url, init) => {
+      sent.push([url, init]);
+      return init.method === "POST" ? Response.json({ error: { code: "machine_device_removed", message: "no" } }, { status: 409 }) : new Response(null, { status: 204 });
+    } });
+    expect(await request("POST", "/v1/a", { b: 1 })).toMatchObject({ status: 409, code: "machine_device_removed" });
+    expect(await request("DELETE", "/v1/a")).toEqual({ status: 204, data: null });
+    expect(sent[0]).toMatchObject(["https://api.example.test/p/x/v1/a", { method: "POST", redirect: "error", body: '{"b":1}', headers: { authorization: "Bearer token" } }]);
+    await expect(machineRequest({ token: async () => null, base: () => "", fetch: async () => { throw new Error("sent"); } })("GET", "/")).rejects.toThrow("signed out");
+  });
+});
+
+describe("the app with an enrolled host", () => {
+  const CALLER = { contents: 1, document: 1, appWindow: true };
+
+  /** A real host, its directory asked over loopback HTTP, and the app's own service and controller. */
+  async function world(options: { enrolled: boolean; kind?: "personal" | "organization" }) {
+    const dir = tempDir(), repo = tempDir(), project = randomUUID(), account = randomUUID();
+    cleanups.push(() => { for (const at of [dir, repo]) rmSync(at, { recursive: true, force: true }); });
+    execFileSync("git", ["init", "-q", repo]);
+    let plane: Awaited<ReturnType<typeof loopbackDirectory>> | null = null, requests: DirectoryRequests | null = null;
+    const start = () => startHarness(dir, { device: signer ? { signer } : {}, sharedTurns: true, async directory(deps) {
+      if (!deps.db.prepare("SELECT 1 FROM host_repositories").get()) new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
+      if (!enrolled) return undefined as never;
+      if (!plane) {
+        plane = await loopbackDirectory({ ...deps.identity, hostKey: deps.signer.publicKey }, {
+          revision: 1, maxAgeMs: 86_400_000, projects: [{ projectId: project, name: "Web" }],
+          machine: { machineId: MACHINE, kind: "organization", ownerId: randomUUID(), trustedPeople: true, offlineHistory: "prohibited" },
+          members: [{ accountId: account, name: "Priya", role: "member", trusted: true, fullTerminal: false, git: null, devices: [],
+            projects: [{ projectId: project, revision: 1, capabilities: ["read", "create-workspace"], otherWorkspaces: true, workspaceLimit: null }] }],
+        });
+        cleanups.push(() => plane!.close());
+        new HostDirectoryStore(deps.db).enroll({ machineId: MACHINE, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
+        deps.db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(project);
+      }
+      const directory = HostDirectory.open({ ...deps, clock: { wall: Date.now, awake: () => performance.now() } })!;
+      requests = new DirectoryRequests(directory, askDirectoryAt(plane.origin), { timing: { look: 50, held: 50 } });
+      requests.start();
+      await vi.waitFor(() => expect(directory.machine).not.toBeNull(), { timeout: 5_000 });
+      return directory;
+    } });
+    let enrolled = options.enrolled, signer: Harness["hostSigner"] = null;
+    let h = await start();
+    signer = h.hostSigner;
+    const stopHost = async () => { await requests?.stop(); requests = null; await h.transport.stop(); h.db.close(); };
+    cleanups.push(() => stopHost());
+    const c = await testController(socketCarrier(() => h.socketPath), { account });
+
+    let reachable = true, identity: RemoteHostsIdentity | null = { account, session: randomUUID() };
+    const posted: string[] = [];
+    const request: MachineRequest = async (method, _path, body) => {
+      if (!reachable) throw new TypeError("fetch failed");
+      const audience = { hostId: h.pairings ? c.store.list()[0]!.hostId : "", profileId: c.store.list()[0]!.profileId, hostKey: signer!.publicKey };
+      const member = plane?.facts.members[0];
+      if (method === "GET") return { status: 200, data: { machines: member ? [{ machineId: MACHINE, kind: "organization", organizationId: randomUUID(), name: "Build box", ...audience,
+        lastAnsweredAt: null, administer: false, devices: member.devices }] : [] } };
+      const input = RemoteMachineDeviceSchema.parse(body);
+      if (!nodeRemoteCrypto.verify(input.deviceKey, Buffer.from(remoteMachineDeviceProof({ accountId: account, machineId: MACHINE, at: input.at })), input.signature)) return { status: 403, code: "machine_proof_invalid", data: null };
+      posted.push(input.deviceKey);
+      plane!.publish({ members: [{ ...member!, devices: [...member!.devices, input.deviceKey] }] });
+      return { status: 204, data: null };
+    };
+    const events: RemoteHostsEvent[] = [];
+    const registrations = new DeviceRegistrations({ request, identity: () => identity });
+    const app = new RemoteHostsService({ controller: id => id === account ? c.controller : null, identity: () => identity, authorizer: { entitled: () => true },
+      emit: (_owner, event) => events.push(event), registrations });
+    cleanups.push(() => { registrations.stop(); app.contentsEnded(CALLER.contents); c.controller.shutdown(); });
+    expect(app.setEnabled(CALLER, true)).toEqual({ enabled: true });
+    return { c, app, posted, account, registrations,
+      pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace"] }),
+      reach: (value: boolean) => { reachable = value; }, signOut: () => { identity = null; },
+      async enrollNow() { await stopHost(); enrolled = true; h = await start(); } };
+  }
+  const connect = (w: Awaited<ReturnType<typeof world>>) => w.app.connect(CALLER, w.c.store.list()[0]!.hostId);
+  const list = (w: Awaited<ReturnType<typeof world>>) => w.app.read(CALLER, w.c.store.list()[0]!.hostId, "workspace.list", undefined, {});
+
+  it("lets a newly paired device in with one Connect", async () => {
+    const w = await world({ enrolled: true });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    expect(w.posted).toEqual([w.c.store.list()[0]!.controllerKey]);
+    expect(await list(w)).toMatchObject({ ok: true, result: { workspaces: [] } });
+  }, 20_000);
+
+  it("lets in a device paired before the host was enrolled, once", async () => {
+    const w = await world({ enrolled: false });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    expect(w.posted).toEqual([]);
+    await w.enrollNow();
+    await vi.waitFor(async () => expect(await connect(w)).toEqual({ ok: true }), { timeout: 10_000 });
+    expect(w.posted).toHaveLength(1);
+  }, 30_000);
+
+  it("keeps the pairing and says the device is not listed while Zeros can't be reached, then goes on", async () => {
+    const w = await world({ enrolled: true });
+    w.reach(false);
+    await w.pair();
+    const pairing = () => w.c.store.list().map(({ lastSeen: _lastSeen, ...host }) => host), before = pairing();
+    expect(await connect(w)).toEqual({ ok: false, reason: "device-not-listed" });
+    expect(pairing()).toEqual(before);
+    expect(w.posted).toEqual([]);
+    w.reach(true);
+    // The first retry on its own comes after five seconds; no one has to press anything for it.
+    await vi.waitFor(() => expect(w.posted).toHaveLength(1), { timeout: 8_000 });
+    expect(await connect(w)).toEqual({ ok: true });
+  }, 30_000);
+
+  it("registers nothing for a signed-out app", async () => {
+    const w = await world({ enrolled: true });
+    await w.pair();
+    w.signOut();
+    expect((await connect(w)).ok).toBe(false);
+    expect(w.posted).toEqual([]);
+  }, 20_000);
+});

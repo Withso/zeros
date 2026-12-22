@@ -2245,3 +2245,33 @@ it("reaches only the paired-machine routes, with post()'s reply contract, the sh
     { status: 204, data: null }, { status: 200, data: { machines: [] } }, { status: 201, data: { created: true } },
     { status: 429, data: null, code: "rate_limited", retryAfter: 60_000 }, { status: 204, data: null }]);
 });
+
+it("lets host enrollment reach only its own routes, and no other request reach those", async () => {
+  const { run, deps, account } = setup();
+  const { runCliAccount } = await import("../../../cli-account");
+  expect(await run("login")).toBe(0);
+  const root = "/v1/remote-hosts/machines", one = `${root}/${randomUUID()}`, person = `${one}/people/${randomUUID()}`, sent: string[] = [];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    sent.push(`${init.method} ${new URL(url).pathname.replace(/^\/p\/[^/]+\/[^/]+/, "")} ${typeof init.body === "string" ? init.body : ""}`.trim());
+    return init.method === "PUT" ? Response.json({ error: { code: "machine_trust_off" } }, { status: 409 })
+      : init.method === "GET" || init.method === "POST" ? Response.json({ ok: true }, { status: init.method === "POST" ? 201 : 200 }) : new Response(null, { status: 204 });
+  });
+  const allowed = [["GET", one], ["POST", root], ["POST", `${one}/projects`], ["PUT", person], ["PATCH", one], ["DELETE", one], ["DELETE", person]] as const;
+  const refused: string[] = [];
+  expect(await runCliAccount(["whoami", "--preview", preview], deps, async verified => {
+    const replies = [];
+    for (const [method, path] of allowed) replies.push(await verified.machineRequest!(method, path, method === "GET" || method === "DELETE" ? undefined : { a: 1 }));
+    expect(replies.map(reply => [reply.status, reply.code])).toEqual([[200, undefined], [201, undefined], [201, undefined], [409, "machine_trust_off"], [204, undefined], [204, undefined], [204, undefined]]);
+    for (const [method, path] of [["GET", root], ["PUT", root], ["DELETE", root], ["POST", one], ["PUT", one], ["GET", person], ["PATCH", person], ["GET", `${one}/projects`],
+      ["POST", `${one}/devices`], ["GET", `${one}/`], ["GET", `${one}?x=1`], ["DELETE", `${one}/people`], ["POST", "/v1/remote-hosts/directory"], ["GET", "/v1/cloud-v2/file-links"], ["toString", one]] as const)
+      await verified.machineRequest!(method as "GET", path, {}).then(() => refused.push(`${method} ${path}`), () => {});
+    for (const [method, path] of allowed) {
+      await verified.fileLinkRequest!(method as "GET", path, {}).then(() => refused.push(`link ${path}`), () => {});
+      await verified.deviceRequest(method as "GET", path, {}).then(() => refused.push(`device ${path}`), () => {});
+    }
+    return 0;
+  })).toBe(0);
+  expect(refused).toEqual([]);
+  expect(sent).toEqual(allowed.map(([method, path]) => `${method} ${path}${method === "GET" || method === "DELETE" ? "" : ' {"a":1}'}`));
+});

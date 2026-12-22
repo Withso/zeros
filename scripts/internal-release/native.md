@@ -6,6 +6,18 @@ Each controller prints one JSON object and exits nonzero on a failed check or cl
 
 On failure, `step` identifies the controller phase. For a child failure, `exitCode` is the child status (null if unavailable) and `lastStep` is the last recognized checkpoint. Windows may also include a fixed error category. Share only the JSON summary. Raw test output can include local paths and identifiers.
 
+## Two people sharing an installed host on macOS, Windows or Linux
+
+Run this from the checkout root in an ordinary disposable account on the machine under test. Use the prerequisites above, including dependencies for the desktop, control plane and Relay. Windows needs a short local NTFS user profile, Git for Windows and Windows PowerShell. Allow the pinned OpenCode download. An offline operator can set `ZEROS_TEST_OPENCODE_ARCHIVE` to the absolute path of the pinned archive for that platform.
+
+```sh
+node scripts/internal-release/native-shared.mjs
+```
+
+The command builds and installs one signed standalone release in a temporary home. It pairs three controllers over a local Relay, serves signed directory updates on loopback and runs real OpenCode against a scripted model. The controllers use test accounts and test key storage. The host restarts with a paused message while the directory is unreachable. The last check removes a member during an open permission request with another message from that member waiting. Their turn ends, their message drops and the next eligible sender runs once. No OS service, logout or reboot is required.
+
+Share only the single JSON line. A successful run has `ok`, `cleaned` and every value under `checks` set to true. A false check failed or was never reached. `checks.terminal` verifies that an untrusted member gets no terminal, on any system. The runner stops the test after 13 minutes to leave time for cleanup.
+
 ## Ubuntu
 
 **This requests a real reboot.** Run the controller from a separate machine. Provide a preconfigured SSH alias for an administrator with noninteractive sudo and a pinned host key, a different unprivileged disposable account with no sessions, the guest checkout and Node executable, and the expected guest machine ID. The guest needs systemd, loginctl, a writable user manager and the [Linux terminal prerequisites](../../apps/desktop/src/engine/host/terminal-proof.md). The checkout and builder must be available to the test user after reboot.

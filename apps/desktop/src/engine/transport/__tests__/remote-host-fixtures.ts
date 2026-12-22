@@ -21,6 +21,7 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
@@ -39,6 +40,8 @@ export const sha256 = (input: string) => createHash("sha256").update(input).dige
 
 /** An engine whose agent the test drives: turns start and wait, and the test emits their activity. */
 export class ScriptedPort implements HostEnginePort {
+  terminalIsolation: HostEnginePort["terminalIsolation"];
+  terminal?: NonNullable<HostEnginePort["terminal"]>;
   emit: (event: HostAgentEvent) => void = () => undefined;
   workspaces = new Map<string, { repositoryId: string }>();
   chats = new Map<string, HostChatView & { native: string }>();
@@ -91,10 +94,11 @@ export class ScriptedPort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { chatId: row.chatId, title: row.title, agentId: row.agentId, updatedAt: row.updatedAt } };
   }
-  async startTurn(input: { chatId: string; turnId: string; authorize: () => boolean }) {
+  chatProvider(chatId: string) { return this.chats.get(chatId)?.agentId ?? null; }
+  async startTurn(input: { chatId: string; turnId: string; authorize: () => boolean; dispatch?: () => boolean }) {
     this.starts += 1;
     if (this.holdStart) await this.holdStart;
-    if (!input.authorize()) return false;
+    if (!input.authorize() || input.dispatch?.() === false) return false;
     this.turns.set(input.turnId, { chatId: input.chatId, running: true });
     return true;
   }
@@ -300,7 +304,10 @@ export interface Harness {
 export async function startHarness(
   dir: string,
   options: {
+    directory?: (deps: import("../../host/host-directory").HostDirectoryDeps) => Promise<import("../../host/host-directory").HostDirectory>;
     access?: import("../../host/workspace-access").HostAccessDirectory;
+    sharedTurns?: boolean;
+    accessFrames?: ConstructorParameters<typeof RemoteHostTransport>[0]["directory"];
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
@@ -323,8 +330,9 @@ export async function startHarness(
   const db = openHostStateDb(path.join(dir, "host.db"), { bootId, now });
   const port = options.port ?? new ScriptedPort();
   const controllers = new HostControllers(db, { hostId, profileId: PROFILE }, { now });
-  const bindings = new HostWorkspaceBindings(db, now);
   const hostSigner = options.device ? options.device.signer ?? generateDeviceKey().signer : null;
+  const directory = hostSigner && await options.directory?.({ db, identity: { hostId, profileId: PROFILE }, devices: controllers, signer: hostSigner });
+  const bindings = new HostWorkspaceBindings(db, now, value => directory?.reserved(value));
   const pairings = hostSigner
     ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
     : null;
@@ -334,14 +342,17 @@ export async function startHarness(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
-    transcript: new HostTranscript(db, now),
-    ...(options.access ? { access: options.access } : {}),
+    transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
+    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined,
+    access: directory ?? options.access,
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);
+  if (directory) directory.onChange = () => void adapter.endTurnsWithoutAccess();
+  adapter.recoverPrompts();
   const transport = sink.transport = new RemoteHostTransport({
     hostId, profileId: PROFILE, bootId, runtimeDir,
-    authority: controllerAuthority(controllers), adapter,
+    authority: controllerAuthority(controllers), adapter, directory: options.accessFrames ?? directory ?? undefined,
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),
     binding: workspaceId => bindings.get(workspaceId),
     now,

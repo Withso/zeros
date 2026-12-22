@@ -15,7 +15,7 @@ import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/rem
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 import { remoteUncertainCard, type RemoteUncertainAction } from "./remote-uncertain-sends";
 
-export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
+export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string; started?: false };
 
 export interface RemoteCreateOps {
   /** Only offline fixture callers omit the admitted host and its inventory. */
@@ -105,7 +105,7 @@ export function classifySend(result: RemoteCallResult): RemoteCreateStep {
   if (result.ok) return { status: "done", operationId: result.operationId ?? null };
   const reason = result.reason ?? "failed";
   // Refused before it left (no id), or refused by the host before any receipt.
-  if (result.operationId === undefined || NOT_STARTED.has(reason)) return { status: "failed", reason };
+  if (result.started === false || result.operationId === undefined || NOT_STARTED.has(reason)) return { status: "failed", reason };
   // A failure the host recorded carries its error.
   if (reason === "failed" && (result as { error?: unknown }).error !== undefined) return { status: "failed", reason };
   if (reason === "uncertain") return { status: "uncertain", operationId: result.operationId, evidence: "sent" };
@@ -345,6 +345,15 @@ export class RemoteCreateFlow {
     if (!this.live() || !reply.ok) return;
     const status = reply.result as { state?: unknown; result?: unknown } | undefined;
     switch (status?.state) {
+      case "queued":
+      case "running":
+        if (name !== "prompt") return;
+        if (status.state === "running") this.learn(name, status);
+        this.set(name, { status: "done", operationId });
+        return;
+      case "dropped":
+        if (name === "prompt") this.set(name, { status: "failed", reason: "dropped" });
+        return;
       case "succeeded":
         if (this.learn(name, status.result)) this.set(name, { status: "done", operationId });
         else this.set(name, { status: "confirmed", operationId });

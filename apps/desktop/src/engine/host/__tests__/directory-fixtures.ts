@@ -1,0 +1,70 @@
+import { RemoteGithubRequestSchema, remoteGithubSigned, type RemoteGithubIntent, RemoteGithubIntentSchema } from "@zeros/protocol/remote-github";
+import { randomBytes } from "node:crypto";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
+import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
+import { nodeRemoteCrypto } from "../device-keys";
+
+type Facts = Omit<RemoteDirectory, "format" | "audience" | "nonce" | "issuedAt">;
+
+/** A control plane on loopback that answers one host over HTTP, holding a question until it has something newer. */
+export async function loopbackDirectory(audience: RemoteDirectory["audience"], facts: Facts, holdMs = 25_000) {
+  let current = facts, reachable = true, secrets = [{ sequence: 1, secret: randomBytes(32) }], issuer = directorySigner(secrets);
+  const github: RemoteGithubIntent[] = [], received: string[] = [];
+  const asked: Array<{ after: number | null; keySequence: number }> = [];
+  const waiting = new Set<() => void>();
+  const wake = () => { for (const resume of [...waiting]) resume(); };
+  const server = http.createServer((request, response) => {
+    void (async () => {
+      let text = "";
+      for await (const part of request) text += part;
+      received.push(`${request.url} ${JSON.stringify(request.headers)} ${text}`);
+      const { payload, signature } = JSON.parse(text) as { payload: string; signature: string };
+      if (!reachable) return void response.destroy();
+      if (request.url === "/v1/remote-hosts/github-access") {
+        const { hostId, profileId, intent } = RemoteGithubRequestSchema.parse(JSON.parse(payload));
+        const signed = RemoteGithubIntentSchema.parse(JSON.parse(intent.payload));
+        if (hostId !== audience.hostId || profileId !== audience.profileId || signed.hostId !== hostId || signed.profileId !== profileId ||
+            !current.members.some(m => m.devices.includes(intent.deviceKey)) ||
+            !nodeRemoteCrypto.verify(audience.hostKey, remoteGithubSigned("request", payload), signature) ||
+            !nodeRemoteCrypto.verify(intent.deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature))
+          return void response.writeHead(403).end();
+        github.push(signed);
+        if (signed.use === "fetch") return void response.destroy();
+        return void response.writeHead(200).end(JSON.stringify({ state: "refused", reason: "repository-refused" }));
+      }
+      if (request.url !== "/v1/remote-hosts/directory" ||
+          !nodeRemoteCrypto.verify(audience.hostKey, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`), signature))
+        return void response.writeHead(403).end();
+      const question = RemoteDirectoryRequestSchema.parse(JSON.parse(payload));
+      asked.push({ after: question.after, keySequence: question.keySequence });
+      if (question.after === current.revision)
+        await new Promise<void>(resolve => {
+          const done = () => { clearTimeout(timer); waiting.delete(done); resolve(); };
+          const timer = setTimeout(done, holdMs);
+          waiting.add(done);
+          response.once("close", done);
+        });
+      if (!reachable) return void response.destroy();
+      const reply = question.after === current.revision ? { state: "unchanged" } : {
+        state: "directory", keys: issuer.links(question.keySequence) ?? [],
+        directory: issuer.sign({ format: 1, audience, nonce: question.nonce, issuedAt: Date.now(), ...current }),
+      };
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
+    })().catch(() => response.destroy());
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  return {
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github,
+    /** Every request as it arrived: its path, headers and body. */
+    received,
+    trust: { sequence: issuer.sequence, key: issuer.publicKey },
+    get facts() { return current; },
+    /** The next revision, sent to a host that is waiting. */
+    publish(change: Partial<Facts>) { current = { ...current, ...change, revision: change.revision ?? current.revision + 1 }; wake(); },
+    rotate() { secrets = [...secrets, { sequence: secrets.length + 1, secret: randomBytes(32) }]; issuer = directorySigner(secrets); },
+    reach(value: boolean) { reachable = value; if (!value) { wake(); server.closeAllConnections(); } },
+    close: () => new Promise<void>(resolve => { server.close(() => resolve()); wake(); server.closeAllConnections(); }),
+  };
+}
