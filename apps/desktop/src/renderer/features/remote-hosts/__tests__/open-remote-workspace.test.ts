@@ -14,7 +14,7 @@ import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { registerShellTabsActions } from "../../../shell/shell-tabs-actions";
 import { resolveSidebarDestination } from "../../../shell/sidebar-navigation-history";
 import { useTerminalStore } from "../../../shell/terminal/terminal-store";
-import { spawnDefaultChatForWorkspace, spawnNewChatTab } from "../../../state/spawn-default-chat";
+import { spawnDefaultChatForWorkspace } from "../../../state/spawn-default-chat";
 import { useWorkspaceStore } from "../../../state/store";
 import { peekLiveWorkspaceUnion } from "../../../state/use-projects";
 import { findProjectForFolder } from "../../../state/workspace-resolution";
@@ -173,12 +173,10 @@ describe("a workspace of a computer that is off", () => {
   });
 });
 
-it("starts no chat of its own there", async () => {
+it("adds no chat of its own beside the ones there", async () => {
   await openRemoteWorkspace(key);
   const { chats, dispatch } = useWorkspaceStore.getState();
-  const args = { folder: key, sessions: {} as never, dispatch };
-  expect(await spawnDefaultChatForWorkspace(args)).toBe(false);
-  await expect(spawnNewChatTab(args)).rejects.toMatchObject({ code: "REMOTE_UNSUPPORTED" });
+  expect(await spawnDefaultChatForWorkspace({ folder: key, sessions: {} as never, dispatch })).toBe(false);
   expect(useWorkspaceStore.getState().chats).toBe(chats);
 });
 

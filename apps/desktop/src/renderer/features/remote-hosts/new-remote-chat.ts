@@ -1,0 +1,34 @@
+import type { RemoteAgentRow, RemoteAgentsList } from "@zeros/protocol/remote-agents";
+import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
+import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { confirmNewRemoteChat } from "../../state/remote-new-chats";
+import { agentFamily } from "../agent/model-catalog";
+import { getDefaultAgentId } from "../settings/default-agent";
+
+/** The agents that can work there now: signed in, and this person may run them. */
+export const readyAgents = (list: RemoteAgentsList | undefined): RemoteAgentRow[] => (list?.agents ?? []).filter(row =>
+  row.allowed && row.runtime?.supported && !row.unavailable.length && (row.signIn === "signed-in" || row.signIn === "configured"));
+
+/** The one chosen for this chat, else the person's default, else the first. */
+export function agentForNewChat(ready: readonly RemoteAgentRow[], chosen: string | null, preferred = getDefaultAgentId()): RemoteAgentRow | null {
+  const family = preferred && agentFamily(preferred);
+  return ready.find(row => row.provider === chosen) ?? ready.find(row => row.provider === preferred || (family && agentFamily(row.provider) === family)) ?? ready[0] ?? null;
+}
+
+/** Makes the chat on its computer. With one id it can be asked for again when no answer came. */
+export async function createRemoteChat(id: string, agentId: string, { modeId, modelId }: RemoteChatChoice): Promise<void> {
+  const bridge = activeRemoteHostBridge(), chat = parseRemoteScopedId(id);
+  if (!bridge || !chat) throw new RemoteRefusedError("feature-off");
+  const target = { kind: "workspace" as const, hostId: chat.hostId, workspaceId: chat.workspaceId };
+  const change = async (operation: string, params: Record<string, unknown>) => {
+    const answer = await bridge.operate(target, operation, params);
+    if (!answer.ok) throw new RemoteRefusedError(answer.reason ?? "refused");
+  };
+  await change("chats.upsert", { chat: { chatId: chat.id, agentId } });
+  // A message's own choice is only for that message.
+  if (modeId !== null) await change("AGENT_SET_MODE", { chatId: chat.id, modeId });
+  if (modelId !== null) await change("AGENT_SET_MODEL", { chatId: chat.id, modelId });
+  confirmNewRemoteChat(id);
+}
