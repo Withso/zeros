@@ -9,7 +9,7 @@ import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { askFullTerminal } from "./full-terminal";
 import { callHostAdmin } from "./admin-channel";
 import { normalizeCode } from "./cli";
-import { runningDirectHosts } from "./direct-registration";
+import { runningDirectHosts, runningMacHosts } from "./direct-registration";
 import { readPrivateFile, writePrivateFile } from "./private-file";
 import { canonicalHostPath } from "./profile";
 import { hostServiceLabel } from "./service-definition";
@@ -17,14 +17,21 @@ import { installedServices, serviceCommand } from "./service-inventory";
 
 type Prompt = (question: string) => Promise<string>;
 type IO = { out(line: string): void; err(line: string): void; prompt?: Prompt };
-const chooseProfile = "Name one host with zeros host invite --profile <absolute-folder>.";
+const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
 const lastChoice = "invite-choices.json";
 const choices = z.strictObject({
   profileId: z.uuid(), repositories: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/)).min(1),
   capabilities: z.array(RemoteCapabilitySchema).min(1),
 });
 
-function onlyHost() {
+type App = ReturnType<typeof runningMacHosts>[number];
+type Target = { root: string; profileId?: string; app?: App };
+
+function onlyHost(appOnly: boolean): Target {
+  const apps = runningMacHosts();
+  if (apps.length > 1 || (appOnly && !apps.length)) throw Error();
+  const app = apps[0];
+  if (appOnly && app) return { root: app.profileRoot, app };
   const profiles = new Map<string, string>();
   const add = (id: string, root?: string) => {
     if (!root || !isAbsolute(root) || resolve(root) !== root || !z.uuid().safeParse(id).success ||
@@ -35,7 +42,8 @@ function onlyHost() {
   for (const service of installedServices(prefix))
     add(service.label.slice(prefix.length), serviceCommand(service, ["host"], ["--profile"])?.selector[1]);
   if (process.platform !== "win32") for (const live of runningDirectHosts()) add(live.profileId, live.profileRoot);
-  if (profiles.size !== 1) throw Error();
+  if (app && !profiles.size) return { root: app.profileRoot, app };
+  if (app || profiles.size !== 1) throw Error();
   const [profileId, root] = profiles.entries().next().value!;
   return { profileId, root };
 }
@@ -63,12 +71,29 @@ async function permissions(root: string, profileId: string, enrolled: boolean, a
   return parsed.data;
 }
 
-export async function inviteMachine(requested: string | undefined, { out, err, prompt }: IO): Promise<number> {
+async function inviteTarget({ root, profileId, app }: Target) {
+  if (app) {
+    const live = runningMacHosts().find(row => row.profileRoot === root);
+    if (live?.writerBootId !== app.writerBootId || live.profileId !== app.profileId || live.hostId !== app.hostId) return;
+    return { profileId: app.profileId, hostId: app.hostId, bootId: app.writerBootId };
+  }
+  const state = await callHostAdmin(root, { op: "status" });
+  if (state.ok && "status" in state && state.status.services.relay && (!profileId || state.status.profileId === profileId))
+    return state.status;
+}
+
+async function enrollment(root: string) {
+  const result = await callHostAdmin(root, { op: "enrollment.show" });
+  if (!result.ok || !("enrollment" in result) || result.enrollment?.kind === null) throw new Error("Unavailable host");
+  return result.enrollment;
+}
+
+export async function inviteMachine(requested: string | undefined, { out, err, prompt }: IO, appOnly = false): Promise<number> {
   const fail = (message: string) => { err(message); return 1; };
-  let target: { root: string; profileId?: string };
-  try { target = requested ? { root: canonicalHostPath(requested) } : onlyHost(); }
+  let target: Target;
+  try { target = requested ? { root: canonicalHostPath(requested) } : onlyHost(appOnly); }
   catch { return fail(chooseProfile); }
-  const { root } = target;
+  const { root, app } = target;
   const stop = new AbortController();
   const cancel = () => stop.abort();
   const terminal = prompt ? undefined : createInterface({ input: process.stdin, output: process.stderr });
@@ -88,10 +113,10 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
   const expiresAt = Date.now() + 600_000;
   const timer = setTimeout(cancel, 600_000);
   try {
-    const state = await callHostAdmin(root, { op: "status" });
-    if (!state.ok || !("status" in state) || !state.status.services.relay ||
-        (target.profileId && state.status.profileId !== target.profileId)) return fail(chooseProfile);
-    const { profileId, hostId, bootId } = state.status;
+    const state = await inviteTarget(target);
+    if (!state) return fail(chooseProfile);
+    const { profileId, hostId, bootId } = state;
+    err(app ? "Using the Zeros app on this Mac." : `Using the separate host ${profileId}.`);
     const issued = await callHostAdmin(root, { op: "relay.invite", mode: "pair" });
     if (!issued.ok || !("invitation" in issued)) return fail("The host could not issue an invitation.");
     const invitation = RelayInvitationSchema.parse(issued.invitation);
@@ -107,11 +132,10 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
         await sleep(500, undefined, { signal: stop.signal });
         continue;
       }
-      const before = await callHostAdmin(root, { op: "enrollment.show" });
-      if (!before.ok || !("enrollment" in before) || before.enrollment?.kind === null) break;
-      const org = before.enrollment?.kind === "organization";
+      const before = app ? null : await enrollment(root);
+      const org = before?.kind === "organization";
       err(`Pairing request from "${offer.name}".`);
-      if (!org) err(REMOTE_READ_SCOPE_NOTICE);
+      if (!org && !app) err(REMOTE_READ_SCOPE_NOTICE);
 
       const watch = new AbortController();
       const signal = AbortSignal.any([watch.signal, stop.signal]);
@@ -129,8 +153,8 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
       let code: string;
       try {
         const question = ask(signal);
-        selected = org ? undefined : await permissions(root, profileId, !!before.enrollment, question);
-        if (!org && !selected) return fail("Pairing refused. Choose approved repositories and valid permissions.");
+        selected = org || app ? undefined : await permissions(root, profileId, !!before, question);
+        if (!org && !app && !selected) return fail("Pairing refused. Choose approved repositories and valid permissions.");
         code = normalizeCode(await question("Type the code from the Mac (Enter to refuse): "));
       } catch (error) {
         if (watch.signal.aborted) continue;
@@ -139,15 +163,14 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
       if (stop.signal.aborted || code.length !== 6) break;
       const repositories: RemoteGrant["repositories"] = selected
         ? Object.fromEntries(selected.repositories.map(id => [id, selected.capabilities])) : {};
-      const current = await callHostAdmin(root, { op: "status" });
-      const after = await callHostAdmin(root, { op: "enrollment.show" });
-      if (!current.ok || !("status" in current) || current.status.bootId !== bootId ||
-          !after.ok || !("enrollment" in after) || before.enrollment?.machineId !== after.enrollment?.machineId ||
-          before.enrollment?.kind !== after.enrollment?.kind || stop.signal.aborted) break;
+      const current = await inviteTarget(target);
+      const after = app ? null : await enrollment(root);
+      if (current?.bootId !== bootId || before?.machineId !== after?.machineId ||
+          before?.kind !== after?.kind || stop.signal.aborted) break;
       invitationId = undefined;
       const result = await callHostAdmin(root, {
         op: "relay.approve", pairingId: offer.pairingId, code, repositories,
-        ...(org && { organizationMachine: before.enrollment!.machineId }),
+        ...(org && { organizationMachine: before!.machineId }),
       });
       if (!result.ok && result.reason === "not-confirmed") {
         invitationId = offer.invitationId;
@@ -159,8 +182,9 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
         catch { err("Could not save the choices for next time."); }
       }
       err("Device approved.");
+      if (app) return 0;
       await askFullTerminal({
-        device: `"${offer.name}"`, capabilities: selected?.capabilities ?? [], enrolled: !!before.enrollment,
+        device: `"${offer.name}"`, capabilities: selected?.capabilities ?? [], enrolled: !!before,
         ask: question => ask(stop.signal)(question).catch(() => null), out: err,
         allow: async () => (await callHostAdmin(root, { op: "grants.full-terminal", controllerId: result.paired.controllerId, allowed: true })).ok,
       });

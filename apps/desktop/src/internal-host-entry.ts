@@ -36,7 +36,7 @@ async function main(args: string[]) {
     "To pair this computer from a Cloud chat, use connect zc-<code> --preview <slot>/<lease>, then connect --preview <slot>/<lease> serves its commands; host pair <code> --profile <folder> approves a device.\n" +
     "For a direct host, use host init --profile <new-folder>, then host start --profile <folder> [--terminal] [--stored-unlock].\n" +
     "For a Relay host, run host start --relay <origin> --profile <folder> after host init, and host remove-room to free its room.\n" +
-    "To pair another Mac, run host invite on the serving computer. If there is more than one host, add --profile <folder>.\n" +
+    "To pair another Mac, run host invite on the serving computer. Choose --app for this Mac’s app or --profile <folder> for a separate host.\n" +
     "After its room was registered again, host invite --reentry --profile <folder> lets a paired device back in.\n" +
     "To say who may use a host, use host enroll --personal|--organization <id> --preview <slot>/<lease> --profile <folder>, then host people and host projects; host release undoes it.\n" +
     "To store a profile's unlock key with the platform's secret store, use host unlock-key store|status|remove --profile <folder>.\n" +

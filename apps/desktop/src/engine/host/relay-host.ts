@@ -41,7 +41,7 @@ export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile 
   "[--repository <id>=<folder>]... [--prepare <address>]... [--prepare-folder <folder>] [--grant <capability,...>] " +
   "[--own-workspaces] [--terminal] [--stored-unlock]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
-export const RELAY_INVITE_USAGE = "Expected host invite [--profile <folder>] or host invite --reentry --profile <folder>";
+export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <folder>] or host invite --reentry --profile <folder>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
 export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
 const ROOM_FILE = "relay-room";
@@ -627,10 +627,11 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
  */
 export async function inviteRelayDevice(args: readonly string[], deps: Pick<RelayHostDeps, "out" | "err"> & { prompt?: (question: string) => Promise<string> } = {}): Promise<number> {
   const out = deps.out ?? console.log, err = deps.err ?? console.error;
-  const at = args.indexOf("--profile"), root = args[at + 1];
-  if ((args.length === 0 || (args.length === 2 && at === 0 && root && isAbsolute(root))) &&
+  const at = args.indexOf("--profile"), root = at < 0 ? undefined : args[at + 1];
+  const app = args.length === 1 && args[0] === "--app";
+  if ((args.length === 0 || app || (args.length === 2 && at === 0 && root && isAbsolute(root))) &&
       (deps.prompt || (process.stdin.isTTY && process.stdout.isTTY)))
-    return inviteMachine(root, { out, err, prompt: deps.prompt });
+    return inviteMachine(root, { out, err, prompt: deps.prompt }, app);
   if (args.length !== 3 || !args.includes("--reentry") || at < 0 || !root || !isAbsolute(root)) { err(RELAY_INVITE_USAGE); return 2; }
   try {
     const reply = await callHostAdmin(root, { op: "relay.invite", mode: "reentry" });

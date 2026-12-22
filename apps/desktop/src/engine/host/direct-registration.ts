@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { inspectProfileOwner } from "../profile-owner";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
@@ -73,4 +73,44 @@ export function runningDirectHosts(requested?: string) {
     if (owner?.mode === "host" && owner.bootId === entry.writerBootId) hosts.push(entry);
   }
   return hosts;
+}
+
+// A separate extension keeps app profiles out of standalone host discovery.
+// This locator contains public ids only and expires with the app writer.
+const appRecord = registration.extend({ hostId: z.uuid() });
+const appFile = (root: string) => fileName(root) + ".app";
+
+export function registerMacHost(data: string, id: { hostId: string; profileId: string }) {
+  const owner = inspectProfileOwner(data);
+  if (owner?.mode !== "service" || owner.pid !== process.pid) throw new Error("Missing app writer.");
+  const profileRoot = join(data, "remote");
+  const dir = directory(true);
+  if (!dir) throw new Error("App discovery unavailable.");
+  const name = appFile(profileRoot);
+  const text = JSON.stringify(appRecord.parse({ version: 1, ...id, profileRoot, writerBootId: owner.bootId }));
+  writePrivateFile(dir, name, text, { exclusive: false });
+  return () => {
+    if (directory(false) === dir && readPrivateFile(dir, name, MAX_BYTES) === text) removePrivateFile(dir, name);
+  };
+}
+
+export function runningMacHosts() {
+  const dir = process.platform !== "win32" && directory(false);
+  if (!dir) return [];
+  const apps: z.infer<typeof appRecord>[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json.app")) continue;
+    const text = readPrivateFile(dir, name, MAX_BYTES);
+    if (text === null) continue;
+    const entry = appRecord.parse(JSON.parse(text));
+    const layout = hostProfileLayout(entry.profileRoot);
+    const data = dirname(layout.root);
+    if (layout.root !== entry.profileRoot || layout.root !== join(data, "remote") || name !== appFile(layout.root))
+      throw new Error("Invalid app registration.");
+    const owner = inspectProfileOwner(data);
+    if (owner?.mode !== "service" || owner.bootId !== entry.writerBootId) continue;
+    assertHostProfilePathsSafe(layout);
+    apps.push(entry);
+  }
+  return apps;
 }
