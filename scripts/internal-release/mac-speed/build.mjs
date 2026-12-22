@@ -98,11 +98,25 @@ export async function build(label, sha, session, setStage, signal) {
   const info = JSON.parse(execFileSync("bun", [join(here, "history.mjs"), join(session, "schemas"), join(session, "notes")],
     { cwd, env: buildEnv, timeout: 60000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
   if (!/^[0-9a-f]{64}$/.test(info.hash) || !Number.isInteger(info.schema)) throw new Error("Bad schema");
-  // Use one Playwright driver for every build. Loading three copies in one Node process is unsupported.
+  return { info, binPath };
+}
+
+export async function prepared(label, session, { info, binPath }) {
+  const cwd = join(session, label);
+  const template = join(session, "schemas", info.hash + ".db");
+  if (!/^[0-9a-f]{64}$/.test(info.hash) || !Number.isInteger(info.schema) || realpathSync(template) !== template ||
+      realpathSync(cwd) !== cwd || !realpathSync(binPath).startsWith(join(session, "build-home") + sep))
+    throw new Error("Wrong build");
+  const require = createRequire(join(cwd, "package.json"));
+  const load = name => import(pathToFileURL(join(cwd, "scripts", name)).href);
+  const { checkoutIdentity, localEnvironment, pickLocalPorts } = await load("electron-local.mjs");
+  const identity = checkoutIdentity(cwd);
+  const ports = await pickLocalPorts(identity.slug);
+  const local = from => localEnvironment({ identity, ...ports, environment: from });
+  // Playwright must be loaded from just one checkout per process.
   const driver = label === "C" ? { measureSwitch: (await load("benchmark-local-transcript-paint.mjs")).measureSwitch,
     electron: require("@playwright/test")._electron } : null;
-  return { cwd, local, binPath, info, driver,
-    template: join(session, "schemas", info.hash + ".db"), dispose: () => bundle.discardBundle(paths.bundlePath) };
+  return { cwd, local, binPath, info, driver, template };
 }
 
 const mime = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html", ".css": "text/css",
@@ -110,7 +124,7 @@ const mime = { ".js": "text/javascript", ".mjs": "text/javascript", ".html": "te
   ".png": "image/png", ".webp": "image/webp" };
 
 // Local's native shell loads a loopback URL. Serve only this revision's production assets, never a development server.
-export async function assets(cwd) {
+export async function assets(cwd, port = 0) {
   const dist = realpathSync(join(cwd, "dist"));
   const server = createServer((request, response) => {
     try {
@@ -123,7 +137,7 @@ export async function assets(cwd) {
     } catch { response.writeHead(404).end(); }
   });
   if (!existsSync(join(dist, "index.html"))) throw new Error("Missing production renderer");
-  server.listen(0, "127.0.0.1");
+  server.listen(port, "127.0.0.1");
   await once(server, "listening");
   return { origin: "http://127.0.0.1:" + server.address().port,
     async close() {
