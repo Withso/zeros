@@ -337,8 +337,8 @@ export function composeHostServices(
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
-    transcript: new HostTranscript(db, now, directory ? new SqliteTranscriptSenders(db) : undefined),
-    promptStore: directory ? new SqlitePromptStore(db) : undefined,
+    transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)),
+    promptStore: new SqlitePromptStore(db),
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });

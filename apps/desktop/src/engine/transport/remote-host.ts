@@ -247,7 +247,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "workspaceRevision">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "workspaceRevision">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -1040,7 +1040,7 @@ export class RemoteHostTransport {
     const { admission } = this.deps;
     const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
     const offered = this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES;
-    const implemented = (this.deps.directory ? [...offered, "authority" as const] : offered)
+    const implemented = (this.deps.adapter.supportsAuthority && this.deps.sessionCapabilities === undefined ? [...offered, "authority" as const] : offered)
       .filter(name => name !== "relay-recovery" || recovers)
       .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
@@ -1189,7 +1189,8 @@ export class RemoteHostTransport {
    */
   private sendAccess(session: Session): void {
     const { directory, adapter } = this.deps, { controllerId } = session.principal;
-    if (!session.authority || !directory) return;
+    if (!session.authority) return;
+    if (!directory) return void this.send(session, { type: "access", machine: null, account: null, expiresInMs: null, changed: [], removed: [] } satisfies RemoteAccessFrame, true);
     const refusal = directory.refusal(controllerId), changed: RemoteAccessFrame["changed"] = [], removed: string[] = [];
     if (refusal === null || refusal === "not-a-member") for (const [workspaceId, was] of session.shown ?? []) {
       const accessRevision = adapter.workspaceRevision?.(session.principal, workspaceId) ?? null;
