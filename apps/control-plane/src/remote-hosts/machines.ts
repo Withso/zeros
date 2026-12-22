@@ -181,7 +181,7 @@ export class RemoteMachines {
       throw proofInvalid();
     this.fresh(input.at);
     const machineId = await withSystemTx(this.pool, async tx => {
-      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 347))", [organizationId ?? userId]);
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 347)) /*lock_purpose='remote-machine-enroll'*/", [organizationId ?? userId]);
       if (organizationId) await requireOrganizationRole(tx, organizationId, userId, "admin");
       const existing = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE host_id = $1 AND profile_id = $2 AND released_at IS NULL",
         [hostId, profileId])).rows[0];
