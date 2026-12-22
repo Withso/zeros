@@ -11,7 +11,7 @@ import { pause, type Handover } from "./relay-journey-handover";
 
 const timeout = 20_000, minutes = 60_000;
 /** Written by the Mac that serves: its line, and what its scripted model answers to. */
-export interface Shared { line: string; computer: string; asks: Pick<Model, "prompt" | "reply" | "sent" | "typed"> }
+export interface Shared { line: string; computer: string; asks: Pick<Model, "prompt" | "reply" | "sent" | "typed" | "away" | "returned"> }
 
 export async function serveThisMac({ page, data, app, owner, localWorkspace, chatId, model, files, login, stage }: {
   page: Page; data: string; app: string; owner: ReturnType<typeof packagedWriter>; localWorkspace: string; chatId: string;
@@ -28,6 +28,10 @@ export async function serveThisMac({ page, data, app, owner, localWorkspace, cha
   };
   await showMachines(page);
   if (await toggle.isChecked() || connector(owner.pid, engine)) throw new Error("Expected a fresh profile");
+  const on = async () => {
+    await toggle.click({ timeout });
+    await until(() => toggle.isChecked(), 150_000);
+  };
   const off = async () => {
     await showMachines(page);
     if (await toggle.isChecked()) await toggle.click({ timeout });
@@ -35,15 +39,14 @@ export async function serveThisMac({ page, data, app, owner, localWorkspace, cha
   };
   try {
     stage("confirm");
-    await toggle.click({ timeout });
-    await until(() => toggle.isChecked(), 150_000);
+    await on();
     stage("waiting");
     await until(() => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId), 15 * minutes);
     stage("invite");
     const term = terminalInvite(engine);
     try {
-      const { prompt, reply, sent, typed } = model;
-      files.write("shared.json", { line: await term.line(), computer: hostname().slice(0, 64), asks: { prompt, reply, sent, typed } } satisfies Shared);
+      const { prompt, reply, sent, typed, away, returned } = model;
+      files.write("shared.json", { line: await term.line(), computer: hostname().slice(0, 64), asks: { prompt, reply, sent, typed, away, returned } } satisfies Shared);
       const { code } = await files.take<{ code: string }>("code.json", AbortSignal.timeout(4 * minutes));
       await term.type(code);
       await term.ended();
@@ -63,6 +66,23 @@ export async function serveThisMac({ page, data, app, owner, localWorkspace, cha
     await page.getByText(model.typed.done, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 2 * minutes });
     stage("answered");
     // Time for the other Mac to see the answer before this one goes.
+    await pause(10_000, AbortSignal.timeout(minutes));
+    // The other Mac has the chat open, and loses this one while the chat goes on here.
+    await off();
+    stage("away");
+    await back(page);
+    await local.click({ timeout });
+    await type(model.away.ask);
+    await visibleOnce(page, model.away.reply);
+    await pause(30_000, AbortSignal.timeout(minutes));
+    await showMachines(page);
+    // macOS asks again.
+    stage("confirm-again");
+    await on();
+    await back(page);
+    await local.click({ timeout });
+    await page.getByText(model.returned.reply, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 4 * minutes });
+    stage("returned");
     await pause(10_000, AbortSignal.timeout(minutes));
   } catch (error) {
     await off().catch(() => {});
@@ -116,8 +136,20 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
   await page.getByRole("button", exact("Stop agent")).first().click({ timeout });
   stage("answer");
   await approve(asks.typed.done, 90_000);
+  const offline = page.getByText(/Offline$/).filter({ visible: true }).first();
+  const shown = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  stage("away");
+  await offline.waitFor({ timeout: 90_000 });
+  // What was read stays, all the while.
+  for (let n = 0; n < 50; n += 1, await pause(200, AbortSignal.timeout(minutes)))
+    if (!await shown(asks.reply).isVisible()) throw new Error("The chat went away");
+  if (await shown(asks.away.reply).isVisible()) throw new Error("It was not away");
+  await shown(asks.away.reply).waitFor({ timeout: 6 * minutes });
+  for (const text of [asks.prompt, asks.reply, asks.away.ask, asks.away.reply]) await visibleOnce(page, text);
+  stage("back");
+  await send(asks.returned.ask);
+  await visibleOnce(page, asks.returned.reply);
   stage("offline");
-  await page.getByText(/Offline$/).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
-  // What was read stays.
+  await offline.waitFor({ timeout: 90_000 });
   await visibleOnce(page, asks.reply);
 }

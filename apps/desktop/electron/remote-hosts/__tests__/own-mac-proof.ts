@@ -66,6 +66,8 @@ export async function localModel() {
   const step = (name: string) => ({ ask: `${name} ` + randomUUID(), done: "Done " + randomUUID(), write: randomUUID() });
   /** Each asks for a command: one is sent from the other computer, one from this Mac. `slow` answers until it is stopped. */
   const sent = step("Change remotely"), typed = step("Change locally"), slow = "Talk slowly " + randomUUID();
+  /** Asked from this Mac while the other one can't reach it, and from the other one once it can again. */
+  const away = { ask: "While away " + randomUUID(), reply: "Written meanwhile " + randomUUID() }, returned = { ask: "Once back " + randomUUID(), reply: "Together again " + randomUUID() };
   const talk = { started: false, ended: false };
   let seen = 0;
   const server = createServer(async (req, res) => {
@@ -101,7 +103,8 @@ export async function localModel() {
         }
         return void res.end("data: [DONE]\n\n");
       }
-      const content = remote ? reply : tools?.length && last.includes(local) ? again : "Local proof";
+      const said = tools?.length ? [{ ask: local, reply: again }, away, returned].find(({ ask }) => last.includes(ask))?.reply : undefined;
+      const content = remote ? reply : said ?? "Local proof";
       res.writeHead(200, { "content-type": "text/event-stream" });
       say({ role: "assistant", content });
       say({}, "stop");
@@ -118,7 +121,7 @@ export async function localModel() {
     provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
       options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
   };
-  return { prompt, reply, local, again, sent, typed, slow, talk, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
+  return { prompt, reply, local, again, sent, typed, away, returned, slow, talk, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
     env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }
