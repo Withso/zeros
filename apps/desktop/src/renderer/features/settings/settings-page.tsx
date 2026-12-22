@@ -6,7 +6,6 @@ import {
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
 import { MachinesPanel } from "./machines-panel";
-import { useRemoteMachines } from "../remote-hosts/remote-workspaces-sync";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -123,7 +122,7 @@ import {
   setShowHiddenWorkspaces,
   useShowHiddenWorkspaces,
 } from "./dashboard-settings";
-import { useInternalFeature, useIsInternalUser } from "./internal-features";
+import { useInternalFeature, useInternalFeatureActive, useIsInternalUser } from "./internal-features";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
@@ -603,7 +602,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [active, dispatch, setActive]);
   const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
   const internalUser = useIsInternalUser();
-  const remoteWorkspaces = useRemoteMachines().length > 0;
+  const remoteWorkspaces = useInternalFeatureActive("remoteWorkspaces");
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -1885,6 +1884,7 @@ function InternalPanel() {
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [bots, setBots] = useInternalFeature("bots");
+  const [remoteWorkspaces, setRemoteWorkspaces] = useInternalFeature("remoteWorkspaces");
   const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
     <div className="flex flex-col gap-8">
@@ -1917,6 +1917,16 @@ function InternalPanel() {
             checked={designGpuCanvas}
             onCheckedChange={setDesignGpuCanvas}
             aria-label="Draw Design frames from recordings"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Remote workspaces"
+          hint="Open and run workspaces on other computers."
+        >
+          <Switch
+            checked={remoteWorkspaces}
+            onCheckedChange={setRemoteWorkspaces}
+            aria-label="Remote workspaces"
           />
         </SettingsRow>
         <SettingsRow
