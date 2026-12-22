@@ -24,6 +24,7 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixtu
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
+import { promptStore, transcriptSenders } from "./prompt-store";
 import type { HostAccessDirectory } from "../workspace-access";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -188,6 +189,7 @@ class FakePort implements HostEnginePort {
     await this.hold.startTurn;
     return true;
   }
+  steerTurn = vi.fn(async () => "steered" as const);
   async cancelTurn(input: { chatId: string; turnId: string }) {
     await this.step("cancelTurn");
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
@@ -212,6 +214,7 @@ function setup(
   script?: readonly FixtureStep[],
   access?: HostAccessDirectory,
   workspaceScope?: (id: string) => "created" | "repository" | undefined,
+  queue = false,
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -223,15 +226,17 @@ function setup(
   const events: Array<{ scope: RemoteEventScope; event: RemoteHostEvent }> = [];
   const sink: { adapter?: HostAdapter } = reuse?.sink ?? {};
   const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event), script);
-  const transcript = new HostTranscript(db, () => NOW);
+  const transcript = new HostTranscript(db, () => NOW, queue ? transcriptSenders(db) : undefined);
   const edits = new HostFixtureEdits(db, () => NOW);
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
+    promptStore: queue ? promptStore(db) : undefined,
     hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
     diagnostic: entry => diagnostics.push(entry),
   });
+  if (queue) adapter.recoverPrompts();
   return { adapter, port, bindings, ledger, events, grants, db, dir, sink, transcript, edits, diagnostics };
 }
 
@@ -263,7 +268,7 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
       "agents.list", "agents.signIn", "chats.list", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
@@ -1582,6 +1587,7 @@ describe("host adapter step 2.2b proof operations", () => {
     await flush();
     // The operation's own last check may refuse it after the turn started; the turn's events name it either way.
     const turnId = host.events[0]!.event.turnId;
+    if (!turnId) throw new Error("No edit turn");
     return { workspaceId, chatId, turnId, operated, prompt };
   }
   /**
@@ -2461,7 +2467,7 @@ describe("shared host turns", () => {
   const senderId = uuid(7);
   const ownerId = uuid(8);
 
-  async function sharedChat(script?: readonly FixtureStep[]) {
+  async function sharedChat(script?: readonly FixtureStep[], enrolled = true) {
     const devices = [me, second, other, teammate];
     const accounts = new Map([[ME, senderId], [second.controllerId, senderId], [OTHER, ownerId], [teammate.controllerId, uuid(9)]]);
     const grants = Object.fromEntries(devices.map(device => [device.controllerId,
@@ -2477,7 +2483,7 @@ describe("shared host turns", () => {
       creatorAccount: id => id === ME ? senderId : undefined,
       sharing: () => ({ projectId: uuid(11), ownerId, visibility: "project" }),
     };
-    const host = setup(grants, undefined, script, directory);
+    const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true);
     const workspaceId = await createWorkspace(host);
     const chatId = await createChat(host, workspaceId);
     const destination = ws(workspaceId);
@@ -2492,6 +2498,8 @@ describe("shared host turns", () => {
     const result = await run(first);
     if (!result.ok) throw new Error(result.reason);
     const { turnId } = result.result as { turnId: string };
+    await flush();
+    expect(host.events.some(({ event }) => event.turnId === turnId && (event.kind === "permission" || event.kind === "question"))).toBe(true);
     const finish = (id = turnId) => expect(host.port.provider.cancel(chatId, id)).toBe(true);
     const answer = (principal: RemotePrincipal, kind: "permission" | "question") => {
       const ask = host.events.find(({ event }) => event.kind === kind && event.turnId === turnId)?.event;
@@ -2506,6 +2514,34 @@ describe("shared host turns", () => {
       run, send, stop, steer, start, prompts, finish, answer };
   }
 
+  it.each([true, false])("pauses before Stop and keeps follow-ups behind the stopper's send, enrolled=%s", async enrolled => {
+    const host = await sharedChat(undefined, enrolled);
+    const next = host.send(other, "next");
+    const pending = host.run(next);
+    await flush();
+    expect(await host.stop(me, host.turnId)).toMatchObject({ ok: true, result: { cancelled: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    expect(await pending).toMatchObject({ ok: true, result: { state: "queued" } });
+    expect(await host.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "queued" } });
+    const takeover = await startTurn(host, host.workspaceId, host.chatId, enrolled ? second : me);
+    host.finish(takeover);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "go", "next"]);
+  });
+
+  it("keeps mode and model fixed while waiting and ignores a caller-supplied identity", async () => {
+    const host = await sharedChat();
+    const params = { chatId: host.chatId, prompt: "next", modeId: "plan", modelId: "model-a" };
+    const spoof = request("AGENT_PROMPT", host.destination, { ...params, sender: { accountId: ownerId } });
+    expect(await host.run(spoof)).toEqual({ ok: false, reason: "invalid-params" });
+    const next = request("AGENT_PROMPT", host.destination, params, other);
+    expect(await host.run(next)).toMatchObject({ ok: true, result: { state: "queued" } });
+    host.finish();
+    await flush();
+    expect(host.start.mock.calls[1]![0]).toMatchObject({ choice: { modeId: "plan", modelId: "model-a" } });
+  });
+
   it("records and publishes the authenticated sender for a started prompt", async () => {
     const host = await sharedChat();
     const { workspaceId, chatId, turnId } = host;
@@ -2515,6 +2551,8 @@ describe("shared host turns", () => {
     expect.soft(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
       kind: "message", workspaceId, chatId, turnId, operationId, sender, text: "first", state: "running",
     }));
+    const search = host.transcript.search({ workspaceId, bindingGeneration: 1, chatIds: new Set([chatId]), query: "first" });
+    expect.soft(search?.hits[0]).toMatchObject({ sender });
     expect(host.transcript.window({ workspaceId, chatId, bindingGeneration: 1 }).entries[0])
       .toMatchObject({ kind: "user", turnId, sender, text: "first" });
   });
@@ -2570,9 +2608,11 @@ describe("shared host turns", () => {
     port.workspaces = new Map(host.port.workspaces);
     port.chats = new Map(host.port.chats);
     const start = vi.spyOn(port, "startTurn");
-    const restarted = setup(host.grants, { dir: host.dir, port, sink }, undefined, host.directory);
+    const restarted = setup(host.grants, { dir: host.dir, port, sink }, undefined, host.directory, undefined, true);
     await flush();
-    expect.soft(await restarted.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    expect.soft(await restarted.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "running" } });
+    expect.soft(restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries)
+      .toContainEqual(expect.objectContaining({ turnId: host.turnId, kind: "done", stopReason: "interrupted" }));
     expect(start.mock.calls.map(([input]) => input.prompt)).toEqual(["waiting"]);
   });
 
@@ -2631,6 +2671,7 @@ describe("shared host turns", () => {
     const host = await sharedChat();
     expect(await host.stop(teammate, host.turnId)).toMatchObject({ ok: true, result: { cancelled: true } });
     const next = await startTurn(host, host.workspaceId, host.chatId, teammate);
+    await flush();
     expect(await host.stop(me, host.turnId)).toMatchObject({ ok: true, result: { cancelled: false } });
     expect(host.port.provider.running(host.chatId)).toBe(true);
     expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries)
@@ -2662,8 +2703,8 @@ describe("shared host turns", () => {
     host.finish();
     const next = await startTurn(host, host.workspaceId, host.chatId);
     const late = await host.steer(me, host.turnId);
-    expect(late).not.toMatchObject({ ok: false, reason: "not-available" });
-    expect(late).not.toMatchObject({ ok: true, result: { state: "steered" } });
+    expect(late).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    expect(host.port.steerTurn).not.toHaveBeenCalled();
     host.finish(next);
     await flush();
     expect(host.prompts()).toEqual(["first", "go"]);

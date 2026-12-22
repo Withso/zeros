@@ -58,6 +58,10 @@ export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
 /** The providers a controller can sign in to through a link and code their own login gives, with no terminal. */
 export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
+const promptParams = z.strictObject({
+  chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
+  modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: modelId.nullable().optional(),
+});
 const EmptyParams = z.object({}).strict();
 
 export const HOST_OPERATION_PARAMS = {
@@ -71,7 +75,8 @@ export const HOST_OPERATION_PARAMS = {
   "chats.upsert": z.object({
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
-  AGENT_PROMPT: z.object({ chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1) }).strict(),
+  AGENT_PROMPT: promptParams,
+  AGENT_STEER: promptParams.extend({ turnId: uuid }),
   AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),

@@ -242,7 +242,7 @@ describe("host agent sessions", () => {
 
   it("has decided every gateway method's Codex sandbox: each runs under a host profile, and only Ask has network", () => {
     // A new gateway method fails this until its sandbox and network are decided, with a real Codex test where it can change them.
-    type Decided = "newSession" | "prompt" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
+    type Decided = "newSession" | "prompt" | "steer" | "cancel" | "endSession" | "answerPermission" | "answerQuestion" | "dispose"
       // Opens the thread under the chat's mode's host profile, as newSession does (host-codex-sandbox: resumed sessions).
       | "loadSession"
       // Only Ask and Read-Only; each turn then names that mode's host profile (host-codex-sandbox: live switch).
