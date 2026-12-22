@@ -10,7 +10,7 @@ import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-
 import { GRANT } from "./relay-journey-handover";
 import { promptFor } from "./scripted-opencode-model";
 
-export const permissions: RemoteCapability[] = [...GRANT, "push-publish"];
+export const permissions: RemoteCapability[] = [...GRANT, "commit-local", "push-publish"];
 
 type Permission = Extract<RemoteHostEvent, { kind: "permission" }>;
 export type Device = {
@@ -42,7 +42,8 @@ export async function enroll(db: Database.Database, audience: RemoteDirectory["a
     machine: { machineId, ownerId: randomUUID(), kind: "organization", trustedPeople: true, offlineHistory: "prohibited" },
     projects: [{ projectId, name: "Project" }],
     members: [...new Set(devices.map(d => d.accountId))].map((accountId, i) => ({
-      accountId, name: i ? "Priya" : "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
+      accountId, name: i ? "Priya" : "Arun", role: "member", trusted: true, fullTerminal: false,
+      git: i ? { githubUserId: "2", name: "Priya", email: "priya@example.invalid" } : null,
       projects: [{ projectId, revision: 1, capabilities: permissions, otherWorkspaces: true, workspaceLimit: null }],
       devices: devices.filter(d => d.accountId === accountId).map(d => d.controllerKey),
     })),

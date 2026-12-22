@@ -14,7 +14,7 @@ export class GithubAgreements {
 
   constructor(private readonly root: string, private readonly ask?: GithubConfirmation) {}
 
-  async allows(input: Repository & { project: string | null }) {
+  async allows(input: Repository & { project: string | null }, ask = this.ask) {
     const { hostId, profileId, pairingAlias, repositoryId, project } = input;
     const key = digest(hostId, profileId, pairingAlias, repositoryId);
     const active = this.pending.get(key);
@@ -29,9 +29,9 @@ export class GithubAgreements {
         if (valid.success && stored === digest(key, valid.data)) return true;
         changeDirectory(dir, () => unlinkSync(file));
       }
-      if (!valid.success || !this.ask) return false;
+      if (!valid.success || !ask) return false;
       const question = Object.freeze({ hostId, profileId, pairingAlias, repositoryId, project: valid.data });
-      const result = Promise.resolve().then(() => this.ask!(question)).then(answer => {
+      const result = Promise.resolve().then(() => ask(question)).then(answer => {
         if (answer !== true || this.pending.get(key)?.result !== result) return false;
         changeDirectory(dir, () => writeNewPrivateFile(file, digest(key, valid.data)));
         return true;

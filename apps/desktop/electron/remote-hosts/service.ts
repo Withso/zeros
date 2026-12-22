@@ -1,3 +1,4 @@
+import type { GithubDialog } from "./github-dialog";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
@@ -1045,9 +1046,9 @@ export class RemoteHostsService {
   }
 
   async operate(
-    caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown,
+    caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown, ask?: GithubDialog,
   ): Promise<RemoteCallResult & { operationId?: string }> {
-    return this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params));
+    return this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params, ask));
   }
 
   async read(
@@ -1141,9 +1142,9 @@ export class RemoteHostsService {
   }
 
   /** Sends an `unconfirmed` send again, under its original id and exactly its original request; nothing else is ever resent. */
-  async retry(caller: RemoteHostsCaller, hostId: string, operationId: string): Promise<RemoteCallResult & { operationId?: string }> {
+  async retry(caller: RemoteHostsCaller, hostId: string, operationId: string, ask?: GithubDialog): Promise<RemoteCallResult & { operationId?: string }> {
     if (!this.refusal(caller) && !this.uncertainOf(hostId, operationId)) return refuse("unknown-operation");
-    return this.on(caller, hostId, undefined, "change", session => session.retry(operationId));
+    return this.on(caller, hostId, undefined, "change", session => session.retry(operationId, ask));
   }
 
   /** The owner has seen an uncertain send of this host and dismisses it; nothing is sent. */
