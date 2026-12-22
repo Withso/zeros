@@ -383,8 +383,9 @@ setInterval(() => {}, 1000);
     let signal = until(first - CLOSING, "The window closed first.");
     step("start the host through Relay");
     let serving = await serve(true, signal);
-    const asked = terminal(["host", "invite", ...atProfile], [["Which repositories?", REPOSITORY], ["What may this device do?", [...GRANT, "commit-local", "push-publish"].join(", ")],
+    const invite = () => terminal(["host", "invite", ...atProfile], [["Which repositories?", REPOSITORY], ["What may this device do?", [...GRANT, "commit-local", "push-publish"].join(", ")],
       ["Type yes to allow a full terminal", "yes"]]);
+    let asked = invite();
     const says = async (wanted: string | RegExp) => {
       let code: number | undefined;
       void asked.exit.then(value => { code = value; });
@@ -394,7 +395,17 @@ setInterval(() => {}, 1000);
         if (code !== undefined) throw new Failed(asked.said() ?? "The invitation ended.");
       }
     };
-    files.write(`invitation-${name}.json`, { text: await says(/^\{.*\}\s*$/), platform: process.platform, until: first } satisfies Pasted);
+    /** Just started, a computer has not heard from Zeros yet and says so. A person runs it again. */
+    const invited = async () => {
+      for (let tries = 0; ; tries++) {
+        try { return await says(/^\{.*\}\s*$/); } catch (error) {
+          if (tries === 9 || !asked.said()?.includes("needs to reach Zeros")) throw error;
+          await pause(2_000, signal);
+          asked = invite();
+        }
+      }
+    };
+    files.write(`invitation-${name}.json`, { text: await invited(), platform: process.platform, until: first } satisfies Pasted);
     say(`invitation-${name}.json is ready`);
     step("wait for the code");
     const { code } = await files.take<Confirmed>(`code-${name}.json`, signal, say);
