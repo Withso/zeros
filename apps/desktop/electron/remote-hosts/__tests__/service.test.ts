@@ -251,6 +251,46 @@ describe("paired transcript delivery", () => {
   });
 });
 
+describe("opening a workspace for the window's panels", () => {
+  it("names the host's binding, this pairing and this grant, with and without a chat", async () => {
+    const { service, c } = await connectedService();
+    const workspaceId = await workspace(service);
+    const [host] = c.controller.paired();
+    const scope = {
+      placement: "remote", accountId: A.account, owner: "personal", ownerId: A.account, projectId: "web", repositoryId: "web",
+      hostId: HOST, workspaceId, chatId: workspaceId, pairingId: host!.pairingAlias, profileId: host!.profileId,
+      deviceId: host!.controllerId, grantEpoch: host!.grant.grantEpoch, bindingGeneration: 1, accessRevision: `grant-${host!.grant.grantEpoch}`,
+    };
+    const opened = { ok: true, result: { scope, workspace: expect.objectContaining({ workspaceId, repository: expect.objectContaining({ repositoryId: "web" }) }) } };
+    expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toEqual(opened);
+    await service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: uuid(313) } });
+    const again = await service.openWorkspace(OWNER, HOST, workspaceId);
+    expect(again).toEqual(opened);
+    expect((again.result as { workspace: object }).workspace).not.toHaveProperty("promptTarget");
+  });
+
+  it("refuses an unknown workspace, a host that is not connected and another window", async () => {
+    const { service } = await connectedService();
+    const workspaceId = await workspace(service);
+    expect(await service.openWorkspace(OWNER, HOST, uuid(999))).toMatchObject({ ok: false });
+    expect(await service.openWorkspace(RELOADED, HOST, workspaceId)).toMatchObject({ ok: false });
+    service.setEnabled(OWNER, false);
+    expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toEqual({ ok: false, reason: "feature-off" });
+  });
+
+  it("hands out no scope once the session it was read on was replaced", async () => {
+    const { service, h } = await connectedService();
+    const workspaceId = await workspace(service);
+    const gate = h.port.holdGets();
+    const opening = service.openWorkspace(OWNER, HOST, workspaceId);
+    await gate.entered;
+    const resync = service.resync(OWNER, HOST);
+    gate.release();
+    expect(await opening).toMatchObject({ ok: false });
+    expect(await resync).toMatchObject({ ok: true });
+  });
+});
+
 describe("main-process draft attachments", () => {
   async function open(options: SetupOptions = {}) {
     const c = await connectedService(options);

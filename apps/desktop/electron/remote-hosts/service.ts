@@ -1,4 +1,4 @@
-import { workspaceScopeKey } from "@zeros/protocol/workspace-client";
+import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
 import { openHostReader } from "./workspace-reader";
 import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
@@ -900,6 +900,40 @@ export class RemoteHostsService {
     };
     try { return active() ? { scope, active, controller, session } : null; }
     catch { return null; }
+  }
+
+  /**
+   * The scope a window's panels attach to one workspace under. Its access and binding come from the host and this
+   * session, never from the window. It names no chat, so its chat id is the workspace's own.
+   */
+  async openWorkspace(caller: RemoteHostsCaller, hostId: string, workspaceId: string): Promise<RemoteCallResult> {
+    const destination = { kind: "workspace" as const, hostId, workspaceId };
+    const read = (operation: string, params: Record<string, unknown> = {}) => this.read(caller, hostId, operation, destination, params);
+    const session = this.sessions.get(hostId);
+    const listed = await read("chats.list");
+    if (!listed.ok) return listed;
+    const [chat] = (listed.result as { chats: { chatId: string }[] }).chats;
+    // Only these two reads name the binding's generation; the second also answers for a workspace with no chat.
+    const row = await read("workspace.get", chat ? { promptTarget: { chatId: chat.chatId } } : {});
+    if (!row.ok) return row;
+    const workspace = row.result as { repository: { repositoryId: string }; promptTarget?: { bindingGeneration: number } };
+    let generation = workspace.promptTarget?.bindingGeneration;
+    if (generation === undefined) {
+      const history = await read("chats.summariesForFolder");
+      if (!history.ok) return history;
+      generation = (history.result as { bindingGeneration: number }).bindingGeneration;
+    }
+    const account = this.owner?.account;
+    if (!session || this.sessions.get(hostId) !== session || !account) return refuse("host-changed");
+    const { profileId, controllerId, grantEpoch } = session.principal;
+    const { repositoryId } = workspace.repository;
+    const scope = WorkspaceScopeSchema.safeParse({
+      placement: "remote", accountId: account, owner: "personal", ownerId: account, projectId: repositoryId, repositoryId,
+      workspaceId, chatId: workspaceId, hostId, profileId, deviceId: controllerId, grantEpoch,
+      pairingId: session.host.pairingAlias, bindingGeneration: generation, accessRevision: `grant-${grantEpoch}`,
+    });
+    const { promptTarget: _, ...view } = workspace;
+    return scope.success ? { ok: true, result: { scope: scope.data, workspace: view } } : refuse("not-available");
   }
 
   async openChatReader(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {

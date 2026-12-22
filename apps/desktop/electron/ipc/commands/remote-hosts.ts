@@ -274,6 +274,7 @@ const ReadArgs = z.object({
   if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
+const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
 const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
 const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
@@ -347,6 +348,10 @@ export const remoteHostsOperate: CommandHandler = (args, event) => {
 export const remoteHostsRead: CommandHandler = (args, event) => {
   const { hostId, operation, destination, params } = parsed(ReadArgs, args);
   return service.read(callerOf(event), hostId, operation, destination, params);
+};
+export const remoteHostsOpenWorkspace: CommandHandler = (args, event) => {
+  const { hostId, workspaceId } = parsed(WorkspaceArgs, args);
+  return service.openWorkspace(callerOf(event), hostId, workspaceId);
 };
 export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);
