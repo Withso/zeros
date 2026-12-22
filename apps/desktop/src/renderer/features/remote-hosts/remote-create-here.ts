@@ -21,7 +21,9 @@ interface First { scope: CreateScope; text: string; choice: Partial<RemoteChatCh
 const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First>();
 /** With whether its computer was connected when the person was last told. */
 const waiting = new Map<RemoteCreateFlow, boolean>();
-export const createDrafts = new RemoteCreateDrafts();
+const storage = () => { try { return globalThis.localStorage; } catch { return undefined; } };
+export const createDrafts = new RemoteCreateDrafts(storage());
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => createDrafts.flush());
 const listeners = new Set<() => void>();
 let shown: string | null = null, version = 0;
 const changed = () => { version++; for (const listener of [...listeners]) listener(); };
@@ -39,17 +41,14 @@ export function showCreate(scope: RemoteDraftScope): () => void {
 }
 export const createFor = (scope: RemoteDraftScope) => creates.latest(scope);
 
-/** Forgotten computers, and all of them once the feature or the account goes. */
+/** Computers this window works with now: none once the feature or the account goes. Unsent text stays saved until its computer is forgotten. */
 export function retainCreates(hostIds: ReadonlySet<string>): void {
   creates.retainHosts(hostIds);
-  createDrafts.retainHosts(hostIds);
+  for (const [pairing, { hostId }] of picks) if (!hostIds.has(hostId)) picks.delete(pairing);
   for (const flow of waiting.keys()) if (flow.snapshot().phase === "stopped") waiting.delete(flow);
   changed();
 }
-export function retainCreateAccount(account: string): void {
-  creates.retainAccount(account);
-  createDrafts.retainAccount(account);
-}
+export const retainCreateAccount = (account: string) => creates.retainAccount(account);
 
 /** Undefined: not known. Null: nobody's but the person's own. */
 export const machineOwner = ({ hostId }: { hostId: string }) => activeRemoteHostBridge()?.host(hostId)?.organizationId;
@@ -58,6 +57,14 @@ let last: string | null = null;
 /** The computer Create was last used for, by its pairing, until the window closes. */
 export const lastCreateMachine = () => last;
 export const rememberCreateMachine = (pairing: string | null) => { last = pairing; };
+/** What was picked in Create for one computer. The page is built anew each time the person comes back to it. */
+export interface CreatePicks {
+  repositoryId?: string; base?: { repositoryId: string; branch: string } | null;
+  agent?: RemoteAgentProvider; choices?: Partial<Record<RemoteAgentProvider, Partial<RemoteChatChoice>>>;
+}
+const picks = new Map<string, CreatePicks & { hostId: string }>();
+export const createPicks = (pairing: string): CreatePicks => picks.get(pairing) ?? {};
+export const pickForCreate = ({ hostId, pairing }: { hostId: string; pairing: string }, change: CreatePicks) => { picks.set(pairing, { ...picks.get(pairing), ...change, hostId }); };
 
 export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<First, "text"> & { agentId: RemoteAgentProvider; baseBranch?: string }): void {
   const bridge = activeRemoteHostBridge();
@@ -107,11 +114,12 @@ export function createTrouble(flow: RemoteCreateFlow): CreateTrouble | null {
   return { message: `No answer came back. ${name} may have made the workspace.`, action: actions.includes("check-status") ? { label: "Check again", onClick: () => checkCreate(flow) } : again };
 }
 const toastOf = (flow: RemoteCreateFlow) => `remote-create:${flow.snapshot().input.chatId}`;
-/** Said once when it happens, and again when Create is pressed meanwhile. */
-export function tell(flow: RemoteCreateFlow): void {
+function tell(flow: RemoteCreateFlow): void {
   const trouble = createTrouble(flow);
   // Nothing has failed while the answer may still come.
-  if (trouble) toast[flow.snapshot().phase === "failed" ? "error" : "info"](trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
+  // On its own page the line under the box says it, and stays. A refusal is over at once.
+  const here = flow.snapshot().phase !== "failed" && shown === remoteDraftKey(firsts.get(flow)!.scope);
+  if (trouble && !here) toast[flow.snapshot().phase === "failed" ? "error" : "info"](trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
   changed();
 }
 onRemoteRouterChange(() => {

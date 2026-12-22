@@ -7,6 +7,8 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const s = vi.hoisted(() => ({
   unified: true,
   machines: [] as Array<{ name: string; hostId: string; pairing: string; connected: boolean }>,
+  pick: vi.fn(),
+  rows: [] as unknown[],
   owners: {} as Record<string, string | null | undefined>,
   cloudFeature: true,
   settings: new Map<string, unknown>(),
@@ -35,8 +37,9 @@ vi.mock("../../../features/remote-hosts/remote-workspaces-sync", () => ({
 }));
 vi.mock("../../../platform/team-sharing-state", async (original) => ({ ...(await original<object>()), useMyUserId: () => "me" }));
 vi.mock("../../../features/remote-hosts/remote-create-here", async (original) => ({
-  ...(await original<object>()), machineOwner: ({ hostId }: { hostId: string }) => s.owners[hostId],
+  ...(await original<object>()), pickForCreate: s.pick, machineOwner: ({ hostId }: { hostId: string }) => s.owners[hostId],
 }));
+vi.mock("../../../platform/bridge/remote-host-bridge", async (original) => ({ ...(await original<object>()), activeRemoteHostBridge: () => ({ rows: { view: () => s.rows } }) }));
 vi.mock("../remote-create-page", () => ({
   RemoteCreatePage: (props: { machine: { name: string }; picker: React.ReactNode }) => createElement("main", { "data-remote": props.machine.name }, props.picker),
 }));
@@ -284,6 +287,23 @@ describe("Create placement control", () => {
     render("local-zeros");
     expect(container.querySelector("[data-remote]")).toBeNull();
     s.dispatch.mockReset();
+  });
+
+  it("starts on the computer and repository of the workspace it is opened from", () => {
+    const hostId = "33333333-3333-4333-8333-333333333333", key = `remote://${hostId}/44444444-4444-4444-8444-444444444444`;
+    const studio = { hostId, pairing: "pair-a", name: "Studio", connected: true };
+    s.machines = [{ ...studio, hostId: "host-b", pairing: "pair-b", name: "Other" }, studio];
+    s.owners = { [hostId]: ORG };
+    s.rows = [{ key, repository: { repositoryId: "web" } }];
+    render(key);
+    expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
+    expect(s.pick).toHaveBeenLastCalledWith(studio, { repositoryId: "web" });
+    expect(s.dispatch).toHaveBeenCalledWith({ type: "OPEN_CREATE_PAGE", projectId: null });
+    // Not paired any more: Create is what it was.
+    s.machines = [];
+    render(key);
+    expect(container.querySelector("[data-remote]")).toBeNull();
+    s.rows = [];
   });
 
   it("is a two-state This Mac / Cloud control at the end of the project row", () => {
