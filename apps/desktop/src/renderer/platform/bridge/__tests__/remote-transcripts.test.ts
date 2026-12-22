@@ -401,3 +401,16 @@ it("keeps a message sent into a running turn in that turn, on every page", async
   expect(counted(await host.show())).toEqual(expected);
   expect(counted(await host.afresh())).toEqual(expected);
 });
+
+it("keeps who wrote a message, as it arrives and as the history has it", async () => {
+  const host = setup();
+  host.record(1, prompt("Fix the build"));
+  host.record(1, done);
+  await host.show();
+  host.message(2, "And the tests", "running");
+  const live = await host.show(), read = await host.afresh();
+  for (const rows of [live, read]) {
+    expect(rows.at(-1)).toMatchObject({ role: "user", text: "And the tests", sender: { controllerId: id(6, 3) } });
+    expect(rows[0]).not.toHaveProperty("sender");
+  }
+});

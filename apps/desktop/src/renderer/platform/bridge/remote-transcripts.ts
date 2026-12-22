@@ -1,7 +1,8 @@
-import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { applyUpdate, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 import { remoteTranscriptPrefix, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
+import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import type { PanelHost } from "./remote-panel-requests";
 import { RemoteTranscriptEntrySchema, type RemoteTranscriptEntry } from "./remote-host-stream";
 import { RemoteRefusedError } from "./remote-unavailable";
@@ -18,7 +19,9 @@ const MAX_MESSAGES = 5_000;
 type Window = { chatId: string; entries: RemoteTranscriptEntry[]; hasOlder: boolean };
 type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
 /** Already checked by the stream. A message that waits, and a queue, have no turn. */
-export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string };
+export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; sender?: RemoteSender };
+/** A prompt as its computer recorded it, with who wrote it where that computer keeps it. */
+export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
 
 interface Chat {
   prefix: string;
@@ -119,11 +122,11 @@ export class RemoteTranscripts {
 
 /** The event as the host recorded it, or undefined for one it keeps no entry for. */
 function recordedEvent(event: RemoteChatEvent): TurnEvent | undefined {
-  const { workspaceId, chatId, turnId, kind, text } = event;
+  const { workspaceId, chatId, turnId, kind, text, sender } = event;
   if (!turnId || kind === "permission" || kind === "question" || kind === "queue") return undefined;
   if (kind !== "message") return { ...event, turnId };
   // Recorded as it is given to an agent, whether it starts a turn or joins one.
-  return event.state === "running" ? { workspaceId, chatId, turnId, kind: "user", text } as TurnEvent : undefined;
+  return event.state === "running" ? { workspaceId, chatId, turnId, kind: "user", text, sender } as TurnEvent : undefined;
 }
 
 const continues = (chat: Chat, event: TurnEvent) => event.turnId === chat.turn || (chat.turn === null && event.kind === "user");
@@ -206,7 +209,10 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   const at = entry.recordedAt;
   const id = prefix + entry.seq;
   const opened = openedBy(messages, entry.turnId);
-  if (entry.kind === "user") return [...messages, { id, turnId: entry.turnId, createdAt: at, kind: "text", role: "user", text: entry.text, ...(opened && { steeredTurnId: opened }) }];
+  if (entry.kind === "user") {
+    const prompt: RemotePrompt = { id, turnId: entry.turnId, createdAt: at, kind: "text", role: "user", text: entry.text, ...(opened && { steeredTurnId: opened }), ...(entry.sender && { sender: entry.sender }) };
+    return [...messages, prompt];
+  }
   const turnId = opened ?? entry.turnId;
   const row = { id, turnId, createdAt: at };
   if (entry.kind === "gap") return [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
