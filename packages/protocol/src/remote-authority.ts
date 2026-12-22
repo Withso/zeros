@@ -140,7 +140,10 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'queue-full': 'This chat already has 32 waiting messages.',
   'payer-unavailable': 'The sign-in this chat uses is not available on this computer. Nothing was sent.',
   'git-actor-missing': 'Connect your GitHub account to Zeros so your commits here carry your name.',
-  'github-app-required': 'Connect the Zeros GitHub App to push from this computer.',
+  'github-app-required': 'Connect the Zeros GitHub App to use GitHub from this computer.',
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
+  'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
+  'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
+  'device-clock-wrong': 'The clock on this device is wrong. Correct it, then try again.',
 } as const;
 export type RemoteAuthorityRefusal = keyof typeof REMOTE_AUTHORITY_REFUSALS;
