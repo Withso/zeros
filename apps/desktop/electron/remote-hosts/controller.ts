@@ -53,6 +53,7 @@ import {
   RemoteStopReasonSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
+import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
@@ -1975,6 +1976,8 @@ export class RemoteHostSession {
   private relayRecoveryAccepted = false;
   /** Likewise: this controller may bring repositories to the host. */
   private repositoryPreparationAccepted = false;
+  /** Likewise: the host says which operations it supports. */
+  private operationCatalogAccepted = false;
   private granted: RemoteGrantSummary;
 
   constructor(
@@ -2281,6 +2284,7 @@ export class RemoteHostSession {
     this.transcriptBindingAccepted = answer.data.accepted.includes("transcript-binding");
     this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
     this.repositoryPreparationAccepted = answer.data.accepted.includes("repository-preparation");
+    this.operationCatalogAccepted = answer.data.accepted.includes("operation-catalog");
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
@@ -2599,6 +2603,7 @@ export class RemoteHostSession {
     const target = destination === undefined ? undefined : frozenJson(destination);
     if (target === null) return refuse("invalid-request");
     const asked = frozenJson(params);
+    if (operation === REMOTE_OPERATION_CATALOG_READ) return this.readCatalog(target, asked);
     let refused: RemoteCallResult | null;
     if (operation === "workspace.list" || operation === "agents.list") {
       refused = target !== undefined ? refuse("invalid-request")
@@ -2657,6 +2662,18 @@ export class RemoteHostSession {
       }
     }
     return { ok: true, result: parsed.data };
+  }
+
+  /** `not-available` from a host that never offered the list, which has only what every host had before it. */
+  private async readCatalog(target: RemoteDestination | undefined, params: unknown): Promise<RemoteCallResult> {
+    if (target || !z.strictObject({}).safeParse(params).success) return refuse("invalid-request");
+    if (!this.operationCatalogAccepted) return refuse("not-available");
+    const result = await this.call("read", { request: { principal: this.principal, operation: REMOTE_OPERATION_CATALOG_READ, params: {} } });
+    // A host that offered the list and is only paused must not pass for one without it.
+    if (!result || result.reason === "not-available") return refuse("no-answer");
+    if (!result.ok) return result;
+    const catalog = OperationCatalogSchema.safeParse(result.result);
+    return catalog.success ? { ok: true, result: catalog.data } : this.malformed() ?? refuse("invalid-response");
   }
 
   /**

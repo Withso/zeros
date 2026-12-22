@@ -757,6 +757,8 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   get publishingEnabled() { return !!this.publishing; }
+  get terminalsEnabled() { return !!this.terminals; }
+  get signInEnabled() { return !!this.signIns; }
 
   async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
