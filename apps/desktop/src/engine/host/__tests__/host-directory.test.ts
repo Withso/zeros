@@ -373,7 +373,7 @@ it("asks at least every five minutes while it is refused, so a removal is not an
     const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
       async () => { asked++; if (refused) throw new DirectoryNotAnswered(403); return {}; }, { random: () => 1 });
     requests.start();
-    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    await vi.advanceTimersByTimeAsync(2.5 * HOUR);
     refused = false;
     const before = asked;
     await vi.advanceTimersByTimeAsync(5 * 60_000);
