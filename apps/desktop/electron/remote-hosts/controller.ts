@@ -1,3 +1,4 @@
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
@@ -439,6 +440,10 @@ export type RemoteHostSnapshot = z.infer<typeof AgentSessionSnapshotSchema>;
 
 /** The results of the operations this controller sends, as the host's adapter returns them. */
 const OPERATION_RESULTS = {
+  "workspace.rerunSetup": REMOTE_SCRIPT_CHANGES["workspace.rerunSetup"].result,
+  "workspace.startRun": REMOTE_SCRIPT_CHANGES["workspace.startRun"].result,
+  "workspace.stopSetup": REMOTE_SCRIPT_CHANGES["workspace.stopSetup"].result,
+  "workspace.stopRun": REMOTE_SCRIPT_CHANGES["workspace.stopRun"].result,
   ...checkoutWriteResults,
   ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
@@ -466,6 +471,11 @@ const isOperationName = (name: string): name is RemoteOperationName => Object.ha
 
 /** The results of the reads this controller sends. */
 const READ_RESULTS = {
+  "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].result,
+  "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].result,
+  "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].result,
+  "mcp.resolveComposed": REMOTE_SCRIPT_READS["mcp.resolveComposed"].result,
+  "mcp.gateway.status": REMOTE_SCRIPT_READS["mcp.gateway.status"].result,
   ...remoteHistoryResults,
   ...checkoutReadResults,
   PTY_LIST: terminalView,
@@ -1852,9 +1862,22 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
  * chat upserted or read. A well-formed answer about another id settles
  * nothing and is never learned or delivered.
  */
-function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
+function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown, operationId?: string): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "workspace.startRun":
+    case "workspace.rerunSetup": {
+      const start = result as { alreadyRunning: boolean; operationId?: string };
+      return start.alreadyRunning || start.operationId === operationId;
+    }
+    case "workspace.stopSetup":
+    case "workspace.stopRun":
+    case "workspace.runLog":
+      return (params as { operationId: string }).operationId === (result as { operationId: string }).operationId;
+    case "workspace.setupInfo": {
+      const id = (params as { operationId?: string }).operationId;
+      return !id || (result as { latest?: { operationId: string } }).latest?.operationId === id;
+    }
     case "AGENT_COMPACT":
     case "AGENT_STOP_BACKGROUND_TASK":
     case "AGENT_BACKGROUND_TASK_OUTPUT": {
@@ -2618,7 +2641,7 @@ export class RemoteHostSession {
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);
       // A success without its result, or about another id, is no conclusion: the send stays uncertain.
-      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data)) return this.malformed() ?? uncertain;
+      if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data, operationId)) return this.malformed() ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
       if ((operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
@@ -2695,7 +2718,7 @@ export class RemoteHostSession {
     if (!result.ok) return result;
     const parsed = statusSchema(operation).safeParse(result.result);
     if (!parsed.success || (parsed.data.state === "unconfirmed" && parsed.data.operationId !== operationId) ||
-      (parsed.data.state === "succeeded" && !answersRequest(operation, request.destination, send.params, parsed.data.result)))
+      (parsed.data.state === "succeeded" && !answersRequest(operation, request.destination, send.params, parsed.data.result, operationId)))
       return this.malformed() ?? refuse("invalid-response");
     const status = parsed.data;
     // A retry since this lookup was asked makes its answer stale; a held receipt never reads as unconfirmed again.
@@ -2756,7 +2779,9 @@ export class RemoteHostSession {
         : operation === "agents.list" && !Object.values(this.grant.repositories).some(allowed => allowed.includes("run-agent"))
           ? refuse("capability-not-granted") : null;
     } else {
-      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : AGENT_SESSION_OPERATIONS.has(operation) ? "run-agent" : "read");
+      const required = operation === "PTY_LIST" || operation === "workspace.runLog" ? "terminal"
+        : AGENT_SESSION_OPERATIONS.has(operation) || operation === "mcp.resolveComposed" || operation === "mcp.gateway.status" ? "run-agent" : "read";
+      refused = this.authorizeLocally(operation, target, required);
     }
     if (refused) return refused;
     if (!isReadName(operation)) return refuse("not-available");

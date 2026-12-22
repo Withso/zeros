@@ -1,3 +1,4 @@
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import {
   REMOTE_EXCLUDED_OPERATIONS, type OperationCatalog, type UnsupportedOperation,
 } from "@zeros/protocol/remote-operation-catalog";
@@ -21,6 +22,7 @@ const notSetUp = (detail: string): Missing => ({ reason: "not-set-up", detail })
 
 /** What a host may lack, the operations that need it, and how a client is told. */
 export const HOST_FEATURE_OPERATIONS = {
+  scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
   publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge"] },
   preparation: { missing: notSetUp("clone-folder"), operations: ["repository.prepare", "repository.cancelPrepare"] },
   terminals: { missing: absent, operations: ["PTY_CREATE"] },

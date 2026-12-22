@@ -147,6 +147,7 @@ const chatWorkspaceId = (chatId: string) => {
  */
 export class RealHostEnginePort implements HostEnginePort {
   readonly provider: FixtureProvider;
+  readonly scriptDetector?: HostSessionsOptions["tripwire"];
   /** Edits the provider asked for and the host has not decided yet, by provider request id. */
   private readonly edits = new Map<string, { chatId: string; path: string; content: string }>();
   /** Tests only: runs on the open descriptor once the write is authorized, before any byte changes. */
@@ -189,6 +190,7 @@ export class RealHostEnginePort implements HostEnginePort {
   ) {
     if (agents) this.listAgents = params => this.agentRows(agents, params);
     this.signIns = signIns ?? null;
+    this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot;
     this.sessions = agents && sessions && !textTurns
       ? new HostAgentSessions(events => sessions.gateway({ profileRoot: profile, privateRoots: () => this.privateRoots(), events }),
@@ -379,6 +381,11 @@ export class RealHostEnginePort implements HostEnginePort {
     const proof = this.shapeUnder(id, repositoryId, this.repositories.recordedRoot(repositoryId));
     if (!proof) throw new HostEnginePortError("Registration unavailable.");
     setWorkspaceMeta(id, WORKTREE_LINK, proof.link);
+  }
+
+  async scriptCheckout(native: string, repository: string, start: boolean) {
+    const proof = start ? await this.programCheckout(native, repository) : await this.ownedCheckout(native, repository, true);
+    return proof && { cwd: proof.path, current: () => this.sameWorktree(proof) };
   }
 
   private async programCheckout(id: string, repositoryId: string) {

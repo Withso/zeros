@@ -364,6 +364,10 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'checkout.list': 'read', 'checkout.read': 'read', 'checkout.write': 'edit',
     'checkout.create': 'edit', 'checkout.rename': 'edit', 'checkout.delete': 'edit', 'checkout.upload': 'edit',
     'workspace.get': 'read', 'workspace.list': 'read',
+    'workspace.setupInfo': 'read', 'workspace.runInfo': 'read', 'workspace.runLog': 'terminal',
+    'workspace.rerunSetup': 'terminal', 'workspace.startRun': 'terminal',
+    'workspace.stopSetup': 'read', 'workspace.stopRun': 'read',
+    'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
     'chats.list': 'read', 'chats.queue': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
