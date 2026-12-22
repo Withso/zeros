@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { result } from "../../apps/desktop/electron/remote-hosts/__tests__/shared-host-cases";
@@ -27,6 +28,46 @@ async function ended(watched) {
     const rows = processRows();
     return watched.some(old => rows.some(row => row.pid === old.pid && row.name === old.name));
   }, wait).toBe(false);
+}
+
+export async function terminalCase({ host, change, read, other, dest, running, mark, step, cleanup }) {
+  const proof = randomUUID();
+  const file = name => join(host.folder, name);
+  writeFileSync(file("terminal-proof"), proof + "\n", { flag: "wx", mode: 0o600 });
+  writeFileSync(file("terminal-job.cjs"), `
+const fs = require("node:fs");
+setInterval(() => { if (!fs.existsSync(__filename)) process.exit(0); }, 200);
+setTimeout(() => process.exit(1), 180000);
+fs.writeFileSync(__filename + ".pid", String(process.pid), { flag: "wx" });
+`, { flag: "wx", mode: 0o600 });
+  cleanup.push(() => unlinkSync(file("terminal-job.cjs")));
+  const { terminalId } = await change("PTY_CREATE", { cols: 100, rows: 24 });
+  let watched;
+  try {
+    step("terminal-job");
+    const job = windows
+      ? 'start "" /b "%USERPROFILE%\\.local-zeros\\install\\node.exe" "%USERPROFILE%\\terminal-job.cjs"\r'
+      : '"$HOME/.local-zeros/install/node" "$HOME/terminal-job.cjs" &\r';
+    await change("PTY_WRITE", { terminalId, data: job });
+    const pid = file("terminal-job.cjs.pid");
+    await expect.poll(() => existsSync(pid) && Number(readFileSync(pid, "utf8")), wait).toBeGreaterThan(0);
+    const data = windows ? 'type "%USERPROFILE%\\terminal-proof"\r' : 'cat "$HOME/terminal-proof"\r';
+    await change("PTY_WRITE", { terminalId, data });
+    await expect.poll(async () => (await read("PTY_LIST", { terminalId })).output.includes(proof),
+      { timeout: 12_000, interval: 200 }).toBe(true);
+    expect((await other.read("PTY_LIST", dest, { terminalId })).ok).toBe(false);
+    const owned = tree(processRows(), running.pid);
+    const jobPid = Number(readFileSync(pid, "utf8"));
+    const child = owned.find(row => row.pid === jobPid);
+    expect(child).toBeDefined();
+    expect(child.parent).not.toBe(running.pid);
+    watched = tree(owned, child.parent);
+  } finally {
+    await change("PTY_KILL", { terminalId });
+  }
+  step("terminal-close");
+  await ended(watched);
+  mark("terminal");
 }
 
 export async function scriptCases({ host, cwd, read, change, dest, first, other, relay, running, mark, cleanup, attempt, step }) {

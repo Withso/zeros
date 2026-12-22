@@ -22,6 +22,13 @@ it("admits only completed checks, never raw diagnostic values or a missing SSH v
   expect(report("linux", pass, false, true).ok).toBe(false);
 });
 
+it.each(["terminal-job", "terminal-close"])("identifies %s failures without reporting the job's identity", step => {
+  const failure = { step, operation: "PTY_KILL", pid: 1234, name: "private" };
+  const summary = report("win32", { failures: [failure] }, true, true);
+  expect(summary.checks.terminal).toBe(false);
+  expect(summary.failure).toEqual({ step, operation: "PTY_KILL" });
+});
+
 it("reports a failed SSH clone before file checks with only its known code and assertion location", () => {
   const failure = { step: "ssh-clone", operation: "repository.prepare", reason: "repository-credentials-required",
     file: "c-ssh.mjs", line: 73 };
