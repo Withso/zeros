@@ -11,6 +11,7 @@ import type { WorkspaceReservation } from "./bindings";
 import { DirectoryAge, type DirectoryClock } from "./directory-age";
 import { HostDirectoryStore } from "./directory-store";
 import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
+import { untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
 
 type Person = RemoteDirectory["members"][number];
@@ -25,6 +26,8 @@ export interface HostDirectoryDeps {
   /** Paired devices that may still connect, and the key each one proves. */
   devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined; pairedAt(controllerId: string): number | undefined };
   clock?: DirectoryClock;
+  /** Read when a terminal is asked for, since the host's shell is found after this. */
+  isolatedTerminal?: () => TerminalIsolation;
 }
 /** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
 export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
@@ -106,6 +109,16 @@ export class HostDirectory implements HostAccessDirectory {
       "SELECT account_id FROM remote_workspace_shares WHERE workspace_id = ?").all(binding.workspaceId) as { account_id: string }[]).map(share => share.account_id);
     return { projectId, owner: row.owner_account, visibility: row.visibility, sharedWith,
       creator: { accountId: row.creator_account, device: row.creator_controller } };
+  }
+
+  launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities"> {
+    const person = this.person(controllerId) ?? null;
+    return {
+      machine: this.held?.machine.kind ?? "organization", person,
+      fullTerminalAccepted: this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = 'full-terminal'").get(controllerId) !== undefined,
+      isolatedTerminal: this.deps.isolatedTerminal?.() ?? "none",
+      untrustedCanEdit: this.held ? untrustedCanEdit(this.held, sharing) : true,
+    };
   }
 
   /** Records whose a new workspace is, private to them, with its reservation. */

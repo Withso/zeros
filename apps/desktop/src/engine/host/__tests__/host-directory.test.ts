@@ -169,9 +169,38 @@ describe("an enrolled host", () => {
     host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
     await answered(host);
     const workspaceId = await workspaceOf(host, host.people.priya), chatId = randomUUID();
-    expect(await run(host, host.people.priya, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } })).toMatchObject({ ok: false });
-    expect(await run(host, host.people.priya, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).toMatchObject({ ok: false });
+    const refused = { ok: false, reason: "isolation-unavailable" };
+    expect(await run(host, host.people.priya, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } })).toEqual(refused);
+    expect(await run(host, host.people.priya, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).toEqual(refused);
+    expect(await run(host, host.people.priya, "PTY_CREATE", workspaceDestination(workspaceId), { cols: 80, rows: 24 })).toEqual(refused);
     expect(host.port.starts).toBe(0);
+    expect(host.profile.hostDb.prepare("SELECT count(*) FROM remote_receipts").pluck().get()).toBe(1);
+    // Trusted from the next directory on, and until the one after.
+    host.plane.publish({ members: [host.arun, host.priya] });
+    await answered(host);
+    const { turnId } = await turnOf(host, host.people.priya, workspaceId);
+    host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
+    await vi.waitFor(() => expect(host.port.cancels).toEqual([turnId]));
+  });
+
+  it("opens the separated terminal for someone not trusted only where it is proved to keep people apart", async () => {
+    const host = await enrolledHost();
+    host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
+    await answered(host);
+    const theirs = await workspaceOf(host, host.people.priya), mine = await workspaceOf(host, host.people.arun);
+    const opened: string[] = [];
+    host.port.terminal = async (native, _repository, _scope, _command, authorized) => {
+      if (authorized()) opened.push(native);
+      return { terminalId: randomUUID() };
+    };
+    const open = (principal: RemotePrincipal, id: string) => run(host, principal, "PTY_CREATE", workspaceDestination(id), { cols: 80, rows: 24 });
+    host.port.terminalIsolation = "trusted";
+    expect(await open(host.people.priya, theirs)).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(await open(host.people.arun, mine)).toMatchObject({ ok: true });
+    host.port.terminalIsolation = "anyone";
+    expect(await open(host.people.priya, theirs)).toMatchObject({ ok: true });
+    expect(await open(host.people.priya, mine)).toEqual({ ok: false, reason: "unknown-workspace" });
+    expect(opened).toHaveLength(2);
   });
 
   it("follows a new signing key, and after a restart still knows which it follows", async () => {

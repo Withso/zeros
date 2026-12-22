@@ -496,6 +496,7 @@ describe("remote host transport: events", () => {
       refusal: () => null,
       member: id => ({ accountId: id, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
       sharing: () => ({ owner, projectId: "project", visibility, sharedWith: [], creator: { accountId: owner, device: owner } }),
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     } });
     const a = h.controllers.issue({ repositories: { web: FULL } });
     owner = a.controllerId;

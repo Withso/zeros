@@ -1,6 +1,6 @@
 import type { RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal, RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
-import { sharedWith, type WorkspaceSharing } from "./launch-decision";
+import { decideLaunch, sharedWith, type HostLaunch, type LaunchDecision, type LaunchFacts, type WorkspaceSharing } from "./launch-decision";
 
 export interface HostMember {
   accountId: string;
@@ -24,25 +24,37 @@ export interface HostAccessDirectory {
   machine: { kind: "personal" | "organization"; id: string } | null;
   member(controllerId: string, repositoryId: string): HostMember | undefined;
   sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined;
+  /** What the launch decision needs beyond the grant, now. Null workspace: one that does not exist yet. */
+  launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities">;
 }
 
-/** What still starts a program as the host's own user. {@link decideLaunch} takes these over once launches ask it. */
-const LAUNCHES: readonly RemoteCapability[] = ["run-agent", "terminal"];
+export type HostAccess = { ok: true } | { ok: false; reason: "unknown-workspace" | Extract<LaunchDecision, { ok: false }>["reason"] | RemoteAuthorityRefusal };
 
-export function permitsHostAccess(
+/** What each of these lets a device start. */
+const LAUNCHES: Partial<Record<RemoteCapability, HostLaunch>> = { "run-agent": "agent", terminal: "terminal" };
+const refuse = (reason: Extract<HostAccess, { ok: false }>["reason"]): HostAccess => ({ ok: false, reason });
+
+/** Whether this device's person may do this here now. The grant is checked beside it, by the caller. */
+export function hostAccess(
   directory: HostAccessDirectory, principal: RemotePrincipal, repositoryId: string, capability: RemoteCapability,
   binding?: RemoteWorkspaceBinding,
-): boolean {
-  if (directory.refusal(principal.controllerId)) return false;
+): HostAccess {
+  const refused = directory.refusal(principal.controllerId);
+  if (refused) return refuse(refused);
   const { machine } = directory;
   const actor = directory.member(principal.controllerId, repositoryId);
-  if (!machine?.id || !actor?.accountId || (machine.kind !== "personal" && !actor.projectId) || !actor.capabilities.includes(capability)) return false;
-  if (machine.kind === "personal" ? machine.id !== actor.accountId
-    : machine.kind !== "organization" || (actor.trustedMachine !== true && LAUNCHES.includes(capability))) return false;
-  if (!binding) return true;
-  if (binding.repositoryId !== repositoryId || binding.hostId !== principal.hostId || binding.profileId !== principal.profileId) return false;
-  const sharing = directory.sharing(binding);
-  if (!sharing?.owner || sharing.projectId !== actor.projectId) return false;
-  if (!actor.otherWorkspaces && (sharing.creator.device !== principal.controllerId || sharing.creator.accountId !== actor.accountId)) return false;
-  return sharing.owner === actor.accountId || sharedWith(sharing, actor.accountId);
+  if (!machine?.id || !actor?.accountId || (machine.kind !== "personal" && !actor.projectId) || (machine.kind === "personal" ? machine.id !== actor.accountId : machine.kind !== "organization"))
+    return refuse(binding ? "unknown-workspace" : "capability-not-granted");
+  let sharing: HostWorkspaceSharing | null = null;
+  if (binding) {
+    sharing = directory.sharing(binding) ?? null;
+    if (binding.repositoryId !== repositoryId || binding.hostId !== principal.hostId || binding.profileId !== principal.profileId ||
+        !sharing?.owner || sharing.projectId !== actor.projectId || !actor.capabilities.includes("read") ||
+        (!actor.otherWorkspaces && (sharing.creator.device !== principal.controllerId || sharing.creator.accountId !== actor.accountId)) ||
+        (sharing.owner !== actor.accountId && !sharedWith(sharing, actor.accountId))) return refuse("unknown-workspace");
+  }
+  if (!actor.capabilities.includes(capability)) return refuse("capability-not-granted");
+  const launch = LAUNCHES[capability];
+  const decision = launch && decideLaunch(launch, { ...directory.launchFacts(principal.controllerId, sharing), capabilities: actor.capabilities });
+  return decision && !decision.ok ? decision : { ok: true };
 }
