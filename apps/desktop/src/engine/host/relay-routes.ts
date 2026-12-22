@@ -140,6 +140,11 @@ export class RelayRoutes {
       .get(this.roomId, passId, time, time) as Route | undefined;
   }
 
+  inviting(id: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM host_relay_routes WHERE room_id = ? AND invitation_id = ? AND scope = 'pairing'
+      AND controller_id IS NULL AND revoked = 0 AND deadline > ?`).get(this.roomId, id, this.now());
+  }
+
   pending(): Route | undefined {
     return this.db.prepare(`SELECT * FROM host_relay_routes WHERE room_id = ? AND scope = 'pairing'
       AND controller_id IS NULL AND claimed_key IS NOT NULL AND revoked = 0 AND deadline > ?`)

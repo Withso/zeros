@@ -177,7 +177,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   };
   const approve = (pairingId: string, code: string, input: DeviceApproval) =>
     ingress.authority.approve(pairingId, code, {
-      repositories: input.repositories, preparation: input.preparation, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
+      organizationMachine: input.organizationMachine, repositories: input.repositories, preparation: input.preparation, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
     });
   const execute = async (message: z.infer<typeof command>) => {
     switch (message.action) {
@@ -201,6 +201,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   };
   const relay: RelayPairingAdmin = {
     invite: async mode => ingress.authority.invite(await ingress.publish(), mode),
+    inviting: id => ingress.authority.inviting(id),
     review: () => ingress.authority.review(),
     approve(pairingId, code, input) {
       const offer = ingress.authority.review();

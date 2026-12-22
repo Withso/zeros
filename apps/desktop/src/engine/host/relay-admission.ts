@@ -1,5 +1,6 @@
 // Development only. An invitation and a pass can open an encrypted exchange.
 // Only HostControllers can commit a registration or authorize a session.
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { REMOTE_RELAY_RECOVERY_RENEW_MS } from "@zeros/protocol/remote-agents";
@@ -77,6 +78,8 @@ export class HostRelayAdmission {
       throw error;
     }
   }
+
+  inviting(id: string) { return this.routes.inviting(id); }
 
   review() {
     const row = this.routes.pending();
@@ -234,7 +237,6 @@ export class HostRelayAdmission {
           return { reply, current: () => check(live()) };
         }
         valid(grant);
-        const details = summary(grant);
         if (scope === "session") {
           await peer.promote("admitted");
           valid(grant);
@@ -246,10 +248,15 @@ export class HostRelayAdmission {
         }
         const passes = await this.issueFor(grant, () => route()?.controller_id === grant.controllerId);
         valid(grant);
+        // A directory edit can change visible repositories without changing the epoch.
+        const details = summary(controllers.grant(grant.controllerId)!);
         const body = { controllerId: grant.controllerId, grant: details, ...passes };
         const reply = sign(request.mode === "pair" ? { type: "pair-verdict", pairingId, ...body } : { type: "welcome", ...body });
         return {
-          reply, current: () => valid(grant),
+          reply, current: () => {
+            valid(grant);
+            check(isDeepStrictEqual(controllers.grant(grant.controllerId)?.repositories, details.repositories));
+          },
           session: scope === "session" ? { principal: principalOf(grant), transcript } : undefined,
         };
       };
