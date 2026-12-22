@@ -84,8 +84,8 @@ async function app({ paired = true, feature = true, project = true }: Options = 
     };
     const listeners = new Set<(event: unknown) => void>();
     /** The computer passed its limit: main says so, as it says every change of a computer. */
-    const expire = () => {
-      Object.assign(hosts[0]!, { expired: true });
+    const expire = (unconfirmed?: boolean) => {
+      Object.assign(hosts[0]!, { expired: true, ...(unconfirmed && { unconfirmed }) });
       for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
     };
     Object.assign(window, { calls, expire, __ZEROS_NATIVE__: {
@@ -155,7 +155,7 @@ it("shows and opens them for someone with no project on this Mac", async () => {
   } finally { await page.close(); }
 }, 60_000);
 
-it("takes everything of a computer past its limit off the screen, and its rows", async () => {
+it("takes the content of a computer past its limit off the screen, and its names once nobody confirms the person there", async () => {
   const page = await app();
   try {
     await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click();
@@ -163,7 +163,12 @@ it("takes everything of a computer past its limit off the screen, and its rows",
     await page.evaluate(() => (window as unknown as { expire(): void }).expire());
     await page.getByText("Work on studio-linux is hidden").waitFor({ timeout: 10_000 });
     const shown = await page.locator("body").innerText();
-    for (const gone of ["Fix the menu", "boston", "lisbon"]) expect(shown).not.toContain(gone);
-    expect(shown).toContain("atlanta");
+    expect(shown).not.toContain("Fix the menu");
+    for (const kept of ["boston", "lisbon", "atlanta"]) expect(shown).toContain(kept);
+    await page.evaluate(() => (window as unknown as { expire(unconfirmed: boolean): void }).expire(true));
+    await page.getByText("lisbon").first().waitFor({ state: "detached", timeout: 10_000 });
+    const left = await page.locator("body").innerText();
+    expect(left).not.toContain("boston");
+    expect(left).toContain("atlanta");
   } finally { await page.close(); }
 }, 60_000);
