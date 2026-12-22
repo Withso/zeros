@@ -1,3 +1,4 @@
+import { RemoteRunLog } from "../../terminal/remote-run";
 // Setup, configured Run actions and plain shells appear in the main terminal
 // sidebar; selecting a row opens or focuses that destination's tab, and each
 // tab can dock into the bottom panel. Stable portal hosts move between the two
@@ -388,7 +389,7 @@ export function TerminalPanel({
         .sort((a, b) => a.createdAt - b.createdAt),
     [allSessions, folderKey],
   );
-  const runControl = useRunControl(folderKey, chatCwd);
+  const runControl = useRunControl(folderKey, chatCwd, surfaceActive, mainTab?.terminalId ?? panelTab?.terminalId);
   const openEnvironment = useOpenScriptsSettings("environment");
   const { actions, actionsReady, runIdFor, startRun, stopRun } = runControl;
   // A Run tab's output goes to a chat after the command that produced it.
@@ -396,10 +397,13 @@ export function TerminalPanel({
     setTerminalRunCommands(actions.map((action) => [runIdFor(action.id), action.command] as const));
   }, [actions, runIdFor]);
   const {
-    statuses: runStatuses,
+    statuses: localStatuses,
     ready: runStatusesReady,
     failed: runStatusesFailed,
-  } = useRunStatuses(activeWs, folderKey, actions, surfaceActive);
+  } = useRunStatuses(activeWs, folderKey, actions, surfaceActive && !runControl.remote);
+  const runStatuses = useMemo(() => runControl.remote ? Object.fromEntries(runControl.remote.available.flatMap(row =>
+    row.latest ? [[row.actionId, { ...row.latest, live: row.latest.state === "running", oneShot: row.oneShot, startedAt: null, endedAt: null }]] : []))
+    : localStatuses, [runControl.remote, localStatuses]);
   const previewUrls = useRunPreviewUrls(
     activeWs?.id ?? null,
     folderKey,
@@ -428,7 +432,7 @@ export function TerminalPanel({
   }, [actionsReady, runStatusesReady, anyRunActionRunning, folderKey]);
   // The Run sub-tab shows its "Add run action" state when the repo (verifiably)
   // defines no actions — the affordance must never fully disappear.
-  const showRunAdd = actionsReady && actions.length === 0;
+  const showRunAdd = !isRemoteDestinationValue(folderKey) && actionsReady && actions.length === 0;
 
   // The strip lists PLAIN terminals only — the run terminal has its own "Run"
   // tab. (`pty-setup-` ids are the RETIRED trunk inline setup terminals —
@@ -768,7 +772,7 @@ export function TerminalPanel({
         docked: dockedIds.has(id),
         exited: session ? !session.alive : false,
         closable: !!session && plainTerminals.length > 1,
-        running: status?.state === "running",
+        running: status?.state === "running" && (!runControl.remote || !!runControl.remote.available.find(row => row.actionId === action?.id)?.latest?.mayStop),
         dot: id === SETUP_SUBTAB ? setupDot : runTabDot(status),
       };
     },
@@ -1132,6 +1136,7 @@ export function TerminalPanel({
       {actions.map((action) => {
         const id = runIdFor(action.id);
         const session = sessions.find((s) => s.id === id) ?? null;
+        const latest = runControl.remote?.available.find(row => row.actionId === action.id)?.latest;
         // Same three conditions every sibling layer uses. `visible` overrides
         // the panel body's `invisible`, so gating on the sub-tab alone left the
         // overlay painting on a collapsing (and then collapsed) panel after its
@@ -1151,16 +1156,19 @@ export function TerminalPanel({
               className={runOverlayWrapperClass(isActive)}
               aria-hidden={!isActive}
             >
-              <RunActionOverlay
+              {runControl.remote?.blocked ? <EmptyState title={action.name} icon={resolveIcon(action.icon)}>{runControl.remote.blocked}</EmptyState> :
+                latest && isActive ? <RemoteRunLog key={latest.operationId} workspaceId={folderKey} actionId={action.id}
+                  operationId={latest.operationId} running={latest.state === "running"} /> : null}
+              {!runControl.remote?.blocked && latest?.state !== "running" && <RunActionOverlay
                 folderKey={folderKey}
                 action={action}
                 session={session}
                 status={runStatuses[action.id] ?? null}
-                runStatusesReady={runStatusesReady}
+                runStatusesReady={!!runControl.remote || runStatusesReady}
                 runStatusesFailed={runStatusesFailed}
                 visible={isActive}
                 onStart={() => startRun(action.id)}
-              />
+              />}
             </div>
           </RetainedTerminalSurface>
         );

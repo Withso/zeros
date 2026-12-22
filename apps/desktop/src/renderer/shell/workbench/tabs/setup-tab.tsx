@@ -1,3 +1,4 @@
+import { isRemoteDestinationValue } from "../../../state/remote-destination";
 // ──────────────────────────────────────────────────────────
 // Setup tab — workbench terminal panel's pinned Setup tab
 // ──────────────────────────────────────────────────────────
@@ -538,7 +539,7 @@ function WorkspaceSetup({
     if (busyRef.current) return;
     updateBusy(true);
     try {
-      await workspaceStopSetup({ workspaceId, repoRoot });
+      await workspaceStopSetup({ workspaceId, repoRoot, ...(info?.operationId && { operationId: info.operationId }) });
       await refetch(true);
     } catch (err) {
       toast.error(
@@ -547,11 +548,11 @@ function WorkspaceSetup({
     } finally {
       updateBusy(false);
     }
-  }, [refetch, workspaceId, repoRoot, updateBusy]);
+  }, [refetch, workspaceId, repoRoot, updateBusy, info?.operationId]);
 
   const state = info?.state ?? null;
   const hasLog = !!info && info.log.length > 0;
-  const canRun = parseCloudWorkspaceKey(workspaceId) === null;
+  const canRun = parseCloudWorkspaceKey(workspaceId) === null && !info?.blocked;
   const action = setupStatusAction({ state, hasLog, hasCommand: info?.hasCommand, canRun });
   const outcome: SetupOutcome | null = isSetupOutcome(state) ? state : null;
 
@@ -598,6 +599,8 @@ function WorkspaceSetup({
           {!info ? (
             // First paint — never flash an empty state before the state is known.
             <SetupLoading />
+          ) : info.blocked || (!info.hasCommand && isRemoteDestinationValue(workspaceId)) ? (
+            <SetupEmptyLayout icon={FileCode} action={null} description={info.blocked ?? "No setup script on this computer."} />
           ) : !info.hasCommand ? (
             <SetupAddEmpty
               onAdd={onAddSetupScript}
@@ -627,7 +630,7 @@ function WorkspaceSetup({
           finished log gets the outcome badge + "Rerun setup". */}
       {(hasLog || state === "running") && (
         <div className="absolute right-3 bottom-3 flex items-center gap-2">
-          {action === "stop" ? (
+          {action === "stop" && info?.mayStop !== false ? (
             <SetupActionButton
               busy={busy}
               onClick={() => void stop()}
