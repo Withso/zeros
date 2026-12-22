@@ -191,7 +191,7 @@ export class RemoteChatQueues {
   changed(hostId: string): void {
     for (const [chatKey, chat] of this.chats) {
       if (chat.hostId !== hostId) continue;
-      this.show(chat, { turnId: this.deps.connected(hostId) ? this.deps.turn(chatKey) : null });
+      this.show(chat, { turnId: this.deps.turn(chatKey) });
       if (!chat.device) void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
     }

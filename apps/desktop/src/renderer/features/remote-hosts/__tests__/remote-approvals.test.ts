@@ -80,6 +80,33 @@ it("asks one at a time, a question by its text, and only in the chat it is for",
   expect(element.textContent).toBe("");
 });
 
+it.each(["permission", "question"])("keeps a %s in sight through a drop, off with the reason, and gone once it ran out there", async kind => {
+  await event(kind === "permission" ? ask({ expiresAt: Date.now() + 1 }) : JSON.parse(JSON.stringify(ask({ kind, title: undefined, prompt: "Which port?" }))));
+  await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false, reconnects: true })] }); });
+  const answers = kind === "permission" ? [button("Approve once")!, button("No")!] : [element.querySelector<HTMLButtonElement>("[aria-label='Submit answer']")!];
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+  for (const item of answers) {
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      item.click();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      item.blur();
+      item.focus();
+    });
+    expect(document.querySelector("[role=tooltip]")?.textContent).toContain("Connect to that computer first.");
+  }
+  for (const key of ["Enter", "Escape", "Backspace"]) await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+  expect(answer).not.toHaveBeenCalled();
+  expect(toasts.error).not.toHaveBeenCalled();
+
+  await act(async () => {
+    stream = randomUUID();
+    bridge.apply({ kind: "sync", hostId: HOST, stream, seq: 0, mode: "replayed", requests: [], snapshot: null });
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ reconnects: true })] });
+  });
+  expect(element.textContent).toBe("");
+});
+
 it("takes away a request that ran out while this Mac was away, and refuses a late answer without a second try", async () => {
   const asked = ask();
   await event(asked);

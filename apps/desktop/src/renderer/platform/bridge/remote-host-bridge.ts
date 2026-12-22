@@ -360,6 +360,8 @@ export class RemoteHostBridge implements RemoteRouter {
    */
   private epoch = 0;
   private closed = false;
+  /** Computers whose connection dropped and that the app connects again by itself: what is shown of them stays. */
+  private readonly kept = new Set<string>();
   /** Moved on by every report: a host list asked for before a newer report is older than it. */
   private reports = 0;
   /** Each host's connection and grant revision, moved on whenever main reports either changed, or the host gone. */
@@ -481,7 +483,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   content(hostId: string): RemoteHostContent | null {
     const host = this.hosts.get(hostId);
-    if (!this.live() || !host?.connected || host.expired ||
+    if (!this.live() || !host || !(host.connected || this.kept.has(hostId)) || host.expired ||
         (host.grant.expiresAt !== undefined && host.grant.expiresAt <= (this.deps.now?.() ?? Date.now()))) return null;
     return this.streams.get(hostId) ?? null;
   }
@@ -500,7 +502,10 @@ export class RemoteHostBridge implements RemoteRouter {
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
-        if (message.mode === "resynced") this.transcripts.forget(hostId);
+        if (message.mode === "resynced") {
+          this.transcripts.forget(hostId);
+          this.forgetNames(hostId);
+        } else this.transcripts.replayed(hostId);
         // Its cursors were the earlier connection's.
         this.stored.forget(hostId);
         this.queues.changed(hostId);
@@ -531,6 +536,7 @@ export class RemoteHostBridge implements RemoteRouter {
   }
 
   private unfollow(hostId: string): void {
+    this.kept.delete(hostId);
     this.forgetNames(hostId);
     this.streams.delete(hostId);
     this.saved.forget(`remote:${hostId}:`);
@@ -568,6 +574,8 @@ export class RemoteHostBridge implements RemoteRouter {
   async savedMessages(chatKey: string): Promise<AgentMessage[] | null> {
     const { target, chatId } = chatTarget(chatKey);
     const host = this.hosts.get(target.hostId);
+    const held = this.kept.has(target.hostId) && this.content(target.hostId) ? this.stored.held(chatKey) ?? this.transcripts.held(chatKey) : null;
+    if (held) return held;
     if (!this.live() || !host?.savesHistory || host.expired) return null;
     const deliver = await this.prepareReply(() => this.deps.commands.history({ do: "read", ...target, chatId }), target.hostId, "read", target.workspaceId);
     const answer = deliver();
@@ -614,7 +622,7 @@ export class RemoteHostBridge implements RemoteRouter {
       if (removed.includes(workspaceId)) {
         this.connections.delete(key);
         this.terminals.accessChanged(hostId, false, workspaceId);
-      } else if (this.connections.has(key)) this.rereadWorkspace(key);
+      } else if (this.connections.has(key) && this.connectedHost(hostId)) this.rereadWorkspace(key);
     }
     for (const workspaceId of listed) {
       this.forgetNames(hostId, workspaceId);
@@ -652,6 +660,7 @@ export class RemoteHostBridge implements RemoteRouter {
       const before = this.hosts.get(hostId);
       const after = next.get(hostId);
       if (sameAccess(before, after)) {
+        if (this.kept.has(hostId) && (!after?.reconnects || after.unconfirmed)) this.unfollow(hostId);
         // What is open now is kept too, not only what is read next.
         if (after?.savesHistory && !before?.savesHistory && after.connected) back.push(hostId);
         continue;
@@ -666,7 +675,14 @@ export class RemoteHostBridge implements RemoteRouter {
         continue;
       }
       // Main delivers the initial sync before announcing the connected session.
-      if (before && !before.connected && after?.connected && before.pairing === after.pairing && before.carrier === after.carrier) continue;
+      if (before && !before.connected && after?.connected && before.pairing === after.pairing && before.carrier === after.carrier) {
+        this.kept.delete(hostId);
+        continue;
+      }
+      if (before?.connected && after?.reconnects && !after.unconfirmed && this.streams.has(hostId) && sameAccess({ ...before, connected: after.connected }, after)) {
+        this.kept.add(hostId);
+        continue;
+      }
       this.unfollow(hostId);
       this.recovering.delete(hostId);
     }
@@ -698,6 +714,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.hosts = new Map();
     this.deps.hostsChanged?.([]);
     this.streams.clear();
+    this.kept.clear();
     this.transcripts.forget();
     this.stored.forget();
     this.saved.forget();

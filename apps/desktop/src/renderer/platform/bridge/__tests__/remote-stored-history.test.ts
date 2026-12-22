@@ -148,6 +148,37 @@ it("opens what the other computer stored, and follows it by reading only what ch
   expect(host.asked()).toEqual(["chats.history", "chats.historyChanges"]);
 });
 
+it.each(["replayed", "resynced"] as const)("keeps an open chat through a dropped connection, and reads it afresh once its computer is back (%s)", async mode => {
+  const host = setup();
+  const report = (change: Partial<RemoteHostView>) => host.bridge.apply({ kind: "hosts", enabled: true, hosts: [view(change)] });
+  const kept = async () => texts(await host.bridge.savedMessages(host.chatKey()) ?? []);
+  host.write("p1", { role: "user", text: "Fix the build" });
+  host.write("a1", { text: "Look", turnId: "p1" });
+  await host.show();
+  report({ connected: false, reconnects: true });
+  expect(await kept()).toEqual(["Fix the build", "Look"]);
+  // The computer went on meanwhile, and a new connection has cursors of its own.
+  host.reconnect();
+  host.write("a1", { text: "Looking", turnId: "p1" });
+  host.write("a2", { text: "Done", turnId: "p1" });
+  host.sync(mode);
+  report({ connected: true, reconnects: true });
+  expect(texts(await host.show())).toEqual(["Fix the build", "Looking", "Done"]);
+  // Taken away during the next drop: gone before the connection is back.
+  report({ connected: false, reconnects: true });
+  expect(await kept()).toHaveLength(3);
+  host.bridge.apply({ kind: "access", hostId: HOST, changed: [], removed: [target.workspaceId] });
+  expect(await host.bridge.savedMessages(host.chatKey())).toBeNull();
+});
+
+it("lets go of a stored chat at once when its computer is left", async () => {
+  const host = setup();
+  host.write("p1", { role: "user", text: "Fix the build" });
+  await host.show();
+  host.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+  expect(await host.bridge.savedMessages(host.chatKey())).toBeNull();
+});
+
 it("shows every kind of message as this window's own, and says where one can't be shown", async () => {
   const host = setup();
   const odd = "turn/1:\n\"a\"";

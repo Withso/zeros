@@ -252,6 +252,12 @@ export interface ConnectOptions {
    */
   onSync?: (sync: { mode: "replayed" | "resynced"; snapshot: RemoteHostSnapshot | null; requests: readonly RemoteHostPrompt[] }) => void;
   /**
+   * Every workspace this controller may see now, and those it knew before, by
+   * repository: before a replay or snapshot is delivered. A replay only
+   * continues what is held while this answers true.
+   */
+  onWorkspaces?: (rows: RemoteWorkspaceList["workspaces"], known: ReadonlyMap<string, string>) => boolean;
+  /**
    * Asked right before anything is sent on the session (an operation, an
    * answer, a read, a status lookup or a pending list): false holds it back.
    * The owner's decision about whether this controller may act at all, made
@@ -1570,6 +1576,12 @@ export class RemoteHostController {
         announce: options.announce ?? CONTROLLER_SESSION_CAPABILITIES,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
+        ...(options.onWorkspaces ? { onWorkspaces: (rows, known) => {
+          const same = options.onWorkspaces!(rows, known);
+          // Also when this connection ends before its snapshot: the next one knows these workspaces already.
+          if (!same) this.cursors.delete(hostId);
+          return same;
+        } } : {}),
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         ...(options.onGrant ? { onGrant: options.onGrant } : {}),
@@ -1653,6 +1665,11 @@ export class RemoteHostController {
   }
 
   // ── Workspaces the host showed ─────────────────────────
+
+  /** @internal Each workspace it last knew on the host, with its repository. */
+  knownWorkspaces(hostId: string): ReadonlyMap<string, string> {
+    return new Map([...this.workspaceRepositories.get(hostId) ?? []].map(([workspaceId, { repositoryId }]) => [workspaceId, repositoryId]));
+  }
 
   /** @internal */
   repositoryOf(hostId: string, workspaceId: string): string | undefined {
@@ -1842,6 +1859,7 @@ export interface RemoteHostSessionOptions {
   alive: () => boolean;
   onEvent?: ConnectOptions["onEvent"];
   onSync?: ConnectOptions["onSync"];
+  onWorkspaces?: ConnectOptions["onWorkspaces"];
   mayDispatch?: ConnectOptions["mayDispatch"];
   pendingRevalidation?: ConnectOptions["pendingRevalidation"];
   onGrant?: ConnectOptions["onGrant"];
@@ -2394,13 +2412,28 @@ export class RemoteHostSession {
       if (holding()) return invalid("revalidating");
       await this.negotiate(this.options.announce);
     }
-    if (previous && this.owned(previous)) {
+    const { onWorkspaces } = this.options, known = this.controller.knownWorkspaces(this.host.hostId);
+    let listed: boolean | undefined;
+    // Asked before a replay: once one was given, the host sends no snapshot on this connection.
+    const list = async () => {
+      const answer = await this.read("workspace.list");
+      if (answer.ok) listed = onWorkspaces!((answer.result as RemoteWorkspaceList).workspaces, known);
+      return answer.reason;
+    };
+    let from = previous && this.owned(previous) ? previous : undefined;
+    if (from && onWorkspaces) {
+      const reason = await list();
+      if (reason === "revalidating") return invalid(reason);
+      if (reason === "no-answer") return { ok: false, reason };
+      if (!listed) from = undefined;
+    }
+    if (from) {
       if (holding()) return invalid("revalidating");
-      const resumed = await this.call("resume", { bootId: previous.bootId, cursor: previous });
+      const resumed = await this.call("resume", { bootId: from.bootId, cursor: from });
       if (!resumed) return { ok: false, reason: "no-answer" };
       if (resumed.ok) {
         const parsed = ResumeResultSchema.safeParse(resumed.result);
-        if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor) || parsed.data.cursor.sequence < previous.sequence)
+        if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor) || parsed.data.cursor.sequence < from.sequence)
           return invalid("invalid-resume");
         // A replay starts after the saved cursor, so prompts shown before it are read again: the session starts with none.
         // Every event received before the refresh is asked was sent before the host read its pending prompts.
@@ -2414,7 +2447,7 @@ export class RemoteHostSession {
         this.recovered = prompts.data.requests;
         this.mode = "replayed";
         this.replayed = parsed.data.replayed;
-        this.last = previous;
+        this.last = from;
         this.catchUp = parsed.data.cursor;
         return { ok: true };
       }
@@ -2426,6 +2459,10 @@ export class RemoteHostSession {
     if (!snapshot.ok) return { ok: false, reason: snapshot.reason ?? "refused" };
     const parsed = (this.announcedAgentSessions ? AgentSessionSnapshotSchema : SnapshotResultSchema).safeParse(snapshot.result);
     if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return invalid("invalid-snapshot");
+    if (onWorkspaces && listed === undefined && known.size) {
+      if (!parsed.data.workspacesTruncated) onWorkspaces(parsed.data.workspaces, known);
+      else if (await list() === "revalidating") return invalid("revalidating");
+    }
     this.mode = "resynced";
     this.snapshot = deepFreeze(parsed.data);
     // A snapshot's cursor starts this connection's line of events: anything at or below it is in the snapshot.

@@ -307,7 +307,7 @@ it("reads the history when a turn ended without saying so", async () => {
   expect(host.read).toHaveBeenCalledTimes(2);
 });
 
-it("reads the history again after a gap, a new snapshot or a change of access, but not after a replay", async () => {
+it("reads the history again after a gap, a new snapshot, a replay that brings something, or a change of access", async () => {
   const host = setup();
   host.record(1, prompt("go"));
   host.say(1, text("a"));
@@ -318,7 +318,7 @@ it("reads the history again after a gap, a new snapshot or a change of access, b
   host.sync("replayed");
   host.say(1, text("b"));
   expect((await host.show()).at(-1)).toMatchObject({ text: "ab" });
-  expect(reads()).toBe(0);
+  expect(reads()).toBe(1);
 
   // Lost on the way here: the next event's number doesn't follow.
   host.record(1, text("c"));
@@ -414,3 +414,42 @@ it("keeps who wrote a message, as it arrives and as the history has it", async (
     expect(rows[0]).not.toHaveProperty("sender");
   }
 });
+
+it("keeps what was read through a dropped connection, and reads it again after a replay only once something happened there", async () => {
+  const host = setup();
+  const report = (change: Partial<RemoteHostView>) => host.bridge.apply({ kind: "hosts", enabled: true, hosts: [view(change)] });
+  const texts = async () => (await host.bridge.savedMessages(chatKey(CHAT)))?.map(message => message.kind === "text" && message.text);
+  host.record(1, prompt("Fix the build"));
+  await host.show();
+  const reads = host.read.mock.calls.length;
+  report({ connected: false, reconnects: true });
+  expect(await texts()).toEqual(["Fix the build"]);
+  host.sync("replayed");
+  report({ connected: true, reconnects: true });
+  expect((await host.show()).map(row => row.text)).toEqual(["Fix the build"]);
+  expect(host.read.mock.calls.length).toBe(reads);
+  host.say(1, text("Done meanwhile"));
+  // When it was said there, not when this device heard of it.
+  expect((await host.show()).map(row => [row.text, row.createdAt])).toEqual([["Fix the build", 1_000], ["Done meanwhile", 1_001]]);
+  host.say(1, text(", all of it"));
+  expect((await host.show()).map(row => row.text)).toEqual(["Fix the build", "Done meanwhile, all of it"]);
+  expect(host.read.mock.calls.length).toBe(reads + 1);
+
+  // Lost while it was away: gone before the connection is back.
+  report({ connected: false, reconnects: true });
+  host.bridge.apply({ kind: "access", hostId: HOST, changed: [], removed: [WS] });
+  expect(await texts()).toBeUndefined();
+});
+
+it.each<[string, Partial<RemoteHostView>]>([["no longer connects by itself", {}], ["passed its limit", { reconnects: true, expired: true }], ["was not confirmed in time", { reconnects: true, unconfirmed: true }], ["was paired again", { reconnects: true, pairing: "b".repeat(32) }]])(
+  "lets go of what was read once the computer %s", async (_, change) => {
+    for (const dropped of [true, false]) {
+      const host = setup();
+      host.record(1, prompt("Fix the build"));
+      await host.show();
+      if (dropped) host.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false, reconnects: true })] });
+      host.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false, ...change })] });
+      expect(await host.bridge.savedMessages(chatKey(CHAT))).toBeNull();
+      expect(host.bridge.content(HOST)).toBeNull();
+    }
+  });

@@ -67,6 +67,8 @@ import type {
 interface QuestionCardProps {
   request: QuestionRequest;
   onRespond: (response: QuestionResponse) => void;
+  /** Why no answer can be given now. Only the structured card shows it. */
+  disabledReason?: string;
 }
 
 /** Per-question working answer. */
@@ -177,7 +179,7 @@ function isAnswered(q: QuestionSpec, s: QState): boolean {
   return false;
 }
 
-export function QuestionCard({ request, onRespond }: QuestionCardProps) {
+export function QuestionCard({ request, onRespond, disabledReason }: QuestionCardProps) {
   const approval = oneClickApproval(request);
   return approval ? (
     <OneClickApprovalCard
@@ -188,7 +190,7 @@ export function QuestionCard({ request, onRespond }: QuestionCardProps) {
   ) : isMcpForm(request) ? (
     <McpFormCard request={request} onRespond={onRespond} />
   ) : (
-    <StructuredQuestionCard request={request} onRespond={onRespond} />
+    <StructuredQuestionCard request={request} onRespond={onRespond} disabledReason={disabledReason} />
   );
 }
 
@@ -406,7 +408,8 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   );
 }
 
-function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
+function StructuredQuestionCard({ request, onRespond: respond, disabledReason }: QuestionCardProps) {
+  const onRespond = useCallback((response: QuestionResponse) => { if (!disabledReason) respond(response); }, [disabledReason, respond]);
   const questions = request.questions;
   const [index, setIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, QState>>(() => {
@@ -891,8 +894,8 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
               </>
             ) : null}
             <Tooltip
-              label={allAnswered ? "Submit" : "Answer all questions"}
-              shortcut={allAnswered ? "↵" : undefined}
+              label={disabledReason ?? (allAnswered ? "Submit" : "Answer all questions")}
+              shortcut={allAnswered && !disabledReason ? "↵" : undefined}
             >
               <Button
                 type="button"
@@ -900,7 +903,8 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
                 variant="primary"
                 onMouseDown={suppressFocusOnClick}
                 onClick={submit}
-                disabled={!allAnswered}
+                disabled={!allAnswered && !disabledReason}
+                aria-disabled={!!disabledReason || undefined}
                 aria-label="Submit answer"
               >
                 <ArrowUp className="size-4" />

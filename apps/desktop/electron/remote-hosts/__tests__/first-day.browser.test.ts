@@ -34,7 +34,8 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   const host = await installedDirectHost({ localModel: true, env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
   onTestFinished(() => host.cleanup());
   const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, message =>
-    message.includes(promptFor("allow")) ? { command: `printf %s ${EDIT} > README.md`, lines: 0 }
+    message.includes(AWAY) ? { command: "", lines: 1_200 }
+      : message.includes(promptFor("allow")) ? { command: `printf %s ${EDIT} > README.md`, lines: 0 }
       : message.includes("Commit all changes.") ? { command: "git add README.md && git commit -m Walk", lines: 0 } : { command: "", lines: 1 });
   onTestFinished(() => model.close());
   const login = randomBytes(24).toString("hex"), unlock: [string, string] = ["Host unlock phrase", host.phrase], signIn: [string, string] = ["CLI unlock phrase", login];
@@ -105,7 +106,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
     const last = found.at(-1)!;
     console.log(`[walk] ${last.ok ? "ok  " : "GAP "} ${last.step}${last.note ? `: ${last.note}` : ""}`);
   };
-  await walk({ page, step, terminal, host, commands, main, preview });
+  await walk({ page, step, terminal, host, commands, main, preview, relay });
   console.log(`[walk] ${JSON.stringify(found)}`);
   // No message for another computer goes to Zeros, not even to name its chat.
   expect(preview.asked.filter(({ path, body }) => path === "/v1/chat-titles" || body.includes(promptFor("allow"))).map(({ path }) => path)).toEqual([]);
@@ -116,12 +117,14 @@ interface Day {
   page: Page; step(name: string, work: () => Promise<string | void>): Promise<void>;
   terminal(args: string[], answers?: [string, string][]): { exit: Promise<number>; text(): string; type(line: string): void };
   host: Awaited<ReturnType<typeof installedDirectHost>>; commands: Record<string, (args: never) => unknown>;
-  main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>;
+  main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>; relay: Awaited<ReturnType<typeof localRelay>>;
 }
 /** What the scripted agent wrote into README.md, there and nowhere on this Mac. */
 const EDIT = randomUUID();
+/** Asks for an answer that takes a few seconds. */
+const AWAY = "Count while I am away";
 const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
-async function walk({ page, step, terminal, host, commands, main, preview }: Day) {
+async function walk({ page, step, terminal, host, commands, main, preview, relay }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
   await step("switch it on", async () => {
     await settings();
@@ -338,6 +341,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   });
   await settings();
   await createWithTrouble({ page, step, commands, settings });
+  await loseTheNetwork({ page, step, main, relay });
   void main;
 
   // ── 410: what a person sees first in its workspace ──
@@ -524,5 +528,39 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     const made = await workspaces() - before;
     if (made !== 1) throw new Error(`${made} workspaces made, asked ${asked} times`);
     return `asked ${asked} times`;
+  });
+}
+
+/** The connection drops by itself while an agent answers. */
+async function loseTheNetwork({ page, step, main, relay }: Pick<Day, "page" | "step" | "main" | "relay">) {
+  const answer = page.locator("[data-checkpoint-id]").getByText(AWAY, { exact: true }).last(), body = () => page.locator("body").innerText();
+  const says = async (text: string, ms: number) => { for (const end = Date.now() + ms; !(await body()).includes(text); await page.waitForTimeout(50)) if (Date.now() > end) throw new Error(`It never said ${text}`); };
+  const ended = page.locator("[data-turn-footer-actions]");
+  let lost = 0, over = 0;
+  await step("keep reading a chat while the connection is lost", async () => {
+    await page.getByRole("textbox", { name: "Message" }).fill(AWAY);
+    await page.keyboard.press("Enter");
+    await says("line-16 ", 40_000);
+    over = await ended.count();
+    await relay.stop();
+    lost = Date.now();
+    await page.getByText("Offline", { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 40_000 });
+    // Long enough for the answer to end there.
+    for (let turn = 0; turn < 60; turn += 1, await page.waitForTimeout(100)) {
+      if (!await answer.isVisible() || !(await body()).includes("line-16 ")) throw new Error("The chat went away");
+      if (await ended.count() !== over) throw new Error("Half an answer looks finished");
+    }
+    if ((await body()).includes("line-1199 ")) throw new Error("It was not away");
+  });
+  await step("have the rest of the answer once it is back", async () => {
+    const from = main.events.length;
+    await relay.start();
+    await says("line-1199 ", 60_000);
+    if (!(await body()).includes("line-16 ")) throw new Error("What it showed is gone");
+    await expect.poll(() => ended.count(), { timeout: 10_000 }).toBe(over + 1);
+    // The answer takes some five seconds there, and the connection was gone for longer.
+    const seconds = Number.parseInt(await ended.last().innerText(), 10), gone = Math.round((Date.now() - lost) / 1_000);
+    if (!(seconds < 12 && gone > 12)) throw new Error(`It took ${seconds}s, away for ${gone}s`);
+    return main.events.slice(from).flatMap(event => event.kind === "sync" ? [event.mode] : []).join(", ");
   });
 }

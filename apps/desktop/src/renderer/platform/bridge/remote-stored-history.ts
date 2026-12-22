@@ -69,6 +69,12 @@ export class RemoteStoredHistory {
     return this.chats.has(remoteScopedId({ hostId, workspaceId }, chatId));
   }
 
+  /** What it last read of a chat, without asking. */
+  held(chatKey: string): AgentMessage[] | null {
+    const chat = this.chats.get(chatKey);
+    return chat?.cursor !== undefined && chat.window.messages.length ? chat.window.messages : null;
+  }
+
   /** False when the window already has what it tells of. */
   receive(hostId: string, { workspaceId, chatId, cursor }: RemoteHistoryEvent): boolean {
     const chat = this.chats.get(remoteScopedId({ hostId, workspaceId }, chatId));
