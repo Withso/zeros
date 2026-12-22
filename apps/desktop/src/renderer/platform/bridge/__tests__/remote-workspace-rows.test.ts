@@ -75,7 +75,7 @@ it("lists after a restart, before any connection, every workspace a computer nam
   const { rows, titles, hosts, keep } = setup({
     hosts: [host({ connected: false })], names: [namedHost([named(0), named(1, { updatedAt: 0 })])], saved: [savedChat(0), savedChat(2)],
   });
-  expect(rows.gaveList(HOST)).toBeUndefined();
+  expect(rows.gaveList(HOST)).toBe(false);
   rows.subscribe(() => {});
   await vi.waitFor(() => expect(titles()).toEqual(["Named 0", "Saved 2", "Named 1"]));
   expect(rows.gaveList(HOST)).toBe(true);

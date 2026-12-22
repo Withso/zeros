@@ -194,7 +194,6 @@ import {
   type SidebarPrFilter,
 } from "../state/sidebar-list-preferences";
 import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
-import { WORKSPACES_OFFLINE } from "../features/remote-hosts/remote-chat-words";
 import { remoteMachines, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { machineGroups, machineRows, type MachineGroup, type MachineWorkspaceList, type MachineWorkspace } from "./sidebar-machine-workspace";
 import {
@@ -1440,11 +1439,6 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                   <ZerosSpinner size={14} label={`Opening ${pendingOnly.name}`} />
                 </span>
                 <span className="min-w-0 truncate">{pendingOnly.name}</span>
-              </div>
-            )}
-            {remote?.unlisted && !listFiltered && (
-              <div className="px-2 py-2 text-xs text-fg3" role="status">
-                {WORKSPACES_OFFLINE}
               </div>
             )}
             {listFiltered && listedItems.length === 0 && remoteRows.length === 0 && !liveLoading && (
