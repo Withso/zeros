@@ -57,6 +57,7 @@ const command = z.discriminatedUnion("action", [
   /** Chooses where repositories a device brings go, or only reports it. */
   request.extend({ action: z.literal("preparation-folder"), folder: folder.optional() }),
   request.extend({ action: z.literal("revoke"), controllerId: uuid }),
+  request.extend({ action: z.literal("full-terminal"), controllerId: uuid }),
   request.extend({
     action: z.literal("approve"), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(repo, z.array(RemoteCapabilitySchema).min(1).max(16)),
@@ -188,8 +189,9 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
       case "preparation-folder": return { preparation: message.folder === undefined ? admin.preparationFolder() : admin.setPreparationFolder(message.folder) };
       case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };
+      case "full-terminal": admin.setFullTerminal(message.controllerId, true); break;
       case "approve":
-        try { return approve(message.pairingId, message.code, message); }
+        try { return { ...approve(message.pairingId, message.code, message), enrolled: !!admin.enrollment?.show() }; }
         catch (error) {
           if (!(error instanceof OutdatedControllerError)) throw error;
           return { outdated: error.message };

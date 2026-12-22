@@ -163,3 +163,26 @@ itDirectHost("never exposes more than the protocol limit of actions or hides Sto
   expect(info.actions).toHaveLength(128);
   expect(info.actions).toContainEqual(expect.objectContaining({ actionId: "run", latest: expect.objectContaining({ mayStop: true }) }));
 }, 30_000);
+
+itDirectHost("needs both the directory's and this computer's yes for a full terminal, and ends what runs when either goes", async () => {
+  const w = await world();
+  w.settings('[scripts]\nrun="echo start >> calls; sleep 40"\n');
+  const { admin } = w.services, { controllerId } = w.principals.priya;
+  const refused = { ok: false, reason: "full-terminal-required" };
+  const directory = async (fullTerminal: boolean) => {
+    w.plane.publish({ members: (["arun", "priya", "sam"] as const).map(name => w.member(name, { fullTerminal })) });
+    await w.heard();
+  };
+  const state = async () => (await w.read("arun", "workspace.runInfo", w.id, {}) as { result: { actions: { latest: { state: string } | null }[] } }).result.actions[0]!.latest?.state;
+  admin.setFullTerminal(controllerId, true);
+  expect(await w.start("priya").send()).toMatchObject(refused);
+  await directory(true);
+  expect(await w.start("sam").send()).toMatchObject(refused);
+  expect(await w.start("priya").send()).toMatchObject({ ok: true });
+  await vi.waitFor(async () => expect(await state()).toBe("running"), wait);
+  admin.setFullTerminal(controllerId, false);
+  await vi.waitFor(async () => expect(await state()).not.toBe("running"), wait);
+  expect(await w.start("priya").send()).toMatchObject(refused);
+  admin.revokeController(controllerId);
+  expect(() => admin.setFullTerminal(controllerId, true)).toThrow("unknown or revoked");
+}, 45_000);

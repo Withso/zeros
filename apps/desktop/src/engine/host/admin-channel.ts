@@ -15,7 +15,7 @@ import {
   type ControllerSocketLocation,
 } from "../transport/remote-host";
 import type { HostAdmin, RelayOffer } from "./admin";
-import type { ListedController } from "./controllers";
+import { HostControllerError, type ListedController } from "./controllers";
 import type { DesktopStanding } from "./desktop-attachment";
 import { EnrollmentError, type Assigned, type EditableWorkspace, type EnrollmentView, type OwnedWorkspace } from "./enrollment";
 import type { PairingView } from "./pairing";
@@ -75,6 +75,7 @@ export type HostAdminResult =
   | { ok: true; grants: ListedController[] }
   | { ok: true; projects: PersonalProjectView }
   | { ok: true; grant: RemoteGrant | null }
+  | { ok: true; fullTerminal: boolean }
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
   | { ok: true; refused: true }
@@ -122,6 +123,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
   z.strictObject({ ...envelope, op: z.literal("devices.projects"), controllerId: uuid, choice: PersonalProjectChoiceSchema.optional() }),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
+  z.strictObject({ ...envelope, op: z.literal("grants.full-terminal"), controllerId: uuid, allowed: z.boolean() }),
   z.object({ ...envelope, op: z.literal("pairing.pending") }).strict(),
   z.object({
     ...envelope, op: z.literal("pairing.approve"), pairingId: uuid,
@@ -413,6 +415,13 @@ export class HostAdminChannel {
           const grant = this.deps.admin.revokeController(request.controllerId);
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
         }
+        case "grants.full-terminal":
+          try { this.deps.admin.setFullTerminal(request.controllerId, request.allowed); }
+          catch (error) {
+            if (!(error instanceof HostControllerError)) throw error;
+            return { ok: false, reason: "unknown-controller", message: error.message };
+          }
+          return { ok: true, fullTerminal: request.allowed };
         case "pairing.pending":
           return { ok: true, pairings: this.deps.admin.pendingPairings() };
         case "pairing.approve": {

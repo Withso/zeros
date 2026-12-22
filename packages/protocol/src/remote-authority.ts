@@ -23,6 +23,14 @@ export const RemoteVisibilitySchema = z.enum(['private', 'shared', 'project']);
 /** Opaque. The same value means this person's access to this workspace has not changed; other people's changes never move it. */
 export const RemoteAccessRevisionSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/);
 
+/** `candidates` (revision 2): also who its owner could share it with. Anyone else is refused `owner-required`. */
+export const RemoteWorkspaceAccessParamsSchema = z.strictObject({ candidates: z.literal(true).optional() });
+/** People who may see this project on this computer now, without the owner. `workspace.share` checks every name again. */
+export const RemoteShareCandidatesSchema = z.strictObject({
+  project: z.string().max(200), people: z.array(RemotePersonSchema).max(200), cut: z.boolean(),
+});
+export type RemoteShareCandidates = z.infer<typeof RemoteShareCandidatesSchema>;
+
 /** `workspace.access`: only for a workspace this person may see. */
 export const RemoteWorkspaceAccessSchema = z.strictObject({
   workspaceId: uuid, accessRevision: RemoteAccessRevisionSchema,
@@ -39,6 +47,8 @@ export const RemoteWorkspaceAccessSchema = z.strictObject({
     capabilities: z.array(RemoteCapabilitySchema).max(7),
     share: z.boolean(), agents: z.boolean(), terminal: z.enum(['none', 'isolated', 'full']), untrackedFiles: z.boolean(),
   }),
+  /** Only when asked for. */
+  candidates: RemoteShareCandidatesSchema.optional(),
 });
 export type RemoteWorkspaceAccess = z.infer<typeof RemoteWorkspaceAccessSchema>;
 /** On `workspace.list` rows and snapshot workspaces. */
