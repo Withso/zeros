@@ -133,7 +133,7 @@ describe("the owner's clone folder", () => {
     const w = world();
     fs.renameSync(w.folder, `${w.folder}-moved`);
     expect(w.preparations.folder()).toBeNull();
-    expect(w.preparations.chosenFolder()).toBe(w.folder);
+    expect(w.preparations.chosen()).toEqual({ folder: w.folder, usable: false });
     fs.symlinkSync(`${w.folder}-moved`, w.folder, "junction");
     expect(w.preparations.folder()).toBeNull();
   });

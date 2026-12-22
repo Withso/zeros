@@ -268,8 +268,9 @@ describe("the preparation permission", () => {
   });
 
   it.each([
-    [{ ...PREPARATION, sources: ["git@git.example:org"] }, /is not an address/], [{ ...PREPARATION, sources: ["/srv/git"] }, /is not an address/],
-    [{ ...PREPARATION, sources: ["http://git.example/org"] }, /is not an address/],
+    [{ ...PREPARATION, sources: ["git@git.example:org"] }, /Address 1 is not one/], [{ ...PREPARATION, sources: ["/srv/git"] }, /Address 1 is not one/],
+    [{ ...PREPARATION, sources: ["https://git.example", "https://user:hunter2@git.example/org"] }, /^(?!.*hunter2).*Address 2 is not one/],
+    [{ ...PREPARATION, sources: ["http://git.example/org"] }, /Address 1 is not one/],
     [{ ...PREPARATION, capabilities: ["read"] }, /create-workspace/], [{ ...PREPARATION, capabilities: ["create-workspace", "run-agent"] }, /Read/],
   ])("refuses %j", (preparation, message) => {
     const { controllers } = setup();
@@ -290,6 +291,8 @@ describe("the preparation permission", () => {
     expect(controllers.regrant(a.controllerId, { repositories: { web: ["read", "edit"] } })).toMatchObject({
       epoch: 2, preparation: PREPARATION, repositories: { web: ["read", "edit"], "app-1": PREPARATION.capabilities },
     });
+    expect(controllers.regrant(a.controllerId, { repositories: { "app-1": ["read"] } }).repositories).toEqual({ "app-1": ["read"] });
+    expect(controllers.list().find(row => row.controllerId === a.controllerId)).not.toHaveProperty("prepared");
   });
 
   it("takes all of it back with the permission, for good", () => {

@@ -5,7 +5,7 @@ import {
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 import { z } from "zod";
-import { RemoteCapabilitySchema, type RemoteGrant } from "@zeros/protocol/remote-host";
+import { RemoteCapabilitySchema, RemotePreparationSchema, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
@@ -74,6 +74,7 @@ export type HostAdminResult =
   | { ok: true; refused: true }
   | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
   | { ok: true; repository: { repositoryId: string; root: string; retired: boolean } }
+  | { ok: true; preparation: { folder: string | null; usable: boolean } }
   | { ok: true; workspaces: ReturnType<HostWorkspaceAdmin["list"]> }
   | { ok: true; retired: boolean }
   | { ok: true; removal: WorkspaceRemovalOutcome }
@@ -85,7 +86,7 @@ export type HostAdminResult =
 export type HostAdminRefusal =
   | "unknown-controller" | "invalid-request" | "failed"
   | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant" | "outdated-controller"
-  | "unknown-repository" | "repository-refused" | "not-available" | "pairing-refused";
+  | "unknown-repository" | "repository-refused" | "preparation-refused" | "not-available" | "pairing-refused";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const TOKEN = /^[0-9a-f]{64}$/;
@@ -110,6 +111,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({
     ...envelope, op: z.literal("pairing.approve"), pairingId: uuid,
     repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
+    preparation: RemotePreparationSchema.optional(),
     ownWorkspaces: z.literal(true).optional(),
     expiresAt: z.number().int().positive().safe().optional(),
   }).strict(),
@@ -117,6 +119,10 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("repositories.list") }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.approve"), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
+  z.object({ ...envelope, op: z.literal("preparation.show") }).strict(),
+  z.object({ ...envelope, op: z.literal("preparation.folder"), folder: z.string().min(1).max(4096).nullable() }).strict(),
+  z.object({ ...envelope, op: z.literal("preparation.allow"), controllerId: uuid, preparation: RemotePreparationSchema }).strict(),
+  z.object({ ...envelope, op: z.literal("preparation.withdraw"), controllerId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("workspaces.list") }).strict(),
   z.object({ ...envelope, op: z.literal("workspaces.retire"), workspaceId: uuid, generation: z.int().positive() }).strict(),
   z.object({
@@ -128,6 +134,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({
     ...envelope, op: z.literal("relay.approve"), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
+    preparation: RemotePreparationSchema.optional(),
     ownWorkspaces: z.literal(true).optional(),
     expiresAt: z.number().int().positive().safe().optional(),
   }).strict(),
@@ -377,7 +384,8 @@ export class HostAdminChannel {
           return { ok: true, pairings: this.deps.admin.pendingPairings() };
         case "pairing.approve": {
           const approval = this.deps.admin.approvePairing(request.pairingId, {
-            repositories: request.repositories, ...(request.ownWorkspaces && { ownWorkspaces: true }),
+            repositories: request.repositories, ...(request.preparation && { preparation: request.preparation }),
+            ...(request.ownWorkspaces && { ownWorkspaces: true }),
             ...(request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt }),
           });
           if (approval.ok) return { ok: true, approved: { controllerId: approval.controllerId, grant: approval.grant } };
@@ -397,6 +405,21 @@ export class HostAdminChannel {
         case "repositories.retire":
           if (!this.deps.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
           return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+        case "preparation.show":
+          return { ok: true, preparation: this.deps.admin.preparationFolder() };
+        case "preparation.folder":
+        case "preparation.allow":
+          try {
+            return request.op === "preparation.folder"
+              ? { ok: true, preparation: this.deps.admin.setPreparationFolder(request.folder) }
+              : { ok: true, grant: this.deps.admin.allowPreparation(request.controllerId, request.preparation) };
+          } catch (error) {
+            return { ok: false, reason: "preparation-refused", message: (error as Error).message };
+          }
+        case "preparation.withdraw": {
+          const grant = this.deps.admin.withdrawPreparation(request.controllerId);
+          return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
+        }
         case "workspaces.list":
           return this.deps.admin.workspaces ? { ok: true, workspaces: this.deps.admin.workspaces.list() } : { ok: false, reason: "not-available" };
         case "workspaces.retire":
@@ -415,10 +438,11 @@ export class HostAdminChannel {
           return this.deps.admin.relay ? { ok: true, offer: this.deps.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
         case "relay.approve": {
           if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
-          const { pairingId, code, repositories, expiresAt, ownWorkspaces } = request;
+          const { pairingId, code, repositories, preparation, expiresAt, ownWorkspaces } = request;
           const paired = this.deps.admin.relay.approve(pairingId, code, {
-            repositories, ...(expiresAt === undefined ? {} : { expiresAt }), ...(ownWorkspaces && { ownWorkspaces }),
+            repositories, ...(preparation && { preparation }), ...(expiresAt === undefined ? {} : { expiresAt }), ...(ownWorkspaces && { ownWorkspaces }),
           });
+          if (paired === "outdated-controller") return { ok: false, reason: paired };
           if (paired === "not-confirmed") return { ok: false, reason: "not-confirmed" };
           return paired === "refused" ? { ok: false, reason: "pairing-refused" } : { ok: true, paired };
         }

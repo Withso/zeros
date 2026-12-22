@@ -332,25 +332,27 @@ export class HostControllers implements ControllerAuthority {
 
   private preparedBy(row: Row): string[] {
     if (row.preparation === null) return [];
-    return (this.db.prepare("SELECT repository_id FROM host_prepared_repositories WHERE controller_id = ? ORDER BY prepared_at, repository_id")
-      .all(row.controller_id) as Array<{ repository_id: string }>).map(prepared => prepared.repository_id);
+    // An owner who grants one of them by name decides what it allows from then on.
+    return (this.db.prepare(`SELECT p.repository_id FROM host_prepared_repositories p WHERE p.controller_id = ?
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) granted WHERE granted.key = p.repository_id) ORDER BY p.prepared_at, p.repository_id`)
+      .all(row.controller_id, row.repositories) as Array<{ repository_id: string }>).map(prepared => prepared.repository_id);
   }
 
-  /** Access worked out from what the grant permits, never stored in it. The owner's own entry for a repository stands. */
+  /** Access worked out from what the grant permits, never stored in it. */
   private derived(row: Row, preparation: RemotePreparation): RemoteGrant["repositories"] {
     return Object.fromEntries(this.preparedBy(row).map(id => [id, preparation.capabilities]));
   }
 
   private fromRow(row: Row, derived = true): RemoteGrant | undefined {
-    let repositories: Record<string, unknown>;
+    let repositories: RemoteGrant["repositories"];
     let preparation: RemotePreparation | undefined;
     try {
-      repositories = JSON.parse(row.repositories) as Record<string, unknown>;
+      repositories = JSON.parse(row.repositories) as RemoteGrant["repositories"];
       if (row.preparation !== null) preparation = RemotePreparationSchema.parse(JSON.parse(row.preparation));
     } catch {
       return undefined;
     }
-    if (preparation && derived) repositories = { ...this.derived(row, preparation), ...repositories };
+    if (preparation && derived) repositories = { ...repositories, ...this.derived(row, preparation) };
     const parsed = RemoteGrantSchema.safeParse({
       hostId: row.host_id, profileId: row.profile_id, controllerId: row.controller_id, epoch: row.grant_epoch,
       repositories, ...(preparation ? { preparation } : {}), issuedAt: row.issued_at,
@@ -386,9 +388,11 @@ export class HostControllers implements ControllerAuthority {
       throw new HostControllerError(`Run agent needs Read on the same repository (${runWithoutRead.join(", ")}). Choose both, or neither.`);
     const { preparation } = parsed.data;
     if (preparation) {
-      const refused = preparation.sources.find(source => !parseAllowedSource(source));
-      if (refused !== undefined)
-        throw new HostControllerError(`"${refused}" is not an address repositories can be brought from. Use https://<server>/<path> or file:///<folder>.`);
+      const refused = preparation.sources.findIndex(source => !parseAllowedSource(source));
+      // Never repeated back: it can hold a credential.
+      if (refused >= 0)
+        throw new HostControllerError(`Address ${refused + 1} is not one repositories can be brought from. ` +
+          "Use https://<server>/<path> or file:///<folder>, with no sign-in in it.");
       if (!preparation.capabilities.includes("create-workspace"))
         throw new HostControllerError("Bringing repositories needs create-workspace among the capabilities it gives.");
       if (preparation.capabilities.includes("run-agent") && !preparation.capabilities.includes("read"))

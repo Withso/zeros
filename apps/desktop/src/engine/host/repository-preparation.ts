@@ -116,9 +116,9 @@ export class HostRepositoryPreparations {
   }
 
   /** The folder the owner chose, usable or not, for the owner's own view. */
-  chosenFolder(): string | null {
+  chosen(): { folder: string | null; usable: boolean } {
     const row = this.db.prepare("SELECT folder FROM host_preparation_folder").get() as { folder: string } | undefined;
-    return row ? nativePath(row.folder) : null;
+    return { folder: row ? nativePath(row.folder) : null, usable: this.folder() !== null };
   }
 
   /** Host administration only. Null stops the host offering preparation. */
