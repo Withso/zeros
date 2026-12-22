@@ -282,6 +282,8 @@ jobs:
           VITE_APP_BASE_URL: ${{ vars.VITE_APP_BASE_URL || secrets.VITE_APP_BASE_URL }}
           VITE_CONTROL_PLANE_URL: ${{ vars.VITE_CONTROL_PLANE_URL || secrets.VITE_CONTROL_PLANE_URL }}
           VITE_ZEROS_CHANNEL: alpha
+          # Chunk compression can exceed Node 22's default heap on the arm64 runner.
+          NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm build:ui
 
       - name: Package .dmg + .zip (sign only — NO notarization)
