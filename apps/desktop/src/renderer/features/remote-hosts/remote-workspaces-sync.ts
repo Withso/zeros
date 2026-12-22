@@ -51,7 +51,7 @@ export const nativeRemotePairingCommands: RemotePairingCommands = {
   pairings: () => nativeInvoke<CallResult>("remote_hosts_pairings"),
   recover: (alias, controllerId) => nativeInvoke<CallResult>("remote_hosts_pair_recover", { alias, controllerId }),
   abandon: alias => nativeInvoke<CallResult>("remote_hosts_pair_abandon", { alias }),
-  forget: hostId => nativeInvoke<CallResult>("remote_hosts_forget", { hostId }),
+  forget: (hostId, pairing) => nativeInvoke<CallResult>("remote_hosts_forget", { hostId, ...(pairing && { pairing }) }),
 };
 
 export function reportRemoteWorkspacesGate(enabled: boolean): Promise<{ enabled: boolean }> {
