@@ -3,6 +3,8 @@ import { afterEach, describe, expect, vi } from "vitest";
 import { remoteOperationCapability } from "@zeros/protocol/remote-host";
 import type { HostLaunch } from "../launch-decision";
 import type { HostOperationName } from "../operation-params";
+import { RealHostEnginePort } from "../engine-port";
+import { HostTerminals } from "../terminals";
 import { requests } from "./host-requests";
 import { git, peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
@@ -65,3 +67,23 @@ describe("everything that can start a program on an enrolled host", () => {
     }
   }, 60_000);
 });
+
+itDirectHost("gives the separated terminal, which nothing limits yet, only to someone trusted", async () => {
+  const opened: string[] = [];
+  const terminals = new HostTerminals(cwd => {
+    let exit = () => {};
+    opened.push(cwd);
+    return { write() {}, resize() {}, kill: () => exit(), onData() {}, onExit: done => { exit = done; } };
+  });
+  const host = await peopleOnOneHost(["arun", "priya"], clean => cleanups.push(clean), false, {
+    createPort: (repositories, emit) => new RealHostEnginePort(repositories, emit, Date.now, null, terminals),
+  });
+  const his = await host.workspace("arun"), hers = await host.workspace("priya"), size = { cols: 80, rows: 24 };
+  host.plane.publish({ members: [host.member("arun"), host.member("priya", { trusted: false })] });
+  await host.heard();
+  expect(await host.operate("priya", "PTY_CREATE", hers, size)).toMatchObject({ ok: false, reason: "isolation-unavailable" });
+  expect(await host.must<{ may: { terminal: string } }>(host.read("priya", "workspace.access", hers))).toMatchObject({ may: { terminal: "none" } });
+  expect(opened).toEqual([]);
+  expect(await host.operate("arun", "PTY_CREATE", his, size)).toMatchObject({ ok: true });
+  expect(opened).toEqual([host.checkout(his)]);
+}, 60_000);

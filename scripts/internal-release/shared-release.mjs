@@ -155,5 +155,5 @@ export async function localRelay(host, cleanup) {
     await close(crash);
   }
   cleanup.push(stop);
-  return { start, stop, isolated, staging: { signer: peer, origin } };
+  return { start, stop, staging: { signer: peer, origin } };
 }

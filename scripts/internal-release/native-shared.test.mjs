@@ -12,22 +12,6 @@ import { checklist } from "./shared-checks.mjs";
 
 const limit = { timeout: 45_000, interval: 200 };
 
-async function untrustedTerminal(device, dest, isolated) {
-  const response = await device.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
-  if (!isolated) {
-    expect(response).toMatchObject({ ok: false, reason: "isolation-unavailable" });
-    return;
-  }
-  expect(process.platform).toBe("linux");
-  const { terminalId } = result(response);
-  try {
-    const data = "test ! -r .git/config && test ! -s .git && printf 'sepa%s\\n' rated && cat README.md\r";
-    result(await device.operate("PTY_WRITE", dest, { terminalId, data }));
-    await expect.poll(async () => (await device.read("PTY_LIST", dest, { terminalId })).result?.output, limit)
-      .toMatch(/separated[\r\n]+original/);
-  } finally { result(await device.operate("PTY_KILL", dest, { terminalId })); }
-}
-
 it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, installed host", async () => {
   const root = realpathSync.native(process.env.ZEROS_SHARED_RUN);
   let failed = false;
@@ -144,8 +128,8 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, insta
     expect(result(await first.read("chats.queue", dest, { chatId }))).toEqual(saved);
     expect(host.model.seen.context).toHaveLength(before);
     mark("noProvider");
-    await untrustedTerminal(other, { ...dest, workspaceId: privateId }, relay.isolated);
-    checks.terminalOpened = relay.isolated;
+    expect(await other.operate("PTY_CREATE", { ...dest, workspaceId: privateId }, { cols: 80, rows: 24 }))
+      .toMatchObject({ ok: false, reason: "isolation-unavailable" });
     mark("terminal");
     plane.publish({ members });
     plane.reach(true);
