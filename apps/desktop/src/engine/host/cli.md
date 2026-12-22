@@ -120,6 +120,18 @@ To limit a new pairing, run `zeros host pair <comparison-code> --profile <host-d
 
 For a foreground Relay host, `zeros host start --relay <origin> --profile <host-directory> --own-workspaces` applies this limit to every new pairing approved during that run, including approvals from another terminal. Restarting preserves the limit on those pairings. The option limits workspace visibility in the host protocol. Git history remains shared, and approved commands and agents still run as the host user. Only grant those capabilities to trusted devices.
 
+On an enrolled personal host, choose **All my personal projects, now and later** for one of the owner's listed devices. Use the controller id from `zeros devices`. Run these commands on the host.
+
+```sh
+zeros host devices projects <controller-id> --profile <host-directory>
+zeros host devices projects <controller-id> --all-personal --grant read,create-workspace --profile <host-directory>
+zeros host devices projects <controller-id> --selected --profile <host-directory>
+```
+
+The first command shows the current choice. The second lists the repositories it adds and asks for confirmation. It includes later approvals and repositories cloned by the owner’s other devices. Choose permissions the pairing already has together on one repository. Explicit grants and workspace restrictions stay in force. On the device that cloned a repository, its separate permissions for that clone take precedence. Both listings show the continuing choice and its permissions under `allPersonalProjects` in JSON. The third command ends the additional access and stops work that depended on it.
+
+On an enrolled host, a device that got Terminal is asked about once more right after it is paired: whether it may have a full terminal, which runs commands as the host user outside the separated terminal. Anything but `yes` keeps it limited. Change it later with `zeros host grants full-terminal (allow | withdraw) <controller-id>`. On an organization's computer the person also needs `--full-terminal` in `zeros host people set`.
+
 The devices and grants lists mark a restricted pairing as `own workspaces only` and include `ownWorkspaces: true` in its JSON entry. The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
 
 ## Let a device bring its own repositories

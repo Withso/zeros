@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
   githubLevels: null as null | { solo: boolean },
   cloudProjects: undefined as CloudProjects | undefined,
   unified: true,
-  machines: false,
+  staff: false,
   paired: true,
   sharedDesktopApp: true,
   cloudRead: "ready",
@@ -43,7 +43,7 @@ vi.mock("../../../config/release-channel", async (original) => ({
 vi.mock("../../team/team-store", async (original) => ({
   ...(await original<typeof import("../../team/team-store")>()),
   useActiveOrganization: () => state.organization,
-  useTeams: () => ({ me: { user: { id: "member" } } }),
+  useTeams: () => ({ me: { user: { id: "member", staffRole: state.staff ? "developer" : null } } }),
   getActiveOrganizationIdSnapshot: () =>
     state.organization && !state.organization.isPersonal ? state.organization.id : null,
 }));
@@ -71,13 +71,8 @@ vi.mock("../experimental-features", async (original) => ({
   ...(await original<typeof import("../experimental-features")>()),
   useExperimentalFeature: () => [true, () => {}],
 }));
-vi.mock("../internal-features", async (original) => ({
-  ...(await original<typeof import("../internal-features")>()),
-  useIsInternalUser: () => state.machines,
-  useInternalFeatureActive: (feature: string) => feature === "remoteWorkspaces" && state.machines,
-}));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
-  useRemoteMachines: () => !state.machines || !state.paired ? [] : [
+  useRemoteMachines: () => !state.paired ? [] : [
     { name: "studio-linux", hostId: "a", pairing: "first", connected: true },
     { name: "build-pc", hostId: "b", pairing: "second", connected: false },
   ],
@@ -153,6 +148,7 @@ vi.mock("../../../shell/add-project-provider", () => ({
 }));
 
 import { ShellFrame } from "../../../shell/shell-frame";
+import { setInternalFeatureEnabled } from "../internal-features";
 import { SettingsPage } from "../settings-page";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
@@ -215,7 +211,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   state.unified = true;
-  state.machines = false;
+  state.staff = false;
   state.paired = true;
   state.organization = null;
   state.saved.clear();
@@ -230,28 +226,54 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  setInternalFeatureEnabled("remoteWorkspaces", false);
   container.remove();
 });
 
 describe("unified Settings rail", () => {
-  it("keeps the rail unchanged with no paired machine", () => {
-    state.machines = true;
+  const section = (label: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>('nav [role="tab"]')].find(el => el.textContent === label);
+
+  it("lets staff enable Remote workspaces and reach Add machine before their first pairing", () => {
+    state.staff = true;
     state.paired = false;
     render();
-    expect(container.querySelector('nav[aria-label="Settings sections"]')?.textContent).not.toContain("Machines");
+    act(() => section("Internal")!.click());
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Remote workspaces"]');
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).toContain("Open and run workspaces on other computers.");
+    act(() => toggle!.click());
+    act(() => section("Machines")!.click());
+    expect(heading()).toBe("Machines");
+    const group = container.querySelector('section[aria-label="Machines"]');
+    expect(group?.textContent).toBe("MachinesAdd machine");
+  });
+
+  it("keeps Machines off the staff rail while the feature is off even with a saved pairing", () => {
+    state.staff = true;
+    render();
+    expect(section("Internal")).toBeDefined();
+    expect(section("Machines")).toBeUndefined();
+  });
+
+  it("keeps both Internal and Machines off a non-staff rail even with the preference on", () => {
+    setInternalFeatureEnabled("remoteWorkspaces", true);
+    render();
+    expect(section("Internal")).toBeUndefined();
+    expect(section("Machines")).toBeUndefined();
   });
 
   it("shows current machine states under the Remote gate and drops the page when disabled", () => {
-    state.machines = true;
+    state.staff = true;
+    setInternalFeatureEnabled("remoteWorkspaces", true);
     render();
-    const tab = [...container.querySelectorAll<HTMLButtonElement>('nav [role="tab"]')].find(el => el.textContent === "Machines");
+    const tab = section("Machines");
     expect(tab).toBeDefined();
     act(() => tab!.click());
     expect(heading()).toBe("Machines");
     expect(container.textContent).toContain("studio-linuxOnline");
     expect(container.textContent).toContain("build-pcOffline");
-    state.machines = false;
-    render();
+    act(() => setInternalFeatureEnabled("remoteWorkspaces", false));
     expect(heading()).not.toBe("Machines");
     expect(container.textContent).not.toContain("studio-linux");
   });

@@ -162,9 +162,9 @@ describe("best-effort registration", () => {
     const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30_000)"], { stdio: "ignore" });
     try {
       fs.writeFileSync(`${file}.lock`, JSON.stringify({ pid: holder.pid, token: "busy" }));
-      const launch = inChild(`const started = Date.now(); registerDevelopmentLaunch({ instance: "${CHECKOUT}", entry: { kind: "checkout", name: "A", checkout: "/x", layout: "v2" }, home: ${JSON.stringify(h)}, platform: "darwin", log: () => {} }); console.log("took " + (Date.now() - started));`);
+      const launch = inChild(`let waits = 0; const { wait } = Atomics; Atomics.wait = (...args) => { waits++; return wait(...args); }; registerDevelopmentLaunch({ instance: "${CHECKOUT}", entry: { kind: "checkout", name: "A", checkout: "/x", layout: "v2" }, home: ${JSON.stringify(h)}, platform: "darwin", log: () => {} }); console.log("waited " + waits);`);
       expect(launch.status, launch.stderr).toBe(0);
-      expect(Number(/took (\d+)/.exec(launch.stdout)?.[1])).toBeLessThan(60);
+      expect(launch.stdout).toContain("waited 0");
       expect(exists(file)).toBe(false);
     } finally {
       holder.kill("SIGKILL");

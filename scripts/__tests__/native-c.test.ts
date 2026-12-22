@@ -1,0 +1,124 @@
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { protectClientKey } from "../internal-release/c-ssh.mjs";
+import { gitCases } from "../internal-release/c-git.mjs";
+import { journeyTrace, phases, report } from "../internal-release/c-checks.mjs";
+
+it("admits only completed checks, never raw diagnostic values or a missing SSH verdict", () => {
+  const observed = Object.fromEntries(phases.map((key: string) => [key, true]));
+  const pass = { ...observed, ssh: true };
+  expect(report("linux", pass, true, true).ok).toBe(true);
+  expect(report("linux", observed, true, true).ok).toBe(false);
+  const without = report("win32", { ...observed, ssh: "not available" }, true, true);
+  expect(without).toMatchObject({ ok: true, ssh: "not available" });
+  for (const phase of phases) {
+    const summary = report("darwin", { ...pass, [phase]: "private", detail: "private" }, true, true);
+    expect(summary.ok).toBe(false);
+    expect(JSON.stringify(summary)).not.toContain("private");
+  }
+  expect(report("linux", pass, true, false).ok).toBe(false);
+  expect(report("linux", pass, false, true).ok).toBe(false);
+});
+
+it("reports a failed SSH clone before file checks with only its known code and assertion location", () => {
+  const failure = { step: "ssh-clone", operation: "repository.prepare", reason: "repository-credentials-required",
+    file: "c-ssh.mjs", line: 73 };
+  const failed = report("win32", { publication: true, failure: { ...failure, detail: "private" } }, false, true);
+  expect(failed).toMatchObject({ ok: false, failure });
+  expect(JSON.stringify(failed)).not.toContain("private");
+  const secret = "private";
+  const forged = report("win32", { failure: { step: secret, operation: secret, reason: secret, file: secret, line: secret } }, false, true);
+  expect(JSON.stringify(forged)).not.toContain(secret);
+});
+
+it("tracks the actual call, clears previous refusals and keeps only an assertion's fixture line", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-clone");
+  const peer = trace.watch({ operate: async () => ({ ok: false, reason: "failed",
+    error: { code: "repository-ssh-host-unknown", message: "private" } }), read: async () => ({ ok: true }) });
+  const error = { stack: "Error: private\n    at result (C:\\secret\\tool.ts:25:6)\n    at cloneOverSsh (C:\\secret\\scripts\\internal-release\\c-ssh.mjs:68:3)" };
+  await peer.operate("repository.prepare");
+  expect(trace.failure(error)).toEqual({ step: "ssh-clone", operation: "repository.prepare",
+    reason: "repository-ssh-host-unknown", file: "c-ssh.mjs", line: 68 });
+  trace.step("files");
+  await peer.read("git.status");
+  expect(trace.failure({ stack: "at /private/other.ts:1:1" })).toEqual({ step: "files", operation: "git.status" });
+});
+
+it("keeps a reconnect refusal even when the peer unwraps it before returning", async () => {
+  const trace = journeyTrace();
+  trace.step("reconnect");
+  const peer = trace.watch({ connect: async () => { throw Error("Host refused request: device-not-listed"); } });
+  expect(await peer.connect().catch(trace.failure)).toMatchObject({ step: "reconnect", operation: "connect", reason: "device-not-listed" });
+  expect(trace.failure(Error("Host refused request: private"))).not.toHaveProperty("reason");
+});
+
+it("points at the failed Git assertion in the source file", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "zeros-diagnostic-"));
+  try {
+    const trace = journeyTrace();
+    trace.step("files");
+    const first = trace.watch({ operate: async () => ({ ok: false, reason: "binding-changed" }) });
+    const unexpected = () => { throw Error("Expected the stale discard assertion first"); };
+    const failure = await gitCases({ cwd, first, read: async () => ({}), git: () => "", host: {}, dest: {},
+      change: unexpected, mark: unexpected }, unexpected).catch(trace.failure);
+    if (!failure) throw Error("Missing Git failure");
+    expect(failure).toMatchObject({ step: "files", operation: "git.discard", reason: "binding-changed", file: "c-git.mjs" });
+    const source = readFileSync(new URL("../internal-release/c-git.mjs", import.meta.url), "utf8");
+    expect(source.split("\n")[failure.line - 1]).toContain("expect(await first.operate(");
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
+it("keeps the SSH command refusal separate and continues to the next check", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-select");
+  const failure = await trace.ssh(async () => {
+    throw { status: 1, stderr: "zeros host: Choose a private SSH key file owned by this account, or its public file for an agent.\r\n",
+      stack: "Error: private\n    at execute (C:\\private\\scripts\\internal-release\\shared-release.mjs:23:5)\n    at cloneOverSsh (C:\\private\\scripts\\internal-release\\c-ssh.mjs:64:3)" };
+  });
+  expect(failure).toEqual({ step: "ssh-select", operation: "clone-key.set", reason: "clone-key-refused",
+    exitCode: 1, file: "c-ssh.mjs", line: 64 });
+  trace.step("files");
+  const passed = Object.fromEntries(phases.map((key: string) => [key, true]));
+  const observed = { ...passed, ssh: false, sshFailure: failure };
+  const only = report("win32", observed, true, true);
+  expect(only).toMatchObject({ ok: false, ssh: false, sshFailure: failure, checks: { files: true, restart: true } });
+  expect(only).not.toHaveProperty("failure");
+  const both = report("win32", { ...observed, files: false, failure: trace.failure(Error()) }, false, true);
+  expect(both).toMatchObject({ ok: false, failure: { step: "files" }, sshFailure: failure });
+  expect(JSON.stringify(both)).not.toContain("private");
+});
+
+it("never reports arbitrary command output or a planted exit code", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-grant");
+  const sshFailure = await trace.ssh(async () => { throw { status: 7, stderr: "private" }; });
+  expect(sshFailure).toEqual({ step: "ssh-grant", operation: "preparation.allow", exitCode: 7, reason: "command-failed" });
+  const observed = { sshFailure: { ...sshFailure, reason: "private", operation: "private", exitCode: "private" } };
+  expect(JSON.stringify(report("linux", observed, false, false))).not.toContain("private");
+});
+
+it("never changes permissions on a key with another name", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "zeros-client-"));
+  try {
+    const file = join(dir, "client");
+    writeFileSync(file, "fixture");
+    linkSync(file, join(dir, "another"));
+    await expect(protectClientKey(dir)).rejects.toThrow("Unexpected client file");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("reports a live controller disconnect separately from a host exit", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-grant");
+  const diagnostic = await trace.ssh(async () => { throw { code: 2 }; });
+  const check = (hostAlive: boolean, hostExitCode: number | null, reconnected: boolean) => {
+    const sshFailure = { ...diagnostic, hostAlive, hostExitCode, reconnected, private: "hidden" };
+    return report("win32", { sshFailure }, false, true).sshFailure;
+  };
+  expect(check(true, null, true)).toMatchObject({ step: "ssh-grant", exitCode: 2, hostAlive: true, hostExitCode: null, reconnected: true });
+  expect(check(false, 7, false)).toMatchObject({ hostAlive: false, hostExitCode: 7, reconnected: false });
+  expect(JSON.stringify(check(false, 7, false))).not.toContain("hidden");
+});

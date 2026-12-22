@@ -7,6 +7,7 @@ import { holdLoopbackSshd, loopbackSshdAvailability, startLoopbackSshd } from ".
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { HostAdminChannel } from "../admin-channel";
 import { runHostCli } from "../cli";
+import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
 import { peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
@@ -104,10 +105,21 @@ it.skipIf(!loopbackSshdAvailability().available)("clones through the selected ag
   expect(await prepare()).toMatchObject(refused("repository-credentials-required"));
   expect(readdirSync(folder)).toEqual([]);
   vi.stubEnv("SSH_AUTH_SOCK", server.agentSocket);
+  const { controllers } = w.services;
+  const deviceKey = generateDeviceKey().signer.publicKey;
+  const owner = w.plane.facts.members[0]!;
+  w.plane.publish({ members: [{ ...owner, devices: [...owner.devices, deviceKey] }] });
+  await w.heard();
+  const laptop = controllers.register({ deviceKey, displayName: "Laptop", repositories: { web: ["read", "edit"] } });
+  for (const id of [principal.controllerId, laptop.controllerId])
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ["read", "edit"] });
   const reply = await prepare();
   expect(reply, !reply.ok ? reply.error?.code ?? reply.reason : "").toMatchObject({ ok: true, result: { origin: "cloned" } });
   const { repositoryId } = (reply as { result: { repositoryId: string } }).result;
   expect(readFileSync(join(folder, repositoryId, "README.md"), "utf8")).toBe("shared\n");
+  expect(controllers.personalProjects(laptop.controllerId).covered).toContain(repositoryId);
+  expect(controllers.grant(laptop.controllerId)?.repositories[repositoryId]).toEqual(["read", "edit"]);
+  expect(controllers.grant(principal.controllerId)?.repositories[repositoryId]).toEqual(["read", "create-workspace"]);
   const restore = await server.changeHostKey();
   expect(await prepare()).toMatchObject(refused("repository-ssh-host-unknown"));
   await restore();
