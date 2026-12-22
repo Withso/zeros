@@ -258,7 +258,10 @@ async function interrupted() {
   return { root, home, run, active, manager, launcher, release, source, preload, pending: join(root, "pending-update"), events: () => fs.readFileSync(join(home, "events"), "utf8") };
 }
 
-it.runIf(process.platform === "linux").each(["before", "between", "publishing", "published", "health", "rollback", "removed"])(
+// The installed launcher runs only on Node 24. CI's build job has it; the Node 22 test shards skip these.
+const installed = it.runIf(process.platform === "linux" && process.versions.node.startsWith("24."));
+
+installed.each(["before", "between", "publishing", "published", "health", "rollback", "removed"])(
   "resumes a signed update interrupted at %s", async stage => {
     const fixture = await interrupted();
     expect(fixture.run(stage)).toMatchObject({ signal: "SIGKILL" });
@@ -287,7 +290,7 @@ function launch(f: Awaited<ReturnType<typeof interrupted>>, stage: string, args:
   return { child, exit, output: () => output };
 }
 
-it.runIf(process.platform === "linux").each(
+installed.each(
   ["inventory", "before", "publishing", "health", "rollback"].flatMap(stage =>
     ["stop", "disable"].map(verb => ({ stage, verb }))),
 )("honors an owner $verb during update at $stage", async ({ stage, verb }) => {
@@ -318,7 +321,7 @@ it.runIf(process.platform === "linux").each(
   }
 }, 30000);
 
-it.runIf(process.platform === "linux")("leaves the update and registration alone on Ctrl-C while waiting to disable", async () => {
+installed("leaves the update and registration alone on Ctrl-C while waiting to disable", async () => {
   const f = await interrupted();
   const update = launch(f, "hold-health", ["update", f.source]);
   try {
@@ -340,7 +343,7 @@ it.runIf(process.platform === "linux")("leaves the update and registration alone
   expect(f.active()).toEqual(["a", "b"]);
 }, 30000);
 
-it.runIf(process.platform === "linux")("keeps another update out until an asynchronous service stop finishes", async () => {
+installed("keeps another update out until an asynchronous service stop finishes", async () => {
   const f = await interrupted();
   const owner = launch(f, "hold-dispatch", ["host", "service", "stop", "--profile", join(f.home, "a")]);
   try {
@@ -356,7 +359,7 @@ it.runIf(process.platform === "linux")("keeps another update out until an asynch
   expect(f.active()).toEqual(["b"]);
 }, 30000);
 
-it.runIf(process.platform === "linux")("keeps a deliberate stop after interruption while restoring the other service", async () => {
+installed("keeps a deliberate stop after interruption while restoring the other service", async () => {
   const fixture = await interrupted();
   expect(fixture.run("published").signal).toBe("SIGKILL");
   expect(fixture.run("", ["host", "service", "stop", "--profile", join(fixture.home, "a")]).status).toBe(0);
@@ -365,7 +368,7 @@ it.runIf(process.platform === "linux")("keeps a deliberate stop after interrupti
   expect(fixture.events()).not.toContain("a start");
 }, 30000);
 
-it.runIf(process.platform === "linux").each(["damage", "foreign", "profile", "newer"])(
+installed.each(["damage", "foreign", "profile", "newer"])(
   "refuses recovery before starting anything after %s", async change => {
     const fixture = await interrupted();
     expect(fixture.run("published").signal).toBe("SIGKILL");
@@ -387,7 +390,7 @@ it.runIf(process.platform === "linux").each(["damage", "foreign", "profile", "ne
     expect(fixture.events()).not.toContain(" start");
   }, 30000);
 
-it.runIf(process.platform === "linux")("refuses a completed update's stale record on the same installation", async () => {
+installed("refuses a completed update's stale record on the same installation", async () => {
   const fixture = await interrupted();
   expect(fixture.run("published").signal).toBe("SIGKILL");
   const saved = fs.readFileSync(fixture.pending);
@@ -398,7 +401,7 @@ it.runIf(process.platform === "linux")("refuses a completed update's stale recor
   expect(fixture.active()).toEqual(["b"]);
 }, 30000);
 
-it.runIf(process.platform === "linux")("finishes a healthy migrated build without rolling its running services back", async () => {
+installed("finishes a healthy migrated build without rolling its running services back", async () => {
   const fixture = await interrupted();
   expect(fixture.run("health").signal).toBe("SIGKILL");
   fs.writeFileSync(join(fixture.home, "a/data/zeros.db.pre-migration-v55-123.bak"), "");
@@ -407,7 +410,7 @@ it.runIf(process.platform === "linux")("finishes a healthy migrated build withou
   expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(true);
 }, 30000);
 
-it.runIf(process.platform === "linux")("never reopens migrated storage after interrupted rollback", async () => {
+installed("never reopens migrated storage after interrupted rollback", async () => {
   const fixture = await interrupted();
   expect(fixture.run("removed").signal).toBe("SIGKILL");
   fs.writeFileSync(join(fixture.home, "a/data/zeros.db.pre-migration-v55-123.bak"), "");
@@ -415,7 +418,7 @@ it.runIf(process.platform === "linux")("never reopens migrated storage after int
   expect(fixture.active()).not.toContain("a");
 }, 30000);
 
-it.runIf(process.platform === "linux")("honors a mirror stopped by workspace and folder and verifies the other by label", async () => {
+installed("honors a mirror stopped by workspace and folder and verifies the other by label", async () => {
   const fixture = await interrupted();
   const workspaceId = randomUUID();
   const mirrors = ["one", "two"].map(name => {
@@ -438,7 +441,7 @@ it.runIf(process.platform === "linux")("honors a mirror stopped by workspace and
   expect(fixture.events()).toContain(mirrors[1]!.label + " health");
 }, 30000);
 
-it.runIf(process.platform === "linux")("rolls back a candidate that fails to start after publication was interrupted", async () => {
+installed("rolls back a candidate that fails to start after publication was interrupted", async () => {
   const fixture = await interrupted();
   expect(fixture.run("published").signal).toBe("SIGKILL");
   expect(fixture.run("fail")).toMatchObject({ status: 1, output: expect.stringMatching(/previous version again/) });
@@ -447,7 +450,7 @@ it.runIf(process.platform === "linux")("rolls back a candidate that fails to sta
   expect(fixture.run().output).toMatch(/rolled back.*--retry/);
 }, 30000);
 
-it.runIf(process.platform === "linux")("retires an old rejection when recovery accepts an explicit retry", async () => {
+installed("retires an old rejection when recovery accepts an explicit retry", async () => {
   const fixture = await interrupted();
   const rejected = join(fixture.root, "rejected-build");
   fs.writeFileSync(rejected, JSON.stringify({ version: 2, at: new Date().toISOString() }));
@@ -456,7 +459,7 @@ it.runIf(process.platform === "linux")("retires an old rejection when recovery a
   expect(fs.existsSync(rejected)).toBe(false);
 }, 30000);
 
-it.runIf(process.platform === "linux")("detects a recovered service exiting while its peer is checked", async () => {
+installed("detects a recovered service exiting while its peer is checked", async () => {
   const fixture = await interrupted();
   expect(fixture.run("published").signal).toBe("SIGKILL");
   expect(fixture.run("drop").status).toBe(1);
@@ -464,7 +467,7 @@ it.runIf(process.platform === "linux")("detects a recovered service exiting whil
   expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(false);
 }, 30000);
 
-it.runIf(process.platform === "linux").each(["healthy", "fails"])(
+installed.each(["healthy", "fails"])(
   "restarts a stopped migrated profile only on its published build (%s)", async outcome => {
     const fixture = await interrupted();
     expect(fixture.run("health").signal).toBe("SIGKILL");
@@ -526,7 +529,7 @@ async function automatic() {
   return { ...fixture, configure, tick, requested, metadata, disableDuringTransfer() { changePolicy = true; } };
 }
 
-it.runIf(process.platform === "linux")("checks local policy before download, stages while busy and activates at idle", async () => {
+installed("checks local policy before download, stages while busy and activates at idle", async () => {
   const f = await automatic();
   expect(await f.tick()).toMatchObject({ status: 0, output: /disabled/i });
   f.configure({ deferUntil: new Date(Date.now() + 3600000).toISOString() });
@@ -548,7 +551,7 @@ it.runIf(process.platform === "linux")("checks local policy before download, sta
   expect(f.events()).not.toContain("off start");
 }, 30000);
 
-it.runIf(process.platform === "linux").each(["protocol", "schema", "remote", "tampered", "disabled"])(
+installed.each(["protocol", "schema", "remote", "tampered", "disabled"])(
   "keeps the installed service running when the automatic release is %s", async cause => {
     const f = await automatic();
     f.configure();
@@ -563,7 +566,7 @@ it.runIf(process.platform === "linux").each(["protocol", "schema", "remote", "ta
     expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
   }, 30000);
 
-it.runIf(process.platform === "linux")("rolls back a failed automatic activation and respects its rejection", async () => {
+installed("rolls back a failed automatic activation and respects its rejection", async () => {
   const f = await automatic();
   f.configure();
   expect(await f.tick("fail")).toMatchObject({ status: 1, output: /previous version again/ });
@@ -573,7 +576,7 @@ it.runIf(process.platform === "linux")("rolls back a failed automatic activation
   expect(f.events()).toBe(events);
 }, 30000);
 
-it.runIf(process.platform === "linux")("runs an opted-in watcher until the service owner stops it", async () => {
+installed("runs an opted-in watcher until the service owner stops it", async () => {
   const f = await automatic();
   f.configure();
   const child = spawn(process.execPath, [f.launcher, "update", "--automatic", "--watch"], {
@@ -592,7 +595,7 @@ it.runIf(process.platform === "linux")("runs an opted-in watcher until the servi
   }
 }, 20000);
 
-it.runIf(process.platform === "linux")("can uninstall after disabling a staged automatic update", async () => {
+installed("can uninstall after disabling a staged automatic update", async () => {
   const f = await automatic();
   f.configure();
   await f.tick("busy");
@@ -602,7 +605,7 @@ it.runIf(process.platform === "linux")("can uninstall after disabling a staged a
   expect(fs.existsSync(join(f.root, ".update-ready"))).toBe(false);
 }, 30000);
 
-it.runIf(process.platform === "linux")("refuses a staged directory that lost its private permissions before retry", async () => {
+installed("refuses a staged directory that lost its private permissions before retry", async () => {
   const f = await automatic();
   f.configure();
   await f.tick("busy");
@@ -613,7 +616,7 @@ it.runIf(process.platform === "linux")("refuses a staged directory that lost its
   expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
 }, 30000);
 
-it.runIf(process.platform === "linux")("recovers both the installation and profiles on new device numbers", async () => {
+installed("recovers both the installation and profiles on new device numbers", async () => {
   const f = await interrupted();
   expect(f.run("between").signal).toBe("SIGKILL");
   expect(f.active()).toHaveLength(1);
@@ -623,7 +626,7 @@ it.runIf(process.platform === "linux")("recovers both the installation and profi
   expect(fs.existsSync(f.pending)).toBe(false);
 }, 30000);
 
-it.runIf(process.platform === "linux").each(["damaged", "older"])(
+installed.each(["damaged", "older"])(
   "allows an owner stop when the recovery record is %s but refuses automatic recovery", async kind => {
     const f = await interrupted();
     expect(f.run("health").signal).toBe("SIGKILL");
@@ -641,7 +644,7 @@ it.runIf(process.platform === "linux").each(["damaged", "older"])(
     expect(f.active()).toEqual(["b"]);
   }, 30000);
 
-it.runIf(process.platform === "linux").each(["retry", "uninstall"])(
+installed.each(["retry", "uninstall"])(
   "honors a service disabled during interruption before %s", async action => {
     const f = await interrupted();
     expect(f.run("between").signal).toBe("SIGKILL");
@@ -658,7 +661,7 @@ it.runIf(process.platform === "linux").each(["retry", "uninstall"])(
     expect(fs.existsSync(f.pending)).toBe(false);
   }, 30000);
 
-it.runIf(process.platform === "linux").each([1, 2, 3])(
+installed.each([1, 2, 3])(
   "restores previously stopped services if recovery write %i runs out of space", async number => {
     const f = await interrupted();
     const result = f.run("full-" + number);
@@ -672,7 +675,7 @@ it.runIf(process.platform === "linux").each([1, 2, 3])(
     expect(f.events()).not.toContain("off start");
   }, 30000);
 
-it.runIf(process.platform === "linux")("retains recovery and lists each restart command if the disk stays full", async () => {
+installed("retains recovery and lists each restart command if the disk stays full", async () => {
   const f = await interrupted();
   const result = f.run("full-3-down");
   expect(result.status).toBe(8);
