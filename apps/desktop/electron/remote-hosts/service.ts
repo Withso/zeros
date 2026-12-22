@@ -8,6 +8,7 @@ import { SavedWorkspaceLists } from "./saved-workspaces";
 import { SavedHistory } from "./saved-history";
 import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
 import { selectedSsh } from "./paired-hosts";
+import type { RemoteSessionCapability } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
 import { createHash, randomUUID } from "node:crypto";
@@ -216,6 +217,10 @@ const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | nu
   !!a && !!b && a.account === b.account && a.session === b.session;
 /** How the host lists this app; a person sees it in `zeros devices`. */
 const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
+/** What the app speaks on every connection. A host takes a list of at most eight. */
+export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
+  "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery",
+]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
 const LOCAL_FINAL: ReadonlySet<string> = new Set(["code-required", "declined"]);
@@ -1338,7 +1343,7 @@ export class RemoteHostsService {
     this.history.connecting(hostId);
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog"],
+        announce: APP_SESSION_CAPABILITIES,
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();

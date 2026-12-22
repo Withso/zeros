@@ -237,7 +237,8 @@ export type RemoteCallResult = { ok: boolean; started?: false; reason?: string; 
 export interface ConnectOptions {
   /**
    * What this connection announces it speaks, once, right after admission;
-   * `CONTROLLER_SESSION_CAPABILITIES` (nothing) when absent. The session's
+   * `CONTROLLER_SESSION_CAPABILITIES` (nothing) when absent. The app's
+   * service passes `APP_SESSION_CAPABILITIES`. The session's
    * `agentSessions` says whether the host accepted agent sessions.
    */
   announce?: readonly RemoteSessionCapability[];

@@ -38,8 +38,10 @@ import { localHostOwner } from "../local-attachment";
 import { openHostAt } from "../local-carrier";
 import { internalController } from "../internal-controller";
 import { PairedHostStore } from "../paired-hosts";
+import { RemoteHostsService } from "../service";
 import type { TestRelayTarget } from "../relay-target";
 import { fixtureSealing } from "./controller-fixtures";
+import { olderRelease } from "./older-release";
 
 const LEASE = "zd-1/0123456789ab";
 const HOST_PHRASE = "host phrase for tests";
@@ -67,7 +69,7 @@ function terminal() {
 // A Dev preview issues staging tickets, so the local Relay runs the staging
 // environment with that issuer's keys and a run window. `live` is a staging
 // Worker already serving this issuer's keys.
-async function setup(live?: { issuer: RelayIssuer; origin: string }) {
+async function setup(live?: { issuer: RelayIssuer; origin: string }, of: Pick<Awaited<ReturnType<typeof olderRelease>>, "runInternalHost" | "runRelayHost"> = { runInternalHost, runRelayHost }) {
   const issuer = live?.issuer ?? relayIssuer(randomBytes(32), "staging");
   let origin = live?.origin;
   if (!live) {
@@ -83,7 +85,7 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }) {
   mkdirSync(home, { mode: 0o700 });
   const init = async (folder: string) => {
     const answers = [HOST_PHRASE, HOST_PHRASE];
-    expect(await runInternalHost(["init", "--profile", folder], { secret: async () => answers.shift()!, io: { out: () => {}, err: () => {} } })).toBe(0);
+    expect(await of.runInternalHost(["init", "--profile", folder], { secret: async () => answers.shift()!, io: { out: () => {}, err: () => {} } })).toBe(0);
   };
   await init(root);
   mkdirSync(repo);
@@ -124,7 +126,7 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }) {
   function run(args: string[], options: { phrase?: string; lines?: AsyncIterable<string>; file?: string;
     client?: CliAccountDependencies["client"] } = {}) {
     const stop = new AbortController();
-    const done = runRelayHost(args, {
+    const done = of.runRelayHost(args, {
       secret: phrases(args, options.phrase ?? HOST_PHRASE), out: line => output.push(line), err: line => errors.push(line),
       lines: options.lines ?? terminal().lines, signal: stop.signal, unlockStore: STORE,
       account: { home, secret: async () => CLI_PHRASE, send, ...(options.client && { client: options.client }) },
@@ -261,6 +263,61 @@ it("asks about a full terminal in the step that takes the typed code, on an enro
 it("brings a signed-in host online through Relay, pairs a controller and resumes without the login", async () => {
   await pairAndResume(await setup());
 }, 120_000);
+
+/** A checkout of an older release with its dependencies installed, which makes and runs its own host. */
+const olderCheckout = process.env.ZEROS_TEST_OLDER_CHECKOUT;
+it.runIf(olderCheckout).each(["without", "with"])("works on an older release's host over Relay as before, %s asking for the pass that outlives a room", async asking => {
+  const w = await setup(undefined, await olderRelease(olderCheckout!)), owner = terminal(), sealing = fixtureSealing();
+  // That release's own host program, with its offline fixture as the agent.
+  const olderHost = join(w.dir, "older-host.mts"), engine = pathToFileURL(join(olderCheckout!, "apps/desktop/src/engine/host")).href;
+  writeFileSync(olderHost, `import { RealHostEnginePort } from "${engine}/engine-port.ts";
+    import { runInstalledRelay } from "${engine}/installed-relay.ts";
+    const port = RealHostEnginePort.prototype;
+    for (const name of ["startTurn", "upsertChatIfOwnedOrAbsent"]) {
+      const original = port[name];
+      port[name] = function (...args) { Object.assign(this, { textTurns: undefined }); return original.apply(this, args); };
+    }
+    process.exit(await runInstalledRelay());`);
+  const args = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo, "--grant", "read,edit,create-workspace,run-agent"];
+  const first = w.run(args, { lines: owner.lines, file: olderHost });
+  onTestFinished(async () => { await first.stop(); });
+  await expect.poll(() => w.output.find(line => line.startsWith("{")), { timeout: 30_000 }).toBeTruthy();
+  const controller = internalController(join(w.dir, "app"), "account", sealing, w.target), connect = controller.connect.bind(controller);
+  onTestFinished(() => controller.shutdown());
+  const accepted: unknown[] = [];
+  vi.spyOn(controller, "connect").mockImplementation(async (id, options) => {
+    const announce = options!.announce!.filter(name => asking === "with" || name !== "relay-recovery");
+    expect(announce).toHaveLength(asking === "with" ? 7 : 6);
+    const outcome = await connect(id, { ...options, announce });
+    accepted.push(outcome.ok && outcome.session.agentSessions);
+    return outcome;
+  });
+  let code = "";
+  const pairing = controller.pairRelay({ invitation: JSON.parse(w.output.find(line => line.startsWith("{"))!), label: "Host", source: "copied-text",
+    controllerName: "App", confirmCode: async view => { code = view.code; return true; } });
+  await expect.poll(() => w.output.some(line => line.startsWith('Pairing request from "App"')), { timeout: 15_000 }).toBe(true);
+  owner.type(code);
+  const paired = await pairing;
+  if (!paired.ok) throw new Error(paired.reason);
+  const { hostId } = paired.host, caller = { contents: 1, document: 1, appWindow: true };
+  const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account: "account", session: "session" }), authorizer: { entitled: () => true }, emit: () => {} });
+  service.setEnabled(caller, true);
+  const online = () => expect.poll(() => service.connect(caller, hostId), { timeout: 30_000, interval: 3_000 }).toEqual({ ok: true });
+  await online();
+  const created = await service.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+  expect(created).toMatchObject({ ok: true });
+  const { workspaceId } = (created as { result: { workspaceId: string } }).result, at = { kind: "workspace" as const, hostId, workspaceId }, chatId = randomUUID();
+  const listed = () => service.read(caller, hostId, "workspace.list", undefined, {});
+  expect(await listed()).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
+  expect(await service.operate(caller, hostId, "chats.upsert", at, { chat: { chatId } })).toMatchObject({ ok: true });
+  expect(await service.operate(caller, hostId, "AGENT_PROMPT", at, { chatId, prompt: "hello" })).toMatchObject({ ok: true, result: { turnId: expect.any(String) } });
+  expect(await first.stop()).toBe(0);
+  const second = w.run(w.base, { file: olderHost });
+  onTestFinished(async () => { await second.stop(); });
+  await online();
+  expect(await listed()).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
+  expect(accepted).not.toContain(true);
+}, 100_000);
 
 it("tells a device over Relay why an enrolled host refuses it", async () => {
   const w = await setup(), owner = terminal();
