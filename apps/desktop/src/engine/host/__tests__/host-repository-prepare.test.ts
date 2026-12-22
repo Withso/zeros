@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { RemoteCapability, RemoteGrant, RemotePrincipal } from "@zeros/protocol/remote-host";
+import { HostAdminChannel } from "../admin-channel";
+import { runHostCli } from "../cli";
 import { hostGitPaths, hostProfileLayout } from "../profile";
 import { composeHostServices, hostServeSteps, serveHost } from "../serve";
 import type { HostAccessDirectory } from "../workspace-access";
@@ -302,6 +304,22 @@ describeDirectHost("preparing a repository over HTTP", () => {
     expect(left()).toEqual([first]);
   });
 
+  it("clones an address its server only serves with .git, asking no other origin and once more at most", async () => {
+    remote("org/web");
+    const server = await httpServer({ addsGit: true }), elsewhere = await httpServer(), moved = await httpServer({ redirect: elsewhere.url });
+    const { connect } = await serve();
+    const a = await connect([`${server.url}/org`, moved.url]);
+    const first = await prepare(a, `${server.url}/org/web`);
+    expect(first).toMatchObject({ ok: true, result: { origin: "cloned" } });
+    expect(await prepare(a, `${server.url}/org/web`)).toMatchObject({ ok: true, result: { repositoryId: first.result!.repositoryId, origin: "existing" } });
+    expect(await prepare(a, `${server.url}/org/missing`)).toEqual(failure("repository-not-available"));
+    expect(server.requests.filter(line => line.includes("missing"))).toEqual(["GET /org/missing/info/refs", "GET /org/missing.git/info/refs"]);
+    expect(await prepare(a, `${moved.url}/org/web`)).toEqual(failure("repository-not-available"));
+    expect(moved.requests).toHaveLength(2);
+    expect(elsewhere.requests).toEqual([]);
+    expect(left()).toHaveLength(1);
+  });
+
   it("signs in only with what the owner put in the host's own Git configuration", async () => {
     remote("org/web");
     const login = { user: "fixture-user", password: "fixture-password" };
@@ -360,6 +378,29 @@ describeDirectHost("preparing a repository over HTTP", () => {
     expect(left()).toEqual([]);
   });
 
+  it("stops a clone whose address the owner stops allowing, and no other", async () => {
+    remote("org/web");
+    const server = await httpServer();
+    const { controllers, connect } = await serve();
+    const a = await connect([server.url, "https://git.example"]);
+    const start = async () => {
+      const gate = server.hold();
+      const cloning = prepare(a, `${server.url}/org/web`);
+      await gate.held;
+      return { gate, cloning };
+    };
+    const stopped = await start();
+    controllers.allowPreparation(a.controllerId, { sources: ["https://git.example"], capabilities: PREPARED });
+    stopped.gate.release();
+    expect(await stopped.cloning).toEqual(failure("repository-source-not-allowed"));
+    expect(left()).toEqual([]);
+    controllers.allowPreparation(a.controllerId, { sources: [server.url], capabilities: PREPARED });
+    const kept = await start();
+    controllers.allowPreparation(a.controllerId, { sources: [server.url, "https://git.example/other"], capabilities: PREPARED });
+    kept.gate.release();
+    expect(await kept.cloning).toMatchObject({ ok: true, result: { origin: "cloned" } });
+  });
+
   it.each(["revoke", "withdrawPreparation"] as const)("keeps nothing when the owner's %s lands during the clone, even one that then finishes", async change => {
     remote("org/web");
     const server = await httpServer();
@@ -373,7 +414,7 @@ describeDirectHost("preparing a repository over HTTP", () => {
     await held;
     controllers[change](a.controllerId);
     release();
-    expect(await cloning).toEqual({ ok: false, reason: change === "revoke" ? "revoked" : "stale-grant" });
+    expect(await cloning).toEqual({ ok: false, reason: change === "revoke" ? "revoked" : "capability-not-granted" });
     expect(left()).toEqual([]);
     expect(repositories.list().map(row => row.repositoryId)).toEqual(["api"]);
     expect(controllers.list()[0]).not.toHaveProperty("prepared");
@@ -442,4 +483,106 @@ describeDirectHost("preparing a repository over HTTP", () => {
     expect(await prepare(again, `${server.url}/org/web`)).toMatchObject({ ok: true, result: { origin: "cloned" } });
     expect(left()).toHaveLength(2);
   }, 60_000);
+});
+
+describeDirectHost("changing the permission while a device works", () => {
+  const WORKING: RemoteCapability[] = ["read", "create-workspace", "edit", "run-agent"];
+  /** A device with its agent waiting for an answer in a repository it brought, and in one its owner granted. */
+  async function working() {
+    const source = fileUrl(remote("org/web"));
+    const world = await serve();
+    const { running, controllers, repositories } = world;
+    git(t, "clone", "-q", source, path.join(t, "own"));
+    repositories.approve("own", path.join(t, "own"));
+    const terms = { sources: [fileUrl(path.join(remotes, "org"))], capabilities: WORKING };
+    const issued = controllers.issue({ repositories: { own: WORKING }, preparation: terms });
+    const { client, principal } = await connectController(running.services.transport.socketPath!, running.profile.identity, issued);
+    const announce = ["repository-preparation", "grant-updates"];
+    expect(await client.call("read", { request: { principal, operation: "session.capabilities", params: { announce } } })).toEqual({ ok: true, result: { accepted: announce } });
+    expect(await client.call("resume", {})).toMatchObject({ ok: true });
+    const operate = async (operation: string, destination: Parameters<typeof remoteRequest>[2], params: Record<string, unknown> = {}) =>
+      await client.call("operate", remoteRequest(principal, operation, destination, params), 20_000) as Answer;
+    const start = async (repositoryId: string) => {
+      const { workspaceId } = (await operate("workspace.create", { kind: "repository", hostId: principal.hostId, repositoryId })).result as { workspaceId: string };
+      const destination = { kind: "workspace" as const, hostId: principal.hostId, workspaceId }, chatId = randomUUID();
+      expect(await operate("chats.upsert", destination, { chat: { chatId } })).toMatchObject({ ok: true });
+      const { turnId } = (await operate("AGENT_PROMPT", destination, { chatId, prompt: "go" })).result as { turnId: string };
+      const asked = (await client.waitFor(frame => frame.type === "event" && (frame.event as { kind: string; turnId: string }).kind === "permission" && (frame.event as { turnId: string }).turnId === turnId)).event as { requestId: string; resolverEpoch: number };
+      const answer = () => client.call("answer", { request: { principal, answer: { destination: { hostId: principal.hostId, workspaceId }, requestId: asked.requestId, resolverEpoch: asked.resolverEpoch, turnId, kind: "permission" }, response: { decision: "allow" } } });
+      const ended = () => running.profile.hostDb.prepare("SELECT body FROM host_transcript WHERE turn_id = ? AND kind = 'done'").get(turnId) as { body: string } | undefined;
+      return { destination, chatId, turnId, answer, ended };
+    };
+    return { ...world, ...issued, client, principal, terms, source, operate, start };
+  }
+  const grants = (client: Client) => client.frames.filter(frame => frame.type === "grant") as unknown as Array<{ grant: { grantEpoch: number; repositories: Record<string, string[]> }; prepares: boolean }>;
+  const bringing = async (w: Awaited<ReturnType<typeof working>>, name: string) => {
+    const brought = await w.operate("repository.prepare", { kind: "host", hostId: w.principal.hostId }, { source: fileUrl(remote(`org/${name}`)) });
+    expect(brought).toMatchObject({ ok: true, result: { origin: "cloned" } });
+    return brought.result!.repositoryId as string;
+  };
+
+  it("leaves its agents, chats and repositories alone when an address is added or the terms are repeated", async () => {
+    const w = await working();
+    const app = await bringing(w, "app");
+    const turn = await w.start(app);
+    const seen = grants(w.client).length;
+    w.controllers.allowPreparation(w.controllerId, w.terms);
+    expect(grants(w.client)).toHaveLength(seen);
+    w.controllers.allowPreparation(w.controllerId, { ...w.terms, sources: [...w.terms.sources, "https://git.example/team"] });
+    await expect.poll(() => grants(w.client).length).toBe(seen + 1);
+    expect(grants(w.client).at(-1)).toEqual({ type: "grant", grant: { grantEpoch: 1, repositories: { own: WORKING, [app]: WORKING } }, prepares: true });
+    expect(turn.ended()).toBeUndefined();
+    expect(await turn.answer()).toEqual({ ok: true, result: { answered: true } });
+    await expect.poll(turn.ended).toEqual({ body: "end_turn" });
+    expect(await w.operate("AGENT_PROMPT", turn.destination, { chatId: turn.chatId, prompt: "again" })).toMatchObject({ ok: true });
+    expect(await w.operate("repository.prepare", { kind: "host", hostId: w.principal.hostId }, { source: fileUrl(path.join(remotes, "org", "app.git")) }))
+      .toMatchObject({ ok: true, result: { repositoryId: app, origin: "existing" } });
+    expect(left()).toEqual([app]);
+  });
+
+  it("ends its agents only in the repositories it loses, on the same connection and epoch", async () => {
+    const w = await working();
+    const app = await bringing(w, "app");
+    const [lost, kept] = [await w.start(app), await w.start("own")];
+    w.controllers.withdrawPreparation(w.controllerId);
+    await expect.poll(lost.ended).toEqual({ body: "cancelled" });
+    expect(kept.ended()).toBeUndefined();
+    await expect.poll(() => grants(w.client).at(-1)).toEqual({ type: "grant", grant: { grantEpoch: 1, repositories: { own: WORKING } }, prepares: false });
+    expect(await w.client.call("read", { request: { principal: w.principal, operation: "workspace.get", destination: lost.destination, params: {} } })).toMatchObject({ ok: false, reason: "repository-not-granted" });
+    expect(await w.operate("AGENT_PROMPT", lost.destination, { chatId: lost.chatId, prompt: "again" })).toMatchObject({ ok: false, reason: "repository-not-granted" });
+    expect(await w.operate("repository.prepare", { kind: "host", hostId: w.principal.hostId }, { source: w.source })).toEqual({ ok: false, reason: "not-available" });
+    expect(await kept.answer()).toEqual({ ok: true, result: { answered: true } });
+    // Given back, it can bring one again on the same connection.
+    w.controllers.allowPreparation(w.controllerId, w.terms);
+    await expect.poll(() => grants(w.client).at(-1)?.prepares).toBe(true);
+    await bringing(w, "later");
+  });
+
+  it("ends every agent of a device it revokes", async () => {
+    const w = await working();
+    const turn = await w.start("own");
+    const other = w.controllers.issue({ repositories: { own: WORKING } });
+    const session = await connectController(w.running.services.transport.socketPath!, w.running.profile.identity, other);
+    w.controllers.revoke(w.controllerId);
+    await expect.poll(turn.ended).toEqual({ body: "cancelled" });
+    expect(w.running.services.adapter.idleForUpdate()).toBe(true);
+    expect(await session.client.call("read", { request: { principal: session.principal, operation: "workspace.get", destination: turn.destination, params: {} } })).toMatchObject({ ok: true });
+  });
+
+  it("takes the permission back at the owner's terminal after a repository was retired or moved", async () => {
+    const w = await working();
+    const app = await bringing(w, "app");
+    fs.renameSync(path.join(t, "own"), path.join(t, "moved"));
+    const channel = new HostAdminChannel({ profileRoot: w.running.profile.layout.root, runtimeDir: w.running.profile.layout.runtimeDir, admin: w.running.services.admin, status: () => ({}) as never });
+    await channel.start();
+    stopAfterTest(() => channel.stop());
+    const out: string[] = [], err: string[] = [];
+    const cli = (...args: string[]) => runHostCli(["preparation", ...args, "--profile", profile], { io: { out: line => out.push(line), err: line => err.push(line) } });
+    expect(await cli("allow", w.controllerId, "--source", w.terms.sources[0]!, "--source", "https://git.example", "--grant", "read,create-workspace"), err.join()).toBe(0);
+    expect(await cli("withdraw", w.controllerId), err.join()).toBe(0);
+    expect(w.controllers.grant(w.controllerId)).toMatchObject({ epoch: 1, repositories: { own: WORKING } });
+    expect(w.controllers.grant(w.controllerId)?.repositories).not.toHaveProperty(app);
+    expect(await cli("withdraw", randomUUID())).toBe(1);
+    expect(err.at(-1)).toMatch(/No controller/);
+  });
 });

@@ -252,10 +252,10 @@ describe("host controller credentials", () => {
 describe("the preparation permission", () => {
   const PREPARATION = { sources: ["https://git.example/org"], capabilities: ["read", "create-workspace"] as RemoteCapability[] };
   /** A checkout the host recorded and the access its preparation gave, as one approval writes them. */
-  function prepared(db: Database.Database, controllerId: string, repositoryId: string) {
+  function prepared(db: Database.Database, controllerId: string, repositoryId: string, source: string | null = null) {
     db.prepare("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES (?, ?, ?, '1', '1', 1)")
       .run(repositoryId, `/srv/${repositoryId}`, `/srv/${repositoryId}/.git`);
-    db.prepare("INSERT INTO host_prepared_repositories (controller_id, repository_id, prepared_at) VALUES (?, ?, 1)").run(controllerId, repositoryId);
+    db.prepare("INSERT INTO host_prepared_repositories (controller_id, repository_id, prepared_at, source) VALUES (?, ?, 1, ?)").run(controllerId, repositoryId, source);
   }
 
   it("is held only by a controller it was given to, and admits one that names no repository", () => {
@@ -295,26 +295,73 @@ describe("the preparation permission", () => {
     expect(controllers.list().find(row => row.controllerId === a.controllerId)).not.toHaveProperty("prepared");
   });
 
-  it("takes all of it back with the permission, for good", () => {
+  it("takes all of it back with the permission, for good, and moves no epoch", () => {
     const { db, controllers } = setup();
     const a = controllers.issue({ repositories: { web: ["read"] }, preparation: PREPARATION });
     prepared(db, a.controllerId, "app-1");
     const changes: string[] = [];
     controllers.onChange(id => changes.push(id));
     const withdrawn = controllers.withdrawPreparation(a.controllerId)!;
-    expect(withdrawn).toMatchObject({ epoch: 2, repositories: { web: ["read"] } });
+    expect(withdrawn).toMatchObject({ epoch: 1, repositories: { web: ["read"] } });
     expect(withdrawn).not.toHaveProperty("preparation");
     expect(changes).toEqual([a.controllerId]);
     expect(() => prepared(db, a.controllerId, "app-2")).toThrow(/permission/);
-    expect(controllers.allowPreparation(a.controllerId, PREPARATION)).toMatchObject({ epoch: 3, repositories: { web: ["read"] } });
+    expect(controllers.allowPreparation(a.controllerId, PREPARATION)).toMatchObject({ epoch: 1, repositories: { web: ["read"] } });
+    expect(changes).toHaveLength(2);
   });
 
-  it("changes nothing when the same permission is given again, and drops derived access when it differs", () => {
+  it("changes nothing for the same terms again, in any order, or for a withdrawal from a device that never had it", () => {
+    const { db, controllers } = setup();
+    const terms = { sources: ["https://git.example/org", "https://git.example/team"], capabilities: PREPARATION.capabilities };
+    const a = controllers.issue({ repositories: { web: ["read"] }, preparation: terms });
+    const b = controllers.issue({ repositories: { web: ["read"] } });
+    const changes: string[] = [];
+    controllers.onChange(id => changes.push(id));
+    const rows = () => db.prepare("SELECT * FROM host_controllers ORDER BY controller_id").all();
+    const before = rows();
+    expect(controllers.allowPreparation(a.controllerId, { sources: [...terms.sources].reverse(), capabilities: [...terms.capabilities].reverse() })).toMatchObject({ epoch: 1 });
+    expect(controllers.withdrawPreparation(b.controllerId)).toMatchObject({ epoch: 1, repositories: { web: ["read"] } });
+    controllers.revoke(b.controllerId);
+    changes.length = 0;
+    expect(controllers.withdrawPreparation(b.controllerId)).toMatchObject({ epoch: 2, revokedAt: NOW });
+    expect(changes).toEqual([]);
+    expect(rows().filter(row => (row as { controller_id: string }).controller_id === a.controllerId)).toEqual(before.filter(row => (row as { controller_id: string }).controller_id === a.controllerId));
+  });
+
+  it("keeps everything brought from an address still allowed, and gives it the new capabilities", () => {
     const { db, controllers } = setup();
     const a = controllers.issue({ repositories: { web: ["read"] }, preparation: PREPARATION });
-    prepared(db, a.controllerId, "app-1");
-    expect(Object.keys(controllers.allowPreparation(a.controllerId, PREPARATION).repositories).sort()).toEqual(["app-1", "web"]);
-    expect(Object.keys(controllers.allowPreparation(a.controllerId, { ...PREPARATION, sources: ["https://git.example/other"] }).repositories)).toEqual(["web"]);
+    prepared(db, a.controllerId, "app-1", "https://git.example/org/app");
+    prepared(db, a.controllerId, "early");
+    const has = (sources: string[], capabilities = PREPARATION.capabilities) => controllers.allowPreparation(a.controllerId, { sources, capabilities }).repositories;
+    // One from before its address was recorded came from the earlier terms, so it stays while all of them do.
+    expect(Object.keys(has([...PREPARATION.sources, "https://git.example/team"])).sort()).toEqual(["app-1", "early", "web"]);
+    expect(has(["https://git.example"], ["read", "create-workspace", "edit"])).toMatchObject({ "app-1": ["read", "create-workspace", "edit"], early: expect.any(Array) });
+    expect(Object.keys(has(["https://git.example/org/app"])).sort()).toEqual(["app-1", "web"]);
+    expect(Object.keys(has(["https://git.example/org-evil", "https://git.example/team"]))).toEqual(["web"]);
+    // Gone for good: the address coming back doesn't bring it back.
+    expect(Object.keys(has(PREPARATION.sources))).toEqual(["web"]);
+    expect(controllers.grant(a.controllerId)?.epoch).toBe(1);
+  });
+
+  it("lets the owner take it back whatever became of the repositories, and add it without checking the ones already granted", () => {
+    const { db, clock } = setup();
+    const gone = new Set<string>();
+    const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, { now: () => clock.now, repositoryActive: id => !gone.has(id) });
+    const a = controllers.issue({ repositories: { web: ["read"], old: ["read"] }, preparation: PREPARATION, expiresAt: NOW + 10 });
+    gone.add("old");
+    expect(controllers.allowPreparation(a.controllerId, { ...PREPARATION, sources: ["https://git.example"] })).toMatchObject({ epoch: 1, repositories: { old: ["read"] } });
+    clock.now = NOW + 20;
+    expect(() => controllers.allowPreparation(a.controllerId, PREPARATION)).toThrow(/expired/);
+    expect(controllers.withdrawPreparation(a.controllerId)).toMatchObject({ epoch: 1, repositories: { web: ["read"], old: ["read"] } });
+    expect(controllers.record(a.controllerId)).not.toHaveProperty("preparation");
+  });
+
+  it("still refuses any other change without a new epoch, even beside this one", () => {
+    const { db, controllers } = setup();
+    const a = controllers.issue({ repositories: { web: ["read"] }, preparation: PREPARATION });
+    for (const change of ["repositories = '{}'", "expires_at = 5", "revoked_at = 5", "preparation = NULL, repositories = '{}'", "preparation = NULL, expires_at = 5", "preparation = preparation"])
+      expect(() => db.prepare(`UPDATE host_controllers SET ${change} WHERE controller_id = ?`).run(a.controllerId), change).toThrow(/new epoch/);
   });
 
   it("revokes a controller that held nothing else, and revocation removes derived access", () => {

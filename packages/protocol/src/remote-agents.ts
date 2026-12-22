@@ -53,8 +53,10 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * host whose Relay room keeps them.
  * `repository-preparation`: `repository.prepare` and `repository.cancelPrepare` (remote-repositories.ts), only for a
  * controller that holds the permission on a host whose owner chose a clone folder.
+ * `grant-updates`: the host sends the grant as it stands (`RemoteGrantUpdateSchema` in remote-pairing.ts) once at the
+ * start and after each change that keeps its epoch. A change of epoch still ends the session.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

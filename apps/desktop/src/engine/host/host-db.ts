@@ -821,6 +821,33 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'An ended preparation cannot change'); END;
     `,
   },
+  {
+    version: 20,
+    name: "preparation changes within a grant epoch",
+    sql: `
+      -- The address a prepared repository was cloned from, so it stays while
+      -- that address does. NULL for one prepared before this was recorded.
+      ALTER TABLE host_prepared_repositories ADD COLUMN source TEXT;
+
+      -- A turn, its prompts and its Stop belong to the grant epoch it started
+      -- under. The permission to bring repositories changes nothing they rest
+      -- on, so it alone changes without a new epoch.
+      DROP TRIGGER host_controllers_epoch;
+      CREATE TRIGGER host_controllers_epoch
+        BEFORE UPDATE ON host_controllers
+        WHEN NEW.grant_epoch <> OLD.grant_epoch + 1 AND NOT (
+          NEW.grant_epoch = OLD.grant_epoch AND NEW.preparation IS NOT OLD.preparation AND NEW.repositories IS OLD.repositories
+          AND NEW.expires_at IS OLD.expires_at AND NEW.revoked_at IS OLD.revoked_at)
+        BEGIN SELECT RAISE(ABORT, 'A controller grant changes only by a new epoch'); END;
+
+      -- Without the permission nothing it gave is left. New terms keep what
+      -- they still allow, which only the host can compare.
+      DROP TRIGGER host_prepared_repositories_follow;
+      CREATE TRIGGER host_prepared_repositories_follow AFTER UPDATE ON host_controllers
+        WHEN NEW.revoked_at IS NOT NULL OR NEW.preparation IS NULL
+        BEGIN DELETE FROM host_prepared_repositories WHERE controller_id = NEW.controller_id; END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

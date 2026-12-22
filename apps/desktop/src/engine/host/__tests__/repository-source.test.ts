@@ -1,6 +1,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { allowsSource, originSource, parseAllowedSource, parseRepositorySource, sameSource, sourceName } from "../repository-source";
 
@@ -70,6 +72,25 @@ describe("allowed sources", () => {
     expect(allows(url("allowed"), url("allowed/link"))).toBe(false);
     expect(allows(url("allowed"), url("allowed/missing"))).toBe(false);
     expect(allows("https://git.example", url("allowed/web.git"))).toBe(false);
+  });
+
+  it("refuses a folder whose repository is somewhere else", () => {
+    const t = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-source-")));
+    dirs.push(t);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd: t, stdio: "ignore" });
+    git("init", "-q", "private");
+    git("-C", "private", "commit", "-q", "--allow-empty", "-m", "x");
+    fs.mkdirSync(path.join(t, "allowed"));
+    git("-C", "private", "worktree", "add", "-q", path.join(t, "allowed", "linked"));
+    git("init", "-q", "allowed/own");
+    git("init", "-q", "--bare", "allowed/bare.git");
+    fs.mkdirSync(path.join(t, "allowed", "aliased"));
+    fs.symlinkSync(path.join(t, "private", ".git"), path.join(t, "allowed", "aliased", ".git"), "junction");
+    const url = (name: string) => pathToFileURL(path.join(t, name)).href;
+    for (const [name, expected] of [["own", true], ["bare.git", true], ["linked", false], ["aliased", false]] as const)
+      expect(allows(url("allowed"), url(`allowed/${name}`)), name).toBe(expected);
+    // A worktree's own Git folder names the repository it belongs to, just as its `.git` file does.
+    expect(allows(url("private"), url("private/.git/worktrees/linked"))).toBe(false);
   });
 
   it("reads a Windows drive, and never a share or a device", () => {

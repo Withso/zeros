@@ -113,7 +113,7 @@ export interface HostEnginePort {
   repositoryApproved(repositoryId: string): boolean;
   /** Whether the owner chose a usable folder for the repositories a controller brings. */
   preparationOffered?(): boolean;
-  /** Finds a checkout the controller may use or clones one; a clone is kept only while `authorized` holds. */
+  /** Finds a checkout the controller may use or clones one; a clone is kept only while `permission` allows its address. */
   prepareRepository?(request: PrepareRepositoryRequest): Promise<PreparedRepository>;
   cancelPreparation?(controllerId: string, operationId: string): boolean;
   /** Ends every clone, and starts no other: the host is stopping. */
@@ -1056,20 +1056,29 @@ export class HostAdapter {
    */
   async expirePending(): Promise<number> {
     const now = this.now();
-    if (this.deps.access) {
-      for (const turn of [...this.turns.values()]) {
-        const owner = { hostId: this.deps.hostId, profileId: this.deps.profileId,
-          controllerId: turn.ownerId, grantEpoch: turn.grantEpoch };
-        const target: RemoteResolvedTarget = { kind: "workspace", repositoryId: turn.repositoryId,
-          nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration };
-        if (!this.finalCheck(owner, "run-agent", target, turn.workspaceId).ok ||
-            !this.finalCheck(owner, "read", target, turn.workspaceId).ok)
-          await this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId);
-      }
-    }
+    if (this.deps.access) await this.endTurnsWithoutAccess();
     const expired = [...this.pending.values()].filter(pending => pending.expiresAt <= now);
     for (const pending of expired) await this.expire(pending);
     return expired.length;
+  }
+
+  /**
+   * Ends every turn whose owner may no longer run it, of one controller or of
+   * all: nobody could approve, answer or stop it. Run when a grant changes,
+   * and by {@link expirePending} where an account directory can change access
+   * with no grant change.
+   */
+  async endTurnsWithoutAccess(controllerId?: string): Promise<void> {
+    for (const turn of [...this.turns.values()]) {
+      if (controllerId !== undefined && turn.ownerId !== controllerId) continue;
+      const owner = { hostId: this.deps.hostId, profileId: this.deps.profileId,
+        controllerId: turn.ownerId, grantEpoch: turn.grantEpoch };
+      const target: RemoteResolvedTarget = { kind: "workspace", repositoryId: turn.repositoryId,
+        nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration };
+      if (!this.finalCheck(owner, "run-agent", target, turn.workspaceId).ok ||
+          !this.finalCheck(owner, "read", target, turn.workspaceId).ok)
+        await this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId);
+    }
   }
 
   /** The default response window, never longer than the owner's grant or the provider's own deadline. */
@@ -1496,17 +1505,17 @@ export class HostAdapter {
   private async prepareRepository(
     operationId: string, params: z.infer<(typeof HOST_OPERATION_PARAMS)["repository.prepare"]>, session: RemotePrincipal,
   ): Promise<RepositoryPrepareResult> {
-    const grant = this.deps.grant(session.controllerId);
     const allowed = () => authorizeRemoteHost(this.deps.grant(session.controllerId), session, "prepare-repository", this.now());
     const before = allowed();
     if (!before.ok) throw new AccessChanged(before.reason);
-    if (!grant?.preparation || !this.deps.port.prepareRepository) throw new HostFailure("host-operation-failed");
+    if (!this.deps.port.prepareRepository) throw new HostFailure("host-operation-failed");
     const usable = (repositoryId: string) => this.finalCheck(session, "create-workspace", { kind: "repository", repositoryId }, null).ok;
     let prepared: PreparedRepository;
     try {
       prepared = await this.deps.port.prepareRepository({
         operationId, controllerId: session.controllerId, grantEpoch: session.grantEpoch, ...params,
-        preparation: grant.preparation, usable, reuseOnly: !!this.deps.access, authorized: () => allowed().ok,
+        usable, reuseOnly: !!this.deps.access,
+        permission: () => allowed().ok ? this.deps.grant(session.controllerId)?.preparation : undefined,
       });
     } catch (error) {
       const after = allowed();

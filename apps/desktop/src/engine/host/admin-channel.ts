@@ -436,7 +436,9 @@ export class HostAdminChannel {
             return { ok: false, reason: "preparation-refused", message: (error as Error).message };
           }
         case "preparation.withdraw": {
-          const grant = this.deps.admin.withdrawPreparation(request.controllerId);
+          let grant: RemoteGrant | undefined;
+          try { grant = this.deps.admin.withdrawPreparation(request.controllerId); }
+          catch (error) { return { ok: false, reason: "preparation-refused", message: (error as Error).message }; }
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
         }
         case "workspaces.list":

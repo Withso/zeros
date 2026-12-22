@@ -652,12 +652,12 @@ async function preparationChange(profile: string, controllerId: string, preparat
     controllers => preparation ? controllers.allowPreparation(controllerId, preparation) : controllers.withdrawPreparation(controllerId) ?? null);
   const grant = "offline" in outcome ? outcome.offline : outcome.online.ok && "grant" in outcome.online ? outcome.online.grant : null;
   if (!grant) {
-    const message = "online" in outcome && !outcome.online.ok ? outcome.online.message : undefined;
-    io.err(message ?? `No controller ${controllerId} was admitted to this host.`);
+    const refused = "online" in outcome && !outcome.online.ok && outcome.online.reason !== "unknown-controller" ? outcome.online : undefined;
+    io.err(refused ? refused.message ?? `The host could not change that (${refused.reason}). Nothing was changed.` : `No controller ${controllerId} was admitted to this host.`);
     return HOST_CLI_EXIT.failed;
   }
   io.out(preparation ? `${controllerId} ${describePreparation(preparation)} (epoch ${grant.epoch}).`
-    : grant.revokedAt !== undefined ? `Revoked ${controllerId}: it had no other access (epoch ${grant.epoch}).`
-      : `${controllerId} can no longer bring repositories, and lost those it brought (epoch ${grant.epoch}).`);
+    : grant.revokedAt !== undefined ? `${controllerId} has no other access and is revoked (epoch ${grant.epoch}).`
+      : `${controllerId} can't bring repositories, and has none it brought (epoch ${grant.epoch}).`);
   return HOST_CLI_EXIT.ok;
 }

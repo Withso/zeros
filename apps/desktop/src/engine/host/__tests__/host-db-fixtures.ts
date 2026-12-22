@@ -31,6 +31,9 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
     BEGIN IMMEDIATE;
     ${preparing ? `DROP TABLE host_repository_preparations; DROP TABLE host_repository_choices; DROP TABLE host_preparation_folder;
       DROP TRIGGER host_prepared_repositories_follow; DROP TABLE host_prepared_repositories;
+      DROP TRIGGER host_controllers_epoch;
+      CREATE TRIGGER host_controllers_epoch BEFORE UPDATE ON host_controllers WHEN NEW.grant_epoch <> OLD.grant_epoch + 1
+        BEGIN SELECT RAISE(ABORT, 'A controller grant changes only by a new epoch'); END;
       ALTER TABLE host_controllers DROP COLUMN preparation;` : ""}
     ${scoped ? "DROP TRIGGER host_controller_workspace_scope_fixed; ALTER TABLE host_controllers DROP COLUMN workspace_scope;" : ""}
     DROP TABLE IF EXISTS remote_workspace_removals;

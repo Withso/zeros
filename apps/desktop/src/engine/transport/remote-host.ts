@@ -47,6 +47,7 @@ import {
   type RemoteCryptoSuite,
   type RemoteDeviceSigner,
   type RemoteGrantSummary,
+  type RemoteGrantUpdate,
 } from "@zeros/protocol/remote-pairing";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import {
@@ -74,7 +75,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -349,8 +350,10 @@ type Session = {
   transcriptBinding?: boolean;
   /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
   relayRecovery?: boolean;
-  /** Negotiated `repository-preparation`. */
+  /** Announced `repository-preparation`: whether it may use it is read from the grant each time. */
   repositoryPreparation?: boolean;
+  /** Negotiated `grant-updates`: told of every change that keeps the grant's epoch. */
+  grantUpdates?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -847,6 +850,8 @@ export class RemoteHostTransport {
     if (request.type === "read" && this.deps.sessionCapabilities !== null && isCapabilitiesRead(request.request)) {
       // Answered in order, before any resume or snapshot after it, so the session's flag is set before anything is projected.
       this.send(session, { type: "result", id: request.id, result: this.negotiate(session, request.request) });
+      // The grant can have changed since the welcome that named it.
+      this.sendGrant(session);
       return;
     }
     if (request.type === "resume") {
@@ -900,18 +905,18 @@ export class RemoteHostTransport {
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate": {
-        const refused = operationForSession(request.request, session.agentSessions, session.repositoryPreparation);
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
         return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
           session.principal, request.request, request.params, request.expectedBindingGeneration,
         );
       }
       case "status": {
-        const refused = operationForSession(request.request, session.agentSessions, session.repositoryPreparation);
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
         return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
       }
       case "read": {
         if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
-        const refused = operationForSession(request.request, session.agentSessions, session.repositoryPreparation);
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
         if (request.includeTranscriptBinding && !session.transcriptBinding)
           return Promise.resolve({ ok: false, reason: "not-available" });
         return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding)
@@ -1010,14 +1015,16 @@ export class RemoteHostTransport {
     session.negotiated = true;
     const { admission } = this.deps;
     const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
-    const implemented = (this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES)
+    const offered = this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES;
+    const implemented = offered
       .filter(name => name !== "relay-recovery" || recovers)
       .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
     session.agentSessions = accepted.includes("agent-sessions");
     session.transcriptBinding = accepted.includes("transcript-binding");
     session.relayRecovery = accepted.includes("relay-recovery");
-    session.repositoryPreparation = accepted.includes("repository-preparation");
+    session.repositoryPreparation = announced.data.announce.includes("repository-preparation") && offered.includes("repository-preparation");
+    session.grantUpdates = accepted.includes("grant-updates");
     return { ok: true, result: { accepted } };
   }
 
@@ -1134,12 +1141,26 @@ export class RemoteHostTransport {
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }
 
-  /** A grant changed: sessions admitted under the old one close at once, and its buffered events go. */
+  private prepares(session: Session): boolean {
+    return !!session.repositoryPreparation && this.deps.adapter.mayPrepareRepositories?.(session.principal) === true;
+  }
+
+  private sendGrant(session: Session): void {
+    const grant = session.grantUpdates && this.deps.authority.grant(session.principal.controllerId);
+    if (grant) this.send(session, { type: "grant", grant: grantSummary(grant), prepares: this.prepares(session) } satisfies RemoteGrantUpdate);
+  }
+
+  /**
+   * A grant changed: sessions admitted under an earlier epoch close at once,
+   * and its buffered events go. One that keeps its epoch keeps its sessions,
+   * which are told what they may do now.
+   */
   private grantChanged(controllerId: string): void {
     const grant = this.deps.authority.grant(controllerId);
     const now = this.now();
     for (const session of [...(this.sessions.get(controllerId) ?? [])]) {
       if (!remoteGrantStanding(grant, session.principal, now).ok) this.endSession(session);
+      else this.sendGrant(session);
     }
     const stream = this.streams.get(controllerId);
     if (stream && (!grant || grant.epoch !== stream.grantEpoch || !remoteGrantStanding(grant, principalOf(grant), now).ok))
