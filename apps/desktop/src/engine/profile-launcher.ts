@@ -2,7 +2,7 @@ import { installedDevProfile } from "../../shared/installed-dev-profile";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { fstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, fstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { engineCliInvocation } from "./cli-invocation";
 import { zerosDataDir, zerosStateRoot } from "./db/paths";
@@ -117,12 +117,14 @@ export async function retireEarlierOwner(endpoint: ServiceEndpoint, refused: unk
 
 async function desktop(options: Launch, access: DesktopAccess) {
   const data = zerosDataDir();
-  const deadline = Date.now() + 60_000;
+  const deadline = performance.now() + 60_000;
   let starter: ReturnType<typeof launch> | null = null;
   let retired: string | undefined;
   let working = false;
-  while (Date.now() < deadline) {
+  let starting = false;
+  while (performance.now() < deadline) {
     const owner = inspectProfileOwner(data);
+    starting = false;
     if (!owner) {
       if (starter && (starter.exitCode !== null || starter.signalCode !== null)) break;
       if (!starter) {
@@ -158,11 +160,13 @@ async function desktop(options: Launch, access: DesktopAccess) {
         } finally { client.close(); }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        starting = true;
       } finally { endpoint?.key.fill(0); }
     }
     await wait(75);
   }
   if (working) throw new ProfileUpgradeError("The previous Zeros version is still running work in this profile. Let it finish or stop it, then reopen Zeros.");
+  if (starting && existsSync(options.root)) throw new ProfileUpgradeError("Zeros is still preparing this profile, which can take several minutes after an update. It continues in the background. Reopen Zeros to connect.");
   throw new Error("Engine did not accept attachment");
 }
 

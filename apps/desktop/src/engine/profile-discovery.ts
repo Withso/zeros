@@ -1,6 +1,6 @@
 import { assertInstalledDevProfile, installedDevProfile } from "../../shared/installed-dev-profile";
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { PROTOCOL_VERSION } from "@zeros/protocol/version";
@@ -31,6 +31,14 @@ function privateDirectory(directory: string, create: boolean) {
   return directory;
 }
 
+/** A killed engine cannot remove its socket. Only the profile's owner may call this, before it listens. */
+function removeCrashedSockets(directory: string) {
+  for (const name of readdirSync(directory)) {
+    const file = path.join(directory, name);
+    if (name.endsWith(".sock") && z.uuid().safeParse(name.slice(0, -5)).success && lstatSync(file).isSocket()) unlinkSync(file);
+  }
+}
+
 export function requireProfileRuntime(): void {
   if (installedDevProfile()) return assertInstalledDevProfile();
   if (!isLocalDevelopmentRuntime() || process.env.ZEROS_HOST_PROFILE ||
@@ -54,6 +62,7 @@ export async function discoverProfile(
   const socketDir = Buffer.byteLength(path.join(dir, filename)) < 104 ? dir :
     privateDirectory(path.join(realpathSync("/tmp"), `zeros-${process.getuid?.()}-${profile.slice(0, 24)}`), !!ownership);
   const location = path.join(socketDir, filename);
+  if (ownership) removeCrashedSockets(socketDir);
   if (!ownership && !lstatSync(location, { throwIfNoEntry: false })?.isSocket())
     throw Object.assign(new Error("Profile service is not yet listening."), { code: "ENOENT" });
   const deployment = installedDevProfile() ? digest([

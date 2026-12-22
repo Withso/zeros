@@ -1,8 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { profileIdentity, requireProfileRuntime } from "../profile-discovery";
+import { discoverProfile, profileIdentity, requireProfileRuntime } from "../profile-discovery";
+import { claimProfile } from "../profile-owner";
 import { realProfileRoots } from "../db/paths";
 
 describe.skipIf(process.platform === "win32")("Local service admission", () => {
@@ -32,6 +36,25 @@ describe.skipIf(process.platform === "win32")("Local service admission", () => {
     expect(after.storage).toBe(before.storage);
     expect(after.profile).not.toBe(before.profile);
     expect(profileIdentity(home, { dev: 1n, ino: 43n }).storage).not.toBe(before.storage);
+  });
+
+  // macOS would put the attachment key in the login Keychain.
+  it.runIf(process.platform === "linux")("clears the sockets of engines that crashed, and nothing else", async () => {
+    const data = join(home, "fixture"), dir = join(data, "engine-service");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const crashed = join(dir, randomUUID() + ".sock"), kept = join(dir, randomUUID() + ".sock");
+    const server = createServer().listen(join(dir, "live"));
+    await once(server, "listening");
+    renameSync(join(dir, "live"), crashed);
+    server.close();
+    writeFileSync(kept, "not a socket");
+    const owner = claimProfile(data, "service");
+    try {
+      const endpoint = await discoverProfile(home, owner.bootId, true, owner);
+      endpoint.key.fill(0);
+      expect(existsSync(crashed)).toBe(false);
+      expect(existsSync(kept)).toBe(true);
+    } finally { owner.release(); }
   });
 
   it("cannot use a real profile through a fixture override or symlink", () => {

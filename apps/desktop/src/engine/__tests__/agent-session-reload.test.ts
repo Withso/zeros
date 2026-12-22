@@ -98,6 +98,8 @@ interface TestEngineInternals {
     cliBinary?: string;
   }>;
   activePromptIsLive(prompt: ActivePromptRecord): boolean;
+  enterPrompt(prompt: ActivePromptRecord): void;
+  exitPrompt(prompt: ActivePromptRecord): void;
   handleMessage(message: EngineMessage, client: TransportClient): Promise<void>;
   handleDisconnect(client: TransportClient): void;
 }
@@ -1928,6 +1930,26 @@ describe("in-flight prompt staleness", () => {
         activePrompt({ lastActivityAt: Date.now() - 50 * 60_000 }),
       ),
     ).toBe(false);
+  });
+
+  it("does not count sleep or a clock jump as silence", () => {
+    vi.useFakeTimers();
+    try {
+      const state = internals(new ZerosEngine({ root: process.cwd(), port: 29_888 }));
+      const prompt = activePrompt();
+      state.enterPrompt(prompt);
+      vi.advanceTimersByTime(5 * 60_000);
+
+      vi.setSystemTime(Date.now() + 8 * 60 * 60_000);
+      expect(state.activePromptIsLive(prompt)).toBe(true);
+      vi.advanceTimersByTime(30 * 60_000);
+      expect(state.activePromptIsLive(prompt)).toBe(true);
+      vi.advanceTimersByTime(11 * 60_000);
+      expect(state.activePromptIsLive(prompt)).toBe(false);
+      state.exitPrompt(prompt);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a long-idle prompt live while a permission gate awaits the user", () => {
