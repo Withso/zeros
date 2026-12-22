@@ -134,6 +134,13 @@ try {
     assert.ok(id);
     assert.equal(await interact("start"), id);
   }
+  // Uninstall keeps the profile. Installing again must not ask anyone to look at, or delete, their own work.
+  assert.match(cli(["uninstall"]).stdout, /Profiles retained/);
+  const reinstalled = await launch(source);
+  assert.equal(reinstalled.status, 0, reinstalled.output);
+  assert.match(reinstalled.output, /^Installed /);
+  assert.equal(readFileSync(join(profile, "keep"), "utf8"), "untouched");
+  if (!windows) assert.equal(await interact("start"), id);
   writeFileSync(join(install, "zeros.cjs"), "changed");
   assert.equal((await launch(source)).status, 1);
   assert.equal(readFileSync(join(install, "zeros.cjs"), "utf8"), "changed");

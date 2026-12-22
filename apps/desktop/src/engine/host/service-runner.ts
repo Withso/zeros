@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { acquireExclusiveLock, LockBusyError, ownerAlive, pidAlive, readRegularFile } from "../../../../../scripts/exclusive-file-lock.mjs";
+import { diskRefused, acquireExclusiveLock, LockBusyError, ownerAlive, pidAlive, readRegularFile } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
 import { SERVICE_EXIT } from "./service-exit";
 import { serviceLog } from "./service-log";
@@ -69,7 +69,11 @@ export async function stopRunningSupervisor(dir: string, kind: string, options: 
 }): Promise<boolean> {
   const running = runningSupervisor(dir, kind);
   if (!running) return false;
-  writePrivateFile(dir, SERVICE_STOP_FILE, running.token, { exclusive: false });
+  try { writePrivateFile(dir, SERVICE_STOP_FILE, running.token, { exclusive: false }); } catch (error) {
+    // A full disk must not keep the owner from stopping it. The supervisor takes a signal as the same request.
+    if (process.platform === "win32" || !diskRefused(error)) throw error;
+    process.kill(running.pid, "SIGTERM");
+  }
   await options.drain?.().catch(() => false);
   return waitForSupervisorExit(dir, kind, running, options);
 }

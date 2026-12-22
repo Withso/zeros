@@ -109,7 +109,7 @@ type Ownership = Pick<Options, "root" | "environment" | "current" | "signal">;
 
 type RuntimeIdentity = { dev: bigint; ino: bigint };
 
-function lockRuntime({ root, signal, current }: Ownership, create: boolean, expected?: RuntimeIdentity, exclusive = false) {
+function lockRuntime({ root, signal, current }: Ownership, create: boolean, expected?: RuntimeIdentity, exclusive = false, take = true) {
   const layout = hostProfileLayout(root);
   const live = () => {
     try { return !signal.aborted && current(); } catch { return false; }
@@ -137,7 +137,7 @@ function lockRuntime({ root, signal, current }: Ownership, create: boolean, expe
     if (!dir.isDirectory() || dir.dev !== identity.dev || dir.ino !== identity.ino) throw unavailable();
     requireLive();
   };
-  const lock = acquireHostProfileLock({ ...layout, lockFile: join(root, "install.lock") });
+  const lock = take ? acquireHostProfileLock({ ...layout, lockFile: join(root, "install.lock") }) : { release() {} };
   return { lock, owned, live, identity };
 }
 
@@ -390,4 +390,9 @@ export async function superviseInstalledHost(options: SupervisorOptions) {
 /** The standalone installer uses the same protected root and lock as staging. */
 export function lockHostInstallation(root: string, create: boolean) {
   return lockRuntime({ root, environment: "dev", current: () => true, signal: new AbortController().signal }, create, undefined, create);
+}
+
+/** The same checks without the lock, for a stop when the disk has no room to write one. */
+export function checkHostInstallation(root: string) {
+  return lockRuntime({ root, environment: "dev", current: () => true, signal: new AbortController().signal }, false, undefined, false, false);
 }

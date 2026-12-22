@@ -189,6 +189,14 @@ async function interrupted() {
         return info;
       };
     }
+    if (stage === "no-space") {
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (file, ...rest) => {
+        // An open file whose content finds no room: the name is made, the content is not.
+        if (typeof file === "number") throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
+        return write(file, ...rest);
+      };
+    }
     if (stage?.startsWith("full-")) {
       const open = fs.openSync;
       const failAt = Number(stage.split("-")[1]);
@@ -674,6 +682,21 @@ installed.each([1, 2, 3])(
     expect(f.events().match(/ start/g) ?? []).toHaveLength(number - 1);
     expect(f.events()).not.toContain("off start");
   }, 30000);
+
+installed("stops a service on a full disk, and leaves an installation every command still accepts", async () => {
+  const f = await interrupted();
+  const stop = ["host", "service", "stop", "--profile", join(f.home, "a")];
+  expect(f.run("no-space", stop)).toMatchObject({ status: 0 });
+  expect(f.active()).toEqual(["b"]);
+  expect(f.run("no-space", ["host", "service", "start", "--profile", join(f.home, "a")]).status).not.toBe(0);
+  expect(fs.readdirSync(f.root).filter(name => name.endsWith(".tmp"))).toEqual([]);
+  // An earlier release left these two behind.
+  fs.writeFileSync(join(f.root, `install-${randomUUID()}.tmp`), "");
+  fs.writeFileSync(join(f.root, `recovery-${"a".repeat(64)}.lock`), "");
+  expect(f.run("", ["build-version"])).toMatchObject({ status: 0, output: expect.stringContaining("version 1") });
+  expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")])).toMatchObject({ status: 0 });
+  expect(f.active()).toEqual(["a", "b"]);
+});
 
 installed("retains recovery and lists each restart command if the disk stays full", async () => {
   const f = await interrupted();

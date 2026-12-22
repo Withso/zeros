@@ -7,14 +7,14 @@ import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
-import { ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
+import { diskRefused, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import { hostApprovalCode } from "../../src/engine/host/approval-args";
 import { acquireHostProfileLock, HostProfileBusyError } from "../../src/engine/host/profile-lock";
 import { readPrivateFile } from "../../src/engine/host/private-file";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
-import { lockHostInstallation } from "./host-install";
+import { checkHostInstallation, lockHostInstallation } from "./host-install";
 import {
   PENDING_UPDATE, UPDATE_ID, checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
   UpdateRefused, type PublishedVersion, type UpdateBuild,
@@ -178,6 +178,10 @@ function privateStage(root: string, name: string) {
     entry.isFile() && (entry.name === "release.json" || entry.name === "update.json" || names.safeParse(entry.name).success));
 }
 
+/** A lock's unfinished file, or a recovery fence, that an ended run left. Neither holds anything. */
+const lockLeftover = (root: string, name: string) =>
+  (/^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && lstatSync(join(root, name)).isFile();
+
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
@@ -185,7 +189,7 @@ function installedVersions(root: string, removing = false) {
   const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
     z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && lstatSync(join(root, name)).isFile();
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
-  const versions = entries.filter(name => !fixed.includes(name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
+  const versions = entries.filter(name => !fixed.includes(name) && !lockLeftover(root, name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
     (removing || (!temporary(name) && !privateStage(root, name)))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
@@ -521,6 +525,17 @@ function installFiles(root: string, source: string) {
   } finally { lock.release(); }
 }
 
+/** Whether `root` is missing, or an uninstall left nothing in it. Its own private folder is checked before anything in it is trusted. */
+function emptiedByUninstall(base: string, root: string, check: (dir: string, privateMode: boolean) => void) {
+  try {
+    check(base, true);
+    // Without a profile, another installer may have made this folder a moment ago.
+    if (!lstatSync(root, { throwIfNoEntry: false })) return readdirSync(base).join() === "profile";
+    check(root, true);
+    return readdirSync(root).length === 0;
+  } catch { return false; }
+}
+
 function installUser() {
   const home = realpathSync.native(homedir());
   const base = join(home, ".local-zeros"), root = join(base, "install"), profile = join(base, "profile");
@@ -532,7 +547,10 @@ function installUser() {
     } else if (stat.uid !== process.getuid?.() || (stat.mode & (privateMode ? 0o077 : 0o022))) throw unavailable();
   };
   check(home, false);
-  const reuse = !!lstatSync(base, { throwIfNoEntry: false });
+  const kept = !!lstatSync(base, { throwIfNoEntry: false });
+  // Uninstall keeps the profile, and leaves an empty folder or only its own finished locks where the program was.
+  const removed = kept && emptiedByUninstall(base, root, check);
+  const reuse = kept && !removed;
   if (reuse) {
     try {
       check(base, true);
@@ -548,7 +566,8 @@ function installUser() {
     installFiles(staged, source);
     // Reserve a new parent only after the whole installation, including its runtime, is durable.
     try {
-      if (windows) createPrivateWindowsProfile(base);
+      if (removed) { if (lstatSync(root, { throwIfNoEntry: false })) rmdirSync(root); }
+      else if (windows) createPrivateWindowsProfile(base);
       else mkdirSync(base, { mode: 0o700 });
     } catch (error) {
       if (lstatSync(base, { throwIfNoEntry: false })) throw new UpdateRefused("Installation in progress. Retry after it finishes.");
@@ -557,7 +576,7 @@ function installUser() {
     try {
       renameSync(staged, root);
     } catch (error) {
-      rmdirSync(base);
+      if (!removed) rmdirSync(base);
       throw error;
     }
     if (!windows) syncDirectory(base);
@@ -615,6 +634,8 @@ async function stopAfterUpdate(root: string, args: string[]) {
     } else {
       let release;
       try { release = updateLock(root); } catch (error) {
+        // No update runs, and with no room for a lock none can start either.
+        if (diskRefused(error)) return runInstalled(root, args, true, checkHostInstallation(root));
         if (!(error instanceof UpdateRefused)) throw error;
       }
       if (release) {
@@ -629,9 +650,9 @@ async function stopAfterUpdate(root: string, args: string[]) {
   throw new UpdateRefused("Timed out waiting for the host update. Check service status and retry the command.");
 }
 
-function runInstalled(root: string, args: string[], manualStop = false) {
+function runInstalled(root: string, args: string[], manualStop = false, held = lockHostInstallation(root, false)) {
   const [action, dest] = args;
-  const { lock, owned } = lockHostInstallation(root, false);
+  const { lock, owned } = held;
   let unlock: (() => void) | undefined;
   try {
     if (action === "uninstall") unlock = updateLock(root);
@@ -665,6 +686,7 @@ function runInstalled(root: string, args: string[], manualStop = false) {
           unlinkSync(join(root, name));
         }
         unlinkSync(__filename);
+        for (const name of readdirSync(root)) if (lockLeftover(root, name)) unlinkSync(join(root, name));
         return console.log("Uninstalled internal host. Profiles retained.");
       }
       if (holding && run) process.once("exit", () => run.release());
