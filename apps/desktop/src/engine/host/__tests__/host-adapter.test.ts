@@ -2840,6 +2840,33 @@ describe("shared host turns", () => {
     return RemoteChatQueueSchema.parse(reply.result);
   };
 
+  it("tells a chat's mode and model only to an app that asks, and has every device read them again after a change", async () => {
+    const host = await sharedChat();
+    const saved: { modeId: string | null; modelId: string | null } = { modeId: null, modelId: null };
+    const ask = async (params: object) => {
+      const reply = await host.adapter.read(other, { principal: other, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId, ...params } });
+      return reply.ok ? RemoteChatQueueSchema.parse(reply.result).choice : reply.reason;
+    };
+    Object.assign(host.port, { chatChoice: () => ({ ...saved }) });
+    expect(await ask({ includeChoice: true })).toBeUndefined();
+    Object.assign(host.port, {
+      chatProvider: () => "claude",
+      setChatMode: async (_native: string, _chat: string, modeId: string) => { saved.modeId = modeId; return "saved" as const; },
+    });
+    expect(await ask({ includeChoice: true })).toEqual({ modeId: null, modelId: null });
+    expect(await ask({})).toBeUndefined();
+    expect(await ask({ includeChoice: false })).toBe("invalid-params");
+    const told = () => host.events.filter(({ event }) => event.kind === "queue").length;
+    const before = told();
+    expect(await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "plan" }))).toMatchObject({ ok: true });
+    expect(told()).toBe(before + 1);
+    expect(await ask({ includeChoice: true })).toEqual({ modeId: "plan", modelId: null });
+    await host.run(host.send(other, "waiting"));
+    await host.stop(me, host.turnId);
+    await host.run(request("AGENT_SET_MODE", host.destination, { chatId: host.chatId, modeId: "default" }));
+    expect(host.events.flatMap(({ event }) => event.kind === "queue" ? [event.paused?.reason ?? null] : []).slice(-2)).toEqual(["stopped", "stopped"]);
+  });
+
   it("returns the named Stop and bounded queue in order and announces pause and resume", async () => {
     const host = await sharedChat();
     host.db.prepare("INSERT INTO host_people VALUES (?, ?)").run(senderId, "First");

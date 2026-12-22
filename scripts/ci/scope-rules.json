@@ -374,6 +374,7 @@
         "scripts/packaged-pty-smoke.mjs",
         "scripts/smoke-engine.mjs",
         "scripts/smoke-engine-profile.mjs",
+        "scripts/smoke-host-bun.mjs",
         "scripts/smoke-profile-recovery.mjs",
         "scripts/smoke-profile-mounts.mjs",
         "scripts/profile-recovery-fixtures.mjs",
@@ -506,6 +507,7 @@
     ],
     "vitest": [
       "root-vitest",
+      "bun-host-recovery",
       "web-static-and-tests",
       "codex-keeper-pin",
       "preload",
@@ -594,6 +596,16 @@
       "execution_group": "scope-core",
       "commands": [],
       "runs_elsewhere": ".github/workflows/ci.yml:scope and ci-gate"
+    },
+    "bun-host-recovery": {
+      "when": {
+        "always": false,
+        "full": true,
+        "any_lanes": ["desktop-engine", "electron", "protocol", "control-plane", "packaging"]
+      },
+      "execution_group": "runtime-qualification",
+      "commands": ["node scripts/smoke-host-bun.mjs"],
+      "runs_elsewhere": "The runtime workflow checks for changes to host, database, Relay or recovery files before starting this job."
     },
     "root-vitest": {
       "when": {

@@ -13,6 +13,18 @@ const workflow = (name: string): any =>
 const scanner = workflow("agent-runtime-radar");
 
 describe("runtime automation workflow boundaries", () => {
+  it("runs Bun recovery separately for host, Relay and database changes", () => {
+    const { qualification, "bun-host-recovery": recovery } = workflow("agent-runtime-qualification").jobs;
+    expect(recovery?.needs).toBe("qualification");
+    expect(recovery.if).toBe("needs.qualification.outputs.host == 'true'");
+    expect(qualification.outputs.host).toBe("${{ steps.host.outputs.changed }}");
+    const selection = qualification.steps.find((step: any) => step.id === "host").run;
+    expect(selection).toContain("git diff --quiet");
+    for (const path of ["engine/host/", "engine/db/", "engine/transport/", "electron/remote-hosts/", "apps/relay/", "scripts/smoke-host-bun.mjs"])
+      expect(selection).toContain(path);
+    expect(recovery.steps.at(-1).run).toBe("node scripts/smoke-host-bun.mjs");
+  });
+
   it("installs and executes candidates only in a separate read-only job", () => {
     expect(scanner.jobs.prepare.permissions).toEqual({ contents: "read" });
     expect(JSON.stringify(scanner.jobs.prepare)).not.toContain("secrets.");

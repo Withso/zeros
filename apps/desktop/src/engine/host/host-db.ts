@@ -1329,7 +1329,7 @@ function checkHostLedger(handle: Database.Database, file: string, ledgerId?: str
 
 /** Check both stores under the profile lock before migrating either one. */
 export function preflightHostLedger(file: string, ledgerId?: string): void {
-  const handle = openSqlite(file, { readonly: true, fileMustExist: true });
+  const handle = openSqlite(file, { hostLedger: true, readonly: true, fileMustExist: true });
   try { checkHostLedger(handle, file, ledgerId); }
   finally { handle.close(); }
 }
@@ -1347,7 +1347,7 @@ export function openHostStateDb(
   { bootId, ledgerId, now = Date.now, open = openSqlite }:
     { bootId: string; ledgerId?: string; now?: () => number; open?: typeof openSqlite },
 ): Database.Database {
-  const handle = open(file);
+  const handle = open(file, { hostLedger: true });
   try {
     const latest = latestHostSchemaVersion();
     checkHostLedger(handle, file, ledgerId);
