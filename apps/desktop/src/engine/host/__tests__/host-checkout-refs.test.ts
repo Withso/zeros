@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { gitHost } from "./host-git-fixture";
@@ -183,4 +183,65 @@ it.each(cases)("%s never accepts another workspace's authority or a change at di
     expect(c.git(c.path, "stash", "list", "--format=%H").split("\n")).toEqual([expect.any(String), before]);
     expect(readFileSync(file, "utf8")).toBe("base\n");
   } else expect(c.git(c.path, "rev-parse", named)).not.toBe(c.base);
+}, windowsTimeout(60_000));
+
+it("stashes more than fifty ordinary changes without a path argument limit", async () => {
+  const { c, run } = await gitHost();
+  const files = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [i + "-file-" + "x".repeat(135), "original"]));
+  c.commitIn(c.path, files, "base");
+  for (const name in files) writeFileSync(join(c.path, name), edits);
+  const expectedIndexFingerprint = (await c.status()).indexFingerprint;
+  expect(await run("git.stashSave", { expectedIndexFingerprint })).toMatchObject({ ok: true });
+  expect(c.git(c.path, "stash", "show", "--name-only").split("\n").sort()).toEqual(Object.keys(files).sort());
+  expect(c.git(c.path, "status", "--porcelain")).toBe("");
+}, windowsTimeout(60_000));
+
+it("leaves private changes alone when saving work with or without untracked access", async () => {
+  const host = await gitHost();
+  const { c, run } = host;
+  writeFileSync(join(c.path, ".env"), "private");
+  for (const consent of [false, true]) {
+    if (consent) host.consent();
+    writeFileSync(join(c.path, "shared.txt"), edits);
+    const expectedIndexFingerprint = (await c.status()).indexFingerprint;
+    expect(await run("git.stashSave", { expectedIndexFingerprint, message: String(consent) })).toMatchObject({ ok: true });
+    expect(readFileSync(join(c.path, ".env"), "utf8")).toBe("private");
+    expect(c.git(c.path, "stash", "show", "--include-untracked", "--name-only")).toBe("shared.txt");
+  }
+}, windowsTimeout(60_000));
+
+it("reports missing stash consent without naming the new file or removing other edits", async () => {
+  const { c, run } = await gitHost();
+  writeFileSync(join(c.path, "unpublished"), "private");
+  writeFileSync(join(c.path, "shared.txt"), edits);
+  const result = await run("git.stashSave", { expectedIndexFingerprint: (await c.status()).indexFingerprint });
+  expect(result).toMatchObject({ ok: false, reason: "failed", error: { code: "untracked-files-not-granted" } });
+  expect(JSON.stringify(result)).not.toContain("unpublished");
+  expect(readFileSync(join(c.path, "shared.txt"), "utf8")).toBe(edits);
+  expect(c.git(c.path, "stash", "list")).toBe("");
+}, windowsTimeout(60_000));
+
+it.each(["git.deleteBranch", "git.tagDelete", "git.renameBranch"])("%s can retry after a locked ref stayed put", async operation => {
+  const { host, params } = await prepare(operation);
+  const { c, run } = host;
+  const tag = operation === "git.tagDelete";
+  const lock = join(c.repo, ".git", "refs", tag ? "tags" : "heads", named + ".lock");
+  writeFileSync(lock, "");
+  expect((await run(operation, params)).ok).toBe(false);
+  expect(c.git(c.path, "rev-parse", named)).toBe(c.base);
+  expect(owner(host, tag ? "tag" : "branch", named)).toBe(c.workspaceId);
+  rmSync(lock);
+  expect(await run(operation, params)).toMatchObject({ ok: true });
+}, windowsTimeout(60_000));
+
+it("never saves a staged private file through the stash's index parent", async () => {
+  const { c, run } = await gitHost();
+  writeFileSync(join(c.path, ".env"), "private");
+  c.git(c.path, "add", ".env");
+  writeFileSync(join(c.path, "shared.txt"), edits);
+  expect(await run("git.stashSave", { expectedIndexFingerprint: (await c.status()).indexFingerprint }))
+    .toMatchObject({ ok: false, error: { code: "private-files-staged" } });
+  expect(c.git(c.path, "stash", "list")).toBe("");
+  expect(c.git(c.path, "diff", "--cached", "--name-only")).toBe(".env");
+  expect(readFileSync(join(c.path, "shared.txt"), "utf8")).toBe(edits);
 }, windowsTimeout(60_000));

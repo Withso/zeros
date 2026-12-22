@@ -646,7 +646,7 @@ export class RealHostEnginePort implements HostEnginePort {
       return this.textTurns.start({
         ...input,
         command: async (script, signal, current) => {
-          const proof = await this.ownedCheckout(input.nativeWorkspaceId, repo);
+          const proof = await this.ownedCheckout(input.nativeWorkspaceId, repo, true);
           if (!proof || !current()) throw new HostEnginePortError("Command unavailable.");
           return execute(proof.path, script, signal, () => this.stillInPlace(proof) && current());
         },
@@ -672,7 +672,7 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!isHostSessionProvider(provider)) return false;
     const repositoryId = input.scope?.repositoryId;
     if (!repositoryId || !input.mayRunCommand) return false;
-    const proof = await this.ownedCheckout(input.nativeWorkspaceId, repositoryId);
+    const proof = await this.ownedCheckout(input.nativeWorkspaceId, repositoryId, true);
     if (!proof) return false;
     const mayRunCommand = input.mayRunCommand;
     const authorize = () => input.authorize() && mayRunCommand() && this.stillInPlace(proof);
@@ -760,7 +760,7 @@ export class RealHostEnginePort implements HostEnginePort {
       return this.signIns.list(scope, command.params as Extract<TerminalQuery, { terminalId: string }>);
     }
     if (!this.terminals) return null;
-    const proof = await this.ownedCheckout(native, repository);
+    const proof = await this.ownedCheckout(native, repository, true);
     if (!proof || !authorized()) return null;
     const valid = () => this.stillInPlace(proof) && authorized();
     if (command.operation === "PTY_CREATE") return this.terminals.open(scope, proof.path, command.params, valid);

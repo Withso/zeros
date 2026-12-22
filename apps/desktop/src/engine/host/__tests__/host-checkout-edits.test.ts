@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { digest, gitHost } from "./host-git-fixture";
@@ -135,4 +135,41 @@ it("rechecks the file and device consent at dispatch and never lets another devi
     await expect(attempt).rejects.toThrow();
     expect(existsSync(file)).toBe(true);
   }
+}, windowsTimeout(60_000));
+
+it("restores a historical regular file only into the reviewed absence", async () => {
+  const { c, run } = await gitHost();
+  c.commitIn(c.path, { "doomed.txt": null }, "remove");
+  const params = { paths: ["doomed.txt"], expectedDigests: [null], expectedSource: c.base,
+    expectedIndexFingerprint: (await c.status()).indexFingerprint };
+  const file = join(c.path, "doomed.txt");
+  writeFileSync(file, "other");
+  expect((await run("git.restore", params)).ok).toBe(false);
+  expect((await run("git.restore", { ...params, expectedDigests: [digest("other")] })).ok).toBe(false);
+  expect(readFileSync(file, "utf8")).toBe("other");
+  rmSync(file);
+  expect(await run("git.restore", params)).toMatchObject({ ok: true });
+  expect(readFileSync(file, "utf8")).toBe("doomed\n");
+  expect(c.git(c.path, "diff", "--cached", "--name-only")).toBe("doomed.txt");
+}, windowsTimeout(60_000));
+
+it("never restores through an ancestor in the index", async () => {
+  const { c, run } = await gitHost();
+  const expectedSource = c.commitIn(c.path, { "folder/file": "before" }, "nested");
+  c.git(c.path, "rm", "-r", "folder");
+  c.commitIn(c.path, { folder: "tracked" }, "flat");
+  rmSync(join(c.path, "folder"));
+  const expectedIndexFingerprint = (await c.status()).indexFingerprint;
+  const params = { paths: ["folder/file"], expectedDigests: [null], expectedSource, expectedIndexFingerprint };
+  expect((await run("git.restore", params)).ok).toBe(false);
+  expect(c.git(c.path, "diff", "--cached", "--name-only")).toBe("");
+  expect(existsSync(join(c.path, "folder"))).toBe(false);
+}, windowsTimeout(60_000));
+
+it("rejects a missing path restored from another workspace's history", async () => {
+  const { c, run } = await gitHost();
+  const expectedSource = c.publish({ foreign: "elsewhere" });
+  const params = { paths: ["foreign"], expectedDigests: [null], expectedSource, expectedIndexFingerprint: (await c.status()).indexFingerprint };
+  expect((await run("git.restore", params)).ok).toBe(false);
+  expect(existsSync(join(c.path, "foreign"))).toBe(false);
 }, windowsTimeout(60_000));

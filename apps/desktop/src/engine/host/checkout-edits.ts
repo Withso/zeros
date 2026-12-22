@@ -61,13 +61,26 @@ export async function changeReviewedFiles(
   const paths = "paths" in params ? params.paths : [params.path];
   const seen = "expectedDigests" in params ? params.expectedDigests : [params.expectedDigest];
   const source = "expectedSource" in params ? params.expectedSource : head;
+  if (request.operation === "git.restore" && !await ancestor(root, source, head)) return null;
   if (request.operation === "git.clean") {
     if (!untracked() || paths.some(name => isSensitiveWorkspacePath(name, path.posix.normalize))) return null;
     const visible = new Set(await listFiles(root, ["--others", "--exclude-standard"], paths, false));
     if (paths.some(name => !visible.has(name))) return null;
   } else {
     const tracked = new Set(await trackedFiles(root, paths));
-    if (paths.some(name => !tracked.has(name))) return null;
+    const absent = paths.filter(name => !tracked.has(name));
+    if (absent.length) {
+      if (request.operation !== "git.restore" || paths.some((name, i) => !tracked.has(name) && seen[i] !== null)) return null;
+      // Restoring a child can remove a tracked file at a parent path, even if it is absent on disk.
+      const parents = new Set<string>();
+      for (const name of absent) {
+        for (let parent = path.posix.dirname(name); parent !== "."; parent = path.posix.dirname(parent)) parents.add(parent);
+      }
+      if (parents.size && (await listFiles(root, [], [...parents], false)).some(name => parents.has(name))) return null;
+      const specs = absent.map(name => ":(literal)" + name);
+      if ((await runGitRead(root, ["ls-files", "-z", "--", ...specs])).stdout ||
+          (await runGitRead(root, ["ls-tree", "-z", head, "--", ...specs])).stdout) return null;
+    }
   }
   if (await touchesDesign(workspaceId, paths, source)) return null;
   const current = () => (request.operation !== "git.clean" || untracked()) &&

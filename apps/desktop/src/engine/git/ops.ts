@@ -1120,7 +1120,7 @@ export async function stashSave(
     args.push("-m", opts.message);
   }
   if (reviewed) {
-    args.push("--", ...reviewed.paths.map(candidate => `:(top,literal)${candidate}`));
+    args.push("--pathspec-from-file=-", "--pathspec-file-nul");
   } else {
     const designDirectories = await semanticDesignDirectories({
       workspaceId: opts.workspaceId,
@@ -1143,7 +1143,8 @@ export async function stashSave(
   // (which would resolve the WRONG stash SHA → wrong restore later).
   return withStashLock(ws.repoRoot, async () => {
     const before = await currentStashTip(ws.path);
-    await runGit(ws.path, args, { beforeSpawn: reviewed?.beforeSpawn });
+    const input = reviewed?.paths.map(candidate => `:(top,literal)${candidate}\0`).join("");
+    await runGit(ws.path, args, { input, beforeSpawn: reviewed?.beforeSpawn });
     // `stash@{0}` is the freshest stash; resolve to a SHA so the caller has a
     // stable handle even if more stashes pile up.
     const { stdout } = await runGit(ws.path, ["rev-parse", "stash@{0}"]);

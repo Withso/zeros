@@ -1,6 +1,6 @@
 import path from "node:path";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
-import { checkoutPath, checkoutRefChanges, CheckoutUncertain, type CheckoutRefChange, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { checkoutPath, checkoutRefChanges, CheckoutRefused, CheckoutUncertain, type CheckoutRefChange, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { deleteBranch, moveLocalBranch } from "../git/branch";
 import { semanticDesignDirectories } from "../git/design-draft-guard";
 import { runGitRead } from "../git/git-exec";
@@ -47,14 +47,22 @@ export async function changeOwnedRef(ctx: RefContext, request: CheckoutRefChange
     await read("check-ref-format", ref);
     if (to) await read("check-ref-format", namespace + to);
     const current = ctx.watch(ref, ...(to ? [namespace + to] : []));
-    const target = await read("for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", ref);
+    const inspect = () => read("for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", ref);
+    const target = await inspect();
     if (target !== ref + "\0" + expectedTarget + "\0\n") return null;
+    let released = false;
     const checked = () => {
       ctx.beforeSpawn(() => current() && refs.owns(ctx, kind, name));
       // Retire ownership before releasing the name. A crash must not give a later reuse to this workspace.
       refs.remove(ctx, kind, name);
+      released = true;
     };
-    if (kind === "tag") await deleteTag({ workspaceId, name }, checked);
+    const recover = async (error: unknown): Promise<never> => {
+      if (released && current() && await inspect() === target && current())
+        refs.record(ctx, kind, name);
+      throw error;
+    };
+    if (kind === "tag") await deleteTag({ workspaceId, name }, checked).catch(recover);
     else {
       const held = (await read("worktree", "list", "--porcelain", "-z")).split("\0").includes("branch " + ref);
       const here = getWorkspace(workspaceId).branch === name;
@@ -67,13 +75,13 @@ export async function changeOwnedRef(ctx: RefContext, request: CheckoutRefChange
         await moveLocalBranch(root, name, to, () => {
           checked();
           if (here) ctx.renaming(name, to, head);
-        });
+        }).catch(recover);
         if (await resolve(root, namespace + to) !== expectedTarget) throw new CheckoutUncertain();
         refs.record(ctx, kind, to);
         return { name: to, sha: expectedTarget };
       }
       if (!await ancestor(root, expectedTarget, head)) return null;
-      await deleteBranch({ workspaceId, branchName: name }, checked);
+      await deleteBranch({ workspaceId, branchName: name }, checked).catch(recover);
     }
     return { name, sha: expectedTarget };
   }
@@ -86,16 +94,24 @@ export async function changeOwnedRef(ctx: RefContext, request: CheckoutRefChange
     const ws = getWorkspace(workspaceId);
     const design = await semanticDesignDirectories({ workspaceId, path: root, repoRoot: ws.repoRoot });
     const changes = (await read("status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z")).split("\0")
-      .filter(row => row && !design.some(dir => repoPathOverlapsDesignRoot(row.slice(3), dir)));
-    const extra = changes.filter(row => row.startsWith("?? "));
-    if (!changes.length || (extra.length && (!ctx.untracked() || extra.some(row => isSensitiveWorkspacePath(row.slice(3), path.posix.normalize))))) return null;
+      .filter(row => {
+        const name = row.slice(3);
+        if (!name) return false;
+        if (isSensitiveWorkspacePath(name, path.posix.normalize) || name.split("/").some(part => part.toLowerCase() === ".zeros")) {
+          // Even a path-limited stash records the entire staged index as its second parent.
+          if (row[0] !== " " && row[0] !== "?") throw new CheckoutRefused("private-files-staged");
+          return false;
+        }
+        return !design.some(dir => repoPathOverlapsDesignRoot(name, dir));
+      });
+    const extra = changes.some(row => row.startsWith("?? "));
+    if (extra && !ctx.untracked()) throw new CheckoutRefused("untracked-files-not-granted");
     const paths = changes.map(row => row.slice(3));
-    if (paths.length > 50 || paths.join("").length > 8192 ||
-        paths.some(name => !checkoutPath.safeParse(name).success || !regularPath(root, name, true))) return null;
+    if (!paths.length || paths.some(name => !checkoutPath.safeParse(name).success || !regularPath(root, name, true))) return null;
     const filesCurrent = ctx.watchFiles(paths);
     const { stashRef } = await stashSave({ workspaceId, message: params.message }, {
-      paths, includeUntracked: extra.length > 0,
-      beforeSpawn: () => ctx.beforeSpawn(() => current() && filesCurrent() && (!extra.length || ctx.untracked())),
+      paths, includeUntracked: extra,
+      beforeSpawn: () => ctx.beforeSpawn(() => current() && filesCurrent() && (!extra || ctx.untracked())),
     });
     const after = await stack();
     if (after[0] !== stashRef || before.includes(stashRef) || after.length !== before.length + 1 ||
@@ -115,7 +131,7 @@ export async function changeOwnedRef(ctx: RefContext, request: CheckoutRefChange
   if (!("expectedHead" in params) || head !== params.expectedHead ||
       await read("status", "--porcelain=v1", "--untracked-files=no")) return null;
   const hasExtra = !!await resolve(root, stashRef + "^3") && !!await read("ls-tree", "-r", "--name-only", stashRef + "^3");
-  if (hasExtra && !ctx.untracked()) return null;
+  if (hasExtra && !ctx.untracked()) throw new CheckoutRefused("untracked-files-not-granted");
   const pop = request.operation === "git.stashPop";
   const apply = pop ? stashPop : applyStash;
   await apply({ workspaceId, stashRef }, () => ctx.beforeSpawn(() => owned() && (!hasExtra || ctx.untracked())));

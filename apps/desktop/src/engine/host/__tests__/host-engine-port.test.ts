@@ -1894,7 +1894,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
   }
 
   async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway(), rows: RemoteAgentRow[] = [],
-    agent = { provider: "claude", version: "2.1.341" }) {
+    agent = { provider: "claude", version: "2.1.341" }, terminals?: HostTerminals) {
     host?.release();
     host = null;
     // The pinned runtime: checked against its digest before each session opens.
@@ -1909,7 +1909,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
       composeServices: profile => composeHostServices(profile, {
         hostId: HOST, profileId: PROFILE,
-        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, undefined, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
+        createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, terminals, undefined, undefined, inventory, { gateway: fake.factory, tripwire }),
       }),
     });
     // A restarted host keeps the approval it had.
@@ -2005,6 +2005,44 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(await a.operate("AGENT_COMPACT", destination, { chatId, turnId })).toEqual({ chatId, turnId, started: true });
       expect(fake.gateway.compactContext).toHaveBeenCalledExactlyOnceWith("claude", "session-1");
       await Promise.all([a.client.close(), b.client.close()]);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it.each(["terminal", "agent"])("allows rebase helpers (%s) only on the managed branch", async helper => {
+    const w = world();
+    let end!: () => void;
+    const spawn = vi.fn(() => ({ write() {}, resize() {}, kill() { end(); }, onData() {}, onExit(fn: () => void) { end = fn; } }));
+    const { running, fake } = await served(w, undefined, undefined, undefined, undefined, new HostTerminals(spawn));
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      await a.client.call("snapshot", {});
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+      const cwd = getWorkspaceById(native)!.path;
+      fs.writeFileSync(path.join(cwd, "README.md"), "ours");
+      git(cwd, "commit", "-qam", "ours");
+      fs.writeFileSync(path.join(w.repo, "README.md"), "theirs");
+      git(w.repo, "commit", "-qam", "theirs");
+      expect(() => git(cwd, "rebase", git(w.repo, "rev-parse", "HEAD"))).toThrow();
+      const file = path.join(git(cwd, "rev-parse", "--absolute-git-dir"), "rebase-merge", "head-name");
+      const name = fs.readFileSync(file);
+      const start = () => helper === "agent" ? a.operate("AGENT_PROMPT", destination, { chatId, prompt: "resolve" })
+        : a.operate("PTY_CREATE", destination, { cols: 80, rows: 24 });
+      fs.writeFileSync(file, "refs/heads/main\n");
+      await expect(start()).rejects.toThrow();
+      fs.writeFileSync(file, name);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(fake.state.opened).toHaveLength(0);
+      await start();
+      if (helper === "agent") await vi.waitFor(() => expect(fake.state.opened[0]?.cwd).toBe(cwd));
+      else expect(spawn).toHaveBeenCalledWith(cwd, expect.anything(), expect.any(Function));
+      await a.client.close();
     } finally {
       await running.stop();
     }
