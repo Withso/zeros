@@ -8,6 +8,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
+import { toast } from "../../shared/ui/primitives/elements";
 import { Field } from "../../shared/ui/primitives/field";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../shared/ui/primitives/select";
@@ -25,14 +26,11 @@ type Members = ReturnType<typeof useOrganizationMembers>;
 type Organization = NonNullable<RemoteMachineDetail["organization"]>;
 const NO_ACCESS = "Your account no longer has access to this computer. Ask its administrator.";
 
-/**
- * Who may use one of the organization's computers, for its administrators.
- * `manage`: also Projects… and Remove, which wait for approval of their words.
- */
-export function MachinePeoplePage({ machine, surfaceActive = true, manage = false }: { machine: RemoteMachine; surfaceActive?: boolean; manage?: boolean }) {
+/** Who may use one of the organization's computers, for its administrators. */
+export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: RemoteMachine; surfaceActive?: boolean }) {
   const read = useMachineDetail(machine.machineId, surfaceActive), me = useMyUserId();
   const members = useOrganizationMembers(machine.organizationId, surfaceActive);
-  const [busy, setBusy] = useState<string | null>(null), [failure, setFailure] = useState<{ in: "people" | "rules"; text: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ kind: "add" } | { kind: "projects" | "remove"; person: MachinePerson } | null>(null);
   const offline = useId(), chats = useId();
   const detail = read.data;
@@ -44,24 +42,20 @@ export function MachinePeoplePage({ machine, surfaceActive = true, manage = fals
 
   const { settings, people, organization } = detail;
   /** Shows what Zeros holds afterwards, whichever way it went: someone else may have changed it at the same time. */
-  const save = async (where: "people" | "rules", what: string, change: () => Promise<void>): Promise<string | null> => {
+  const save = async (what: string, change: () => Promise<void>): Promise<boolean> => {
     setBusy(what);
-    setFailure(null);
-    let text: string | null = null;
-    try { await change(); } catch (error) { text = machineFailure(error); }
+    let refused: string | null = null;
+    try { await change(); } catch (error) { refused = machineFailure(error); }
     await read.reload().catch(() => undefined);
     setBusy(null);
-    if (text && where === "rules") setFailure({ in: where, text });
-    return text;
+    if (refused) toast.error(refused);
+    return !refused;
   };
-  const setPerson = (person: MachinePerson, next: Parameters<typeof termsOf>[0]) => save("people", person.accountId, () =>
+  const setPerson = (person: MachinePerson, next: Parameters<typeof termsOf>[0]) => save(person.accountId, () =>
     controlPlane.setMachinePerson(machine.machineId, person.accountId, {
       ...next, expected: termsOf(person), ...(next.trusted && !settings.trustedPeople && { allowTrust: true as const }),
     }));
-  const setLevel = async (person: MachinePerson, level: Level) => {
-    const text = level === levelOf(person) ? null : await setPerson(person, withLevel(person, level));
-    if (text) setFailure({ in: "people", text });
-  };
+  const setLevel = (person: MachinePerson, level: Level) => { if (level !== levelOf(person)) void setPerson(person, withLevel(person, level)); };
   const projectNames = new Map(organization?.projects.map(project => [project.projectId, project.name]));
   const twins = sameNames(people);
   const others = organization?.members.filter(member => !people.some(person => person.accountId === member.accountId)) ?? [];
@@ -69,7 +63,6 @@ export function MachinePeoplePage({ machine, surfaceActive = true, manage = fals
   return (
     <>
       <SettingsGroup title="People" description="Limited: files and Git. Trusted: agents and terminals too.">
-        {failure?.in === "people" && <MessageRow tone="error" role="alert" flush>{failure.text}</MessageRow>}
         {people.map(person => {
           const name = personName(person.name), member = members?.get(person.accountId), level = levelOf(person), owner = member?.role === "owner";
           const projects = person.projects.map(project => projectNames.get(project.projectId)).filter(Boolean).join(", ");
@@ -85,16 +78,12 @@ export function MachinePeoplePage({ machine, surfaceActive = true, manage = fals
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuRadioGroup value={level} onValueChange={value => void setLevel(person, value as Level)}>
+                    <DropdownMenuRadioGroup value={level} onValueChange={value => setLevel(person, value as Level)}>
                       {Object.entries(LEVELS).map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}
                     </DropdownMenuRadioGroup>
-                    {manage && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem onSelect={() => setDialog({ kind: "projects", person })}>Projects…</DropdownMenuItem>
-                        <DropdownMenuItem variant="destructive" onSelect={() => setDialog({ kind: "remove", person })}>Remove</DropdownMenuItem>
-                      </>
-                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={() => setDialog({ kind: "projects", person })}>Projects…</DropdownMenuItem>
+                    <DropdownMenuItem variant="destructive" onSelect={() => setDialog({ kind: "remove", person })}>Remove</DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
@@ -104,7 +93,6 @@ export function MachinePeoplePage({ machine, surfaceActive = true, manage = fals
         <SettingsAddRow label="Add person" disabled={busy !== null || !others.length} onClick={() => setDialog({ kind: "add" })} />
       </SettingsGroup>
       <SettingsGroup title="Rules">
-        {failure?.in === "rules" && <MessageRow tone="error" role="alert" flush>{failure.text}</MessageRow>}
         <SettingsRow label="Works offline for" htmlFor={offline} hint="Then it stops until it can check who has access.">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -114,7 +102,7 @@ export function MachinePeoplePage({ machine, surfaceActive = true, manage = fals
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuRadioGroup value={String(settings.maxAgeMs)} onValueChange={value => {
-                if (Number(value) !== settings.maxAgeMs) void save("rules", "offline", () =>
+                if (Number(value) !== settings.maxAgeMs) void save("offline", () =>
                   controlPlane.setMachineRules(machine.machineId, { maxAgeMs: Number(value), expected: { maxAgeMs: settings.maxAgeMs! } }));
               }}>
                 {offlineChoices(settings.maxAgeMs).map(({ ms, label }) => <DropdownMenuRadioItem key={ms} value={String(ms)}>{label}</DropdownMenuRadioItem>)}
@@ -123,13 +111,13 @@ export function MachinePeoplePage({ machine, surfaceActive = true, manage = fals
           </DropdownMenu>
         </SettingsRow>
         <SettingsRow label="Offline chats" htmlFor={chats} hint="Members may save this machine’s chats on their devices.">
-          <Switch id={chats} checked={settings.offlineHistory === "allowed"} disabled={busy !== null} onCheckedChange={allowed => void save("rules", "chats", () =>
+          <Switch id={chats} checked={settings.offlineHistory === "allowed"} disabled={busy !== null} onCheckedChange={allowed => void save("chats", () =>
             controlPlane.setMachineRules(machine.machineId, { offlineHistory: allowed ? "allowed" : "prohibited", expected: { offlineHistory: settings.offlineHistory } }))} />
         </SettingsRow>
       </SettingsGroup>
       {dialog?.kind === "add" && organization && (
         <PersonDialog organization={organization} others={others} members={members} onClose={() => setDialog(null)} onSave={(accountId, projects) =>
-          save("people", accountId, () => controlPlane.setMachinePerson(machine.machineId, accountId, { ...withProjects(NOBODY, projects), expected: null }))} />
+          save(accountId, () => controlPlane.setMachinePerson(machine.machineId, accountId, { ...withProjects(NOBODY, projects), expected: null }))} />
       )}
       {dialog?.kind === "projects" && organization && (
         <PersonDialog organization={organization} person={people.find(person => person.accountId === dialog.person.accountId) ?? dialog.person} members={members}
@@ -137,7 +125,7 @@ export function MachinePeoplePage({ machine, surfaceActive = true, manage = fals
       )}
       {dialog?.kind === "remove" && (
         <RemoveDialog name={personName(dialog.person.name)} onClose={() => setDialog(null)}
-          onRemove={() => save("people", dialog.person.accountId, () => controlPlane.removeMachinePerson(machine.machineId, dialog.person.accountId))} />
+          onRemove={() => save(dialog.person.accountId, () => controlPlane.removeMachinePerson(machine.machineId, dialog.person.accountId))} />
       )}
     </>
   );
@@ -158,19 +146,17 @@ function Loading() {
 /** Adds someone, or changes the projects of `person`. What was chosen stays when saving is refused. */
 function PersonDialog({ organization, others = [], person, members, onSave, onClose }: {
   organization: Organization; others?: Organization["members"]; person?: MachinePerson; members: Members;
-  onSave(accountId: string, projectIds: string[], person?: MachinePerson): Promise<string | null>; onClose(): void;
+  onSave(accountId: string, projectIds: string[], person?: MachinePerson): Promise<boolean>; onClose(): void;
 }) {
   const [accountId, setAccountId] = useState(person?.accountId ?? "");
   const [chosen, setChosen] = useState<readonly string[]>(() => person?.projects.map(project => project.projectId) ?? []);
-  const [saving, setSaving] = useState(false), [message, setMessage] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const twins = sameNames(others);
   const submit = async () => {
     setSaving(true);
-    setMessage(null);
-    const refused = await onSave(accountId, organization.projects.map(project => project.projectId).filter(id => chosen.includes(id)), person);
+    const saved = await onSave(accountId, organization.projects.map(project => project.projectId).filter(id => chosen.includes(id)), person);
     setSaving(false);
-    if (refused) setMessage(refused);
-    else onClose();
+    if (saved) onClose();
   };
   return (
     <Dialog open onOpenChange={open => { if (!open && !saving) onClose(); }}>
@@ -180,7 +166,6 @@ function PersonDialog({ organization, others = [], person, members, onSave, onCl
           <DialogDescription>{person ? "They see workspaces in these projects only." : "They start as Limited: files and Git."}</DialogDescription>
         </DialogHeader>
         <DialogBody>
-          {message && <MessageRow tone="error" role="alert" flush>{message}</MessageRow>}
           {!person && (
             <Field label="Person">
               <Select value={accountId} onValueChange={setAccountId} disabled={saving}>
@@ -204,7 +189,7 @@ function PersonDialog({ organization, others = [], person, members, onSave, onCl
           )}
           <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
             <legend className="text-fg1 mb-2 p-0 text-xs leading-4.5 font-medium">Projects</legend>
-            {!organization.projects.length && <p className="text-fg3 m-0 text-xs">This organization has no projects yet.</p>}
+            {!organization.projects.length && <SettingsEmpty title="This organization has no projects yet." />}
             <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
               {organization.projects.map(({ projectId, name }) => (
                 <Checkbox key={projectId} label={name} checked={chosen.includes(projectId)} disabled={saving}
@@ -222,14 +207,13 @@ function PersonDialog({ organization, others = [], person, members, onSave, onCl
   );
 }
 
-function RemoveDialog({ name, onRemove, onClose }: { name: string; onRemove(): Promise<string | null>; onClose(): void }) {
-  const [removing, setRemoving] = useState(false), [message, setMessage] = useState<string | null>(null);
+function RemoveDialog({ name, onRemove, onClose }: { name: string; onRemove(): Promise<boolean>; onClose(): void }) {
+  const [removing, setRemoving] = useState(false);
   const remove = async () => {
     setRemoving(true);
-    const refused = await onRemove();
+    const removed = await onRemove();
     setRemoving(false);
-    if (refused) setMessage(refused);
-    else onClose();
+    if (removed) onClose();
   };
   return (
     <Dialog open onOpenChange={open => { if (!open && !removing) onClose(); }}>
@@ -238,7 +222,6 @@ function RemoveDialog({ name, onRemove, onClose }: { name: string; onRemove(): P
           <DialogTitle>Remove {name}?</DialogTitle>
           <DialogDescription>They lose access to this computer now. Their workspaces stay, for you to give to someone else.</DialogDescription>
         </DialogHeader>
-        {message && <DialogBody><MessageRow tone="error" role="alert" flush>{message}</MessageRow></DialogBody>}
         <DialogFooter>
           <Button variant="secondary" disabled={removing} onClick={onClose}>Cancel</Button>
           <Button variant="destructive" loading={removing} onClick={() => void remove()}>Remove</Button>

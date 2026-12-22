@@ -127,6 +127,7 @@ export interface AgentModelSelection {
   modelLabel?: string;
 }
 
+const NO_AGENTS: BridgeRegistryAgent[] = [];
 /** Catalog groups follow the provider display order. Unknowns follow. */
 const familyOrder = (family: string) => isAgentProviderId(family) ? AGENT_PROVIDER_IDS.indexOf(family) : 9;
 const familyTitle = (family: string) => isAgentProviderId(family) ? AGENT_PROVIDERS[family].productName : "";
@@ -145,7 +146,12 @@ interface AgentGroup {
   agent: BridgeRegistryAgent;
   family: string;
   models: ModelOption[];
+  /** Why none of them can be picked. */
+  reason?: string;
 }
+
+/** An agent of another computer, with the models that computer lists. */
+export type OfferedAgent = Pick<BridgeRegistryAgent, "id" | "name"> & Pick<AgentGroup, "models" | "reason">;
 
 /** One flattened, searchable model row. */
 interface Row {
@@ -153,6 +159,7 @@ interface Row {
   family: string;
   model: ModelOption;
   unavailable?: boolean;
+  reason?: string;
 }
 
 function effortLevelsForRow(row: Row) {
@@ -192,6 +199,7 @@ function groupTitle(agent: BridgeRegistryAgent, family: string): string {
 
 export function AgentModelMenu({
   agents: agentsProp,
+  offered,
   agentsPending = false,
   organizationLocal = false,
   initialize = null,
@@ -213,6 +221,9 @@ export function AgentModelMenu({
   /** Registry snapshot override (the dispatcher passes its own). When
    *  omitted, the shared agents cache is used (the chat composer). */
   agents?: BridgeRegistryAgent[] | null;
+  /** The whole list, as another computer gives it. This Mac's own agents,
+   *  favorites, model options and Settings then have no part in the menu. */
+  offered?: readonly OfferedAgent[];
   /** The workspace's registry has not answered yet (a cloud workspace still waking). */
   agentsPending?: boolean;
   organizationLocal?: boolean;
@@ -254,7 +265,7 @@ export function AgentModelMenu({
 }) {
   const snapshot = useAgentsSnapshot();
   const { isEnabled } = useEnabledAgents();
-  const registry: BridgeRegistryAgent[] | null = agentsProp !== undefined ? agentsProp : snapshot;
+  const registry: BridgeRegistryAgent[] | null = offered ? NO_AGENTS : agentsProp !== undefined ? agentsProp : snapshot;
   const hasOpenCode = registry?.some(agent => agent.id === "opencode") ?? false;
   const selectedOpenCodeModels = useSelectedOpenCodeModels(hasOpenCode);
   const selectedModelsByAgent = useMemo(() => hasOpenCode
@@ -310,6 +321,8 @@ export function AgentModelMenu({
   // Only confirmed connections supply selectable models. The chat's persisted
   // identity stays on the trigger while its provider needs configuration.
   const groups = useMemo<AgentGroup[]>(() => {
+    if (offered) return offered.map(({ id, name, models, reason }) => ({ agent: { id, name } as BridgeRegistryAgent, family: agentFamily(id), reason,
+      models: models.map(model => ({ ...model, effortLevels: [], supportsFast: false })) }));
     const fromRegistry = (registry ?? [])
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
       .map((agent) => {
@@ -347,7 +360,7 @@ export function AgentModelMenu({
     return fromRegistry.sort(
         (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
-  }, [organizationLocal, registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
+  }, [offered, organizationLocal, registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
     liveModel, accountAgent, accountModels, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
 
   const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
@@ -392,7 +405,7 @@ export function AgentModelMenu({
   // Empty search intentionally returns no cmdk rows: the selected-model
   // browser below is the sole default row.
   const rows = useMemo<Row[]>(() => {
-    if (!searching) return [];
+    if (!searching && !offered) return [];
     const q = search.trim().toLowerCase();
     return groups
       .flatMap((g) =>
@@ -400,7 +413,8 @@ export function AgentModelMenu({
           agent: g.agent,
           family: g.family,
           model,
-          unavailable: rowUnavailable(g.agent, model),
+          reason: g.reason,
+          unavailable: offered ? !!g.reason : rowUnavailable(g.agent, model),
         })),
       )
       .filter(
@@ -409,13 +423,13 @@ export function AgentModelMenu({
           r.model.value.toLowerCase().includes(q) ||
           agentTitle(r.agent, r.family).toLowerCase().includes(q),
       );
-  }, [groups, search, searching, rowUnavailable]);
+  }, [groups, offered, search, searching, rowUnavailable]);
 
   // The row carrying the ✓: the current agent's current model (null model ⇒
   // its effective favorite, matching what the trigger pill displays).
   const activeModel =
     value?.model ??
-    (value?.agentId ? effectiveFavoriteModel(value.agentId) : null);
+    (value?.agentId && !offered ? effectiveFavoriteModel(value.agentId) : null);
 
   // Retain a retired model only for a confirmed connected provider. A signed-
   // out chat keeps its identity on the pill, with other connected providers
@@ -466,7 +480,7 @@ export function AgentModelMenu({
         }
       : null;
   const canConfigureActive =
-    (!!activeAccountCatalog || (!liveModel && !currentManaged)) &&
+    !offered && (!!activeAccountCatalog || (!liveModel && !currentManaged)) &&
     !!value?.agentId &&
     !!activeModel &&
     !activeRow?.unavailable &&
@@ -485,7 +499,7 @@ export function AgentModelMenu({
   // Favorites, resolved against what can run here. The store seeds and
   // keeps them; the picker only reads.
   const dock = useFavorites();
-  const favoriteRows = dock.entries.map((entry) => {
+  const favoriteRows = (offered ? [] : dock.entries).map((entry) => {
     const group = groups.find((candidate) => candidate.agent.id === entry.agentId) ??
       groups.find((candidate) => candidate.family !== "" && candidate.family === agentFamily(entry.agentId));
     const model = group?.models.find((option) => option.value === entry.model);
@@ -694,7 +708,7 @@ export function AgentModelMenu({
         data-model-picker
         className={cn(
           "bg-bg1 flex max-h-[var(--radix-popover-content-available-height)] flex-col overflow-y-auto px-1 pt-1 pb-0",
-          MODEL_PICKER_WIDTH,
+          MODEL_PICKER_WIDTH, offered && "pb-1",
         )}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -744,7 +758,7 @@ export function AgentModelMenu({
               }}
             >
               {searching && <CommandEmpty>No models match “{search.trim()}”</CommandEmpty>}
-              {searching ? rows.map((row, index) => {
+              {searching || offered ? rows.map((row, index) => {
                 const isActive = currentFamily === row.family && activeModel === row.model.value;
                 const key = `${row.agent.id}:${row.model.value}`;
                 return (
@@ -762,7 +776,7 @@ export function AgentModelMenu({
                       isActive={isActive}
                       redirects={redirectCrossAgent && row.family !== currentFamily}
                       showIcon={false}
-                      showCheck={false}
+                      showCheck={!!offered}
                       highlightMode={hlMode}
                       showCmdkSelection={showCmdkSelection}
                       onPick={() => pick(row)}
@@ -868,13 +882,13 @@ export function AgentModelMenu({
             </div>
           )}
         </div>
-        <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
+        {!offered && <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
           <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => openSettings("models")}>
             <Settings aria-hidden="true" className="size-3.5" />
             Edit
           </Button>
           {favoriteRows.length > 0 && <Kbd className="ml-auto gap-0" aria-label={`Control Command 1 to ${favoriteRows.length}: switch favorite`}>{shortcutRange}</Kbd>}
-        </div>
+        </div>}
         {footer}
       </PopoverContent>
     </Popover>
@@ -980,6 +994,7 @@ function favoriteMetadata(agentId: string, model: string): string[] {
 }
 
 function unavailableReason(row: Row): string {
+  if (row.reason) return row.reason;
   if (row.agent.cloud) return cloudFailureMessage(row.agent.cloud);
   if (row.agent.bedrockRegion && !bedrockSupportsModel(row.model.value)) return "Unavailable on Amazon Bedrock.";
   return isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.";

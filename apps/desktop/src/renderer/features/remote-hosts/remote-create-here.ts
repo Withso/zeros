@@ -4,8 +4,10 @@ import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues"
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { toast } from "../../shared/ui/primitives/elements";
+import { fallbackChatTitle } from "../agent/chat-title";
 import { openRemoteWorkspace } from "./open-remote-workspace";
-import { RemoteCreates, type RemoteCreateFlow } from "./remote-create";
+import { refusalText } from "./remote-chat-words";
+import { REMOTE_TITLE_MAX_LENGTH, RemoteCreates, type RemoteCreateFlow } from "./remote-create";
 import { remoteDraftKey, RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 
 /**
@@ -16,7 +18,9 @@ import { remoteDraftKey, RemoteCreateDrafts, type RemoteDraftScope } from "./rem
 export type CreateScope = RemoteDraftScope & { repositoryId: string };
 interface First { scope: CreateScope; text: string; choice: Partial<RemoteChatChoice>; /** Leaves the message in the chat, unsent. */ hold: boolean }
 
-const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First>(), waiting = new Set<RemoteCreateFlow>();
+const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First>();
+/** With whether its computer was connected when the person was last told. */
+const waiting = new Map<RemoteCreateFlow, boolean>();
 export const createDrafts = new RemoteCreateDrafts();
 const listeners = new Set<() => void>();
 let shown: string | null = null, version = 0;
@@ -39,7 +43,7 @@ export const createFor = (scope: RemoteDraftScope) => creates.latest(scope);
 export function retainCreates(hostIds: ReadonlySet<string>): void {
   creates.retainHosts(hostIds);
   createDrafts.retainHosts(hostIds);
-  for (const flow of waiting) if (flow.snapshot().phase === "stopped") waiting.delete(flow);
+  for (const flow of waiting.keys()) if (flow.snapshot().phase === "stopped") waiting.delete(flow);
   changed();
 }
 export function retainCreateAccount(account: string): void {
@@ -59,8 +63,10 @@ export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<F
   const bridge = activeRemoteHostBridge();
   if (!bridge) return;
   const { hostId, repositoryId } = scope, text = createDrafts.get(scope)?.text ?? "";
+  // Named from its own words: Zeros' title service never gets a message for another computer. The computer names the workspace after it.
+  const title = fallbackChatTitle(text)?.slice(0, REMOTE_TITLE_MAX_LENGTH);
   const flow = creates.begin(scope, crypto.randomUUID(), bridge, {
-    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", agentId, ...(baseBranch && { baseBranch }),
+    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", agentId, ...(title && { title }), ...(baseBranch && { baseBranch }),
   });
   if (!flow) return;
   firsts.set(flow, { scope, text, choice, hold });
@@ -68,37 +74,70 @@ export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<F
   void settle(flow, flow.run());
 }
 
+const connectedTo = (flow: RemoteCreateFlow) => !!activeRemoteHostBridge()?.host(flow.snapshot().input.hostId)?.connected;
 /** A lost answer is asked for by its own id at once, and again whenever the computer comes back. */
 async function settle(flow: RemoteCreateFlow, work: Promise<unknown>, ask = true): Promise<void> {
   await work.catch(() => undefined);
-  const { phase, input } = flow.snapshot();
+  const { phase } = flow.snapshot();
   waiting.delete(flow);
   if (phase === "done") return deliver(flow);
-  if (phase !== "waiting") return changed();
-  if (ask && activeRemoteHostBridge()?.host(input.hostId)?.connected) return settle(flow, flow.recover(), false);
-  waiting.add(flow);
+  if (phase !== "waiting") return tell(flow);
+  if (ask && connectedTo(flow)) return settle(flow, flow.recover(), false);
+  waiting.set(flow, connectedTo(flow));
+  tell(flow);
+}
+
+export interface CreateTrouble { message: string; action?: { label: string; onClick(): void } }
+/** What a create that did not simply finish says, and what the person can do. Never a second create by itself. */
+export function createTrouble(flow: RemoteCreateFlow): CreateTrouble | null {
+  const { phase, steps, workspaceId, input: { hostId } } = flow.snapshot(), host = activeRemoteHostBridge()?.host(hostId), name = host?.name ?? "That computer";
+  const again = { label: "Start over", onClick: () => dropCreate(flow) };
+  if (phase === "failed") {
+    const failed = Object.values(steps).find(step => step.status === "failed"), reason = failed?.status === "failed" ? failed.reason : undefined;
+    return {
+      message: reason === "agent-unavailable" ? `That agent can’t start on ${name} now.` : refusalText(reason),
+      ...(workspaceId && { action: { label: "Open workspace", onClick: () => { openCreated(flow); dropCreate(flow); } } }),
+    };
+  }
+  if (phase === "interrupted" || phase === "unreadable") return { message: `${name} may have made the workspace. Look for it in the sidebar first.`, action: again };
+  if (phase !== "waiting") return null;
+  if (!host?.connected) return { message: `Waiting for ${name}. It may have made the workspace.` };
+  const actions = flow.stepActions(steps.workspace.status === "uncertain" ? "workspace" : "chat");
+  if (actions.includes("retry")) return { message: `${name} never got this.`, action: { label: "Try again", onClick: () => retryCreate(flow) } };
+  return { message: `No answer came back. ${name} may have made the workspace.`, action: actions.includes("check-status") ? { label: "Check again", onClick: () => checkCreate(flow) } : again };
+}
+const toastOf = (flow: RemoteCreateFlow) => `remote-create:${flow.snapshot().input.chatId}`;
+/** Said once when it happens, and again when Create is pressed meanwhile. */
+export function tell(flow: RemoteCreateFlow): void {
+  const trouble = createTrouble(flow);
+  // Nothing has failed while the answer may still come.
+  if (trouble) toast[flow.snapshot().phase === "failed" ? "error" : "info"](trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
   changed();
 }
-const online = new Set<string>();
 onRemoteRouterChange(() => {
-  const bridge = activeRemoteHostBridge();
-  for (const flow of waiting) {
-    const { hostId } = flow.snapshot().input, connected = !!bridge?.host(hostId)?.connected;
-    if (connected && !online.has(hostId)) void settle(flow, flow.recover(), false);
-  }
-  for (const { input: { hostId } } of creates.list()) {
-    if (bridge?.host(hostId)?.connected) online.add(hostId); else online.delete(hostId);
+  for (const [flow, before] of [...waiting]) {
+    const connected = connectedTo(flow);
+    if (connected === before) continue;
+    waiting.set(flow, connected);
+    if (!connected) tell(flow);
+    else {
+      toast.dismiss(toastOf(flow));
+      void settle(flow, flow.recover(), false);
+    }
   }
 });
 
 export const checkCreate = (flow: RemoteCreateFlow) => void settle(flow, flow.recover(), false);
 export function retryCreate(flow: RemoteCreateFlow): void {
+  const first = firsts.get(flow)!;
+  first.text = createDrafts.get(first.scope)?.text ?? "";
   const { steps } = flow.snapshot();
   const step = (["workspace", "chat"] as const).find(name => steps[name].status === "uncertain");
   void settle(flow, step ? flow.retryStep(step) : flow.again());
 }
 /** The person looked, and goes on without it. */
 export function dropCreate(flow: RemoteCreateFlow): void {
+  toast.dismiss(toastOf(flow));
   waiting.delete(flow);
   creates.abandon(firsts.get(flow)!.scope);
   changed();
@@ -113,6 +152,8 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   const { workspaceId, input: { hostId, chatId } } = flow.snapshot(), { scope, text, choice, hold } = firsts.get(flow)!;
   const bridge = activeRemoteHostBridge(), target = { hostId, workspaceId: workspaceId! };
   if (!bridge) return;
+  // Its computer has named the workspace after the chat since the list was read.
+  if (flow.snapshot().input.title) void bridge.rows.refresh(hostId);
   const chatKey = remoteScopedId(target, chatId), destination = { kind: "workspace" as const, ...target };
   // The chat keeps the choice for what follows. The first message carries it too, in case this is lost.
   for (const [operation, change] of [["AGENT_SET_MODE", { modeId: choice.modeId }], ["AGENT_SET_MODEL", { modelId: choice.modelId }]] as const)
@@ -128,6 +169,7 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   if (createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
   const here = shown === remoteDraftKey(scope);
   creates.abandon(scope);
+  toast.dismiss(toastOf(flow));
   changed();
   if (here) return void openRemoteWorkspace(chatKey);
   toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(chatKey) } });

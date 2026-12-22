@@ -1,11 +1,15 @@
 import { useEffect, useState } from "react";
-import { Cloud, Laptop, TriangleAlert } from "lucide-react";
+import { Cloud, Laptop, Server, TriangleAlert } from "lucide-react";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { PopoverTrigger } from "../../shared/ui/primitives/popover";
 import { ContextMenu, ContextMenuTrigger } from "../../shared/ui/primitives/context-menu";
 import { hasWorkspaceLinkActions, WorkspaceNumberMenuContent, type WorkspaceLinkActions } from "./workspace-link-actions";
 
-export type WorkspacePlacement = "local" | "cloud";
+/** Where a workspace runs. `remote` is another computer. */
+export const WORKSPACE_PLACEMENTS = {
+  local: { Icon: Laptop, label: "Local" }, cloud: { Icon: Cloud, label: "Cloud" }, remote: { Icon: Server, label: "Remote" },
+} as const;
+export type WorkspacePlacement = keyof typeof WORKSPACE_PLACEMENTS;
 
 /** A workspace's details are ephemeral: they close when the workspace page
  * is hidden and stay closed when it returns. */
@@ -23,7 +27,7 @@ const IDENTITY_CLS = "text-fg1 -ml-1.5 min-w-0 max-w-full gap-1.5";
 /** The title, which is the first chat's name, stays out of sight: the session
  * crumbs beside the identity already show it. */
 function IdentityContent({ name, placement }: { name: string; placement: WorkspacePlacement }) {
-  const Icon = placement === "cloud" ? Cloud : Laptop;
+  const { Icon } = WORKSPACE_PLACEMENTS[placement];
   return (
     <>
       <Icon className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" data-workspace-placement={placement} />
@@ -45,7 +49,7 @@ function describedFolder(folder: string | undefined, name: string, title: string
 }
 
 /** Where the workspace lives, then its name (`w-310`): a laptop for every
- * Local workspace (branch, folder or unpublished), a cloud for cloud. One ghost
+ * Local workspace (branch, folder or unpublished), a cloud for cloud, a server for another computer. One ghost
  * control inside a Popover that opens the workspace's details. Its tooltip and
  * accessible name carry the title, which matches the sidebar; a Local
  * workspace's tooltip also names its folder (`Fix login · w-310 · lupine-1a2b`). */
@@ -69,7 +73,7 @@ export function WorkspaceIdentityTrigger({ name, title, placement, open, warning
       // The Tooltip stamps its own data-state on this button, so the open
       // fill keys off aria-expanded, which only the popover sets.
       className={`${IDENTITY_CLS} aria-expanded:bg-selected-bg aria-expanded:text-fg1`}
-      aria-label={`${name}${described ? `, ${described}` : ""}, ${placement === "cloud" ? "Cloud" : "Local"} workspace${warning ? `, ${warning}` : ""}`}
+      aria-label={`${name}${described ? `, ${described}` : ""}, ${WORKSPACE_PLACEMENTS[placement].label} workspace${warning ? `, ${warning}` : ""}`}
       data-workspace-identity=""
     >
       <IdentityContent name={name} placement={placement} />

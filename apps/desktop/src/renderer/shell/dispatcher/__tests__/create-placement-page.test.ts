@@ -268,6 +268,24 @@ describe("Create placement control", () => {
     createDrafts.clear();
   });
 
+  it("comes back to the chosen computer after Settings, also when Create was opened from a repository", () => {
+    s.machines = [{ hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true }];
+    s.owners = { "host-a": ORG };
+    let project: string | null = "local-zeros";
+    s.dispatch.mockImplementation((action: { type: string; projectId?: string | null }) => { if (action.type === "OPEN_CREATE_PAGE") project = action.projectId ?? null; });
+    render(project);
+    act(() => { container.querySelector('[aria-label="Run on"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    act(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!.click());
+    act(() => root!.unmount());
+    root = createRoot(container);
+    render(project);
+    expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
+    // A repository opened from the sidebar after that is on this Mac again.
+    render("local-zeros");
+    expect(container.querySelector("[data-remote]")).toBeNull();
+    s.dispatch.mockReset();
+  });
+
   it("is a two-state This Mac / Cloud control at the end of the project row", () => {
     render();
     const list = control();

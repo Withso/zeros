@@ -12,8 +12,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { runCliAccount } from "../../../src/cli-account";
 import { githubQuestionText } from "../../../shared/remote-github-confirmation";
+import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
 import { ownerJourney, type OwnerResult, type Questions } from "./live-shared-desktop";
+import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
 import { peer } from "./live-shared-peer";
 import { localRelay } from "./recovery-fixture";
 import { handover } from "./relay-journey-handover";
@@ -21,10 +23,10 @@ import { handover } from "./relay-journey-handover";
 const LEASE = "zd-1/0123456789ab", PRELOAD = join(__dirname, "fixtures/preview-fetch.mjs");
 const DATABASE = process.env.TEST_DATABASE_URL;
 const DELAY = Number(process.env.ZEROS_JOURNEY_DELAY ?? 0);
-type Options = { window?: number; delay?: number; withhold?: boolean };
+type Options = { window?: number; delay?: number; withhold?: boolean; clicks?: boolean };
 type Result = { ok: boolean; step: string; reason?: string; seconds: Record<string, number>; checks: Record<string, boolean>; planted: string[]; room: string; released: boolean; signedOut: number; cleaned: boolean };
 
-async function rehearse({ window: seconds, delay = DELAY, withhold = false }: Options = {}) {
+async function rehearse({ window: seconds, delay = DELAY, withhold = false, clicks = false }: Options = {}) {
   const relay = await localRelay({ minutes: 15, answering: false });
   const preview = await livePreview(relay.issuer, LEASE, DATABASE!);
   onTestFinished(() => preview.close());
@@ -45,6 +47,9 @@ async function rehearse({ window: seconds, delay = DELAY, withhold = false }: Op
   const owner = peer({ home: ownerHome, lease: LEASE, login, account: preview.people.a.id, relay: relay.origin,
     ask: async (...question) => { asked.push(githubQuestionText(...question)); return choice === "Allow"; } });
   onTestFinished(() => owner.close());
+
+  const { page } = clicks ? await appWindow({ main: owner, preview, lease: LEASE }) : { page: undefined };
+  if (page) await turnOnRemote(page);
 
   const child = spawn(process.execPath, ["--import", "tsx", resolve(__dirname, "live-shared-host.ts"), "--relay", relay.origin, "--preview", LEASE,
     "--organization", preview.organization, "--handover", computer, "--wait-minutes", "10", ...(seconds ? ["--window-seconds", String(seconds)] : [])], {
@@ -85,7 +90,7 @@ async function rehearse({ window: seconds, delay = DELAY, withhold = false }: Op
   await relay.start();
   const opened = Date.now();
   const [window, host] = await Promise.all([ownerJourney(owner, { handover: desktop, waitMs: 60_000 + delay * 1000,
-    questions: { answer: next => { choice = next; }, asked: () => asked }, say: line => print(`[window] ${line}`) }), ended]);
+    questions: { answer: next => { choice = next; }, asked: () => asked }, ...(page && { hands: handsAt(page, picturesOf(page, resolve(".context/tmp/live-window"))) }), say: line => print(`[window] ${line}`) }), ended]);
   print(`[rehearsal] ${delay}s per handover: ${((Date.now() - opened) / 1000).toFixed(1)}s from Relay's first answer to its room freed`);
   /** Nothing printed holds a handover or an email, nothing is left, and Zeros never saw this run's names. */
   const checkClean = async () => {
@@ -109,6 +114,16 @@ describe.runIf(process.platform === "linux" && process.env.ZEROS_TEST_LIVE_SHARE
     expect([all(host), all(window)]).toEqual([true, true]);
     expect(window.questions).toHaveLength(2);
     expect(window.questions[0]).toMatchObject({ message: "Use GitHub on Shared computer?", buttons: ["Allow", "Cancel"] });
+    expect(preview.asked.filter(({ path }) => path === "/v1/remote-hosts/github-access")).toHaveLength(1);
+    await checkClean();
+  }, 20 * 60_000);
+
+  it("shows the owner the member's message in their window, where they stop, resume and push by clicks", async () => {
+    const { window, host, preview, checkClean } = await rehearse({ clicks: true });
+    expect(host).toMatchObject({ ok: true, step: "done" });
+    expect(window).toMatchObject({ ok: true, step: "done" });
+    expect(window.window).toMatchObject({ "the member's waiting message": "done", "press Stop": "done", "the pause": "done", "press Resume": "done", "press Push": "done", "why the push stopped": "done" });
+    expect(window.questions).toHaveLength(2);
     expect(preview.asked.filter(({ path }) => path === "/v1/remote-hosts/github-access")).toHaveLength(1);
     await checkClean();
   }, 20 * 60_000);

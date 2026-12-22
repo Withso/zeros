@@ -1,22 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, CornerDownLeft, GitBranch, Plus } from "lucide-react";
-import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider, type RemoteAgentRow } from "@zeros/protocol/remote-agents";
-import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
+import { REMOTE_AGENT_CAPABILITIES, type RemoteAgentProvider, } from "@zeros/protocol/remote-agents";
 import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge, type RemoteHostView } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
-import { AgentIcon } from "../../features/agent/agent-icon";
-import { PlanModeFrame } from "../../features/agent/composer-pills";
+import { PermissionToggle, PlanModeFrame } from "../../features/agent/composer-pills";
 import { COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../../features/agent/composer-shell";
-import { ComposerTray } from "../../features/agent/composer-tray";
 import { permissionModeShowsFrame } from "../../features/agent/model-catalog";
-import { currentRemoteMode, RemoteChatControls } from "../../features/remote-hosts/remote-chat-controls";
+import { currentRemoteMode } from "../../features/remote-hosts/remote-chat-controls";
 import { refusalText, TOO_LONG } from "../../features/remote-hosts/remote-chat-words";
-import { remotePromptFits, type RemoteCreateFlow } from "../../features/remote-hosts/remote-create";
+import { remotePromptFits } from "../../features/remote-hosts/remote-create";
 import {
-  checkCreate, createDrafts, createFor, createsVersion, dropCreate, openCreated, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates,
+  createDrafts, createFor, createsVersion, createTrouble, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, tell,
 } from "../../features/remote-hosts/remote-create-here";
+import { agentReason, RemoteModelPicker } from "../../features/remote-hosts/remote-model-picker";
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { cn } from "../../shared/ui/cn";
@@ -47,35 +45,9 @@ export function remoteRepositories(host: Pick<RemoteHostView, "grant" | "reposit
     const project = origin ? projects.find(entry => repositoryOriginKey(entry.originUrl) === origin) : undefined;
     return {
       repositoryId, name: project?.name ?? row?.repository.name ?? host.repositoryLabels[repositoryId] ?? repositoryId, ...(row && { key: row.key }),
-      ...(!REMOTE_AGENT_CAPABILITIES.every(capability => capabilities.includes(capability)) && { reason: refusalText("capability-not-granted") }),
+      ...(!REMOTE_AGENT_CAPABILITIES.every(capability => capabilities.includes(capability)) && { reason: "Not allowed there" }),
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** Why an agent can't start there now. Undefined: it can. */
-export function agentReason({ allowed, runtime, signIn, unavailable }: RemoteAgentRow): string | undefined {
-  if (!allowed || unavailable.includes("not-allowed")) return "Not allowed there";
-  if (unavailable.includes("not-installed") || !runtime) return "Not installed there";
-  if (signIn !== "signed-in" && signIn !== "configured") return "Not signed in there";
-  return runtime.supported && !unavailable.length ? undefined : "Not available there";
-}
-
-interface Trouble { message: string; action?: { label: string; onClick(): void }; other?: { label: string; onClick(): void } }
-/** What a create that did not simply finish says, and what the person can do. Never a second create by itself. */
-export function createTrouble(flow: RemoteCreateFlow, name: string, connected: boolean): Trouble | null {
-  const { phase, steps, workspaceId } = flow.snapshot(), again = { label: "Start over", onClick: () => dropCreate(flow) };
-  const failed = Object.values(steps).find(step => step.status === "failed");
-  if (phase === "failed") {
-    const message = failed?.status === "failed" ? failed.reason === "agent-unavailable" ? `That agent can’t start on ${name} now.` : refusalText(failed.reason) : refusalText(undefined);
-    return workspaceId ? { message, action: { label: "Try again", onClick: () => retryCreate(flow) }, other: { label: "Open workspace", onClick: () => { openCreated(flow); dropCreate(flow); } } } : { message };
-  }
-  if (phase === "interrupted" || phase === "unreadable") return { message: `${name} may have made the workspace. Look for it in the sidebar first.`, action: again };
-  if (phase !== "waiting") return null;
-  const step = steps.workspace.status === "uncertain" ? "workspace" : "chat", actions = flow.stepActions(step);
-  if (!connected) return { message: `Waiting for ${name}. It may have made the workspace.` };
-  if (actions.includes("retry")) return { message: `${name} never got this.`, action: { label: "Try again", onClick: () => retryCreate(flow) }, other: again };
-  const check = actions.includes("check-status") && { label: "Check again", onClick: () => checkCreate(flow) };
-  return { message: `No answer came back. ${name} may have made the workspace.`, ...(check ? { action: check, other: again } : { action: again }) };
 }
 
 export function RemoteCreatePage({ account, machine, active, projects, picker }: {
@@ -128,9 +100,19 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     createDrafts.delete(before);
   }, [scope]);
   const holding = phase !== undefined && phase !== "failed";
-  const can = active && !!host?.connected && !!repository && !!agent && !holding;
+  // Why Create does nothing now: its tooltip, and what a press says.
+  const off = flow && holding && !busy ? createTrouble(flow)?.message
+    : !host?.connected ? `${name} is offline. Connect it in Settings, Machines.`
+      : !repositories.length ? `No repository on ${name} takes new workspaces from this device.`
+        : !repository ? usable.length ? "Choose repository" : refusalText("capability-not-granted")
+          : !agent && agents ? `No agent can start on ${name} now.` : undefined;
   const submit = (hold: boolean) => {
-    if (!can) return;
+    if (!active || busy) return;
+    if (flow && holding) return tell(flow);
+    if (off) return void toast.error(off);
+    if (!repository || !agent) return;
+    // Its workspace is there: another try is only for what is missing in it.
+    if (flow?.snapshot().workspaceId) return retryCreate(flow);
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     startCreate({ scope: { ...scope, repositoryId: repository.repositoryId }, agentId: agent.provider, choice: agent && choices[agent.provider] || {}, hold, ...(branch && { baseBranch: branch }) });
   };
@@ -148,12 +130,6 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
     if (event.type !== "dragover") toast.info(REMOTE_UNSUPPORTED_MESSAGE);
   };
 
-  const trouble: Trouble | null = flow && !busy ? createTrouble(flow, name, !!host?.connected)
-    : busy ? null
-      : !host?.connected ? { message: `${name} is offline. Connect it in Settings, Machines.` }
-        : !repositories.length ? { message: `No repository on ${name} takes new workspaces from this device.` }
-          : !usable.length ? { message: repositories[0]!.reason! }
-            : agents && !agent ? { message: `No agent can start on ${name} now.` } : null;
   const guarded = !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   return (
     <main data-composer-pane="" data-remote-create="" className="bg-bg1 flex min-h-0 min-w-0 flex-1 overflow-hidden" aria-labelledby="create-workspace-title">
@@ -170,7 +146,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
               <DropdownMenuContent align="start" className="min-w-56">
                 {repositories.map(row => (
                   <DropdownMenuItem key={row.repositoryId} disabled={!!row.reason} onSelect={() => chooseRepository(row.repositoryId)}>
-                    <span className="flex min-w-0 flex-1 flex-col"><span className="truncate">{row.name}</span>{row.reason && <span className="text-fg3 text-3xxs">{row.reason}</span>}</span>
+                    <span className="flex-1 truncate">{row.name}</span>{row.reason && <span className="text-fg3 text-3xxs">{row.reason}</span>}
                     {row.repositoryId === repository?.repositoryId && <Check className="text-fg1" aria-hidden />}
                   </DropdownMenuItem>
                 ))}
@@ -181,46 +157,28 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
             {picker}
           </div>
           <section aria-label="Workspace prompt">
-            <ComposerTray message={trouble?.message ?? null} action={trouble?.action} other={trouble?.other}>
-              <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
-                onDragOver={event => refuseFiles(event, event.dataTransfer)} onDrop={event => refuseFiles(event, event.dataTransfer)} onPaste={event => refuseFiles(event, event.clipboardData)}>
-                {guarded && <PlanModeFrame />}
-                <PromptInput onSubmit={event => { event.preventDefault(); submit(false); }}>
-                  <Textarea ref={input} appearance="bare" className="max-h-60 min-h-16" rows={2} value={text} aria-label="Prompt" placeholder="What do you want to work on?"
-                    readOnly={busy || holding} onKeyDown={onKeyDown} onChange={event => createDrafts.set(scope, { text: event.target.value })} />
-                  <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
-                    <Tooltip label={REMOTE_UNSUPPORTED_MESSAGE}><IconButton type="button" size="standard" label="Add attachment" aria-disabled onClick={NOTHING}><Plus /></IconButton></Tooltip>
-                    <DropdownMenu onOpenChange={open => { if (open) void lists?.refresh(hostId); }}>
-                      <DropdownMenuTrigger asChild>
-                        <Button type="button" variant="ghost" className={PILL} aria-label="Agent" disabled={busy || holding || !agents?.length}>
-                          {agent && <AgentIcon agentId={agent.provider} iconUrl={null} size={12} className="shrink-0" />}
-                          <span className="truncate">{agent ? AGENT_PROVIDERS[agent.provider].name : "Agent"}</span><ChevronDown className="size-3" aria-hidden />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="min-w-52">
-                        {agents?.map(row => {
-                          const reason = agentReason(row);
-                          return (
-                            <DropdownMenuItem key={row.provider} disabled={!!reason} onSelect={() => setAgent(row.provider)}>
-                              <AgentIcon agentId={row.provider} iconUrl={null} size={14} className="shrink-0" />
-                              <span className="flex-1 truncate">{AGENT_PROVIDERS[row.provider].name}</span>
-                              {reason && <span className="text-fg3 text-3xxs">{reason}</span>}
-                              {row.provider === agent?.provider && <Check className="text-fg1" aria-hidden />}
-                            </DropdownMenuItem>
-                          );
-                        })}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    {agent && <RemoteChatControls agent={agent} choice={choice} disabled={busy || holding || !host?.connected} cycleRef={cycle}
-                      onChoose={change => setChoices(now => ({ ...now, [agent.provider]: { ...now[agent.provider], ...change } }))}
-                      onOpen={() => void lists?.refresh(hostId)} onCloseFocus={() => input.current?.focus()} />}
-                    <Tooltip label="Create without sending" shortcut="⌥↵">
-                      <Button variant="primary" type="submit" className="ml-auto h-7 gap-1.5" loading={busy} disabled={!can}><span>Create</span><CornerDownLeft className="size-3" /></Button>
-                    </Tooltip>
-                  </div>
-                </PromptInput>
-              </div>
-            </ComposerTray>
+            <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
+              onDragOver={event => refuseFiles(event, event.dataTransfer)} onDrop={event => refuseFiles(event, event.dataTransfer)} onPaste={event => refuseFiles(event, event.clipboardData)}>
+              {guarded && <PlanModeFrame />}
+              <PromptInput onSubmit={event => { event.preventDefault(); submit(false); }}>
+                <Textarea ref={input} appearance="bare" className="max-h-60 min-h-12" rows={2} value={text} aria-label="Prompt" placeholder="What do you want to work on?"
+                  readOnly={busy || holding} onKeyDown={onKeyDown} onChange={event => createDrafts.set(scope, { text: event.target.value })} />
+                <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
+                  <Tooltip label={REMOTE_UNSUPPORTED_MESSAGE}><IconButton type="button" size="standard" label="Add attachment" aria-disabled onClick={NOTHING}><Plus /></IconButton></Tooltip>
+                  <RemoteModelPicker agents={agents ?? []} agent={agent} modelId={choice.modelId} disabled={busy || holding || !host?.connected}
+                    onOpen={() => void lists?.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
+                    onChoose={(provider, modelId) => { setAgent(provider); setChoices(now => ({ ...now, [provider]: { ...now[provider], modelId } })); }} />
+                  {agent && !!agent.permissionModes?.length && (
+                    <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={agent.permissionModes} currentModeId={currentRemoteMode(agent, choice)}
+                      disabled={busy || holding || !host?.connected} cycleRef={cycle}
+                      onSelectMode={modeId => setChoices(now => ({ ...now, [agent.provider]: { ...now[agent.provider], modeId } }))} />
+                  )}
+                  <Tooltip label={off ?? "Create without sending"} shortcut={off ? undefined : "⌥↵"}>
+                    <Button variant="primary" type="submit" className="ml-auto h-7 gap-1.5" loading={busy} aria-disabled={!!off || undefined}><span>Create</span><CornerDownLeft className="size-3" /></Button>
+                  </Tooltip>
+                </div>
+              </PromptInput>
+            </div>
           </section>
         </div>
       </div>

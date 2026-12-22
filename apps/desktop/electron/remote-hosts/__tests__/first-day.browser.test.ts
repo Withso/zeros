@@ -3,18 +3,15 @@
 // browser over main's own service; the host, its CLI, managed OpenCode, the
 // local Relay and Zeros' computer routes are real. Only the sign-in is imitated.
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { chromium, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { spawn } from "node-pty";
-import { createServer } from "vite";
 import { expect, it, onTestFinished } from "vitest";
 import { runCliAccount } from "../../../src/cli-account";
 import { githubQuestionText } from "../../../shared/remote-github-confirmation";
+import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
 import { installedDirectHost } from "./installed-direct-host";
 import { installOpenCode } from "./installed-opencode";
@@ -35,11 +32,9 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   // ── At the other computer ──
   const host = await installedDirectHost({ localModel: true, env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
   onTestFinished(() => host.cleanup());
-  const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, [
-    { command: `printf %s ${EDIT} > README.md`, lines: 0 },
-    { command: "", lines: 1 },
-    { command: "git add README.md && git commit -m Walk", lines: 0 },
-  ]);
+  const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, message =>
+    message.includes(promptFor("allow")) ? { command: `printf %s ${EDIT} > README.md`, lines: 0 }
+      : message.includes("Commit all changes.") ? { command: "git add README.md && git commit -m Walk", lines: 0 } : { command: "", lines: 1 });
   onTestFinished(() => model.close());
   const login = randomBytes(24).toString("hex"), unlock: [string, string] = ["Host unlock phrase", host.phrase], signIn: [string, string] = ["CLI unlock phrase", login];
   const open = new Set<ReturnType<typeof spawn>>();
@@ -97,87 +92,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   const me = preview.people.a.id;
   const main = peer({ home: appHome, lease: LEASE, login: ownLogin, account: me, relay: relay.origin, ask: async (...question) => { githubQuestionText(...question); return true; } });
   onTestFinished(() => main.close());
-  const { service, caller } = main;
-  type Args = Record<string, never>;
-  const commands: Record<string, (args: Args) => unknown> = {
-    remote_hosts_feature: args => service.setEnabled(caller, args.enabled!),
-    remote_hosts_list: () => service.hosts(caller),
-    remote_hosts_connect: args => service.connect(caller, args.hostId!),
-    remote_hosts_disconnect: args => service.disconnect(caller, args.hostId!),
-    remote_hosts_operate: args => service.operate(caller, args.hostId!, args.operation!, args.destination!, args.params, async (...question) => { githubQuestionText(...question); return true; }),
-    remote_hosts_read: args => service.read(caller, args.hostId!, args.operation!, args.destination, args.params!),
-    remote_hosts_open_workspace: args => service.openWorkspace(caller, args.hostId!, args.workspaceId!),
-    remote_hosts_prompts: args => { const { action, ...chat } = args; return service.devicePrompts(caller, chat as never, action!); },
-    remote_hosts_history: args => {
-      const { do: kind, ...chat } = args as unknown as { do: string; on: boolean; page: never; names: never };
-      return kind === "keep" ? service.keepHistory(caller, chat.on) : kind === "clear" ? service.clearHistory(caller) : kind === "state" ? service.historyState(caller)
-        : kind === "list" ? service.savedChats(caller) : kind === "read" ? service.savedHistory(caller, chat as never) : service.saveHistory(caller, chat as never, chat as never, chat.page, chat.names);
-    },
-    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response),
-    remote_hosts_pending: args => service.pending(caller, args.hostId!),
-    remote_hosts_pair: args => service.startPairing(caller, args as never),
-    remote_hosts_pair_answer: args => service.answerPairing(caller, args.pairingId!, args.go!),
-    remote_hosts_pair_cancel: args => service.cancelPairing(caller, args.pairingId!),
-    remote_hosts_pairings: () => service.pairingState(caller),
-    remote_hosts_pair_abandon: args => service.abandonPairing(caller, args.alias!),
-    remote_hosts_forget: args => service.forget(caller, args.hostId!, args.pairing),
-    remote_hosts_resync: args => service.resync(caller, args.hostId!),
-    remote_hosts_uncertain: args => service.uncertain(caller, args.hostId!),
-    remote_hosts_uncertain_status: args => service.checkStatus(caller, args.hostId!, args.operationId!),
-    app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
-    auth_get_access_token: async () => ({ access_token: await main.token() }),
-    auth_get_session_user: () => ({ sub: "fixture", accountId: me, sessionId: "s", email: preview.people.a.email, name: "Person A", provider: "workos" }),
-  };
-  const listener = createHttpServer(), cache = mkdtempSync(join(resolve("node_modules/.cache"), "first-day-"));
-  const server = await createServer({ mode: "ui-smoke", cacheDir: cache, logLevel: "error", define: { "import.meta.env.VITE_CONTROL_PLANE_URL": JSON.stringify("https://api.example.test") },
-    server: { middlewareMode: true, watch: null, hmr: { server: listener } } });
-  listener.on("request", server.middlewares);
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const origin = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`, browser = await chromium.launch();
-  onTestFinished(async () => { await browser.close(); await server.close(); listener.close(); rmSync(cache, { recursive: true, force: true }); });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(12_000);
-  const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
-  await page.route(`${origin}/app.html`, route => route.fulfill({ contentType: "text/html", body: html }));
-  const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
-  await page.route("https://api.example.test/**", async route => {
-    const request = route.request(), url = new URL(request.url());
-    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    if (url.pathname === "/v1/me") return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ user: { id: me, email: preview.people.a.email, displayName: "Person A", staffRole: "developer" },
-      organizations: [{ id: preview.organization, slug: "live", name: "Live run", logo: null, role: "owner", isPersonal: false, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }], teams: [] }) });
-    if (url.pathname.endsWith("/members")) return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ members: (["a", "b"] as const).map(name => ({ id: preview.people[name].id, email: preview.people[name].email, display_name: `Person ${name.toUpperCase()}`, role: name === "a" ? "owner" : "member", created_at: "" })) }) });
-    const reply = await fetch(`${preview.url}/preview/p/${LEASE}${url.pathname}`, { method: request.method(), headers: { authorization: request.headers().authorization ?? "", "content-type": "application/json" }, ...(request.postData() && { body: request.postData()! }) });
-    return route.fulfill({ status: reply.status, headers: cors, contentType: "application/json", body: await reply.text() });
-  });
-  await page.exposeFunction("nativeInvoke", async (op: string, args: Args) => {
-    if (!commands[op]) return { failed: `${op} is unavailable` };
-    try {
-      const value = await commands[op](args) ?? null, reply = value as { ok?: boolean; reason?: string; error?: { code: string } } | null;
-      if (reply?.ok === false) console.log(`[refused] ${args.operation ?? op}${args.operation === "checkout.read" ? ` ${JSON.stringify(args.params).slice(0, 120)}` : ""}: ${reply.error?.code ?? reply.reason}`);
-      return { value };
-    } catch (error) { return { failed: String(error) }; }
-  });
-  let forwarded = 0;
-  const forward = setInterval(() => {
-    const events = main.events.slice(forwarded);
-    forwarded = main.events.length;
-    if (events.length) void page.evaluate(events => (globalThis as unknown as { heard?(events: unknown[]): void }).heard?.(events), structuredClone(events) as unknown[]).catch(() => {});
-  }, 50);
-  onTestFinished(() => clearInterval(forward));
-  await page.addInitScript(() => {
-    const listeners = new Set<(event: unknown) => void>();
-    Object.assign(globalThis, { heard: (events: unknown[]) => { for (const event of events) for (const listener of listeners) listener(event); }, __ZEROS_NATIVE__: {
-      on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
-      invoke: async (op: string, args: unknown = {}) => {
-        const reply = await (globalThis as unknown as { nativeInvoke(op: string, args: unknown): Promise<{ value?: unknown; failed?: string }> }).nativeInvoke(op, args);
-        if (reply.failed) throw new Error(reply.failed);
-        return reply.value;
-      },
-    } });
-  });
-  await page.goto(`${origin}/app.html`, { timeout: 120_000 });
-  await page.getByText("Create a workspace").or(page.getByText("My workspaces")).first().waitFor({ timeout: 60_000 });
+  const { page, commands } = await appWindow({ main, preview, lease: LEASE });
 
   // ── The walk ──
   const found: { step: string; ok: boolean; note?: string }[] = [];
@@ -191,10 +106,9 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   };
   await walk({ page, step, terminal, host, commands, main, preview });
   console.log(`[walk] ${JSON.stringify(found)}`);
-  const start = found.findIndex(item => item.step === "return to the workspace");
-  const actions = found.slice(start, found.findIndex(item => item.step === "cut the connection during a create"));
-  expect(actions).toHaveLength(9);
-  expect(actions.filter(item => !item.ok).map(item => item.step)).toEqual([]);
+  // No message for another computer goes to Zeros, not even to name its chat.
+  expect(preview.asked.filter(({ path, body }) => path === "/v1/chat-titles" || body.includes(promptFor("allow"))).map(({ path }) => path)).toEqual([]);
+  expect(found.filter(item => !item.ok).map(item => `${item.step}: ${item.note}`)).toEqual([]);
 }, 15 * 60_000);
 
 interface Day {
@@ -253,13 +167,15 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByRole("button", { name: "Run on" }).click();
     await page.getByRole("menuitem").last().click();
     await page.locator("[data-remote-create]").waitFor();
-    await page.getByRole("button", { name: "Agent", exact: true }).getByText("OpenCode").last().waitFor();
+    await page.getByRole("button", { name: /^Model: OpenCode/ }).waitFor();
     return (await page.locator("[data-remote-create]").innerText()).replace(/\s*\n\s*/g, " | ");
   });
   await step("write the first message and create", async () => {
     await page.getByRole("textbox", { name: "Prompt" }).fill(promptFor("allow"));
     await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
     await page.locator("[data-permission-card]").waitFor({ timeout: 60_000 });
+    // As on this Mac, the workspace takes the name of its first chat, and the chat the words of its first message.
+    await page.getByRole("button", { name: `Open workspace ${promptFor("allow")}, ` }).waitFor({ timeout: 10_000 });
     return sidebar();
   });
   const { rows } = await page.evaluate(`(async () => {
@@ -331,7 +247,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     if (await back.isVisible()) await back.click();
     await page.getByText("My workspaces").first().waitFor({ timeout: 10_000 });
     const shown = await sidebar();
-    if (!shown.includes("zeros/w-1") && !shown.includes("First")) throw new Error(`Its row is gone: ${shown}`);
+    if (!shown.includes(promptFor("allow"))) throw new Error(`Its row is gone: ${shown}`);
     return shown;
   });
   await step("connect again from Machines", async () => {
@@ -435,6 +351,78 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   await settings();
   await createWithTrouble({ page, step, commands, settings });
   void main;
+
+  // ── 410: what a person sees first in its workspace ──
+  const readCommand = commands.remote_hosts_read!, files: string[] = [];
+  commands.remote_hosts_read = ((args: { operation: string; params: { path?: string } }) => {
+    if (args.operation === "checkout.read") files.push(args.params.path ?? "");
+    return readCommand(args as never);
+  }) as typeof readCommand;
+  // The chat before this one stays in the page, hidden.
+  const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  const first = () => page.getByRole("button", { name: `Open workspace ${promptFor("allow")}, ` }).first();
+  const answered = async () => {
+    await inView("Finished").waitFor({ timeout: 40_000 });
+    const [question, answer] = [await inView(promptFor("allow")).boundingBox(), await inView("Finished").boundingBox()];
+    if (!question || !answer || question.y >= answer.y) throw new Error(`The answer is at ${answer?.y}, its question at ${question?.y}`);
+  };
+  await step("open its workspace again, and read the question above its answer", async () => {
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    if (await back.isVisible()) await back.click();
+    await first().click();
+    await answered();
+  });
+  await step("see its name and its computer in the tab and the header", async () => {
+    const tab = page.getByRole("tab", { selected: true }).filter({ has: page.getByRole("button", { name: /^Close / }) }).first(), name = await tab.innerText();
+    if (/[0-9a-f]{8}-[0-9a-f]{4}/.test(name)) throw new Error(`The tab says ${name}`);
+    await tab.getByRole("img", { name: "Another computer" }).waitFor({ timeout: 5_000 });
+    await page.locator("[data-workspace-header] [data-workspace-placement=remote]").waitFor({ timeout: 5_000 });
+    return name;
+  });
+  await step("see no merge target nobody named, and ask for no icon that isn't there", async () => {
+    await page.getByText("Changes", { exact: true }).first().click();
+    await page.getByText("README.md").first().waitFor({ timeout: 10_000 });
+    if (await page.getByText("origin/", { exact: true }).count()) throw new Error("It says origin/");
+    const missing = files.filter(path => path !== "README.md");
+    if (missing.length) throw new Error(`Asked for ${missing.length} files: ${missing.slice(0, 3).join(", ")}`);
+  });
+  await step("start another chat with New chat, choose its agent and get an answer", async () => {
+    await page.keyboard.press("Meta+t");
+    const agent = page.getByRole("button", { name: /^Agent: / });
+    await agent.waitFor({ timeout: 10_000 });
+    await agent.click();
+    const offered = await page.getByRole("menuitemradio").allInnerTexts();
+    await page.keyboard.press("Escape");
+    await box().fill(promptFor("allow"));
+    await box().press("Enter");
+    const card = page.locator("[data-permission-card]");
+    await card.waitFor({ timeout: 60_000 });
+    await card.getByRole("button", { name: /Approve once/ }).click();
+    await answered();
+    return `Offered: ${offered.join(", ")}`;
+  });
+  await step("save chats for offline reading, and read one after a restart", async () => {
+    await settings();
+    await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByRole("switch", { name: "Save chats for offline reading" }).click();
+    await page.getByRole("switch", { name: "Save chats for offline reading", checked: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: /online/i }).first().click();
+    await page.getByRole("switch", { name: "Offline chats" }).click();
+    await page.getByRole("switch", { name: "Offline chats", checked: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await first().click();
+    await answered();
+    await settings();
+    await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByText("Saved chats", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: /^More actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+    await inView("Offline").waitFor({ timeout: 10_000 });
+    await page.reload({ timeout: 60_000 });
+    await page.getByRole("button", { name: "Back", exact: true }).click({ timeout: 20_000 });
+    await first().click({ timeout: 20_000 });
+    await answered();
+  });
 }
 
 /** Create, when the connection ends right after the request left and before its answer. */
@@ -456,6 +444,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     if (!reply.result) throw new Error(`No list: ${JSON.stringify(reply).slice(0, 200)}`);
     return reply.result.workspaces.length;
   };
+  const TEXT = "Kept through a lost answer";
   let before = 0, asked = 0;
   await step("cut the connection during a create", async () => {
     await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -463,9 +452,9 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     await openCreate();
     await page.getByRole("button", { name: "Run on" }).click();
     await page.getByRole("menuitem").last().click();
-    await create.getByRole("button", { name: "Agent", exact: true }).getByText("OpenCode").last().waitFor();
+    await create.getByRole("button", { name: /^Model: OpenCode/ }).waitFor();
     await page.evaluate('document.documentElement.dataset.theme = "light"');
-    await prompt.fill("Kept through a lost answer");
+    await prompt.fill(TEXT);
     await page.screenshot({ path: join(SHOTS, "create-light.png") });
     const operate = commands.remote_hosts_operate!;
     commands.remote_hosts_operate = async args => {
@@ -477,8 +466,8 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
       return reply;
     };
     await create.getByRole("button", { name: "Create", exact: true }).click();
-    await create.getByText(/^Waiting for .* It may have made the workspace\.$/).waitFor({ timeout: 20_000 });
-    if (await prompt.inputValue() !== "Kept through a lost answer") throw new Error("The text is gone");
+    await page.getByText(/^Waiting for .* It may have made the workspace\.$/).waitFor({ timeout: 20_000 });
+    if (await prompt.inputValue() !== TEXT) throw new Error("The text is gone");
   });
   await step("see that an offline computer can't be chosen", async () => {
     await page.getByRole("button", { name: "Run on" }).click();
@@ -490,12 +479,16 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
   });
   await step("connect again, and have the one workspace with its message", async () => {
     await machine("Connect", "Online");
-    // Done before Create is back on screen, the app offers to open it. Done after, it opens it.
-    const open = page.getByRole("button", { name: "Open", exact: true });
-    await expect.poll(async () => await open.isVisible() || !await create.isVisible(), { timeout: 20_000 }).toBe(true);
-    if (await create.isVisible()) await open.click();
-    await create.waitFor({ state: "hidden" });
-    await page.locator("[data-checkpoint-id]").getByText("Kept through a lost answer", { exact: true }).waitFor({ timeout: 20_000 });
+    // Done before Create is back on screen, the app offers to open it. Done after, it opens it. Until then Create keeps the text.
+    const open = page.getByRole("button", { name: "Open", exact: true }), sent = page.locator("[data-checkpoint-id]").getByText(TEXT, { exact: true });
+    const elsewhere = page.locator("main[aria-labelledby=create-workspace-title]:not([data-remote-create])");
+    for (const end = Date.now() + 20_000; !await sent.isVisible() && !await open.isVisible(); await page.waitForTimeout(50)) {
+      if (await elsewhere.isVisible()) throw new Error("Create is set to another place, without the text");
+      if (await create.isVisible() && !await prompt.inputValue().catch(() => TEXT) && !await open.isVisible() && await create.isVisible()) throw new Error("Create lost the text");
+      if (Date.now() > end) throw new Error("It never went on");
+    }
+    if (!await sent.isVisible()) await open.click();
+    await sent.waitFor({ timeout: 20_000 });
     const made = await workspaces() - before;
     if (made !== 1) throw new Error(`${made} workspaces made, asked ${asked} times`);
     return `asked ${asked} times`;
