@@ -340,6 +340,7 @@ export function composeHostServices(
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),
     }) : undefined,
     grant: controllerId => controllers.grant(controllerId),
+    noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,

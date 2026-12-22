@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { expect, it, vi } from "vitest";
@@ -34,9 +34,6 @@ async function enroll(host, identity, devices, cleanup) {
   const db = new Database(hostStateDbFile(layout), { fileMustExist: true });
   try {
     new HostDirectoryStore(db).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: ownerId }, Date.now());
-    // Seed the administrator's two decisions while the disposable host is stopped.
-    for (const device of devices) for (const consent of ["untracked-files", "full-terminal"])
-      db.prepare("INSERT INTO host_device_consents VALUES (?, ?, 1, ?)").run(device.controllerId, consent, Date.now());
   } finally { db.close(); }
   return plane;
 }
@@ -44,7 +41,7 @@ async function enroll(host, identity, devices, cleanup) {
 it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host", async () => {
   const root = realpathSync.native(process.env.ZEROS_SHARED_RUN);
   let failed = false;
-  const checks = {}, cleanup = [], devices = [], commands = [];
+  const checks = { failures: [] }, cleanup = [], devices = [], commands = [];
   const trace = journeyTrace();
   const save = error => writeFileSync(join(root, "checks.json"), JSON.stringify({ ...checks, failure: trace.failure(error) }), { mode: 0o600 });
   const step = name => { trace.step(name); save(); };
@@ -121,12 +118,19 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
     step("resume");
     running = await relay.start("resume");
     await expect.poll(() => plane.asked.some(q => q.after === 1), limit).toBe(true);
-    const live = liveChat({ first, dest, bindingGeneration, read, change, host, commands, running, mark });
+    const live = liveChat({ trace, first, dest, bindingGeneration, read, change, host, commands, running, mark });
+    for (const device of devices) for (const consent of ["untracked-files", "full-terminal"]) {
+      const allow = host.command("host", "grants", consent, "allow", device.controllerId, "--profile", host.profile);
+      allow.child.stdin.on("error", () => {});
+      allow.child.stdin.end("yes\n");
+      const { stdout } = await allow;
+      expect(stdout.includes(consent === "full-terminal" ? "Allow a full terminal?" : "Show untracked files?")).toBe(true);
+    }
     step("reconnect");
     await first.connect(live.receive);
     await other.connect();
     step("access");
-    expect((await read("workspace.access")).may.terminal).toBe("full");
+    expect((await read("workspace.access")).may).toMatchObject({ terminal: "full", untrackedFiles: true });
     step("worktree");
     const paths = host.git("worktree", "list", "--porcelain", "-z").split("\0").filter(s => s.startsWith("worktree ")).map(s => realpathSync.native(s.slice(9)));
     expect(paths).toHaveLength(2);
@@ -134,7 +138,16 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
     host.cwd = cwd;
     host.id = hostId;
     const git = (...args) => host.git("-C", cwd, ...args);
-    const ctx = { host, cwd, git, dest, first, other, running, relay, read, change, commands, mark, step, cleanup };
+    const attempt = async (name, run) => {
+      step(name);
+      const failure = await trace.attempt(name, run);
+      if (failure) {
+        checks.failures.push(failure);
+        save();
+      }
+      return !failure;
+    };
+    const ctx = { host, cwd, git, dest, first, other, running, relay, read, change, commands, mark, step, cleanup, trace, attempt };
     async function ssh() {
       const failure = await trace.ssh(() => cloneOverSsh(ctx, bare, folder));
       if (!failure) return;
@@ -150,12 +163,18 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
       step(windows ? "cleanup" : "open-chat");
     }
     if (!windows) await ssh();
-    await live.open();
-    step("files");
-    await gitCases(ctx, live.agent);
-    await live.branches(git);
-    await paging(ctx);
-    running = await scriptCases(ctx);
+    const opened = await attempt("open-chat", live.open);
+    if (opened) await attempt("liveHistory", live.history);
+    const finished = await attempt("files", () => gitCases(ctx, live.agent));
+    if (!finished && checks.failures.at(-1).step === "rebase") {
+      // Only the test's own paused rebase, after recording its failure.
+      await attempt("rebase", () => {
+        if (existsSync(resolve(cwd, git("rev-parse", "--git-path", "rebase-merge")))) git("rebase", "--abort");
+      });
+    }
+    if (opened) await attempt("agentBranch", () => live.branches(git));
+    await attempt("paging", () => paging(ctx));
+    await attempt("setup", async () => { running = await scriptCases(ctx); });
     if (windows) await ssh();
   } catch (error) {
     save(error);

@@ -44,23 +44,28 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
       res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "qwenlocal",
         choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     res.writeHead(200, { "content-type": "text/event-stream" });
+    const stream = async () => {
+      for (let n = 0; n < lines; n++) {
+        send({ role: "assistant", content: "line-" + n + " " + ".".repeat(128) + "\n" });
+        if (n % 8 === 7) await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      lines = 0;
+    };
     if (body.tools?.length && body.messages.at(-1)?.role !== "tool") {
       const messages = JSON.stringify(body.messages.filter(message => message.role === "user"));
       seen.context.push(MODEL_STEPS.filter(step => messages.includes(promptFor(step))));
       const scripted = commands?.shift();
       const command = commands ? scripted?.command : commandFor(seen.context.length);
       lines = scripted?.lines ?? 0;
-      if (!command) return void res.end('data: [DONE]\n\n');
+      if (!command) {
+        if (lines) { await stream(); send({}, "stop"); }
+        return void res.end('data: [DONE]\n\n');
+      }
       send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${seen.context.length}`, type: "function",
         function: { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
       send({}, "tool_calls");
     } else {
-      if (lines && body.tools?.length) {
-        for (let n = 0; n < lines; n++) {
-          send({ role: "assistant", content: "line-" + n + " " + ".".repeat(128) + "\n" });
-          if (n % 8 === 7) await new Promise(resolve => setTimeout(resolve, 30));
-        }
-      }
+      if (lines && body.tools?.length) await stream();
       send({ role: "assistant", content: body.tools?.length ? "Finished" : "Title" });
       send({}, "stop");
     }

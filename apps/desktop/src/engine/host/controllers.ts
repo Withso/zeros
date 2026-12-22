@@ -76,8 +76,9 @@ export interface DeviceRegistration extends DeviceApproval {
 }
 
 export type WorkspaceScope = "repository" | "created";
-/** `prepared`: the repositories it may use only because it brought them. `fullTerminal`: this host's owner allowed it one. */
-export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[]; allPersonalProjects?: RemoteGrant["repositories"][string]; fullTerminal?: true };
+export type DeviceConsent = "full-terminal" | "untracked-files";
+/** `prepared`: the repositories it may use only because it brought them. */
+export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; allPersonalProjects?: RemoteGrant["repositories"][string] };
 
 export interface IssuedController {
   controllerId: string;
@@ -115,6 +116,7 @@ function credentialHash(hostId: string, profileId: string, controllerId: string,
 const DECOY = createHash("sha256").update("zeros.remote.controller-credential.decoy").digest();
 
 export class HostControllers implements ControllerAuthority {
+  private readonly wanted = new Map<string, DeviceConsent>();
   private readonly listeners = new Set<(controllerId: string) => void>();
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -264,12 +266,31 @@ export class HostControllers implements ControllerAuthority {
 
   /** The host owner's own yes to a full terminal for this device, or its end. On an organization's computer the directory must allow it too. */
   setFullTerminal(controllerId: string, allowed: boolean): void {
-    this.changeable(controllerId);
-    if (allowed && !this.db.prepare("SELECT 1 FROM host_directory").get())
-      throw new HostControllerError("This host is not enrolled, so its devices have no full terminal.");
-    if (allowed) this.db.prepare(`INSERT INTO host_device_consents (controller_id, consent, wording, accepted_at) VALUES (?, 'full-terminal', ?, ?)
-      ON CONFLICT (controller_id, consent) DO UPDATE SET wording = excluded.wording, accepted_at = excluded.accepted_at`).run(controllerId, FULL_TERMINAL_WORDING, this.now());
-    else this.db.prepare("DELETE FROM host_device_consents WHERE controller_id = ? AND consent = 'full-terminal'").run(controllerId);
+    this.setConsent(controllerId, "full-terminal", allowed);
+  }
+
+  setUntrackedFiles(controllerId: string, allowed: boolean): void {
+    this.setConsent(controllerId, "untracked-files", allowed);
+  }
+
+  noteMissing(controllerId: string, consent: DeviceConsent): void {
+    if (!this.deviceKey(controllerId) || this.wanted.get(controllerId) === consent) return;
+    if (this.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = ? AND wording = 1").get(controllerId, consent)) return;
+    this.wanted.set(controllerId, consent);
+  }
+
+  private setConsent(controllerId: string, consent: DeviceConsent, allowed: boolean): void {
+    const current = this.changeable(controllerId);
+    if (allowed) {
+      this.unexpired(current);
+      if (!this.deviceKey(controllerId)) throw new HostControllerError("Choose a paired device.");
+      if (consent === "full-terminal" && !this.db.prepare("SELECT 1 FROM host_directory").get())
+        throw new HostControllerError("This host is not enrolled, so its devices have no full terminal.");
+      this.db.prepare(`INSERT INTO host_device_consents (controller_id, consent, wording, accepted_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT (controller_id, consent) DO UPDATE SET wording = excluded.wording, accepted_at = excluded.accepted_at`)
+        .run(controllerId, consent, consent === "full-terminal" ? FULL_TERMINAL_WORDING : 1, this.now());
+    } else this.db.prepare("DELETE FROM host_device_consents WHERE controller_id = ? AND consent = ?").run(controllerId, consent);
+    if (this.wanted.get(controllerId) === consent) this.wanted.delete(controllerId);
     this.changed(controllerId);
   }
 
@@ -339,13 +360,18 @@ export class HostControllers implements ControllerAuthority {
   list(): ListedController[] {
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
-    const full = new Set(this.db.prepare("SELECT controller_id FROM host_device_consents WHERE consent = 'full-terminal'").pluck().all());
+    const permitted = this.db.prepare("SELECT controller_id FROM host_device_consents WHERE consent = ? AND wording = ?").pluck();
+    const full = new Set(permitted.all("full-terminal", FULL_TERMINAL_WORDING));
+    const untracked = new Set(permitted.all("untracked-files", 1));
     return rows.flatMap<ListedController>(row => {
       const grant = this.fromRow(row, "list");
       if (!grant) return [];
       const prepared = this.preparedBy(row);
       return {
         ...grant, ...(row.workspace_scope === "created" ? { ownWorkspaces: true as const } : {}), ...(prepared.length ? { prepared } : {}),
+        ...(row.revoked_at === null && this.wanted.has(row.controller_id) && { wanted: this.wanted.get(row.controller_id) }),
+        ...(row.display_name && { deviceName: row.display_name }),
+        ...(untracked.has(row.controller_id) ? { untrackedFiles: true as const } : {}),
         ...(full.has(row.controller_id) ? { fullTerminal: true as const } : {}),
       };
     });

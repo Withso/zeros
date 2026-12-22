@@ -4,7 +4,8 @@
 // document for an account it entitles, and refuses every remote_hosts_* call
 // and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
-import { useEffect, useSyncExternalStore } from "react";
+import { createElement, useEffect, useSyncExternalStore } from "react";
+import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
 import { setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
@@ -202,8 +203,7 @@ export function subscribeActiveRemotePairing(listener: () => void): () => void {
   return () => pairingListeners.delete(listener);
 }
 
-/** Renders nothing; mounted once in the app shell. */
-export function RemoteWorkspacesSync(): null {
+export function RemoteWorkspacesSync() {
   const active = useInternalFeatureActive("remoteWorkspaces");
   useEffect(() => {
     if (!isElectron()) return;
@@ -214,5 +214,5 @@ export function RemoteWorkspacesSync(): null {
     }
     return startRemoteWorkspaces();
   }, [active]);
-  return null;
+  return active && isElectron() ? createElement(MachinePermissionPrompt) : null;
 }

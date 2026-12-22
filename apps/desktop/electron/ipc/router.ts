@@ -220,6 +220,7 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_ssh_identity: notImpl("remote_hosts_ssh_identity", 1),
   remote_hosts_ssh_scan: notImpl("remote_hosts_ssh_scan", 1),
   remote_hosts_pair: notImpl("remote_hosts_pair", 1),
+  remote_hosts_consent_answer: notImpl("remote_hosts_consent_answer", 1),
   remote_hosts_pair_answer: notImpl("remote_hosts_pair_answer", 1),
   remote_hosts_pair_cancel: notImpl("remote_hosts_pair_cancel", 1),
   remote_hosts_pairings: notImpl("remote_hosts_pairings", 1),

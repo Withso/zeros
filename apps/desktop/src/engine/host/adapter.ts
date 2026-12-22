@@ -377,6 +377,7 @@ export interface HostAdapterDeps {
   port: HostEnginePort;
   /** The current grant of one controller on this host profile. */
   grant: (controllerId: string) => RemoteGrant | undefined;
+  noteMissing?: (controllerId: string, consent: "full-terminal" | "untracked-files") => void;
   /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
   publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
   digest?: (canonical: string) => string;
@@ -628,6 +629,11 @@ export class HostAdapter {
   async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number, authority = true): Promise<HostResult> {
     try {
       const result = await this.operateOnce(session, input, params, expectedBindingGeneration, authority);
+      if (!result.ok) {
+        const code = result.error?.code ?? result.reason;
+        if (code === "full-terminal-required") this.deps.noteMissing?.(session.controllerId, "full-terminal");
+        if (code === "untracked-files-not-granted") this.deps.noteMissing?.(session.controllerId, "untracked-files");
+      }
       if (!authority || !this.prompts || result.ok || result.reason === "outcome-unknown" || result.error) return result;
       const parsed = RemoteOperationRequestSchema.safeParse(input);
       if (!parsed.success || !samePrincipal(parsed.data.principal, session)) return result;
