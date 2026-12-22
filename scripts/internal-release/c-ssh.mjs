@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { userInfo } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { expect } from "vitest";
 import { quoteSetupArgument } from "@zeros/protocol/run-actions";
@@ -52,18 +52,7 @@ async function diagnoseClient(host, dir, port, trace) {
     trace.sshProbe(0, "");
   } catch (error) { trace.sshProbe(error.code, error.stderr ?? error.code ?? ""); }
   if (!windows) return;
-  const git = join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe");
-  const { SystemRoot, ComSpec, PATHEXT, TMP, TEMP, ProgramData } = host.env;
-  const own = hostGitPaths(hostProfileLayout(host.profile));
-  const env = {
-    SystemRoot, ComSpec, PATHEXT, TEMP, TMP, USERPROFILE: own.home,
-    APPDATA: join(own.home, "AppData", "Roaming"), LOCALAPPDATA: join(own.home, "AppData", "Local"),
-    PATH: join(git, "..") + ";" + join(SystemRoot, "System32"), LANG: "C", LC_ALL: "C",
-    HOME: own.home, XDG_CONFIG_HOME: own.xdgConfigHome, GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_NOSYSTEM: "1",
-    GIT_ALLOW_PROTOCOL: "ssh", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
-    GIT_SSH_COMMAND: [ssh.replaceAll("\\", "/"), ...args.slice(0, -4)].map(quoteSetupArgument).join(" "),
-    GIT_SSH_VARIANT: "ssh", GIT_TRACE: "1",
-  };
+  const { git, env, ProgramData } = gitProbeEnvironment(host, ssh, args);
   const source = "ssh://" + userInfo().username + "@127.0.0.1:" + port + "/org/web.git";
   const check = async (extra, report) => {
     try {
@@ -75,6 +64,25 @@ async function diagnoseClient(host, dir, port, trace) {
   await check({}, trace.gitProbe);
   await check({ ProgramData }, (code, text) => trace.alternate("dataProbe", code, text));
   await check({ USERPROFILE: host.folder }, (code, text) => trace.alternate("profileProbe", code, text));
+}
+
+export function gitProbeEnvironment(host, ssh, args) {
+  // Spreading process.env loses Windows' case-insensitive lookup.
+  const values = new Map(Object.entries(host.env).map(([name, value]) => [name.toUpperCase(), value]));
+  const SystemRoot = values.get("SYSTEMROOT") ?? process.env.SystemRoot, ProgramData = values.get("PROGRAMDATA") ?? process.env.ProgramData;
+  const git = win32.join(values.get("PROGRAMFILES") ?? "C:\\Program Files", "Git", "cmd", "git.exe");
+  const own = hostGitPaths(hostProfileLayout(host.profile));
+  const env = {
+    SystemRoot, ComSpec: values.get("COMSPEC"), PATHEXT: values.get("PATHEXT"), TEMP: values.get("TEMP"), TMP: values.get("TMP"),
+    USERPROFILE: own.home,
+    APPDATA: join(own.home, "AppData", "Roaming"), LOCALAPPDATA: join(own.home, "AppData", "Local"),
+    PATH: win32.dirname(git) + ";" + win32.join(SystemRoot, "System32"), LANG: "C", LC_ALL: "C",
+    HOME: own.home, XDG_CONFIG_HOME: own.xdgConfigHome, GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "ssh", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
+    GIT_SSH_COMMAND: [ssh.replaceAll("\\", "/"), ...args.slice(0, -4)].map(quoteSetupArgument).join(" "),
+    GIT_SSH_VARIANT: "ssh", GIT_TRACE: "1",
+  };
+  return { git, env, ProgramData };
 }
 
 async function portNumber() {

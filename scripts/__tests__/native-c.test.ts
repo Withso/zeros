@@ -2,7 +2,7 @@ import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { protectClientKey } from "../internal-release/c-ssh.mjs";
+import { gitProbeEnvironment, protectClientKey } from "../internal-release/c-ssh.mjs";
 import { gitCases } from "../internal-release/c-git.mjs";
 import { journeyTrace, phases, report } from "../internal-release/c-checks.mjs";
 
@@ -180,4 +180,17 @@ it("reports which SSH client Git chose and where it failed without returning Git
   expect(trace.failure()).toEqual({ step: "ssh-unknown", gitProbe: "spawn", gitExit: 128, systemSsh: false });
   const injected = { step: "ssh-unknown", systemSsh: "secret", gitExit: -1, gitProbe: "private" };
   expect(report("linux", { sshFailure: injected }, false, false).sshFailure).toEqual({ step: "ssh-unknown" });
+});
+
+
+it("reaches Git when Windows supplied the shell environment in upper case", () => {
+  const profile = join(tmpdir(), "host");
+  const env = { SYSTEMROOT: "C:\\Windows", COMSPEC: "C:\\Windows\\System32\\cmd.exe", PROGRAMDATA: "C:\\ProgramData",
+    PROGRAMFILES: "D:\\Program Files", UNRELATED: "secret" };
+  const probe = gitProbeEnvironment({ profile, env }, "C:\\Windows\\System32\\OpenSSH\\ssh.exe", ["-p", "22", "user", "command"]);
+  expect(probe.git).toBe("D:\\Program Files\\Git\\cmd\\git.exe");
+  expect(probe.ProgramData).toBe(env.PROGRAMDATA);
+  expect(probe.env).toMatchObject({ SystemRoot: env.SYSTEMROOT, ComSpec: env.COMSPEC,
+    PATH: "D:\\Program Files\\Git\\cmd;C:\\Windows\\System32" });
+  expect(probe.env).not.toHaveProperty("UNRELATED");
 });
