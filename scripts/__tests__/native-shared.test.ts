@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { nativeCommand } from "../internal-release/native-runner.mjs";
 import { expect, it } from "vitest";
 import { checklist, resultFor, runFolder, providerInTree } from "../internal-release/shared-checks.mjs";
 
@@ -31,4 +34,12 @@ it("fails the installed journey when only the running member removal was checked
   expect(resultFor("linux", observed, true, true)).toMatchObject({
     ok: false, checks: { removal: true, waitingRemoval: false },
   });
+});
+
+it.skipIf(process.platform !== "linux" || !existsSync("/usr/bin/setpriv"))("runs without permission to change the capability bounding set", () => {
+  const [file, ...args] = nativeCommand(["-e", "process.stdout.write(require('fs').readFileSync('/proc/self/status'))"]);
+  expect(args).not.toContain("--bounding-set=-all");
+  const status = execFileSync(file!, args, { encoding: "utf8" });
+  for (const key of ["CapInh", "CapAmb"]) expect(status).toMatch(new RegExp("^" + key + ":\\s+0+$", "m"));
+  expect(status).toMatch(/^NoNewPrivs:\s+1$/m);
 });

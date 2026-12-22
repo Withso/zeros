@@ -16,7 +16,7 @@ import { cloneOverSsh } from "./c-ssh.mjs";
 import { configure, scriptCases } from "./c-scripts.mjs";
 import { liveChat } from "./c-live.mjs";
 import { gitCases, paging } from "./c-git.mjs";
-import { phases } from "./c-checks.mjs";
+import { journeyTrace, phases } from "./c-checks.mjs";
 
 const limit = { timeout: 45_000, interval: 200 };
 const windows = process.platform === "win32";
@@ -45,12 +45,16 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
   const root = realpathSync.native(process.env.ZEROS_SHARED_RUN);
   let failed = false;
   const checks = {}, cleanup = [], devices = [], commands = [];
+  const trace = journeyTrace();
+  const save = error => writeFileSync(join(root, "checks.json"), JSON.stringify({ ...checks, failure: trace.failure(error) }), { mode: 0o600 });
+  const step = name => { trace.step(name); save(); };
   const mark = (key, value = true) => {
     if (!phases.includes(key) && key !== "ssh") throw Error("Unknown check");
     checks[key] = value;
-    writeFileSync(join(root, "checks.json"), JSON.stringify(checks), { mode: 0o600 });
+    step(key === "ssh" ? "open-chat" : key === "publication" ? "enroll" : phases[phases.indexOf(key) + 1] ?? "cleanup");
   };
   try {
+    step("installed");
     const host = await install(root, mark, commands);
     cleanup.push(host.model.close);
     host.gitBin = windows ? realpathSync.native(execFileSync(join(process.env.SystemRoot, "System32", "where.exe"), ["git.exe"],
@@ -79,7 +83,7 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
     const account = randomUUID();
     for (const dir of roots) {
       mkdirSync(dir, { mode: 0o700 });
-      devices.push(await pairedDevice(dir, account, relay, running.admin, [], { sources: [source], capabilities: ["read", "create-workspace"] }));
+      devices.push(trace.watch(await pairedDevice(dir, account, relay, running.admin, [], { sources: [source], capabilities: ["read", "create-workspace"] })));
     }
     const [first, other] = devices;
     await first.connect();
@@ -114,25 +118,37 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
     await relay.stop();
     configure(host);
     const plane = await enroll(host, { hostId, profileId }, devices, cleanup);
+    step("resume");
     running = await relay.start("resume");
     await expect.poll(() => plane.asked.some(q => q.after === 1), limit).toBe(true);
     const live = liveChat({ first, dest, bindingGeneration, read, change, host, commands, running, mark });
+    step("reconnect");
     await first.connect(live.receive);
     await other.connect();
+    step("access");
     expect((await read("workspace.access")).may.terminal).toBe("full");
+    step("worktree");
     const paths = host.git("worktree", "list", "--porcelain", "-z").split("\0").filter(s => s.startsWith("worktree ")).map(s => realpathSync.native(s.slice(9)));
     expect(paths).toHaveLength(2);
     const cwd = paths[1];
     host.cwd = cwd;
     host.id = hostId;
     const git = (...args) => host.git("-C", cwd, ...args);
-    const ctx = { host, cwd, git, dest, first, other, running, relay, read, change, commands, mark, cleanup };
-    await cloneOverSsh(ctx, bare, folder);
+    const ctx = { host, cwd, git, dest, first, other, running, relay, read, change, commands, mark, step, cleanup };
+    const sshFailure = await trace.ssh(() => cloneOverSsh(ctx, bare, folder));
+    if (sshFailure) {
+      checks.sshFailure = sshFailure;
+      mark("ssh", false);
+    }
     await live.open();
+    step("files");
     await gitCases(ctx, live.agent);
     await live.branches(git);
     await paging(ctx);
     await scriptCases(ctx);
+  } catch (error) {
+    save(error);
+    throw error;
   } finally {
     for (const device of devices) try { device.close(); } catch { failed = true; }
     for (const close of cleanup.reverse()) try { await close(); } catch { failed = true; }
