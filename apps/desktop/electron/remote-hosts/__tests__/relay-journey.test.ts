@@ -222,7 +222,7 @@ describe.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_JOUR
   }, 15 * 60_000);
 
   it("stops both sides when the window closes partway", async () => {
-    const w = await world(["linux"], { window: 90, hostWindow: 60, delay: 5 });
+    const w = await world(["linux"], { window: 90, hostWindow: 57, delay: 8 });
     await w.open();
     const { hosts, secrets } = await w.journey();
     const summaries = await w.finished();
