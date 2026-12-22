@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { claimProfile, inspectProfileOwner, ProfileOwnerError } from "../profile-owner";
 
@@ -106,6 +106,27 @@ describe("one writer per physical data directory", () => {
     claimProfile(data, "service").release();
     // Another folder at the same path is still refused, whoever owned it.
     writeFileSync(file, JSON.stringify({ ...record, pid: ended, inode: String(BigInt(record.inode) + 1n) }));
+    expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
+  });
+
+  it("starts after a power cut emptied the lock, and never over one written since the boot", () => {
+    const data = fixture();
+    const file = join(data, "engine-owner.lock");
+    const earlier = new Date(Date.now() - uptime() * 1000 - 60_000);
+    writeFileSync(file, "");
+    expect(() => inspectProfileOwner(data)).toThrow(ProfileOwnerError);
+    expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
+    utimesSync(file, earlier, earlier);
+    // The engine's own discovery file outlived it, and its process number now belongs to something else.
+    mkdirSync(join(data, "engines", "a"), { recursive: true });
+    const manifest = join(data, "engines", "a", "engine.json");
+    writeFileSync(manifest, JSON.stringify({ pid: process.ppid }));
+    utimesSync(manifest, earlier, earlier);
+    expect(inspectProfileOwner(data)).toBeNull();
+    const owner = claimProfile(data, "service");
+    expect(existsSync(manifest)).toBe(false);
+    owner.release();
+    writeFileSync(manifest, JSON.stringify({ pid: process.ppid }));
     expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
   });
 

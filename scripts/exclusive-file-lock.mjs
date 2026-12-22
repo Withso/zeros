@@ -180,6 +180,37 @@ export function launcherOwnerClassifier(markers, incompleteMessage, invalidMessa
   };
 }
 
+/** Whether a write failed because the disk is full, over quota or read-only. */
+export function diskRefused(error) {
+  return ["ENOSPC", "EDQUOT", "EROFS"].includes(error?.code);
+}
+
+const CRASH_MARGIN_MS = 5_000;
+const beforeBoot = stat => stat.mtimeMs < Date.now() - os.uptime() * 1000 - CRASH_MARGIN_MS;
+
+/**
+ * A file a power cut left without its content: nothing in it, or only the
+ * zero bytes a journal puts in place of data that never reached the disk, and
+ * last written before this boot. Whoever wrote it ended with that boot. A
+ * live owner's file always reads back whole, and one written since the boot,
+ * or on a clock that says so, stays unknown.
+ */
+function emptiedByPowerCut(raw, stat) {
+  return /^\0*$/.test(raw) && beforeBoot(stat);
+}
+
+/** Whether `file` was last written before this boot, so no process of this boot wrote it. */
+export function writtenBeforeBoot(file) {
+  const held = readRegularFileWithStat(file);
+  return held !== null && beforeBoot(held.stat);
+}
+
+/** Whether `file` is there and holds only what a power cut left of it. */
+export function leftByPowerCut(file) {
+  const held = readRegularFileWithStat(file);
+  return held !== null && emptiedByPowerCut(held.raw, held.stat);
+}
+
 /** True while this process itself still holds `owner`'s lock. */
 export function heldByThisProcess(owner) {
   return owner?.pid === process.pid && activeLockTokens.has(owner.token);
@@ -187,7 +218,8 @@ export function heldByThisProcess(owner) {
 
 /**
  * Publish complete private JSON with link(2) so a reader never sees a partial
- * owner and a second owner can never overwrite the first. `classify(snapshot)`
+ * owner and a second owner can never overwrite the first. The content reaches
+ * the disk before its name does, so a power cut leaves the lock whole or absent. `classify(snapshot)`
  * returns "live" or "stale" for the current holder (or throws). A stale holder
  * is retired under a per-generation recovery fence, so two recoverers cannot
  * both remove it and release never removes a replacement owner's record.
@@ -220,8 +252,14 @@ export function acquireExclusiveLock({
     const temporary = path.join(directory, `${stem}-${token}.tmp`);
     let ownedTemporary = false;
     try {
-      fs.writeFileSync(temporary, body, { flag: "wx", mode: 0o600 });
+      const writing = fs.openSync(temporary, "wx", 0o600);
       ownedTemporary = true;
+      try {
+        fs.writeFileSync(writing, body);
+        fs.fsyncSync(writing);
+      } finally {
+        fs.closeSync(writing);
+      }
       try {
         fs.linkSync(temporary, file);
         activeLockTokens.add(token);
@@ -240,7 +278,8 @@ export function acquireExclusiveLock({
     }
     const snapshot = read();
     if (!snapshot) continue;
-    if (heldByThisProcess(snapshot.owner) || classify(snapshot) !== "stale")
+    const emptied = emptiedByPowerCut(snapshot.raw, snapshot.stat);
+    if (!emptied && (heldByThisProcess(snapshot.owner) || classify(snapshot) !== "stale"))
       throw new LockBusyError(typeof busyMessage === "function" ? busyMessage(snapshot.owner) : busyMessage);
     const generation = createHash("sha256").update(snapshot.raw).digest("hex");
     const recovery = path.join(directory, `recovery-${generation}.lock`);
@@ -300,15 +339,15 @@ export function acquireExclusiveLock({
 /** Read a lock's owner without taking it: "absent", "live" or "unknown"
  * (unreadable is never proof that nobody holds it). */
 export function lockOwnerState(file) {
-  let raw;
+  let held;
   try {
-    raw = readRegularFile(file);
+    held = readRegularFileWithStat(file);
   } catch {
     return "unknown";
   }
-  if (raw === null) return "absent";
+  if (held === null || emptiedByPowerCut(held.raw, held.stat)) return "absent";
   try {
-    const owner = JSON.parse(raw);
+    const owner = JSON.parse(held.raw);
     if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0) return "unknown";
     return ownerAlive(owner) ? "live" : "absent";
   } catch {
