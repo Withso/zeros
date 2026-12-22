@@ -9,6 +9,7 @@ import {
   applyRemoteStream, withoutWorkspaces, RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema,
   type RemoteHostContent, type RemoteTranscriptEntry,
 } from "./remote-host-stream";
+import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema } from "@zeros/protocol/remote-authority";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
@@ -18,11 +19,12 @@ import {
 } from "@zeros/protocol/remote-host";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
-import { remotePanelRequest } from "./remote-panel-requests";
+import { remotePanelRequest, type PanelHost } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
+import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
 import { RemoteTranscripts, type RemoteChatEvent } from "./remote-transcripts";
 import { RemoteWorkspaceRows } from "./remote-workspace-rows";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
@@ -222,6 +224,8 @@ const READ_RESULTS = {
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
   "chats.queue": RemoteChatQueueSchema,
+  "chats.history": RemoteHistoryResultSchema,
+  "chats.historyChanges": RemoteHistoryChangesResultSchema,
   "workspace.list": z.object({ workspaces: z.array(RemoteWorkspaceRowSchema) }).strict(),
   "workspace.get": RemoteWorkspaceRowSchema,
   "workspace.access": RemoteWorkspaceAccessSchema,
@@ -360,6 +364,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
+  private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
   private readonly saved = new RemoteSavedChats(async (chatKey, page) => {
     const { target, chatId } = chatTarget(chatKey);
     const scope = await this.connection(target).scope();
@@ -485,11 +490,18 @@ export class RemoteHostBridge implements RemoteRouter {
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
         if (message.mode === "resynced") this.transcripts.forget(hostId);
+        // Its cursors were the earlier connection's.
+        this.stored.forget(hostId);
         this.queues.changed(hostId);
         this.reread(hostId);
         void this.rows.refresh(hostId);
       } else {
-        const event = message.event as RemoteChatEvent;
+        const event = message.event as RemoteChatEvent | RemoteHistoryEvent;
+        if (event.kind === "history") {
+          const told = event as RemoteHistoryEvent;
+          if (this.stored.receive(hostId, told)) this.messagesMoved({ hostId, workspaceId: told.workspaceId }, told.chatId);
+          return;
+        }
         if (event.kind === "done" || event.kind === "message") this.rows.worked(hostId, event.workspaceId);
         this.transcripts.receive(hostId, event);
         this.queues.event(remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId), event);
@@ -513,6 +525,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.saved.forget(`remote:${hostId}:`);
     promptsMoved();
     this.transcripts.forget(hostId);
+    this.stored.forget(hostId);
   }
 
   /** Whether chats are kept on this device, and what is. */
@@ -555,10 +568,9 @@ export class RemoteHostBridge implements RemoteRouter {
     if (kind === "queue" || (kind === "message" && state !== "running")) return;
     const target = { hostId, workspaceId };
     const chat = remoteScopedId(target, chatId);
-    const messages = () => {
-      this.rereads.delete(chat);
-      notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["messages"], workspaceId: remoteWorkspaceKey(target), chatIds: [chat] });
-    };
+    // Its host says itself when what it stored of the turn changed.
+    if (kind !== "done" && this.stored.holds(hostId, { workspaceId, chatId })) return;
+    const messages = () => this.messagesMoved(target, chatId);
     const waiting = this.rereads.get(chat);
     if (kind !== "done") {
       if (waiting === undefined) this.rereads.set(chat, setTimeout(messages, TURN_REREAD_MS));
@@ -570,6 +582,12 @@ export class RemoteHostBridge implements RemoteRouter {
     notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [remoteWorkspaceKey(target)] });
   }
 
+  private messagesMoved(target: RemoteWorkspaceTarget, chatId: string): void {
+    const chat = remoteScopedId(target, chatId);
+    this.rereads.delete(chat);
+    notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["messages"], workspaceId: remoteWorkspaceKey(target), chatIds: [chat] });
+  }
+
   private accessMoved({ hostId, changed, removed, listed = [] }: Extract<RemoteHostsMessage, { kind: "access" }>): void {
     if (!this.live() || !this.hosts.has(hostId)) return;
     const content = this.streams.get(hostId);
@@ -578,6 +596,7 @@ export class RemoteHostBridge implements RemoteRouter {
       const key = remoteWorkspaceKey({ hostId, workspaceId });
       this.workspaceRevisions.set(key, (this.workspaceRevisions.get(key) ?? 0) + 1);
       this.transcripts.forget(hostId, workspaceId);
+      this.stored.forget(hostId, workspaceId);
       this.forgetNames(hostId, workspaceId);
       this.saved.forget(`remote:${hostId}:${workspaceId}:`);
       this.connections.get(key)?.connection.close();
@@ -665,6 +684,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.deps.hostsChanged?.([]);
     this.streams.clear();
     this.transcripts.forget();
+    this.stored.forget();
     this.saved.forget();
     this.names.clear();
     this.rows.hostsChanged([]);
@@ -789,16 +809,16 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!answer) throw remoteUnsupportedError(String(message.op ?? message.type));
     this.dispatchable(target.hostId);
     const destination = { kind: "workspace" as const, ...target };
-    const deliver = await this.prepareReply(async () => ({ ok: true, result: await answer({
+    const host: PanelHost = {
       target,
       read: async <T>(operation: string, params?: Record<string, unknown>) =>
         (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T,
       terminals: ids => this.terminals.named(target, ids),
-      transcripts: { latest: async (host, chatId) => {
-        const messages = await this.transcripts.latest(host, chatId);
-        if (this.hosts.get(target.hostId)?.savesHistory) this.saved.keep(remoteScopedId(target, chatId), messages);
-        return messages;
-      } },
+      latest: async chatId => {
+        const window = await storesHistory(host) ? await this.stored.latest(host, chatId) : { messages: await this.transcripts.latest(host, chatId) };
+        if (this.hosts.get(target.hostId)?.savesHistory) this.saved.keep(remoteScopedId(target, chatId), window.messages);
+        return window;
+      },
       supports: async (operation, revision) => {
         const answer = await this.connection(target).supports(operation, revision);
         if ("reason" in answer) throw new RemoteRefusedError(answer.reason);
@@ -809,7 +829,8 @@ export class RemoteHostBridge implements RemoteRouter {
         if ("reason" in scope) throw new RemoteRefusedError(scope.reason);
         return scope.bindingGeneration;
       },
-    }) }), target.hostId, "read");
+    };
+    const deliver = await this.prepareReply(async () => ({ ok: true, result: await answer(host) }), target.hostId, "read");
     return deliver().result as RemoteWireRecord;
   }
 

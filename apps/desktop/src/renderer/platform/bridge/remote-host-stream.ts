@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteSenderSchema, RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
+import { RemoteHistoryEventSchema } from "@zeros/protocol/remote-history";
 import {
   RemoteAgentUpdateSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
@@ -47,7 +48,7 @@ const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("question"), prompt: z.string() }).strict(),
 ]);
 const HostEventSchema = z.discriminatedUnion("kind", [
-  RemoteMessageEventSchema, RemoteQueueEventSchema,
+  RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
@@ -181,7 +182,7 @@ export function applyRemoteStream(
   if (data.seq > content.nextSeq) return { content, outcome: { kind: "resync", reason: "gap" } };
   const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
   const event = data.event;
-  if (event.kind === "message" || event.kind === "queue") return { content: next, outcome: { kind: "applied" } };
+  if (event.kind === "message" || event.kind === "queue" || event.kind === "history") return { content: next, outcome: { kind: "applied" } };
   const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
   if (turn.workspaceId !== event.workspaceId || turn.chatId !== event.chatId)
     return { content, outcome: { kind: "resync", reason: "invalid" } };

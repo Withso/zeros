@@ -6,7 +6,8 @@ import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey, type RemoteWor
 import { base64Bytes, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
 import { RemoteRefusedError, remoteTooLargeError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import type { RemoteWireRecord } from "./remote-router";
-import { olderMessages, type RemoteTranscripts } from "./remote-transcripts";
+import { olderStoredMessages, storesHistory, type RemoteChatWindow } from "./remote-stored-history";
+import { olderMessages } from "./remote-transcripts";
 
 /** What the shared panels ask a workspace runtime, answered with what a host offers. A request only partly answerable is refused as a whole. */
 
@@ -19,10 +20,13 @@ export interface PanelHost {
   supports(operation: string, revision: number): Promise<boolean>;
   /** The names this window knows the host's shells by. */
   terminals(terminalIds: string[]): Promise<{ sessionId: string; exited?: true }[]>;
-  transcripts: Pick<RemoteTranscripts, "latest">;
+  /** The newest messages of a chat, as this window follows it. */
+  latest(chatId: string): Promise<RemoteChatWindow>;
 }
 
 const PAGE = 200;
+/** The most a Local engine answers with at once. */
+const MESSAGE_LIMIT = 1_000;
 const FILE_LIMIT = 20_000;
 /** Pages asked for at once. */
 const PAGES = 4;
@@ -75,8 +79,15 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   "git.changeLineCounts": host => host.read("git.changeLineCounts"),
   "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed }),
   "git.diff": (host, { filePath }) => diff(host, filePath),
-  "messages.window": async (host, { chatId }) => ({ messages: (await host.transcripts.latest(host, chatIn(host, chatId))).map(keptRow) }),
-  "messages.windowOlder": async (host, { chatId, beforeMsgId }) => ({ messages: (await olderMessages(host, chatIn(host, chatId), beforeMsgId)).map(storedRow) }),
+  "messages.window": async (host, { chatId }) => {
+    const { messages, opening } = await host.latest(chatIn(host, chatId));
+    return { messages: messages.map(keptRow), ...(opening && { turnOpening: keptRow(opening) }) };
+  },
+  "messages.windowOlder": async (host, { chatId, limit = PAGE, beforeMsgId }) => {
+    const chat = chatIn(host, chatId);
+    const older = await storesHistory(host) ? olderStoredMessages(host, chat, beforeMsgId, Math.min(limit, MESSAGE_LIMIT)) : olderMessages(host, chat, beforeMsgId);
+    return { messages: (await older).map(storedRow) };
+  },
   "messages.search": (host, params) => search(host, params),
 };
 
@@ -224,7 +235,8 @@ function chatIn({ target }: PanelHost, key: string): string {
   return chat.id;
 }
 
-const storedRow = (message: AgentMessage) => ({ msgId: message.id, kind: message.kind, createdAt: message.createdAt, payload: JSON.stringify(message) });
+const storedRow = (message: AgentMessage) =>
+  ({ msgId: message.id, kind: message.kind, createdAt: message.createdAt, payload: JSON.stringify(message.kind === "unknown" ? message.rawPayload : message) });
 const rows = new WeakMap<AgentMessage, ReturnType<typeof storedRow>>();
 /** A long chat is asked for again and again while its turn runs, and only its last messages change. */
 const keptRow = (message: AgentMessage) => rows.get(message) ?? rows.set(message, storedRow(message)).get(message)!;
