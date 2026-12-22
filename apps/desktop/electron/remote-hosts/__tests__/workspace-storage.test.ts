@@ -127,6 +127,30 @@ describe("device prompt queue", () => {
     expect(await restarted.claimUnsent(remote, later.operationId)).toEqual(later);
   });
 
+  it("keeps what the host queued and lets later prompts follow it, until each starts or is dropped", async () => {
+    const { queue, open } = fixture();
+    const second = { operationId: randomUUID(), text: "second", modeId: "plan", modelId: null }, third = { operationId: randomUUID(), text: "third" };
+    for (const item of [draft, second, third]) await queue.putUnsent(remote, item);
+    await queue.noteWaiting(remote, draft.operationId);
+    expect((await queue.list(remote))[0]).toEqual({ ...draft, state: "unsent" });
+    await queue.claimUnsent(remote, draft.operationId);
+    await queue.noteWaiting(remote, draft.operationId);
+    expect(await open().queue.list(remote)).toEqual([{ ...draft, state: "waiting", receiptHeld: true }, { ...second, state: "unsent" }, { ...third, state: "unsent" }]);
+    expect(await queue.claimUnsent(remote, third.operationId)).toBeNull();
+    expect(await queue.claimUnsent(remote, second.operationId)).toEqual(second);
+    expect(await queue.claimUnsent(remote, third.operationId)).toBeNull();
+    await queue.noteWaiting(remote, second.operationId);
+    // What waits on the host can't be edited, sent again or let go as if it were only here.
+    await expect(queue.putUnsent(remote, { ...second, text: "changed" })).rejects.toThrow();
+    expect(await queue.cancelUnsent(remote, second.operationId)).toBe(false);
+    expect(await queue.dismissUncertain(remote, second.operationId)).toBe(false);
+    expect(await queue.canRetry(remote, second.operationId)).toBe(false);
+    await queue.retainFailedDraft(remote, second.operationId);
+    await queue.settle(remote, draft.operationId);
+    expect(await open().queue.list(remote)).toEqual([{ ...third, state: "unsent" }]);
+    expect(await queue.failedDrafts(remote)).toEqual([{ operationId: second.operationId, text: "second" }]);
+  });
+
   it("never treats an unreadable queue as empty or overwrites it", async () => {
     const { dir, queue, files } = fixture();
     await queue.putUnsent(remote, draft);
