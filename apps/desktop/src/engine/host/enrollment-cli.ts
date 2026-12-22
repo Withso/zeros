@@ -7,7 +7,7 @@ import { runCliAccount, type CliAccountDependencies } from "../../cli-account";
 import { callHostAdmin, HostNotRunningError, type HostAdminOp, type HostAdminResult } from "./admin-channel";
 import { hostDeviceSigner } from "./device-key-store";
 import { HostDirectoryStore } from "./directory-store";
-import { EnrollmentError, enrollHost, HostEnrollments, MachineAdministration, type EditableWorkspace, type EnrollmentAccount, type EnrollmentView, type MachinePerson } from "./enrollment";
+import { EnrollmentError, enrollHost, HostEnrollments, MachineAdministration, type Assigned, type EditableWorkspace, type EnrollmentAccount, type EnrollmentView, type MachinePerson, type OwnedWorkspace } from "./enrollment";
 import { readHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
@@ -24,11 +24,13 @@ export const ENROLLMENT_USAGE = `Usage:
   zeros host people remove <account-id> --preview <slot>/<lease> --profile <dir>
   zeros host people trust (on | off) --preview <slot>/<lease> --profile <dir>
   zeros host projects create <name> --preview <slot>/<lease> --profile <dir>
-  zeros host repositories place <repository-id> (--project <id> | --none) --profile <dir>`;
+  zeros host repositories place <repository-id> (--project <id> | --none) --profile <dir>
+  zeros host workspaces owners --profile <dir> [--json]
+  zeros host workspaces assign <workspace-id> --to <account-id> --profile <dir>`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LEASE = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
-const VALUED = new Set(["--profile", "--preview", "--organization", "--name", "--project", "--limit"]);
+const VALUED = new Set(["--profile", "--preview", "--organization", "--name", "--project", "--limit", "--to"]);
 const PLAIN = new Set(["--personal", "--this-computer-only", "--json", "--own-workspaces", "--trusted", "--full-terminal", "--none"]);
 
 type Command = { root: string } & (
@@ -41,10 +43,13 @@ type Command = { root: string } & (
   | { kind: "people-trust"; lease: string; on: boolean }
   | { kind: "projects-create"; lease: string; name: string }
   | { kind: "place"; repositoryId: string; projectId: string | null }
+  | { kind: "owners"; json: boolean }
+  | { kind: "assign"; workspaceId: string; accountId: string }
 );
 
 export const enrollmentCommand = (args: readonly string[]): boolean =>
-  ["enroll", "release", "enrollment", "people", "projects"].includes(args[0] ?? "") || (args[0] === "repositories" && args[1] === "place");
+  ["enroll", "release", "enrollment", "people", "projects"].includes(args[0] ?? "") || (args[0] === "repositories" && args[1] === "place") ||
+  (args[0] === "workspaces" && (args[1] === "owners" || args[1] === "assign"));
 
 /** Null for anything that isn't exactly one of the commands above, so a mistyped option never does less than it says. */
 export function parseEnrollment(args: readonly string[]): Command | null {
@@ -74,6 +79,9 @@ export function parseEnrollment(args: readonly string[]): Command | null {
     if (projects.length !== Number(!given.has("--none")) || projects.some(id => !UUID.test(id))) return null;
     return { kind: "place", root, repositoryId: target, projectId: projects[0] ?? null };
   }
+  if (verb === "workspaces" && sub === "owners" && !target && only("--json")) return { kind: "owners", root, json: given.has("--json") };
+  const to = given.get("--to")?.[0] ?? "";
+  if (verb === "workspaces" && sub === "assign" && target && UUID.test(target) && UUID.test(to) && only("--to")) return { kind: "assign", root, workspaceId: target, accountId: to };
   if (!lease) return null;
   if (verb === "projects" && sub === "create" && target?.trim() && only("--preview")) return { kind: "projects-create", root, lease, name: target.trim() };
   if (verb !== "people") return null;
@@ -230,6 +238,21 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
         const { repositoryId, projectId } = command;
         await onHost<true>(root, { op: "enrollment.place", repositoryId, projectId }, result => "placed" in result ? true : undefined, records => { records.place(repositoryId, projectId); return true; });
         out(projectId ? `Placed ${repositoryId} in project ${projectId}.` : `${repositoryId} is in no project now, so nobody sees its workspaces.`);
+        return 0;
+      }
+      case "owners": {
+        const owners = await onHost<OwnedWorkspace[]>(root, { op: "enrollment.owners" }, result => "owners" in result ? result.owners : undefined, records => records.owners());
+        if (command.json) out(JSON.stringify({ workspaces: owners }));
+        else if (!owners.length) out("No workspace is in use on this host.");
+        else for (const { workspaceId, repositoryId, owner } of owners) out(`${workspaceId}  ${repositoryId}  ` +
+          (owner ? `${owner.name ?? "Someone"} (${owner.accountId})${owner.here ? "" : ", no longer here"}` : "nobody: made before this host was enrolled"));
+        return 0;
+      }
+      case "assign": {
+        const { workspaceId, accountId } = command;
+        const assigned = await onHost<Assigned>(root, { op: "enrollment.assign", workspaceId, accountId }, result => "assigned" in result ? result.assigned : undefined, records => records.assign(workspaceId, accountId));
+        out(`Workspace ${workspaceId} is ${assigned.name}'s now.`);
+        if (!assigned.trusted) out("Nobody trusted here had it before. Look at what is in it before anyone runs it.");
         return 0;
       }
       default: {

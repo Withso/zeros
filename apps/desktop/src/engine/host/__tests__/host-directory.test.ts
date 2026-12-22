@@ -402,6 +402,31 @@ describe("a workspace", () => {
     expect(await give(arun)).toMatchObject({ ok: false, reason: "unknown-workspace" });
   });
 
+  it("given away while its whole project sees it, moves nothing for anyone else", async () => {
+    const host = await enrolledHost();
+    const sam = { ...host.arun, accountId: SAM, name: "Sam", devices: [] };
+    host.plane.publish({ members: [host.arun, host.priya, sam] });
+    await answered(host);
+    const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun"), priya = await connect(host, "priya");
+    await arun.share(id, "project");
+    const before = (await priya.access(id)).accessRevision;
+    expect(await arun.change("workspace.reassign", id, { toAccountId: SAM, expectedOwnerAccountId: ARUN, expectedOwnerRevision: 1 })).toMatchObject({ ok: true });
+    expect((await priya.access(id)).sharing).toMatchObject({ owner: { accountId: SAM }, visibility: "project" });
+    expect((await priya.access(id)).accessRevision).toBe(before);
+    expect(priya.moved()).toEqual([]);
+  });
+
+  it("closed to its project and opened again, is seen anew", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun"), priya = await connect(host, "priya");
+    await arun.share(id, "project");
+    const before = (await priya.access(id)).accessRevision;
+    await arun.share(id, "private");
+    await arun.share(id, "project");
+    expect((await priya.access(id)).accessRevision).not.toBe(before);
+  });
+
   it("is not made or received past the number its owner may have in that project", async () => {
     const host = await enrolledHost();
     const limit = (member: Member, workspaceLimit: number | null): Member => ({ ...member, projects: member.projects.map(project => ({ ...project, workspaceLimit })) });

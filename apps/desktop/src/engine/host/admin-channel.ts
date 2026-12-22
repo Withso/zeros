@@ -16,7 +16,7 @@ import {
 import type { HostAdmin, RelayOffer } from "./admin";
 import type { ListedController } from "./controllers";
 import type { DesktopStanding } from "./desktop-attachment";
-import { EnrollmentError, type EditableWorkspace, type EnrollmentView } from "./enrollment";
+import { EnrollmentError, type Assigned, type EditableWorkspace, type EnrollmentView, type OwnedWorkspace } from "./enrollment";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 import type { RepositoryState } from "./repositories";
@@ -83,6 +83,8 @@ export type HostAdminResult =
   | { ok: true; enrollment: EnrollmentView | null }
   | { ok: true; placed: true }
   | { ok: true; editable: EditableWorkspace[] }
+  | { ok: true; owners: OwnedWorkspace[] }
+  | { ok: true; assigned: Assigned }
   | { ok: true; workspaces: ReturnType<HostWorkspaceAdmin["list"]> }
   | { ok: true; retired: boolean }
   | { ok: true; removal: WorkspaceRemovalOutcome }
@@ -140,6 +142,8 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("enrollment.show") }).strict(),
   z.object({ ...envelope, op: z.literal("enrollment.place"), repositoryId: z.string().min(1).max(256), projectId: uuid.nullable() }).strict(),
   z.object({ ...envelope, op: z.literal("enrollment.editable"), accountId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("enrollment.owners") }).strict(),
+  z.object({ ...envelope, op: z.literal("enrollment.assign"), workspaceId: uuid, accountId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("workspaces.list") }).strict(),
   z.object({ ...envelope, op: z.literal("workspaces.retire"), workspaceId: uuid, generation: z.int().positive() }).strict(),
   z.object({
@@ -456,11 +460,15 @@ export class HostAdminChannel {
         case "enrollment.show":
           return this.deps.admin.enrollment ? { ok: true, enrollment: this.deps.admin.enrollment.show() } : { ok: false, reason: "not-available" };
         case "enrollment.place":
+        case "enrollment.owners":
+        case "enrollment.assign":
         case "enrollment.editable": {
           const { enrollment } = this.deps.admin;
           if (!enrollment) return { ok: false, reason: "not-available" };
           try {
             if (request.op === "enrollment.editable") return { ok: true, editable: enrollment.editable(request.accountId) };
+            if (request.op === "enrollment.owners") return { ok: true, owners: enrollment.owners() };
+            if (request.op === "enrollment.assign") return { ok: true, assigned: enrollment.assign(request.workspaceId, request.accountId) };
             enrollment.place(request.repositoryId, request.projectId);
             return { ok: true, placed: true };
           } catch (error) {

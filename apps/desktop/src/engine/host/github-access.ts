@@ -16,7 +16,7 @@ type Ask = (request: RemoteSignedText) => Promise<Buffer>;
 const MAX_REPLY = 4096;
 
 export function askGithubAt(origin: string, fetcher = fetch): Ask {
-  const url = new URL("/v1/remote-hosts/github-access", origin);
+  const url = new URL(origin + "/v1/remote-hosts/github-access");
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("GitHub access requires HTTPS");
   return async signed => {

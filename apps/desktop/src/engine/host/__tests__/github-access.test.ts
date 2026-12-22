@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { remoteGithubSigned, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import { generateDeviceKey, nodeRemoteCrypto } from "../device-keys";
-import { HostGithubAccess } from "../github-access";
+import { askGithubAt, HostGithubAccess } from "../github-access";
 
 function fixture() {
   const host = generateDeviceKey().signer, device = generateDeviceKey().signer;
@@ -65,4 +65,16 @@ it("does not end membership when a person lost Push, and rechecks the approved p
   });
   expect(await f.send()).toEqual({ refusal: "access-changed" });
   expect(f.run).not.toHaveBeenCalled();
+});
+
+it("asks the control plane this host was enrolled with, whole address included", async () => {
+  const asked: string[] = [];
+  const ask = (origin: string) => askGithubAt(origin, (async (url: URL) => {
+    asked.push(String(url));
+    return new Response("{}");
+  }) as typeof fetch)({ payload: "{}", keyId: "k", signature: "s" });
+  await ask("https://api.example.test");
+  await ask("https://dev-api.example.test/p/slot/lease");
+  expect(asked).toEqual(["https://api.example.test/v1/remote-hosts/github-access", "https://dev-api.example.test/p/slot/lease/v1/remote-hosts/github-access"]);
+  expect(() => askGithubAt("http://api.example.test")).toThrow("HTTPS");
 });
