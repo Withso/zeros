@@ -2091,6 +2091,9 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
   }
 }
 
+/** The host ends a connection with more than 32 requests open. What is left is for the requests that never wait. */
+const MAX_OPEN = 24;
+
 /** One admitted connection to a host. */
 export class RemoteHostSession {
   readonly ended: Promise<RemoteHostStateReading>;
@@ -2135,6 +2138,8 @@ export class RemoteHostSession {
    */
   private readonly refreshes = new Set<Set<string>>();
   private ids = 0;
+  private open = 0;
+  private readonly waiting: (() => void)[] = [];
   /** Set once, before catching up, from the host's answer to `session.capabilities`. */
   private agentSessionsAccepted = false;
   private transcriptBindingAccepted = false;
@@ -2215,7 +2220,7 @@ export class RemoteHostSession {
     if (this.closed || this.host.carrier === "local") return Promise.resolve();
     return this.proving ??= (async () => {
       const { received } = this.link;
-      await this.call("read", { request: { principal: this.principal, operation: REMOTE_OPERATION_CATALOG_READ, params: {} } }, Math.min(PROOF_MS, this.options.timeoutMs));
+      await this.call("read", { request: { principal: this.principal, operation: REMOTE_OPERATION_CATALOG_READ, params: {} } }, Math.min(PROOF_MS, this.options.timeoutMs), true);
       if (this.link.received === received) this.close();
     })().finally(() => { this.proving = undefined; });
   }
@@ -2482,11 +2487,32 @@ export class RemoteHostSession {
     this.operationCatalogAccepted = answer.data.accepted.includes("operation-catalog");
   }
 
-  /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
-  private async call(type: string, body: Record<string, unknown>, timeoutMs = this.options.timeoutMs): Promise<RemoteCallResult | null> {
+  /**
+   * Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection.
+   * Past `MAX_OPEN` a request waits its turn, except an answer, Stop and `prove`.
+   */
+  private async call(type: string, body: Record<string, unknown>, timeoutMs = this.options.timeoutMs,
+    urgent = type === "answer" || (type === "operate" && (body.request as RemoteOperationRequest).operation === "AGENT_CANCEL")): Promise<RemoteCallResult | null> {
+    if (!urgent) {
+      if (this.open < MAX_OPEN) this.open += 1;
+      else {
+        await new Promise<void>(go => this.waiting.push(go));
+        // What allowed it when it was asked may have ended meanwhile.
+        const refused = this.refusal();
+        if (refused) {
+          this.makeRoom();
+          return { ...refused, started: false };
+        }
+      }
+    }
     const id = `c${++this.ids}`;
-    if (!this.link.send({ type, id, ...body })) return null;
-    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
+    let frame: Frame | null;
+    try {
+      if (!this.link.send({ type, id, ...body })) return null;
+      frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
+    } finally {
+      if (!urgent) this.makeRoom();
+    }
     if (!frame) {
       void this.prove();
       return null;
@@ -2498,6 +2524,13 @@ export class RemoteHostSession {
       return null;
     }
     return parsed.data as RemoteCallResult;
+  }
+
+  /** The next one that waits takes this one's place. */
+  private makeRoom(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.open -= 1;
   }
 
   /** A successful answer whose payload is not in the expected shape: the host left the protocol, so the connection ends. */

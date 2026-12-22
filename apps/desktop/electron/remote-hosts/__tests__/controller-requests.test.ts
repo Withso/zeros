@@ -1045,3 +1045,62 @@ it("streams stored history only to the connection that read the chat, stopping a
     setZerosDbPathForTesting(null);
   }
 });
+
+describe("more requests at once than a host allows on one connection", () => {
+  async function busy(options: ConnectOptions = {}, timeoutMs?: number) {
+    const h = await deviceHarness();
+    const sent: Frame[] = [], held = { on: false };
+    const open = socketCarrier(() => h.socketPath, { dropNext: false }, {
+      outbound: frame => { sent.push(frame); },
+      inbound: () => held.on ? [] : "pass",
+    });
+    const c = await testController(open, timeoutMs === undefined ? {} : { timeoutMs });
+    await pairWithHarness(h, c, { web: [...FULL, "read"] });
+    const session = await connected(c, options);
+    const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+    const destination = workspaceDestination(workspaceId), chatId = randomUUID();
+    await session.operate("chats.upsert", destination, { chat: { chatId } });
+    const asked = (operation: string) => sent.filter(frame => (frame.request as { operation?: string } | undefined)?.operation === operation).length;
+    return { c, session, held, destination, chatId, asked };
+  }
+
+  it("answers all of them, and keeps the connection", async () => {
+    const { session, asked } = await busy();
+    const before = asked("workspace.list");
+    const answers = await Promise.all(Array.from({ length: 60 }, () => session.read("workspace.list")));
+    expect(answers.filter(answer => !answer.ok)).toEqual([]);
+    expect(asked("workspace.list") - before).toBe(60);
+    expect(session.closed).toBe(false);
+  });
+
+  it("sends Stop past the ones that wait", async () => {
+    const { session, held, destination, chatId, asked } = await busy();
+    held.on = true;
+    const reads = Array.from({ length: 40 }, () => session.read("workspace.get", destination));
+    await until(() => asked("workspace.get") > 0, "the first reads");
+    const stopped = session.operate("AGENT_CANCEL", destination, { chatId, turnId: randomUUID() });
+    await until(() => asked("AGENT_CANCEL") === 1, "Stop");
+    expect(asked("workspace.get")).toBeLessThan(40);
+    session.close();
+    await Promise.all([...reads, stopped]);
+  });
+
+  it("says a change that still waited never started, when the connection ends or this person is being checked again", async () => {
+    for (const [how, reason] of [["ends", "not-connected"], ["checked", "revalidating"]] as const) {
+      let may = true;
+      const { c, session, held, destination, asked } = await busy({ mayDispatch: () => may }, 1_000);
+      const upserts = asked("chats.upsert");
+      held.on = true;
+      const reads = Array.from({ length: 24 }, () => session.read("workspace.get", destination));
+      const change = session.operate("chats.upsert", destination, { chat: { chatId: randomUUID() } });
+      await until(() => c.controller.uncertainSends(HOST).length === 1, "the change to wait");
+      // While the person is being checked, the reads run out of time and make room.
+      if (how === "checked") may = false;
+      else session.close();
+      expect(await change, how).toMatchObject({ ok: false, started: false, reason });
+      expect(c.controller.uncertainSends(HOST), how).toEqual([]);
+      expect(asked("chats.upsert"), how).toBe(upserts);
+      await Promise.all(reads);
+    }
+  });
+});
