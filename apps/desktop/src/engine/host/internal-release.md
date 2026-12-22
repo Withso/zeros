@@ -102,3 +102,9 @@ The test feed serves those two files and the signed inventory’s assets at the 
 Run `zeros update --automatic` from a scheduler for one check, or `zeros update --automatic --watch` for a foreground check every 15 minutes. No job is registered by installation. Remove the policy or replace it with `{"enabled":false}` to disable checks. Stop the watcher before uninstalling. The policy file belongs to the administrator and remains after uninstall.
 
 The launcher verifies and stages a release before requesting any idle stops. A busy service defers activation. The next check verifies the feed metadata again and can reuse the staged files. The launcher rechecks the policy before stopping each service and before publication. Recovery of an interrupted update takes priority over scheduling a new one. Failed health checks follow the same rollback and migration rules as manual updates. Managed Cloud runtime distribution is independent.
+
+### Linux storage rehearsal
+
+Run `node scripts/internal-release/check-storage.mjs "$MOUNT"` as an unprivileged user with no capabilities, from a trusted checkout with standalone Node 24. Supply an empty, disposable, executable tmpfs mount owned by that user with mode 0700 and size 224 MiB in a private mount namespace. Keep the checkout and temporary build directory on a different filesystem. Never supply a shared volume. The check refuses a non-tmpfs, a nonempty root and volumes over 256 MiB.
+
+The check builds two signed releases and forces actual permission and space failures during installation and update. It runs version 1 again after each refused update, checks the CLI while space is still limited, then updates to version 2 and uninstalls. The test cleans its own directories. The caller owns the mount.
