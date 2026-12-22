@@ -96,6 +96,8 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
       uncertain: async id => app.uncertain(caller, id),
       dismiss: async (...args) => app.dismiss(caller, ...args),
       prompts: async (...args) => app.devicePrompts(caller, ...args),
+      history: async action => action.do === "keep" ? app.keepHistory(caller, action.on) : action.do === "clear" ? app.clearHistory(caller)
+        : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page),
       answer: async () => { throw new Error("Unexpected permission request"); },
     },
   });
@@ -425,6 +427,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       host.cli("host", "stop");
       expect(await restarted.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
+      // Keeping chats has no switch yet, so an installed app saves none.
+      expect(await bridge.savedMessages(chatKey)).toBeNull();
       const offline = { operationId: randomUUID(), text: randomUUID(), modeId: null, modelId: "large" }, queued = { hostId, workspaceId, chatId };
       expect(await app.devicePrompts(caller, queued, { do: "save", ...offline })).toMatchObject({ ok: true, result: { prompts: [{ ...offline, state: "unsent" }] } });
       const again = await host.start();

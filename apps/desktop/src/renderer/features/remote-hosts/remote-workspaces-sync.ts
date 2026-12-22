@@ -32,6 +32,7 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   operate: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_operate", { hostId, operation, destination, params }),
   prompts: (chat, action) => nativeInvoke<CallResult>("remote_hosts_prompts", { ...chat, action }),
+  history: action => nativeInvoke<CallResult>("remote_hosts_history", { ...action }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
   pending: hostId => nativeInvoke<CallResult>("remote_hosts_pending", { hostId }),
   resync: hostId => nativeInvoke<CallResult>("remote_hosts_resync", { hostId }),

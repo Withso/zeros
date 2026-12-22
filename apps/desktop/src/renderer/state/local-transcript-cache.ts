@@ -26,6 +26,7 @@
 
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { isRemoteDestinationValue } from "./remote-destination";
+import { remoteTranscriptCacheFor, type TranscriptCache } from "./remote-transcript-cache";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import {
@@ -973,7 +974,7 @@ export const localTranscriptCache = new LocalTranscriptCache();
 export const cloudTranscriptCache = createNativeCloudTranscriptCache(LocalTranscriptCache, nativeCloudChatCache, decodeNativeCloudTranscriptWindow,
   async chatId => { const bridge = getActiveBridge(); return bridge instanceof WorkspaceRuntimeClient ? bridge.chatHistoryRevision(chatId) : undefined; });
 
-export function transcriptCacheFor(chatId: string, folder?: string | null): LocalTranscriptCache | null {
+export function transcriptCacheFor(chatId: string, folder?: string | null): TranscriptCache | null {
   if (isCloudTranscriptChat(chatId, folder ?? undefined)) return cloudTranscriptCache;
-  return isLocalTranscriptChat(chatId, folder) ? localTranscriptCache : null;
+  return isLocalTranscriptChat(chatId, folder) ? localTranscriptCache : remoteTranscriptCacheFor(chatId, folder);
 }

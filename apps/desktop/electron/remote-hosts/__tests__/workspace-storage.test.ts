@@ -24,7 +24,8 @@ function fixture(sealing = fixtureSealing()) {
   dirs.push(dir);
   const clock = { now: Date.now() };
   const open = () => createWorkspaceStorage(dir, sealing, () => clock.now);
-  const files = () => readdirSync(dir).map(name => join(dir, name));
+  const files = () => readdirSync(dir).filter(name => name !== "workspace-saved-history").map(name => join(dir, name));
+  open().cache.keep(true);
   return { dir, files, open, sealing, clock, ...open() };
 }
 afterEach(() => {
@@ -477,6 +478,61 @@ describe("encrypted history", () => {
     expect(await cache.read(chats[0]!)).toBeNull();
     expect(await cache.read(chats.at(-1)!)).toEqual({ ...page, messages });
     expect(files().length).toBeGreaterThan(8);
+  });
+
+  it("saves nothing until it is turned on, and turning it off removes what is saved and what is still being saved", async () => {
+    const { cache, open, files, sealing, queue } = fixture();
+    await queue.putUnsent(remote, draft);
+    open().cache.keep(false);
+    await cache.store(remote, page);
+    expect(files().filter(name => name.includes("history"))).toEqual([]);
+    cache.keep(true);
+    await cache.store(remote, page);
+    expect(await open().cache.read(remote)).toEqual(page);
+    const wait = gate(), encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await wait.pause(); return encrypt(text); });
+    const saving = cache.store({ ...remote, chatId: "second" }, page);
+    await wait.ready;
+    sealing.setAvailable(false);
+    try { open().cache.keep(false); } finally { wait.release(); }
+    sealing.setAvailable(true);
+    await saving.catch(() => {});
+    expect(files().filter(name => name.includes("history"))).toEqual([]);
+    expect(await cache.read(remote)).toBeNull();
+    cache.keep(true);
+    expect(await cache.read(remote)).toBeNull();
+    expect(await queue.list(remote)).toHaveLength(1);
+  });
+
+  it("removes at the next start what turning it off left behind", async () => {
+    const { dir, cache, files } = fixture();
+    await cache.store(remote, page);
+    rmSync(join(dir, "workspace-saved-history"));
+    expect(await cache.read(remote)).toBeNull();
+    cache.tidy();
+    expect(files()).toEqual([]);
+  });
+
+  it("renews how long an organization's page opens without making it newer, and never a page replaced meanwhile", async () => {
+    const { cache, clock, sealing } = fixture();
+    const shown = [{ msgId: "host:workspace/1\n:7", createdAt: 5 }];
+    await cache.store(remote, { ...page, shown }, { openUntil: clock.now + 1_000 });
+    const saved = clock.now;
+    clock.now += 2_000;
+    expect(await cache.read(remote)).toBeNull();
+    await cache.renew(remote, clock.now + 1_000);
+    expect(await cache.read(remote)).toEqual({ ...page, shown });
+    const wait = gate(), encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await wait.pause(); return encrypt(text); });
+    const renewing = cache.renew(remote, clock.now + 5_000);
+    await wait.ready;
+    try { await cache.purge(remote); } finally { wait.release(); }
+    await renewing;
+    expect(await cache.read(remote)).toBeNull();
+    await cache.store(remote, page);
+    clock.now = saved + 31 * 24 * 60 * 60_000 + 2_000;
+    await cache.renew(remote, undefined);
+    expect(await cache.read(remote)).toBeNull();
   });
 
   it("names what is saved for one owner, leaving out what can't be read", async () => {

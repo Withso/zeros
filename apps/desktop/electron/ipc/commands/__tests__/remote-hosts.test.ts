@@ -26,7 +26,7 @@ vi.mock("../auth-session", () => ({
 }));
 
 import {
-  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature,
+  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature, remoteHostsHistory,
   remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
@@ -188,6 +188,12 @@ describe("remote_hosts_* arguments", () => {
         { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
       ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
       [remoteHostsPrompts, { hostId: HOST, workspaceId: "/etc", chatId: CHAT, action: { do: "list" } }],
+      ...[
+        { do: "keep" }, { do: "keep", on: "yes" }, { do: "clear", hostId: HOST }, { do: "read", hostId: HOST, workspaceId: "../x", chatId: CHAT },
+        { do: "read", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, path: "/etc" },
+        { do: "save", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, accessRevision: "1", bindingGeneration: 1 },
+        { do: "save", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, accessRevision: "1", bindingGeneration: 0, page: { rows: [], hasOlder: false } },
+      ].map((args): [typeof remoteHostsRead, unknown] => [remoteHostsHistory, args]),
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: null }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: { prompt: 5 } }],

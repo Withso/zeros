@@ -9,7 +9,7 @@ import {
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
-import { promptQueueKey, type StoredPromptQueue } from "./workspace-storage";
+import { promptQueueKey, type StoredHistoryCache, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
 import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
@@ -156,6 +156,7 @@ export interface RemoteControllerDeps {
   /** Sealed notices of sends that may have run. */
   notices: UncertainSendStore;
   promptQueue?: () => StoredPromptQueue;
+  historyCache?: () => StoredHistoryCache;
   /** Removes this account's saved chat history from one host. */
   clearHistory?: (hostId: string) => void;
   open: OpenCarrier;
@@ -760,6 +761,10 @@ export class RemoteHostController {
     return this.deps.promptQueue?.();
   }
 
+  openHistoryCache(): StoredHistoryCache | undefined {
+    return this.deps.historyCache?.();
+  }
+
   /** @internal A queued prompt must belong to this signed-in account. */
   ownsAccount(id: string): boolean {
     return this.deps.account === id;
@@ -1050,7 +1055,7 @@ export class RemoteHostController {
   /** Every way a host reports lost access ends here, so none leaves its saved history behind. */
   private setReading(hostId: string, reading: RemoteHostStateReading): void {
     this.readings.set(hostId, reading);
-    if (reading.state === "access-revoked") this.clearHistory(hostId);
+    if (reading.state === "access-revoked" || reading.cause === "not-a-member") this.clearHistory(hostId);
   }
 
   /** Resolves with the owner's answer, "expired" at the pairing's deadline, or "aborted". */
@@ -2066,6 +2071,10 @@ export class RemoteHostSession {
   /** The host's state at the snapshot's cursor; in memory only, frozen. */
   snapshot: RemoteHostSnapshot | null = null;
   private access: RemoteAccessFrame | null = null;
+  /** The host knows people, so it keeps a revision of each one's access to a workspace. */
+  get enrolled(): boolean {
+    return !!this.access?.machine;
+  }
   private accessEnded: RemoteHostStateReading | null = null;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;

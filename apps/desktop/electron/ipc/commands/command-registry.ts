@@ -13,7 +13,7 @@ import { cloudPrCheckAnnotations, cloudPrCheckLog, cloudPrDiscover, cloudPrRevie
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
 import {
-  remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsForget, remoteHostsList, remoteHostsOpenWorkspace, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsSshIdentity, remoteHostsSshScan,
+  remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsForget, remoteHostsHistory, remoteHostsList, remoteHostsOpenWorkspace, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsSshIdentity, remoteHostsSshScan,
   remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus,
 } from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
@@ -274,6 +274,7 @@ export function registerAllCommands(): void {
   setCommand("remote_hosts_read", remoteHostsRead);
   setCommand("remote_hosts_open_workspace", remoteHostsOpenWorkspace);
   setCommand("remote_hosts_prompts", remoteHostsPrompts);
+  setCommand("remote_hosts_history", remoteHostsHistory);
   setCommand("remote_hosts_answer", remoteHostsAnswer);
   setCommand("remote_hosts_pending", remoteHostsPending);
   setCommand("remote_hosts_ssh_identity", remoteHostsSshIdentity);

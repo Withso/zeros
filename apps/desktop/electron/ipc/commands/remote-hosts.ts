@@ -17,6 +17,7 @@ import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-r
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
+import { SavedPageSchema } from "../../remote-hosts/workspace-storage";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
@@ -299,6 +300,15 @@ const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, actio
   z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId }),
   z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
 ]) });
+const HistoryArgs = z.discriminatedUnion("do", [
+  z.strictObject({ do: z.literal("keep"), on: z.boolean() }),
+  z.strictObject({ do: z.literal("clear") }),
+  z.strictObject({ do: z.literal("read"), ...WorkspaceArgs.shape, chatId: uuid }),
+  z.strictObject({
+    do: z.literal("save"), ...WorkspaceArgs.shape, chatId: uuid,
+    accessRevision: z.string().min(1).max(256), bindingGeneration: z.int().positive(), page: SavedPageSchema,
+  }),
+]);
 const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
 const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
@@ -393,6 +403,13 @@ export const remoteHostsOpenWorkspace: CommandHandler = (args, event) => {
 export const remoteHostsPrompts: CommandHandler = (args, event) => {
   const { action, ...chat } = parsed(PromptsArgs, args);
   return service.devicePrompts(callerOf(event), chat, action);
+};
+export const remoteHostsHistory: CommandHandler = (args, event) => {
+  const action = parsed(HistoryArgs, args), caller = callerOf(event);
+  if (action.do === "keep") return service.keepHistory(caller, action.on);
+  if (action.do === "clear") return service.clearHistory(caller);
+  const { do: kind, hostId, workspaceId, chatId } = action, chat = { hostId, workspaceId, chatId };
+  return kind === "read" ? service.savedHistory(caller, chat) : service.saveHistory(caller, chat, action, action.page);
 };
 export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);
