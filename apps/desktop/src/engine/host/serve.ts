@@ -7,7 +7,8 @@ import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
 import { DesktopAttachment } from "./desktop-attachment";
-import { DirectoryRequests, type AskDirectory, type DirectoryProblem } from "./directory-requests";
+import type { DirectoryClock } from "./directory-age";
+import { DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { HostDirectory } from "./host-directory";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
@@ -274,6 +275,8 @@ export function resolveHostAdmission(
 export interface HostDirectoryOptions {
   ask: AskDirectory;
   problem?: (reason: DirectoryProblem) => void;
+  clock?: DirectoryClock;
+  timing?: DirectoryRequestOptions["timing"];
 }
 
 /** Builds the host's adapter and controller transport over an opened profile's host database. */
@@ -310,7 +313,7 @@ export function composeHostServices(
   }) : null;
   // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
   repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
-  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers }) : null;
+  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
   const access = options.access ?? directory ?? undefined;

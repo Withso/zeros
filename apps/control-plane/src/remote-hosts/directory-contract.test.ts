@@ -38,7 +38,8 @@ describe("the directory contract", () => {
     ["trust the machine forbids", false, value => { value.machine.trustedPeople = false; }],
     ["a full terminal without trust", false, value => { value.members[0]!.trusted = false; }],
     ["no age limit", false, value => { value.maxAgeMs = null; }],
-    ["a stranger on a personal machine", false, value => { value.machine.kind = "personal"; }],
+    ["a stranger on a personal machine", false, value => { value.machine.kind = "personal"; value.projects = []; value.members[0]!.projects = []; }],
+    ["a personal machine with projects", false, value => { value.machine.kind = "personal"; value.machine.ownerId = value.members[0]!.accountId; }],
   ])("agrees with the host about %s", (_, valid, change) => {
     const value = directory();
     change(value);

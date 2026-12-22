@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
-import { REMOTE_DIRECTORY_CONTEXTS, type RemoteDirectory } from "@zeros/protocol/remote-directory";
+import { REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_MAX_BYTES, type RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { acceptDirectory, followKeys, type DirectoryTrust } from "../directory-trust";
 import { generateDeviceKey } from "../device-keys";
 
@@ -79,7 +79,7 @@ describe("a signed directory", () => {
   });
 
   it("is refused before it is read when it is too large", () => {
-    const signed = issuer.signText(" ".repeat(513 * 1024));
+    const signed = issuer.signText(" ".repeat(REMOTE_DIRECTORY_MAX_BYTES + 1));
     expect(acceptDirectory({ held: null, trust, audience, nonce: nonce(), signed })).toEqual({ ok: false, reason: "too-large" });
   });
 });

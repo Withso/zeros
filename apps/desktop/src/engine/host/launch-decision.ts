@@ -67,7 +67,7 @@ export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDeci
 
 /** Whose a workspace is and who else sees it, as the host records it. */
 export interface WorkspaceSharing {
-  projectId: string;
+  projectId: string | null;
   owner: string;
   visibility: NonNullable<RemoteWorkspaceAccess["sharing"]>["visibility"];
   sharedWith: readonly string[];

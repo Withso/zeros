@@ -4,7 +4,8 @@ import { sharedWith, type WorkspaceSharing } from "./launch-decision";
 
 export interface HostMember {
   accountId: string;
-  projectId: string;
+  /** Null on a personal machine, which has no projects. */
+  projectId: string | null;
   otherWorkspaces: boolean;
   trustedMachine: boolean;
   capabilities: readonly RemoteCapability[];
@@ -35,7 +36,7 @@ export function permitsHostAccess(
   if (directory.refusal(principal.controllerId)) return false;
   const { machine } = directory;
   const actor = directory.member(principal.controllerId, repositoryId);
-  if (!machine?.id || !actor?.accountId || !actor.projectId || !actor.capabilities.includes(capability)) return false;
+  if (!machine?.id || !actor?.accountId || (machine.kind !== "personal" && !actor.projectId) || !actor.capabilities.includes(capability)) return false;
   if (machine.kind === "personal" ? machine.id !== actor.accountId
     : machine.kind !== "organization" || (actor.trustedMachine !== true && LAUNCHES.includes(capability))) return false;
   if (!binding) return true;

@@ -5,7 +5,7 @@ import {
   REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_FORMATS, RemoteDirectoryReplySchema,
   type RemoteDirectory, type RemoteSignedText,
 } from "@zeros/protocol/remote-directory";
-import { canonicalRemoteJson, type RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
+import { canonicalRemoteJson, RemoteCapabilitySchema, type RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { WorkspaceReservation } from "./bindings";
 import { DirectoryAge, type DirectoryClock } from "./directory-age";
@@ -23,12 +23,20 @@ export interface HostDirectoryDeps {
   identity: { hostId: string; profileId: string };
   signer: RemoteDeviceSigner;
   /** Paired devices that may still connect, and the key each one proves. */
-  devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined };
+  devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined; pairedAt(controllerId: string): number | undefined };
   clock?: DirectoryClock;
 }
 /** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
 export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
-export type DirectoryTaken = { ok: true; changed: boolean } | { ok: false; reason: DirectoryRefusal };
+/** `fresh` false: nothing newer yet, which proves nothing, so the directory held keeps ageing. */
+export type DirectoryTaken = { ok: true; changed: boolean; fresh: boolean } | { ok: false; reason: DirectoryRefusal };
+
+/** A fresh copy is asked for this often, and at least four times within the age limit. */
+const FRESH_MS = 60 * 60_000;
+/** How long a device's own app has to be named by the directory after it was paired. */
+const LISTING_MS = 10 * 60_000;
+/** On a personal machine only its owner is a person, and each device's own grant decides. */
+const EVERYTHING = RemoteCapabilitySchema.options;
 
 const ownClock: DirectoryClock = { wall: Date.now, awake: () => performance.now() };
 
@@ -42,6 +50,7 @@ export class HostDirectory implements HostAccessDirectory {
   /** Devices whose own access changed, once the new state already decides. */
   onChange: (controllerIds: readonly string[]) => void = () => undefined;
   private people = new Map<string, Person>();
+  private readonly listed = new Set<string>();
   private seen = new Map<string, string>();
 
   /** Null on a host nobody enrolled: grants alone decide there. */
@@ -69,11 +78,16 @@ export class HostDirectory implements HostAccessDirectory {
   refusal(controllerId: string): RemoteAuthorityRefusal | null {
     if (!this.held) return "directory-required";
     if (!this.age.within(this.held.maxAgeMs)) return "directory-expired";
-    return this.person(controllerId) ? null : "not-a-member";
+    if (this.person(controllerId)) return null;
+    const key = this.deps.devices.deviceKey(controllerId), pairedAt = this.deps.devices.pairedAt(controllerId);
+    const since = pairedAt === undefined ? Infinity : this.clock.wall() - pairedAt;
+    return key && !this.listed.has(key) && since >= 0 && since < LISTING_MS ? "device-not-listed" : "not-a-member";
   }
 
   member(controllerId: string, repositoryId: string): HostMember | undefined {
     const person = this.person(controllerId);
+    if (person && this.held?.machine.kind === "personal")
+      return { accountId: person.accountId, projectId: null, otherWorkspaces: true, trustedMachine: true, capabilities: EVERYTHING };
     const projectId = this.projectOf(repositoryId);
     const project = projectId && person?.projects.find(row => row.projectId === projectId);
     return person && project ? {
@@ -83,9 +97,9 @@ export class HostDirectory implements HostAccessDirectory {
   }
 
   sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined {
-    const projectId = this.projectOf(binding.repositoryId);
-    const row = projectId && this.deps.db.prepare("SELECT * FROM remote_workspace_access WHERE workspace_id = ?").get(binding.workspaceId) as AccessRow | undefined;
-    if (!projectId || !row) return undefined;
+    const projectId = this.held?.machine.kind === "personal" ? null : this.projectOf(binding.repositoryId);
+    const row = projectId !== undefined && this.deps.db.prepare("SELECT * FROM remote_workspace_access WHERE workspace_id = ?").get(binding.workspaceId) as AccessRow | undefined;
+    if (projectId === undefined || !row) return undefined;
     const sharedWith = row.visibility !== "shared" ? [] : (this.deps.db.prepare(
       "SELECT account_id FROM remote_workspace_shares WHERE workspace_id = ?").all(binding.workspaceId) as { account_id: string }[]).map(share => share.account_id);
     return { projectId, owner: row.owner_account, visibility: row.visibility, sharedWith,
@@ -101,9 +115,14 @@ export class HostDirectory implements HostAccessDirectory {
       .run(workspaceId, creator.accountId, receipt.controller_id, creator.accountId);
   }
 
-  /** The question to put to the control plane, in this host's own name. `wait`: it may answer once it knows something newer. */
-  question(wait: boolean): DirectoryQuestion {
-    const clock = this.deps.clock ?? ownClock;
+  /**
+   * The question to put to the control plane, in this host's own name. It may
+   * wait for something newer, unless what is held needs proving again or
+   * `atOnce` says so.
+   */
+  question(atOnce = false): DirectoryQuestion {
+    const clock = this.clock;
+    const wait = !atOnce && this.held !== null && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4));
     const nonce = randomBytes(32).toString("base64url");
     const payload = canonicalRemoteJson({
       ...this.deps.identity, nonce, at: clock.wall(), formats: { ...REMOTE_DIRECTORY_FORMATS },
@@ -128,6 +147,7 @@ export class HostDirectory implements HostAccessDirectory {
   take(reply: unknown, { nonce, age }: Pick<DirectoryQuestion, "nonce" | "age">): DirectoryTaken {
     const parsed = RemoteDirectoryReplySchema.safeParse(reply);
     if (!parsed.success) return { ok: false, reason: "invalid" };
+    if (parsed.data.state === "unchanged") return { ok: true, changed: false, fresh: false };
     const trust = followKeys(this.trust, parsed.data.keys);
     const answer = acceptDirectory({
       signed: parsed.data.directory, trust, nonce, held: this.held,
@@ -144,7 +164,7 @@ export class HostDirectory implements HostAccessDirectory {
     } finally {
       this.tell();
     }
-    return { ok: true, changed: answer.changed };
+    return { ok: true, changed: answer.changed, fresh: true };
   }
 
   /** Looks at the clocks. When the limit has just passed, everyone is refused already, and is told here. */
@@ -173,7 +193,10 @@ export class HostDirectory implements HostAccessDirectory {
     return [...now].filter(([id, access]) => before.has(id) && before.get(id) !== access).map(([id]) => id);
   }
 
+  private get clock(): DirectoryClock { return this.deps.clock ?? ownClock; }
+
   private index(): void {
+    for (const key of this.people.keys()) this.listed.add(key);
     this.people = new Map(this.held?.members.flatMap(person => person.devices.map(key => [key, person] as const)));
   }
 

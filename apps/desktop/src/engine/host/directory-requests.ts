@@ -1,4 +1,4 @@
-import type { RemoteSignedText } from "@zeros/protocol/remote-directory";
+import { REMOTE_DIRECTORY_MAX_BYTES, type RemoteSignedText } from "@zeros/protocol/remote-directory";
 import type { DirectoryRefusal } from "./directory-trust";
 import type { HostDirectory } from "./host-directory";
 import { RelayRetry } from "./relay-retry";
@@ -14,7 +14,8 @@ export class DirectoryNotAnswered extends Error {
 export type DirectoryProblem = DirectoryRefusal | "not-answered" | "refused" | "not-saved";
 
 export const DIRECTORY_REQUEST_TIMEOUT_MS = 40_000;
-const REPLY_LIMIT = 2 * 1024 * 1024;
+/** The largest directory as JSON text inside JSON, where each quote takes two bytes, with its keys. */
+const REPLY_LIMIT = 2 * REMOTE_DIRECTORY_MAX_BYTES + 64 * 1024;
 const LOOK_MS = 5_000;
 /** The clocks are saved this often; what a crash loses is counted again from the wall clock. */
 const SAVE_MS = 30_000;
@@ -47,6 +48,13 @@ export function askDirectoryAt(origin: string, fetcher: typeof fetch = fetch): A
   };
 }
 
+export interface DirectoryRequestOptions {
+  problem?: (reason: DirectoryProblem) => void;
+  clock?: { wall(): number };
+  random?: () => number;
+  timing?: Partial<{ look: number; held: number; timeout: number }>;
+}
+
 /**
  * Keeps an enrolled host's directory current. One question is open at a time,
  * and the control plane holds it until it has something newer, so a removal
@@ -64,10 +72,11 @@ export class DirectoryRequests {
   private lastLook = 0;
   private lastSave = 0;
   private hurry = false;
+  /** Until this run was answered once, nobody knows whether what was saved still holds. */
+  private first = true;
 
   constructor(private readonly directory: Pick<HostDirectory, "question" | "take" | "look" | "save">, private readonly send: AskDirectory,
-    private readonly options: { problem?: (reason: DirectoryProblem) => void; now?: () => number; random?: () => number;
-      timing?: Partial<{ look: number; held: number; timeout: number }> } = {}) {
+    private readonly options: DirectoryRequestOptions = {}) {
     this.retry = new RelayRetry(options.random);
     this.timing = { look: LOOK_MS, held: HELD_MS, timeout: DIRECTORY_REQUEST_TIMEOUT_MS, ...options.timing };
   }
@@ -95,7 +104,7 @@ export class DirectoryRequests {
     this.wake?.();
   }
 
-  private now(): number { return (this.options.now ?? Date.now)(); }
+  private now(): number { return this.options.clock?.wall() ?? Date.now(); }
 
   private look(): void {
     const now = this.now(), slept = now - this.lastLook > this.timing.look + SLEPT_MS;
@@ -111,27 +120,23 @@ export class DirectoryRequests {
   }
 
   private async run(): Promise<void> {
-    // The first answer comes at once: until then nobody knows whether what was saved still holds.
-    let wait = false;
     while (!this.stopped) {
       this.hurry = false;
       const started = performance.now();
       let pause: number;
       try {
-        const changed = await this.once(wait);
-        wait = true;
+        const changed = await this.once();
         this.retry.next({ kind: "connected" });
         pause = changed ? SPACING_MS : Math.max(SPACING_MS, this.timing.held - (performance.now() - started));
       } catch (error) {
         pause = this.hurry ? 0 : this.failed(error);
-        wait = false;
       }
       if (!this.stopped && !this.hurry && pause > 0) await this.sleep(pause);
     }
   }
 
-  private async once(wait: boolean): Promise<boolean> {
-    const question = this.directory.question(wait);
+  private async once(): Promise<boolean> {
+    const question = this.directory.question(this.first);
     const asking = this.asking = new AbortController();
     const timeout = setTimeout(() => asking.abort(), this.timing.timeout);
     let reply: unknown;
@@ -144,6 +149,7 @@ export class DirectoryRequests {
     let taken: ReturnType<HostDirectory["take"]>;
     try { taken = this.directory.take(reply, question); } catch { throw new Unusable("not-saved"); }
     if (!taken.ok) throw new Unusable(taken.reason);
+    this.first = false;
     return taken.changed;
   }
 

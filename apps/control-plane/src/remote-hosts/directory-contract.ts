@@ -19,7 +19,7 @@ export const REMOTE_DIRECTORY_CONTEXTS = Object.freeze({
   request: "zeros.remote.directory.v1/request",
 });
 export const REMOTE_DIRECTORY_FORMATS = Object.freeze({ oldest: 1, newest: 1 });
-export const REMOTE_DIRECTORY_MAX_BYTES = 512 * 1024;
+export const REMOTE_DIRECTORY_MAX_BYTES = 2 * 1024 * 1024;
 export const REMOTE_DIRECTORY_MIN_AGE_MS = 15 * 60_000;
 export const REMOTE_DIRECTORY_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 export const REMOTE_DIRECTORY_DEFAULT_AGE_MS = 24 * 60 * 60_000;
@@ -63,9 +63,9 @@ export const RemoteDirectorySchema = z.strictObject({
 }, "A person, device or project is listed twice, or a project is unknown")
   .refine(({ machine, members }) => members.every(person => (!person.trusted || machine.trustedPeople) && (!person.fullTerminal || person.trusted)),
     "Trust needs a machine that allows it, and a full terminal needs trust")
-  .refine(({ machine, members, maxAgeMs }) => machine.kind === "organization" ? maxAgeMs !== null
-    : members.length === 1 && members[0]!.accountId === machine.ownerId,
-  "An organization machine has an age limit, and a personal one only its owner");
+  .refine(({ machine, members, projects, maxAgeMs }) => machine.kind === "organization" ? maxAgeMs !== null
+    : projects.length === 0 && members.length === 1 && members[0]!.accountId === machine.ownerId,
+  "An organization machine has an age limit, and a personal one only its owner and no projects");
 export type RemoteDirectory = z.infer<typeof RemoteDirectorySchema>;
 
 export const RemoteSignedTextSchema = z.strictObject({
@@ -82,6 +82,8 @@ export const RemoteDirectoryRequestSchema = z.strictObject({
   keySequence: positive,
   after: positive.nullable(),
 });
-export const RemoteDirectoryReplySchema = z.strictObject({
-  directory: RemoteSignedTextSchema, keys: z.array(RemoteSignedTextSchema).max(16),
-});
+export const RemoteDirectoryReplySchema = z.discriminatedUnion("state", [
+  z.strictObject({ state: z.literal("directory"), directory: RemoteSignedTextSchema, keys: z.array(RemoteSignedTextSchema).max(16) }),
+  z.strictObject({ state: z.literal("unchanged") }),
+]);
+export type RemoteDirectoryReply = z.infer<typeof RemoteDirectoryReplySchema>;
