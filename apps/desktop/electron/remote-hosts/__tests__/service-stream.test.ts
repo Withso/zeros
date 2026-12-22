@@ -80,7 +80,7 @@ async function connected(options: {
     },
   });
   harnesses.push(h);
-  const sent: Frame[] = [];
+  const sent: Frame[] = [], answered = new Set<unknown>();
   const hold = { type: null as string | null, ids: new Set<string>(), held: false };
   const script: CarrierScript = {
     outbound: frame => {
@@ -88,6 +88,7 @@ async function connected(options: {
       if (hold.type !== null && frame.type === hold.type) hold.ids.add(String(frame.id));
     },
     inbound: frame => {
+      if (frame.type === "result") answered.add(frame.id);
       if (frame.type === "result" && hold.ids.has(String(frame.id))) {
         hold.held = true;
         return "hold";
@@ -118,7 +119,7 @@ async function connected(options: {
   expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   const delivered = () => emitted.filter((event): event is Delivered => event.kind === "event" || event.kind === "sync");
-  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, alerts, open, update, tell, leave: async () => { await register!(null, permissions); tell(); } };
+  return { h, c, service, emitted, delivered, sent, answered, hold, gate, carrier, alerts, open, update, tell, leave: async () => { await register!(null, permissions); tell(); } };
 }
 
 async function startTurn(service: RemoteHostsService) {
@@ -163,7 +164,7 @@ describe("alerts for work on another computer", () => {
 });
 
 it("takes a workspace out of the window and refuses its late answers once the person may no longer see it", async () => {
-  const { service, emitted, sent, leave } = await connected({ shared: "enrolled" });
+  const { c, service, emitted, sent, answered, leave } = await connected({ shared: "enrolled" });
   const { workspaceId, chatId } = await startTurn(service);
   const window = workspaceDestination(workspaceId);
   expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
@@ -172,9 +173,10 @@ it("takes a workspace out of the window and refuses its late answers once the pe
   const late = service.read(OWNER, HOST, "chats.list", window, {});
   await until(() => sent.length > asked, "the question");
   const token = service.suspend()!;
-  await settle(50);
+  await until(() => answered.has(sent[asked]!.id), "the answer");
   await leave();
-  await settle(50);
+  // Main hears of it at once, and tells the window only after the pause.
+  await until(() => c.controller.repositoryOf(HOST, workspaceId) === undefined, "the host's news");
   expect(emitted.some(event => event.kind === "access")).toBe(false);
   service.resume(token);
   expect(await late).toEqual({ ok: false, reason: "binding-changed" });
@@ -193,7 +195,7 @@ describe("chats kept on this device", () => {
     const world = await connected(options), { service, update, tell } = world;
     await update(permissions, allowed);
     tell();
-    await settle(50);
+    await until(() => !service.hosts(OWNER).hosts[0]!.historyProhibited, "the permission to keep chats");
     const { workspaceId, chatId } = await startTurn(service);
     const chat = { hostId: HOST, workspaceId, chatId };
     const open = async () => {
@@ -651,12 +653,12 @@ describe("chats kept on this device", () => {
       expect(await ids()).toEqual([chat.workspaceId, second]);
       says.answer = { confirmed: [HOST], projects: { [HOST]: [uuid(81)] } };
       await ask();
-      expect(await ids()).toEqual([second]);
+      await expect.poll(ids).toEqual([second]);
       expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
       expect(events.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [chat.workspaceId] }]);
       says.answer = { confirmed: [HOST], projects: { [HOST]: [] } };
       await ask();
-      expect(await ids()).toEqual([]);
+      await expect.poll(ids).toEqual([]);
     });
 
     it("learn their organization when it is known only later", async () => {
