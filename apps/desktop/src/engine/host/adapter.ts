@@ -719,13 +719,20 @@ export class HostAdapter {
     return scope.kind !== "terminal" || this.permits(session, scope.repositoryId, "terminal", binding);
   }
 
-  private operationGrant(session: RemotePrincipal, request: RemoteOperationRequest): RemoteGrant | undefined {
+  private loginTerminal(operation: string, params: unknown): boolean {
+    if (!this.deps.access || !["PTY_LIST", "PTY_WRITE", "PTY_RESIZE", "PTY_KILL"].includes(operation)) return false;
+    const id = (params as { terminalId?: unknown } | null)?.terminalId;
+    return typeof id === "string" && !!this.deps.port.signInEnded?.(id);
+  }
+
+  private operationGrant(session: RemotePrincipal, request: RemoteOperationRequest, login: boolean): RemoteGrant | undefined {
     const grant = this.deps.grant(session.controllerId);
     const { destination } = request;
     if (!this.deps.access || !grant || destination.kind === "host") return grant;
     const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
     const repository = destination.kind === "repository" ? destination.repositoryId : binding?.repositoryId;
-    const capability = remoteOperationCapability(request.operation);
+    if (login && !this.administersSignIns(session)) return undefined;
+    const capability = login ? "run-agent" : remoteOperationCapability(request.operation);
     return repository && capability && this.permits(session, repository, capability, binding) ? grant : undefined;
   }
 
@@ -766,12 +773,13 @@ export class HostAdapter {
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
     if (expectedBindingGeneration !== undefined && request.operation !== "AGENT_PROMPT") return refuse("invalid-request");
+    const login = this.loginTerminal(request.operation, checked.data);
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
       input,
       params: receiptParams(request.operation, params),
       authenticated: session,
-      grant: () => this.operationGrant(session, request),
+      grant: () => this.operationGrant(session, request, login),
       binding: workspaceId => {
         const binding = this.visibleBinding(session, workspaceId);
         return expectedBindingGeneration === undefined || binding?.generation === expectedBindingGeneration ? binding : undefined;
@@ -786,12 +794,13 @@ export class HostAdapter {
       case "report-unknown":
         return refuse("outcome-unknown");
       case "replay": {
+        if (login && !this.administersSignIns(session)) return refuse("capability-not-granted");
         // The stored state decides, never the shape of the stored outcome.
         // Verifying the repository can run Git for seconds, so the grant is
         // read again after it: a settled outcome is kept, never re-executed,
         // and never returned to a grant that expired meanwhile.
         const { receipt } = decision;
-        const authority = remoteOperationCapability(request.operation) ?? remoteHostOperationPermission(request.operation);
+        const authority = login ? "run-agent" : remoteOperationCapability(request.operation) ?? remoteHostOperationPermission(request.operation);
         if (!authority) return refuse("unknown-operation");
         const current = this.standing(session, authority, receipt.target, workspaceId);
         if (!current.ok) return refuse(current.reason);
@@ -807,7 +816,8 @@ export class HostAdapter {
         break;
     }
 
-    const { target, capability } = decision;
+    const { target } = decision;
+    const capability = login ? "run-agent" : decision.capability;
     const queued = !this.prompts && this.deps.access && request.operation === "AGENT_PROMPT" && capability !== "prepare-repository";
     let outcome: RemoteOperationOutcome;
     let changed: HostRefusal | undefined;
@@ -833,6 +843,7 @@ export class HostAdapter {
     }
     await this.deps.ledger.settle(request.operationId, outcome.error ? "failed" : "succeeded", this.now(), outcome);
     if (changed) return refuse(changed);
+    if (login && !this.administersSignIns(session)) return refuse("capability-not-granted");
     // Giving a workspace away can end the giver's own sight of it. They still hear that it worked.
     const after = request.operation === "workspace.reassign" && !outcome.error ? this.answers(session) : this.standing(session, capability, target, workspaceId);
     if (!after.ok) return refuse(after.reason);
@@ -860,20 +871,22 @@ export class HostAdapter {
     const refused = this.refusedDevice(session);
     if (refused) return refuse(refused);
 
+    const login = this.loginTerminal(request.operation, params);
     const found = await lookupRemoteOperationStatus({
       receipts: this.deps.ledger,
       input,
       params: receiptParams(request.operation, params),
       authenticated: session,
-      grant: () => this.operationGrant(session, request),
+      grant: () => this.operationGrant(session, request, login),
       binding: workspaceId => this.visibleBinding(session, workspaceId),
       digest: this.digest,
       now: this.now,
     });
     if (!found.ok) return refuse(this.deniedByDirectory(session, request) ?? found.reason);
+    if (login && !this.administersSignIns(session)) return refuse("capability-not-granted");
     const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
     // Repository verification can run Git; recheck reads the grant again after it.
-    const current = this.standing(session, found.capability, found.target, workspaceId);
+    const current = this.standing(session, login ? "run-agent" : found.capability, found.target, workspaceId);
     if (!current.ok) return refuse(current.reason);
     const { status } = found;
     if (authority && status.state !== "unconfirmed" && found.target.kind === "workspace" &&
@@ -1511,7 +1524,11 @@ export class HostAdapter {
       const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>));
       // Detection runs provider CLIs; the grant may have changed meanwhile.
       const still = this.agentListRefusal(session);
-      return still ? refuse(still) : { ok: true, result: list };
+      if (still) return refuse(still);
+      if (!this.administersSignIns(session)) {
+        list.agents = list.agents.map(({ lastSignIn: _lastSignIn, ...agent }) => agent);
+      }
+      return { ok: true, result: list };
     }
 
     if (destination?.kind !== "workspace") return refuse("invalid-request");
@@ -1526,8 +1543,7 @@ export class HostAdapter {
       const port = this.deps.port;
       if (!port.sessionCommand) return refuse("not-available");
       const asked = params as z.infer<(typeof HOST_READ_PARAMS)[typeof operation]>;
-      const allowed = () => this.terminalAllowed(session, target, binding.workspaceId) &&
-        this.finalCheck(session, "run-agent", target, binding.workspaceId).ok;
+      const allowed = () => this.agentAllowed(session, target, binding.workspaceId);
       if (!allowed()) return refuse("capability-not-granted");
       await this.requireChatIn(asked.chatId, binding.nativeWorkspaceId);
       if (!allowed()) return refuse("capability-not-granted");
@@ -1539,23 +1555,27 @@ export class HostAdapter {
     }
     if (operation === "PTY_LIST") {
       if (!this.deps.port.terminal || target.kind !== "workspace") return refuse("not-available");
-      const allowed = () => this.terminalAllowed(session, target, binding.workspaceId);
+      const login = this.loginTerminal(operation, params);
+      const allowed = () => login ? this.signInAllowed(session, target, binding.workspaceId)
+        : this.terminalAllowed(session, target, binding.workspaceId);
       if (!allowed()) return refuse("capability-not-granted");
       const result = await this.deps.port.terminal(binding.nativeWorkspaceId, binding.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch,
         workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
       }, { operation, params: params as TerminalQuery }, allowed);
-      const after = this.recheck(session, "terminal", target, binding.workspaceId);
+      const after = this.recheck(session, login ? "run-agent" : "terminal", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       if (!allowed()) return refuse("capability-not-granted");
       return { ok: true, result: terminalView.parse(result) };
     }
     if (operation === "agents.signIn") {
       // Answered only under every grant its sign-in took: the link and code are a way into the host's provider account.
-      for (const capability of ["edit", "terminal", "run-agent"] as const) {
+      const required: RemoteCapability[] = this.deps.access ? ["run-agent"] : ["edit", "terminal", "run-agent"];
+      for (const capability of required) {
         const held = this.recheck(session, capability, target, binding.workspaceId);
         if (!held.ok) return refuse(held.reason);
       }
+      if (!this.administersSignIns(session)) return refuse("capability-not-granted");
       if (!this.deps.port.signInLinkState || target.kind !== "workspace") return refuse("not-available");
       const { signInId } = params as z.infer<(typeof HOST_READ_PARAMS)["agents.signIn"]>;
       const state = RemoteAgentSignInStateSchema.safeParse(this.deps.port.signInLinkState({
@@ -1956,19 +1976,14 @@ export class HostAdapter {
       return { workspaceId };
     }
     if (operation === "AGENT_SIGN_IN") {
-      // A sign-in runs the provider's own program outside the workspace sandbox, and is host-wide: the account it
-      // signs in to then serves every controller with Run agent on this host, in every repository. It takes every
-      // grant a real agent turn does, here and on every later read or write of its terminal. That adds no power to
-      // what such a controller already has: an agent's tools run as the host account and can reach its files.
-      this.assertAccess(session, "read", target, workspaceId);
-      this.assertAccess(session, "edit", target, workspaceId);
-      this.assertAccess(session, "terminal", target, workspaceId);
+      // The provider login applies to all repositories on this machine, even when opened from a single workspace.
+      if (!this.deps.access) this.assertAgentDeviceGrants(session, target, workspaceId);
       this.assertAdministersSignIns(session);
       if (!this.deps.port.signIn) throw new HostFailure("sign-in-unavailable");
       const { provider, cols, rows } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN"]>;
       const result = await this.deps.port.signIn(native, target.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
-      }, { provider, cols, rows }, () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+      }, { provider, cols, rows }, () => this.signInAllowed(session, target, workspaceId));
       if (result === "busy") throw new HostFailure("sign-in-busy");
       if (result === "unsupported") throw new HostFailure("sign-in-unsupported");
       if (result == null) throw new HostFailure("sign-in-unavailable");
@@ -1980,9 +1995,7 @@ export class HostAdapter {
     if (operation === "AGENT_SIGN_IN_LINK" || operation === "AGENT_SIGN_IN_CANCEL") {
       // The same login as AGENT_SIGN_IN with no terminal, under the same grants.
       this.assertAdministersSignIns(session);
-      this.assertAccess(session, "read", target, workspaceId);
-      this.assertAccess(session, "edit", target, workspaceId);
-      this.assertAccess(session, "terminal", target, workspaceId);
+      if (!this.deps.access) this.assertAgentDeviceGrants(session, target, workspaceId);
       const scope = { controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration };
       if (operation === "AGENT_SIGN_IN_CANCEL") {
         if (!this.deps.port.cancelSignInLink) throw new HostFailure("sign-in-unavailable");
@@ -1992,7 +2005,7 @@ export class HostAdapter {
       if (!this.deps.port.signInLink) throw new HostFailure("sign-in-unavailable");
       const { provider } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_LINK"]>;
       const result = await this.deps.port.signInLink(native, target.repositoryId, scope, provider,
-        () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+        () => this.signInAllowed(session, target, workspaceId));
       if (result === "busy") throw new HostFailure("sign-in-busy");
       if (result == null) throw new HostFailure("sign-in-unavailable");
       const verified = RemoteAgentSignInLinkResultSchema.safeParse(result);
@@ -2002,11 +2015,14 @@ export class HostAdapter {
 
     if (Object.hasOwn(terminalChanges, operation)) {
       const command = { operation, params } as TerminalChange;
+      if (capability === "run-agent") this.assertAdministersSignIns(session);
       this.assertAccess(session, "read", target, workspaceId);
       this.assertAccess(session, "edit", target, workspaceId);
       const result = await this.deps.port.terminal?.(native, target.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
-      }, command, () => this.terminalAllowed(session, target, workspaceId));
+      }, command, () => capability === "run-agent"
+        ? this.loginTerminal(operation, params) && this.signInAllowed(session, target, workspaceId)
+        : this.terminalAllowed(session, target, workspaceId));
       if (result == null) throw new HostFailure("host-operation-failed");
       const verified = terminalResults[command.operation].safeParse(result);
       if (!verified.success) throw new OutcomeUnknown();
@@ -2241,13 +2257,10 @@ export class HostAdapter {
     }
     if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK" ||
         operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
-      this.assertAccess(session, "read", target, workspaceId);
-      this.assertAccess(session, "edit", target, workspaceId);
-      this.assertAccess(session, "terminal", target, workspaceId);
+      if (!this.deps.access) this.assertAgentDeviceGrants(session, target, workspaceId);
       const { chatId } = params as { chatId: string };
       await this.requireChatIn(chatId, native);
-      const authorize = () => this.terminalAllowed(session, target, workspaceId) &&
-        this.finalCheck(session, "run-agent", target, workspaceId).ok;
+      const authorize = () => this.agentAllowed(session, target, workspaceId);
       if (!authorize()) throw new HostFailure("access-changed");
       if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK") {
         const command = { operation, params } as SessionCommand;
@@ -2301,8 +2314,27 @@ export class HostAdapter {
     }
   }
 
-  private assertAdministersSignIns({ controllerId }: RemotePrincipal): void {
-    if (this.deps.access?.administers && !this.deps.access.administers(controllerId)) throw new HostFailure("sign-in-administrators-only");
+  private administersSignIns({ controllerId }: RemotePrincipal): boolean {
+    return this.deps.access?.administers?.(controllerId) ?? !this.deps.access;
+  }
+
+  private assertAgentDeviceGrants(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
+    this.assertAccess(session, "read", target, workspaceId);
+    this.assertAccess(session, "edit", target, workspaceId);
+    this.assertAccess(session, "terminal", target, workspaceId);
+  }
+
+  private agentAllowed(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
+    return (!!this.deps.access || this.terminalAllowed(session, target, workspaceId)) &&
+      this.finalCheck(session, "run-agent", target, workspaceId).ok;
+  }
+
+  private signInAllowed(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
+    return this.administersSignIns(session) && this.agentAllowed(session, target, workspaceId);
+  }
+
+  private assertAdministersSignIns(session: RemotePrincipal): void {
+    if (!this.administersSignIns(session)) throw new HostFailure("sign-in-administrators-only");
   }
 
   /**

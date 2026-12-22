@@ -5,6 +5,7 @@ const reasons: Record<string, CloudGithubUnavailableReason> = {
   github_connection_required: "connection-required",
   github_authorization_required: "connection-required",
   github_authorization_expired: "connection-expired",
+  github_reconnect_required: "connection-expired",
   github_refresh_uncertain: "connection-expired",
   github_authorization_changed: "connection-changed",
   github_installation_required: "installation-required",

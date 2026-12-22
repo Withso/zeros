@@ -647,3 +647,80 @@ describe("a personal machine", () => {
     expect(await run(host, principal, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: false });
   });
 });
+
+it("withdraws both machine sign-ins, their links and last outcome on demotion", async () => {
+  const host = await enrolledHost();
+  host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
+  await answered(host);
+  const principal = host.people.arun, destination = workspaceDestination(await workspaceOf(host, principal));
+  const signInId = randomUUID(), allowed: (() => boolean)[] = [];
+  const signInLinkState = vi.fn(() => ({ state: "checking" }));
+  const agent = { provider: "codex", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] };
+  const lastSignIn = { outcome: "signed-out", at: 1 };
+  host.port.terminalIsolation = "anyone";
+  Object.assign(host.port, {
+    listAgents: async () => ({ checkedAt: 1, agents: [{ ...agent, lastSignIn }] }),
+    signIn: async (...args: [unknown, unknown, unknown, unknown, () => boolean]) => {
+      allowed.push(args[4]);
+      return { terminalId: randomUUID() };
+    },
+    signInLink: async (...args: [unknown, unknown, unknown, unknown, () => boolean]) => {
+      allowed.push(args[4]);
+      return { signInId, expiresAt: Date.now() + 60_000 };
+    },
+    signInLinkState,
+  });
+  const agents = () => host.services.adapter.read(principal, { principal, operation: "agents.list", params: {} });
+  const state = () => host.services.adapter.read(principal, { principal, destination, operation: "agents.signIn", params: { signInId } });
+  expect(await agents()).toMatchObject({ result: { agents: [{ lastSignIn }] } });
+  expect(await run(host, principal, "AGENT_SIGN_IN", destination, { provider: "codex", cols: 80, rows: 24 })).toMatchObject({ ok: true });
+  expect(await run(host, principal, "AGENT_SIGN_IN_LINK", destination, { provider: "codex" })).toMatchObject({ ok: true });
+  expect(await state()).toMatchObject({ ok: true });
+  expect(allowed.map(check => check())).toEqual([true, true]);
+  host.plane.publish({ members: [host.arun, host.priya] });
+  await answered(host);
+  expect.soft(allowed.map(check => check())).toEqual([false, false]);
+  expect.soft(await state()).toMatchObject({ ok: false, reason: "capability-not-granted" });
+  expect.soft(signInLinkState).toHaveBeenCalledOnce();
+  expect.soft(await agents()).toEqual({ ok: true, result: { checkedAt: 1, agents: [agent] } });
+  for (const [operation, params] of [["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId }]] as const)
+    expect(await run(host, principal, operation, destination, params)).toMatchObject({ error: { code: "sign-in-administrators-only" } });
+});
+
+it.each(["personal", "organization"] as const)("allows agent choices and the login's own terminal without shell access (%s)", async kind => {
+  const host = await enrolledHost({ kind });
+  if (kind === "organization") host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
+  await answered(host);
+  const principal = host.people.arun, id = await workspaceOf(host, principal), destination = workspaceDestination(id);
+  const { chatId } = await turnOf(host, principal, id);
+  const terminalId = randomUUID(), signInId = randomUUID();
+  const check = (...args: unknown[]) => expect((args.at(-1) as () => boolean)()).toBe(true);
+  const choice = async (...args: unknown[]) => { check(...args); return "saved"; };
+  Object.assign(host.port, {
+    setChatMode: choice, setChatModel: choice,
+    signIn: async (...args: unknown[]) => { check(...args); return { terminalId }; },
+    signInEnded: (id: string) => id === terminalId ? Promise.resolve() : null,
+    signInLink: async (...args: unknown[]) => { check(...args); return { signInId, expiresAt: Date.now() + 60_000 }; },
+    signInLinkState: () => ({ state: "checking" }),
+    cancelSignInLink: () => true,
+    terminal: async (...args: unknown[]) => {
+      check(...args);
+      const command = args[3] as { operation: string; params: { terminalId: string } };
+      expect(command.params.terminalId).toBe(terminalId);
+      return command.operation === "PTY_LIST" ? { terminalId, output: "", next: 0, gap: false } : { terminalId };
+    },
+  });
+  const size = { cols: 80, rows: 24 };
+  const read = (operation: string, params: object) => host.services.adapter.read(principal, { principal, destination, operation, params });
+  for (const [operation, params] of [
+    ["AGENT_SET_MODE", { chatId, modeId: "plan" }], ["AGENT_SET_MODEL", { chatId, modelId: "next" }],
+    ["AGENT_SIGN_IN", { provider: "codex", ...size }], ["PTY_WRITE", { terminalId, data: "x" }],
+    ["PTY_RESIZE", { terminalId, ...size }], ["PTY_KILL", { terminalId }],
+    ["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId }],
+  ] as const) expect.soft(await run(host, principal, operation, destination, params), operation).toMatchObject({ ok: true });
+  expect.soft(await read("PTY_LIST", { terminalId })).toMatchObject({ ok: true });
+  expect.soft(await read("agents.signIn", { signInId })).toMatchObject({ ok: true });
+  expect(await read("PTY_LIST", {})).toMatchObject({ ok: false });
+  expect(await run(host, principal, "PTY_WRITE", destination, { terminalId: randomUUID(), data: "x" })).toMatchObject({ ok: false });
+  expect(await run(host, principal, "PTY_CREATE", destination, size)).toMatchObject({ ok: false, reason: "isolation-unavailable" });
+});

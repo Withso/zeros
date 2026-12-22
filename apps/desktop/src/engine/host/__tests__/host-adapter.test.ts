@@ -2573,6 +2573,29 @@ describe("shared host turns", () => {
       run, send, stop, steer, start, prompts, finish, answer };
   }
 
+  it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT"])(
+    "uses Run agent for enrolled agent commands without an interactive terminal (%s)", async operation => {
+      const host = await sharedChat();
+      host.finish();
+      await flush();
+      const params = { chatId: host.chatId, turnId: host.turnId, ...(operation === "AGENT_COMPACT" ? {} : { taskId: "job" }) };
+      const result = operation === "AGENT_COMPACT" ? { ...params, started: true } :
+        operation === "AGENT_STOP_BACKGROUND_TASK" ? { ...params, stopped: true } : { ...params, output: "ok", totalBytes: 2, truncated: false };
+      const command = vi.fn(async (_native, _id, _command, authorize) => authorize() ? result : null);
+      Object.assign(host.port, { sessionCommand: command });
+      const send = () => operation === "AGENT_BACKGROUND_TASK_OUTPUT"
+        ? host.adapter.read(me, { principal: me, operation, destination: host.destination, params })
+        : host.run(request(operation, host.destination, params));
+      expect(await send()).toMatchObject({ ok: true, result });
+      const member = host.directory.member;
+      for (const missing of ["read", "edit", "terminal", "run-agent"]) {
+        host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(capability => capability !== missing) });
+        expect((await send()).ok, missing).toBe(false);
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([false, true])("starts the waiting message immediately after compaction, failure=%s", async failure => {
     const host = await sharedChat(undefined, false);
     host.finish();
