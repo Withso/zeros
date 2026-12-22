@@ -48,6 +48,8 @@ import {
 } from "./state";
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
+  HOST_OPERATION_META_KEY,
+  hostContainment,
   clearWorkspaceBranchOwnershipMarker,
   createOwnedWorkspaceBranch,
   getWorkspace,
@@ -405,8 +407,23 @@ export function createWorkspaceFromBranch(
   return flight.promise;
 }
 
+interface HostBranchCreate {
+  workspaceId: string;
+  nativeWorkspaceId: string;
+  operationId: string;
+  agentId: string;
+  expectedTarget: string;
+  check(): void;
+}
+
+// A host request owns its own reservation. It cannot join a Local create flight or fetch a missing branch.
+export function createHostWorkspaceFromBranch(repoRoot: string, repoSlug: string, branchName: string, host: HostBranchCreate) {
+  return createWorkspaceFromBranchInner({ repoRoot, repoSlug, branchName, seedFiles: false }, host);
+}
+
 async function createWorkspaceFromBranchInner(
   opts: CreateWorkspaceFromBranchOptions,
+  host?: HostBranchCreate,
 ): Promise<CreateWorkspaceFromBranchResult> {
   if (!(await isRepo(opts.repoRoot))) {
     throw new GitError({
@@ -428,6 +445,7 @@ async function createWorkspaceFromBranchInner(
     `refs/heads/${opts.branchName}`,
   );
   let fromRemote = false;
+  if (host && !localExists) throw new Error("Missing local branch");
   if (!localExists) {
     // Fetch the single branch so its remote-tracking ref is present + current,
     // then check it. Best-effort: offline / no-such-branch falls to the guard.
@@ -515,12 +533,13 @@ async function createWorkspaceFromBranchInner(
       break;
     }
   }
-  const workspaceId = generateWorkspaceId(opts.branchName);
+  const workspaceId = host?.nativeWorkspaceId ?? generateWorkspaceId(opts.branchName);
   const baseWorkspacePath = managedWorkspacePath(
     opts.repoRoot,
     repoSlug,
     opts.branchName,
   );
+  if (host) hostContainment(baseWorkspacePath);
   let workspacePath = baseWorkspacePath;
   for (
     let suffix = 2;
@@ -574,10 +593,11 @@ async function createWorkspaceFromBranchInner(
     prNumber: hasPr ? (opts.prNumber as number) : null,
     prState: null,
     prUrl: opts.prUrl ?? null,
-    agentId: null,
+    agentId: host?.agentId ?? null,
     lastActiveAt: now,
     setupState: null,
   };
+  host?.check();
   insertWorkspaceWithLifecycle(ws, {
     workspaceId,
     operation: "create",
@@ -597,7 +617,7 @@ async function createWorkspaceFromBranchInner(
     },
     includeBranch: fromRemote,
     startedAt: now,
-  });
+  }, host ? { [HOST_OPERATION_META_KEY]: JSON.stringify({ operationId: host.operationId, workspaceId: host.workspaceId }) } : {});
 
   // Create a remote-only local branch as a separate atomic step, for the same
   // ownership reason as ordinary create: if another process wins the branch
@@ -622,8 +642,9 @@ async function createWorkspaceFromBranchInner(
     }
     await runWorktreeRegistryMutation(
       opts.repoRoot,
-      ["worktree", "add", workspacePath, opts.branchName],
+      ["worktree", "add", ...(host ? ["--no-guess-remote"] : []), workspacePath, opts.branchName],
       {
+        beforeSpawn: host && (() => { hostContainment(workspacePath); host.check(); }),
         mapErrorCode: (stderr) => {
           if (/already used by worktree|is already checked out/i.test(stderr)) {
             return "BRANCH_IN_USE";
@@ -632,6 +653,10 @@ async function createWorkspaceFromBranchInner(
         },
       },
     );
+    if (host) {
+      const { stdout } = await runGit(workspacePath, ["rev-parse", "--verify", "HEAD"], { readOnly: true });
+      if (stdout.trim() !== host.expectedTarget) throw new Error("Branch changed");
+    }
     updateWorkspaceLifecyclePhase(workspaceId, "worktree-created");
   } catch (err) {
     const rolledBack = await rollbackIncompleteWorkspace({

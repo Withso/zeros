@@ -63,6 +63,9 @@ const EmptyParams = z.object({}).strict();
 export const HOST_OPERATION_PARAMS = {
   ...checkoutWrites,
   ...terminalChanges,
+  "workspace.createFromBranch": z.strictObject({ branch: branchName, expectedTarget: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/) }),
+  "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, title: text(512).optional() })
+    .refine(input => input.chatId !== input.parentChatId),
   "workspace.create": z.object({
     baseBranch: branchName.optional(),
     prompt: text(32_000).optional(),

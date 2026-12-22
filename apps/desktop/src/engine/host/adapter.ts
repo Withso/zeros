@@ -91,6 +91,8 @@ export interface HostEnginePort {
   readonly publishingEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number }): Promise<unknown>;
+  createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean): Promise<{ nativeWorkspaceId: string }>;
+  createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -590,6 +592,8 @@ export class HostAdapter {
 
     if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
+    if ((request.operation === "workspace.createFromBranch" && !this.deps.port.createFromBranch) ||
+        (request.operation === "chats.createChild" && !this.deps.port.createChild)) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
@@ -1644,6 +1648,14 @@ export class HostAdapter {
     }
     if (capability === "prepare-repository") throw new HostFailure("host-operation-failed");
     this.assertAccess(session, capability, target, workspaceId);
+    if (operation === "workspace.createFromBranch") {
+      if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
+      const from = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.createFromBranch"]>;
+      const authorize = () => this.finalCheck(session, "read", target, null).ok && this.finalCheck(session, "create-workspace", target, null).ok;
+      if (!authorize()) throw new HostFailure("access-changed");
+      return { workspaceId: await this.create(operationId, target.repositoryId, {}, reservation =>
+        this.deps.port.createFromBranch!(reservation, from, authorize)) };
+    }
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
       return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>) };
@@ -1724,6 +1736,16 @@ export class HostAdapter {
       const verified = checkoutWriteResults[request.operation].safeParse(result);
       if (!verified.success) throw new CheckoutUncertain();
       return verified.data;
+    }
+    if (operation === "chats.createChild") {
+      const child = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.createChild"]>;
+      await this.requireChatIn(child.parentChatId, native);
+      const authorize = () => this.finalCheck(session, "read", target, workspaceId).ok && this.finalCheck(session, "run-agent", target, workspaceId).ok;
+      if (!authorize()) throw new HostFailure("access-changed");
+      this.membershipRevision++;
+      const rootChatId = await this.deps.port.createChild!(native, child, authorize).finally(() => { this.membershipRevision++; });
+      if (!rootChatId) throw new HostFailure("chat-unavailable");
+      return { chatId: child.chatId, parentChatId: child.parentChatId, rootChatId };
     }
     if (operation === "chats.upsert") {
       const { chat } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.upsert"]>;
@@ -1876,7 +1898,8 @@ export class HostAdapter {
    * creates anything, so a crash at any point leaves a record naming both. A
    * create the engine cannot prove finished or absent reports `unknown`.
    */
-  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
+  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>,
+    fromBranch?: (reservation: HostCreationReservation) => Promise<{ nativeWorkspaceId: string }>): Promise<string> {
     let reservation: WorkspaceReservation;
     try {
       reservation = this.deps.bindings.reserve({
@@ -1892,7 +1915,7 @@ export class HostAdapter {
     try {
       let created: { nativeWorkspaceId: string } | undefined;
       try {
-        created = await this.deps.port.createWorkspace({
+        created = fromBranch ? await fromBranch(reservation) : await this.deps.port.createWorkspace({
           operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reservation.nativeWorkspaceId,
           repositoryId, ...input,
         });

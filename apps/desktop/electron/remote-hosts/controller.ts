@@ -426,6 +426,8 @@ const OPERATION_RESULTS = {
   ...checkoutWriteResults,
   ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
+  "workspace.createFromBranch": z.strictObject({ workspaceId: uuid }),
+  "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
   AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
   AGENT_CANCEL: z.object({ cancelled: z.boolean() }).strict(),
@@ -1776,11 +1778,9 @@ export function remoteLocalRefusal(input: {
   if ((SIGN_IN_REQUESTS.has(input.operation) || AGENT_CHOICES.has(input.operation)) &&
       !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
     return "capability-not-granted";
-  if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
+  if ((capability === "run-agent" || input.operation === "workspace.createFromBranch" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }
-
-/** Operations that rewrite the checkout as well as history, so the host also requires Edit. */
 
 /** The params fit what the host admits for this operation or read (the host's own schemas). */
 function paramsAdmitted(operation: string, params: unknown): boolean {
@@ -1934,6 +1934,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
         answersRemoteSearch(result as RemoteMessageSearchResult, destination.workspaceId, (params as { limit?: number }).limit);
     case "messages.window":
       return (result as { chatId: string }).chatId === asked.chatId;
+    case "chats.createChild": {
+      const child = result as { chatId: string; parentChatId: string };
+      return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
+    }
     case "chats.upsert":
       return (result as { chat: { chatId: string } }).chat.chatId === asked.chat?.chatId;
     default:
@@ -2482,7 +2486,7 @@ export class RemoteHostSession {
       if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data)) return this.malformed() ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
-      if (operation === "workspace.create" && this.options.alive())
+      if ((operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
         await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
     }
@@ -2565,7 +2569,7 @@ export class RemoteHostSession {
     if (status.state === "succeeded" || status.state === "failed") {
       this.controller.settleSend(operationId);
       if (status.state === "succeeded" && this.options.alive()) this.learnPrepared(request, status.result);
-      if (status.state === "succeeded" && operation === "workspace.create" && this.options.alive())
+      if (status.state === "succeeded" && (operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
         await this.learnCreated(request, status.result, true);
     } else if (status.state === "unconfirmed" && RECEIPT_HELD.has(send.status)) {
       // The host reported a receipt before: that stands, and is what the caller hears.

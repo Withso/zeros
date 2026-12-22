@@ -27,7 +27,7 @@ export async function gitHost() {
     const adapter = new HostAdapter({
       hostId, profileId, ledger, port: c.port, bindings: new HostWorkspaceBindings(c.host.hostDb), digest,
       grant: id => RemoteGrantSchema.parse({ hostId, profileId, controllerId: id, epoch: 1, issuedAt: 1,
-        repositories: { web: ["read", "edit", "commit-local", "create-workspace"] } }),
+        repositories: { web: ["read", "edit", "commit-local", "create-workspace", "run-agent", "terminal"] } }),
       publish: () => {},
     });
     return { ledger, adapter };
@@ -35,9 +35,10 @@ export async function gitHost() {
   let connection = connect();
   const restart = () => { c.reopen(); connection = connect(); };
   const run = (operation: string, params: unknown, principal = first, operationId: string = randomUUID()) => {
-    const unsigned = { operationId, operation, destination, principal };
+    const unsigned = { operationId, operation, principal, destination: operation === "workspace.createFromBranch"
+      ? { kind: "repository" as const, hostId, repositoryId: "web" } : destination };
     const payloadDigest = digest(canonicalRemoteOperationInput(unsigned, params));
     return connection.adapter.operate(principal, { ...unsigned, payloadDigest }, params);
   };
-  return { c, first, other, consent, run, restart, get ledger() { return connection.ledger; } };
+  return { c, first, other, consent, run, restart, get adapter() { return connection.adapter; }, get ledger() { return connection.ledger; } };
 }

@@ -1050,7 +1050,7 @@ function managedRepositoryDirectory(
 
 /** Host creation (automation off) only runs inside a host profile, and its
  * checkout must physically sit in the profile's workspace root. */
-function hostContainment(workspacePath: string): void {
+export function hostContainment(workspacePath: string): void {
   if (!hostWorkspacesRoot())
     throw new GitError({ code: "VALIDATION_FAILED", message: "createWorkspace: automation off is for a host profile only" });
   try {

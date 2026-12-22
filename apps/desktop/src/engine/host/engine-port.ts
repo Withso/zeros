@@ -7,6 +7,8 @@ import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSyn
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
+import { createHostWorkspaceFromBranch } from "../git/cross-tool";
+import { createHostChild } from "./child-chat";
 import { changeReviewedFiles, isFileChange } from "./checkout-edits";
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
@@ -248,6 +250,32 @@ export class RealHostEnginePort implements HostEnginePort {
     const branch = getWorkspaceById(created.workspaceId)?.branch;
     if (branch) this.repositories.refs.record(input, "branch", branch);
     return { nativeWorkspaceId: created.workspaceId };
+  }
+
+  async createFromBranch(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean) {
+    const { repositoryId, nativeWorkspaceId } = reservation;
+    const root = this.repositories.root(repositoryId);
+    if (!root) throw new HostEnginePortError("Repository unavailable.");
+    return withWorkspaceGitMutation(root, async () => {
+      const ref = "refs/heads/" + input.branch;
+      await runGitRead(root, ["check-ref-format", ref]);
+      const current = watchFiles([path.join(root, ".git", ref), path.join(root, ".git/packed-refs")]);
+      const check = () => {
+        if (!authorize() || root !== this.repositories.recordedRoot(repositoryId) || !current())
+          throw new HostEnginePortError("Branch or access changed.");
+      };
+      const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref]);
+      if (stdout !== ref + "\0" + input.expectedTarget + "\0\0\n") throw new HostEnginePortError("Branch unavailable.");
+      await createHostWorkspaceFromBranch(root, hostRepositorySlug(repositoryId), input.branch,
+        { ...reservation, expectedTarget: input.expectedTarget, agentId: FIXTURE_AGENT, check });
+      return { nativeWorkspaceId };
+    });
+  }
+
+  async createChild(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean) {
+    const ws = getWorkspaceById(native);
+    if (!ws) return null;
+    return createHostChild(ws.path, input, authorize, this.now());
   }
 
   async workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState> {
