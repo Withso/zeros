@@ -253,6 +253,29 @@ it("brings a signed-in host online through Relay, pairs a controller and resumes
 // The operator CLI deploys the staging Worker's ordinary entry with a fresh
 // issuer's public keys and republishes it disabled when stopped. Needs the
 // operator's access and duration reading in the environment.
+it("tells a device over Relay why an enrolled host refuses it", async () => {
+  const w = await setup(), owner = terminal();
+  const opened = openHostProfile({ root: w.root });
+  try {
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId: randomUUID(), personalOwner: randomUUID(), origin: "http://127.0.0.1:1",
+      trust: { sequence: 1, key: generateDeviceKey().signer.publicKey } }, Date.now());
+  } finally { opened.release(); }
+  const running = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo], { lines: owner.lines });
+  onTestFinished(async () => { await running.stop(); });
+  await expect.poll(() => w.output.find(line => line.startsWith("{")), { timeout: 30_000 }).toBeTruthy();
+  const controller = internalController(join(w.dir, "peer"), "peer", fixtureSealing(), w.target);
+  onTestFinished(() => controller.shutdown());
+  let code = "";
+  const pairing = controller.pairRelay({ invitation: JSON.parse(w.output.find(line => line.startsWith("{"))!), label: "Host", source: "copied-text",
+    controllerName: "Peer", confirmCode: async view => { code = view.code; return true; } });
+  await expect.poll(() => w.output.some(line => line.startsWith('Pairing request from "Peer"')), { timeout: 15_000 }).toBe(true);
+  owner.type(code);
+  const paired = await pairing;
+  if (!paired.ok) throw new Error(paired.reason);
+  // The host's own words, not how the connection it then ended looked from here.
+  expect(await controller.connect(paired.host.hostId, { announce: ["authority"] })).toEqual({ ok: false, reading: { state: "unreachable", cause: "directory-required" } });
+}, 60_000);
+
 it.skipIf(process.env.ZEROS_TEST_RELAY_ACCOUNT !== "1")("does the same through the staging Worker's account entry", async () => {
   const issuer = relayIssuer(randomBytes(32), "staging");
   const stage = spawn(process.execPath, ["--import", "tsx", join(__dirname, "../../../../relay/test/staging-cli.ts"), "--account"], {

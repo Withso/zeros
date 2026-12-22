@@ -71,6 +71,7 @@ const commands = {
       operation, revision: operation === "chats.queue" ? 2 : 1, state: "available",
     })),
   }),
+  history: async () => ({ ok: false, reason: "not-available" }),
   prompts: async (_chat: unknown, action: RemotePromptAction) => ok(act(action)),
   read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
     chatId: CHAT, choice: there.choice, paused: there.paused,

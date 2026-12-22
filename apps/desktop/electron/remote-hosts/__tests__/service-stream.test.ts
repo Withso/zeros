@@ -5,7 +5,7 @@
 // or dismiss an uncertain send by id; it never sees a send's parameters.
 
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
@@ -51,7 +51,8 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
   const identity = enrolled ? { ...A, account: uuid(34) } : A;
-  let register: ((controllerKey: string | null, caps: typeof permissions) => Promise<void>) | undefined;
+  type Machine = { offlineHistory?: "allowed" | "prohibited"; project?: number };
+  let register: ((controllerKey: string | null, caps: typeof permissions, machine?: Machine) => Promise<void>) | undefined;
   const h = await startHarness(dir, { device: {}, sharedTurns: !!options.shared,
     directory: !enrolled ? undefined : async deps => {
       const repo = tempDir();
@@ -60,10 +61,10 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
       new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
       const plane = await enroll(deps.db, { ...deps.identity, hostKey: deps.signer.publicKey }, []);
       const directory = HostDirectory.open(deps)!;
-      register = async (controllerKey, caps) => {
-        plane.publish({ members: controllerKey === null ? [] : [{
+      register = async (controllerKey, caps, { project, ...machine } = {}) => {
+        plane.publish({ machine: { ...plane.facts.machine, ...machine }, members: controllerKey === null ? [] : [{
           accountId: identity.account, name: "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
-          projects: [{ projectId: plane.facts.projects[0]!.projectId, revision: plane.facts.revision, capabilities: caps, otherWorkspaces: true, workspaceLimit: null }],
+          projects: [{ projectId: plane.facts.projects[0]!.projectId, revision: project ?? plane.facts.revision, capabilities: caps, otherWorkspaces: true, workspaceLimit: null }],
           devices: [controllerKey],
         }] });
         const question = directory.question();
@@ -93,7 +94,8 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   const carrier = socketCarrier(() => h.socketPath, gate, script);
   const c = await testController(carrier, { now: () => h.clock.now, account: identity.account, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
   const paired = await pairWithHarness(h, c, { web: options.shared ? permissions : FULL }, options.expiresIn === undefined ? undefined : h.clock.now + options.expiresIn);
-  const update = async (caps: typeof permissions) => register?.(paired.controllerKey, caps);
+  const update = async (caps: typeof permissions, machine?: Machine) => register?.(paired.controllerKey, caps, machine);
+  const tell = () => { for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); };
   await update(permissions);
   const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
   const service = new RemoteHostsService({
@@ -110,7 +112,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   const delivered = () => emitted.filter((event): event is Delivered => event.kind === "event" || event.kind === "sync");
-  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, alerts, open, update, leave: async () => { await register!(null, permissions); for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); } };
+  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, alerts, open, update, tell, leave: async () => { await register!(null, permissions); tell(); } };
 }
 
 async function startTurn(service: RemoteHostsService) {
@@ -176,6 +178,167 @@ it("takes a workspace out of the window and refuses its late answers once the pe
   expect(await service.devicePrompts(OWNER, { hostId: HOST, workspaceId, chatId }, { do: "list" })).toMatchObject({ ok: false });
 });
 
+describe("chats kept on this device", () => {
+  const page = { method: "history" as const, messages: [{ id: "m1", role: "agent" as const, text: "private answer" }], before: null, shown: [{ msgId: "host:workspace:1:chat:2", createdAt: 7 }] };
+  const allowed = { offlineHistory: "allowed", project: 5 } as const;
+  type World = Pick<Awaited<ReturnType<typeof connected>>, "c" | "service">;
+
+  async function kept(options: Parameters<typeof connected>[0] = { shared: "enrolled" }) {
+    const world = await connected(options), { service, update, tell } = world;
+    await update(permissions, allowed);
+    tell();
+    await settle(50);
+    const { workspaceId, chatId } = await startTurn(service);
+    const chat = { hostId: HOST, workspaceId, chatId };
+    const open = async () => {
+      const { scope } = (await service.openWorkspace(OWNER, HOST, workspaceId)).result as { scope: { accessRevision: string; bindingGeneration: number } };
+      return { accessRevision: scope.accessRevision, bindingGeneration: scope.bindingGeneration };
+    };
+    const seen = await open();
+    return { ...world, chat, seen, open, read: () => service.savedHistory(OWNER, chat), save: (under = seen) => service.saveHistory(OWNER, chat, under, page) };
+  }
+  const files = ({ c }: World) => readdirSync(c.profile.root).filter(name => name.startsWith("workspace-saved-history-"));
+  const disconnect = async ({ service }: World) => {
+    sessionOf(service).close();
+    await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
+  };
+
+  it.each(["enrolled", "unenrolled"] as const)("saves nothing until turned on, then opens without a connection, also after a restart (%s)", async shared => {
+    const world = await kept({ shared }), { service, c, h } = world;
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("savesHistory");
+    expect(await world.save()).toEqual({ ok: false, reason: "not-available" });
+    expect(files(world)).toEqual([]);
+    expect(service.keepHistory(SECOND, true)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(service.keepHistory(OWNER, true)).toEqual({ ok: true });
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ savesHistory: true });
+    expect(await world.save()).toEqual({ ok: true });
+    expect(await world.read()).toEqual({ ok: true, result: page });
+    await disconnect(world);
+    expect(await world.save()).toEqual({ ok: false, reason: "not-connected" });
+    expect(await world.read()).toEqual({ ok: true, result: page });
+    expect(await service.savedHistory(OWNER, { ...world.chat, chatId: uuid(92) })).toEqual({ ok: false, reason: "not-available" });
+    expect(await service.savedHistory(SECOND, world.chat)).toEqual({ ok: false, reason: "not-authorized" });
+
+    const identity = { ...A, account: shared === "enrolled" ? uuid(34) : A.account };
+    const again = await testController(world.carrier, { now: () => h.clock.now, account: identity.account, dir: c.dir, sealing: c.sealing });
+    const restarted = new RemoteHostsService({
+      controller: () => again.controller, authorizer: { entitled: () => true }, identity: () => identity, emit: () => {}, now: () => h.clock.now,
+    });
+    restarted.setEnabled(OWNER, true);
+    expect(await restarted.savedHistory(OWNER, world.chat)).toEqual({ ok: true, result: page });
+    expect(restarted.keepHistory(OWNER, false)).toEqual({ ok: true });
+    expect(files(world)).toEqual([]);
+    expect(await restarted.savedHistory(OWNER, world.chat)).toEqual({ ok: false, reason: "not-available" });
+  });
+
+  it("saves what the window read, and gives it back under the same ids once the computer is away", async () => {
+    const world = await kept(), { service, h, chat, emitted } = world, unused = async () => { throw new Error("Unexpected window command"); };
+    const turnId = [...h.port.turns.keys()][0]!;
+    h.port.text(turnId, "an answer");
+    h.port.finish(turnId, "end_turn");
+    const view = new RemoteHostBridge({ active: () => true, commands: {
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused, resync: unused, prompts: unused,
+      uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}),
+      read: (...args) => service.read(OWNER, ...args),
+      history: async action => action.do === "read" ? service.savedHistory(OWNER, action) : action.do === "save" ? service.saveHistory(OWNER, action, action, action.page) : unused(),
+    } });
+    onTestFinished(() => view.close());
+    service.keepHistory(OWNER, true);
+    await view.refresh();
+    const chatId = `remote:${HOST}:${chat.workspaceId}:${chat.chatId}`;
+    const { messages } = (await view.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId, limit: 200 } })).result as { messages: { msgId: string }[] };
+    expect(messages.length).toBeGreaterThan(1);
+    await until(() => files(world).some(name => name.endsWith(".sealed")), "the page");
+    await disconnect(world);
+    view.apply(emitted.filter(event => event.kind === "hosts").at(-1) as RemoteHostsMessage);
+    expect((await view.savedMessages(chatId))?.map(message => message.id)).toEqual(messages.map(row => row.msgId));
+  });
+
+  it("removes a chat whose access moved, and refuses to save what was read before", async () => {
+    const world = await kept(), { service, update, tell } = world;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    expect(files(world)).toHaveLength(1);
+    await update(permissions, { ...allowed, project: 6 });
+    tell();
+    await until(() => files(world).length === 0, "the removal");
+    expect(await world.save()).toEqual({ ok: false, reason: "host-changed" });
+    const seen = await world.open();
+    expect(seen.accessRevision).not.toBe(world.seen.accessRevision);
+    expect(await world.save(seen)).toEqual({ ok: true });
+    await world.leave();
+    await until(() => files(world).length === 0, "the second removal");
+    expect(await world.read()).toMatchObject({ ok: false });
+  });
+
+  it("stops a page still being saved when access ends", async () => {
+    const world = await kept(), { service, c } = world;
+    service.keepHistory(OWNER, true);
+    let finish!: () => void, started!: () => void;
+    const held = new Promise<void>(resolve => { finish = resolve; }), entered = new Promise<void>(resolve => { started = resolve; });
+    const seal = c.sealing.seal.bind(c.sealing);
+    vi.spyOn(c.sealing, "seal").mockImplementationOnce(async text => { started(); await held; return seal(text); });
+    const saving = world.save();
+    await entered;
+    await world.leave();
+    await until(() => world.emitted.some(event => event.kind === "access" && event.removed.length > 0), "the news");
+    finish();
+    await saving;
+    expect(files(world)).toEqual([]);
+  });
+
+  it("asks about every saved chat after a connection, and removes one whose access moved while this device was away", async () => {
+    const world = await kept(), { service, update } = world;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    await disconnect(world);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(await world.read()).toMatchObject({ ok: true });
+    await disconnect(world);
+    await update(permissions, { ...allowed, project: 9 });
+    expect(await world.read()).toMatchObject({ ok: true });
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    await until(() => files(world).length === 0, "the removal");
+    expect(await world.read()).toMatchObject({ ok: false });
+  });
+
+  it("removes everything and closes the window's workspaces when the computer says this person is no longer a member", async () => {
+    const world = await kept(), { service, emitted } = world;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    await disconnect(world);
+    await world.leave();
+    emitted.length = 0;
+    expect(await service.connect(OWNER, HOST)).toMatchObject({ ok: false });
+    expect(files(world)).toEqual([]);
+    expect(emitted.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [world.chat.workspaceId] }]);
+  });
+
+  it("follows an organization: pages stop opening at its limit, and go when it forbids them", async () => {
+    const world = await kept(), { service, h, update, tell } = world;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    await disconnect(world);
+    h.clock.now += 86_400_000 - 60_000;
+    expect(await world.read()).toMatchObject({ ok: true });
+    h.clock.now += 60_000;
+    expect(await world.read()).toEqual({ ok: false, reason: "not-available" });
+    expect(files(world)).toHaveLength(1);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    // Confirmed again, so it opens for as long as the computer now says.
+    expect(await world.read()).toMatchObject({ ok: true });
+    await disconnect(world);
+    expect(await world.read()).toMatchObject({ ok: true });
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    await update(permissions, { offlineHistory: "prohibited", project: 5 });
+    tell();
+    await until(() => files(world).length === 0, "the removal");
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("savesHistory");
+    expect(await world.save()).toEqual({ ok: false, reason: "not-available" });
+  });
+});
+
 describe("the window's stream of a host's content", () => {
   it.each(["enrolled", "unenrolled"] as const)("applies every shared stream frame and reconnects with a permission open (%s)", async shared => {
     const { service, h, delivered, emitted } = await connected({ shared });
@@ -191,8 +354,8 @@ describe("the window's stream of a host's content", () => {
     await until(() => delivered().some(e => e.kind === "event" && e.event.kind === "queue"), "the pause");
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, operate: unused, answer: unused, pending: unused,
-      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused,
+      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
     let snapshots = 0;
@@ -268,8 +431,8 @@ describe("the window's stream of a host's content", () => {
     const resync = vi.fn(async () => ({ ok: true }));
     const unused = async () => { throw new Error("The window sent this by itself."); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, open: unused, operations: unused, read: unused, operate: unused, answer: unused, pending: unused,
-      resync, prompts: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, open: unused, operations: unused, read: unused, operate: unused, answer: unused, pending: unused,
+      resync, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     const show = () => { for (const event of emitted.splice(0)) view.apply(event as RemoteHostsMessage); };
     show();
@@ -311,7 +474,9 @@ describe("the window's stream of a host's content", () => {
 
 describe("a resync only under the admission it began with", () => {
   it("never reconnects after the gate went off and on again while the old connection ended", async () => {
-    const { service, carrier, delivered } = await connected();
+    const { c, service, carrier, delivered } = await connected();
+    // The try each turn-on makes by itself is another matter (service.test.ts).
+    c.controller.reconnects.set(c.store.get(HOST)!.pairingAlias, false, []);
     const opened = carrier.opened;
     const before = delivered().length;
     const asked = service.resync(OWNER, HOST);

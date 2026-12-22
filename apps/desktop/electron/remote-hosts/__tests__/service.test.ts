@@ -16,7 +16,7 @@ import {
 } from "../service";
 import type { ConnectOptions, RemoteHostController, RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type TestController } from "./controller-fixtures";
-import { fakePairedHost } from "./fake-host";
+import { fakePairedHost, fakeReconnects } from "./fake-host";
 
 type Frame = Record<string, unknown>;
 
@@ -795,6 +795,7 @@ describe("main owns admission", () => {
         return { ok: true, session };
       },
       shutdown: () => void (shutdowns += 1),
+      reconnects: fakeReconnects(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     let identity: RemoteHostsIdentity = A;
@@ -920,6 +921,7 @@ describe("gate-off cancels admission in progress", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
+      reconnects: fakeReconnects(),
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     const service = new RemoteHostsService({
@@ -1091,6 +1093,7 @@ describe("an authorization change being revalidated", () => {
         return { ok: true, session };
       },
       shutdown: () => {},
+      reconnects: fakeReconnects(),
     } as unknown as RemoteHostController;
     const service = new RemoteHostsService({ controller: () => controller, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     service.setEnabled(OWNER, true);
@@ -1614,5 +1617,114 @@ describe("connection lifecycle", () => {
     // Once the session's run has ended nothing more can arrive from it.
     await session.ended;
     expect(events().slice(before)).toEqual([]);
+  });
+});
+
+describe("connecting again by itself", () => {
+  const listed = (service: RemoteHostsService) => service.hosts(OWNER).hosts[0]!.reconnects === true;
+  /** The app closed and opened again: a new admission over the same folders. */
+  const restart = (service: RemoteHostsService) => {
+    service.setEnabled(OWNER, false);
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+  };
+
+  it("connects what the person left connected, and nothing they only paired", async () => {
+    const { service, opened } = await setup();
+    service.setEnabled(OWNER, true);
+    restart(service);
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([0, false]);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(listed(service)).toBe(true);
+    restart(service);
+    await until(() => service.hosts(OWNER).hosts[0]!.connected, "the connection the app made by itself");
+    expect(opened()).toBe(2);
+  });
+
+  it("stops at Disconnect, which keeps the pairing, until the next Connect", async () => {
+    const { service, opened, events, c } = await connectedService();
+    const session = sessionOf(service);
+    expect(service.disconnect(SECOND, HOST)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(session.closed).toBe(false);
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    await session.ended;
+    expect(events().at(-1)).toMatchObject({ kind: "hosts", hosts: [{ hostId: HOST, connected: false, state: null }] });
+    expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: false, reason: "not-connected" });
+    expect(c.controller.paired()).toHaveLength(1);
+    restart(service);
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([1, false]);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(listed(service)).toBe(true);
+  });
+
+  it("ends a connection still being made, and hands out none", async () => {
+    for (const held of ["challenge", "snapshot"] as const) {
+      const { service, hold, carrier, events, c } = await setup();
+      service.setEnabled(OWNER, true);
+      if (held === "challenge") hold.inbound = "challenge";
+      else hold.type = "snapshot";
+      const attempt = service.connect(OWNER, HOST);
+      await until(() => hold.held, `the held ${held}`);
+      expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+      expect(await attempt).toEqual({ ok: false, reason: "not-connected" });
+      hold.inbound = null;
+      hold.type = null;
+      hold.ids.clear();
+      carrier.release();
+      expect(events().filter(event => event.kind === "sync")).toEqual([]);
+      expect([c.controller.status(HOST).connected, listed(service)]).toEqual([false, false]);
+      expect(service.hosts(OWNER).hosts[0]!.state).toBeNull();
+      expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    }
+  });
+
+  it("does not take a fresh snapshot for the window after a Disconnect", async () => {
+    const { service, opened } = await connectedService();
+    const again = service.resync(OWNER, HOST);
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    expect(await again).toEqual({ ok: false, reason: "not-connected" });
+    expect(opened()).toBe(1);
+  });
+
+  it("stops for a computer that turned the person away, while connected or when tried", async () => {
+    const live = await connectedService();
+    live.h.controllers.revoke(live.host.controllerId);
+    await until(() => !listed(live.service), "the end of the access");
+    expect(live.service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false, state: "access-revoked" });
+
+    const away = await connectedService();
+    away.service.setEnabled(OWNER, false);
+    away.h.controllers.revoke(away.host.controllerId);
+    away.service.setEnabled(OWNER, true);
+    await until(() => !listed(away.service), "the refusal");
+    restart(away.service);
+    await settle(20);
+    expect(away.opened()).toBe(2);
+  });
+
+  it("keeps one that is only switched off, which can still be told to stop", async () => {
+    const { service, h, opened } = await connectedService();
+    await h.transport.stop();
+    await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
+    restart(service);
+    await until(() => service.hosts(OWNER).hosts[0]!.state !== null, "the one try");
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([2, true]);
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    restart(service);
+    await settle(20);
+    expect([opened(), listed(service)]).toEqual([2, false]);
+  });
+
+  it("says when a Disconnect could not be kept, and still ends the connection", async () => {
+    const { service, c } = await connectedService();
+    const { set } = c.controller.reconnects;
+    c.controller.reconnects.set = () => { throw new Error("disk full"); };
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: false, reason: "unavailable" });
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false, reconnects: true });
+    c.controller.reconnects.set = set;
+    expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
+    expect(listed(service)).toBe(false);
   });
 });

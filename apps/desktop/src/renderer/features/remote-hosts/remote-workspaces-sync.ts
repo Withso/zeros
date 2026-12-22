@@ -26,6 +26,7 @@ type CallResult = { ok: boolean; reason?: string; result?: unknown };
 export const nativeRemoteHostCommands: RemoteHostCommands = {
   list: () => nativeInvoke<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>("remote_hosts_list"),
   connect: hostId => nativeInvoke<CallResult>("remote_hosts_connect", { hostId }),
+  disconnect: hostId => nativeInvoke<CallResult>("remote_hosts_disconnect", { hostId }),
   open: (hostId, workspaceId) => nativeInvoke<CallResult>("remote_hosts_open_workspace", { hostId, workspaceId }),
   operations: hostId => nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation: REMOTE_OPERATION_CATALOG_READ, params: {} }),
   read: (hostId, operation, destination, params) =>
@@ -33,6 +34,7 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   operate: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_operate", { hostId, operation, destination, params }),
   prompts: (chat, action) => nativeInvoke<CallResult>("remote_hosts_prompts", { ...chat, action }),
+  history: action => nativeInvoke<CallResult>("remote_hosts_history", { ...action }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
   pending: hostId => nativeInvoke<CallResult>("remote_hosts_pending", { hostId }),
   resync: hostId => nativeInvoke<CallResult>("remote_hosts_resync", { hostId }),
@@ -52,7 +54,7 @@ export const nativeRemotePairingCommands: RemotePairingCommands = {
   pairings: () => nativeInvoke<CallResult>("remote_hosts_pairings"),
   recover: (alias, controllerId) => nativeInvoke<CallResult>("remote_hosts_pair_recover", { alias, controllerId }),
   abandon: alias => nativeInvoke<CallResult>("remote_hosts_pair_abandon", { alias }),
-  forget: hostId => nativeInvoke<CallResult>("remote_hosts_forget", { hostId }),
+  forget: (hostId, pairing) => nativeInvoke<CallResult>("remote_hosts_forget", { hostId, ...(pairing && { pairing }) }),
 };
 
 export function reportRemoteWorkspacesGate(enabled: boolean): Promise<{ enabled: boolean }> {
@@ -79,7 +81,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected">;
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects">;
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 const machineListeners = new Set<() => void>();
@@ -100,6 +102,12 @@ export async function connectMachine(machine: RemoteMachine) {
   return activeRemoteHostBridge()?.connect(machine.hostId);
 }
 
+/** For one that is connected, or that the app would connect by itself. */
+export async function disconnectMachine(machine: RemoteMachine): Promise<{ ok: boolean; reason?: string } | undefined> {
+  if (!(machine.connected || machine.reconnects) || !machines.includes(machine)) return;
+  return activeRemoteHostBridge()?.disconnect(machine.hostId);
+}
+
 /**
  * Starts routing for one gate-on period and returns its teardown. The router
  * is installed before main is told, and removed before main is told it is
@@ -113,7 +121,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     hostsChanged(hosts) {
       if (activeRemoteHostBridge() !== bridge) return;
       machines = [...hosts].filter(host => host.carrier !== "local")
-        .map(({ hostId, pairing, name, connected }) => ({ hostId, pairing, name, connected }));
+        .map(({ hostId, pairing, name, connected, reconnects }) => ({ hostId, pairing, name, connected, ...(reconnects && { reconnects }) }));
       for (const listener of machineListeners) listener();
     },
   });

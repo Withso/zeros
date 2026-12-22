@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
+import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
+import { MachinesPanel } from "../machines-panel";
+
+const state = vi.hoisted(() => ({
+  client: null as RemotePairingClient | null,
+  machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true }[],
+  disconnect: vi.fn(), connect: vi.fn(),
+}));
+vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
+  activeRemotePairing: () => state.client, subscribeActiveRemotePairing: () => () => {},
+  useRemoteMachines: () => state.machines, connectMachine: state.connect, disconnectMachine: state.disconnect,
+}));
+vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
+
+const id = crypto.randomUUID(), hostId = crypto.randomUUID(), alias = "zeros-" + crypto.randomUUID();
+const toBase64 = (data: Uint8Array) => Buffer.from(data).toString("base64url");
+const key = () => generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
+const room = { environment: "staging", roomId: toBase64(crypto.getRandomValues(new Uint8Array(16))) };
+const signature = toBase64(crypto.getRandomValues(new Uint8Array(64)));
+const invitation = { ...room, version: 4, mode: "pair", hostId, profileId: crypto.randomUUID(), hostKey: key(),
+  invitationId: room.roomId, secret: key(), certificate: { ...room, generation: 1, relayKey: key(), notBefore: 0, notAfter: Date.now() + 60_000, signature },
+  pass: { roomId: room.roomId, passId: room.roomId, scope: "pairing", exp: Date.now() + 60_000, epoch: 1, signature },
+};
+const named = { name: "studio-linux", invitation, expiresAt: invitation.pass.exp };
+const code = { hostId, code: "7K4PQ2", hostKeyFingerprint: "SHA256:host", controllerKeyFingerprint: "SHA256:device",
+  instruction: "Compare", expiresAt: named.expiresAt };
+const machine = { name: named.name, hostId, pairing: "a".repeat(32), connected: false };
+const pending = { hostId, name: named.name, carrier: "relay", alias, hostKeyFingerprint: "SHA256:host",
+  sshKeyFingerprint: null, startedAt: Date.now(), expiresAt: named.expiresAt };
+const send = (progress: object) => state.client!.apply({ kind: "pairing", pairingId: id, progress });
+let root: ReturnType<typeof createRoot>;
+const button = (text: string) => [...document.querySelectorAll("button")].find(b => b.textContent === text)!;
+const click = async (text: string) => act(async () => button(text).click());
+const dialog = () => document.querySelector('[role="dialog"]');
+function mount(saved: object[] = []) {
+  const cancel = vi.fn(async () => ({ ok: true }));
+  const abandon = vi.fn(async () => ({ ok: true }));
+  const forget = vi.fn(async () => ({ ok: true }));
+  const answer = vi.fn(async () => { send({ step: "waiting", code }); return { ok: true }; });
+  const pair = vi.fn(async (_request: RemotePairRequest) => {
+    expect(document.querySelector("textarea")?.value ?? "").toBe("");
+    send({ step: "confirm-code", code });
+    return { ok: true, pairingId: id };
+  });
+  const commands = { pair, answer, cancel, abandon, forget, pairings: async () => ({ ok: true, result: { active: [], pending: saved } }) };
+  state.client = new RemotePairingClient({ commands: commands as unknown as RemotePairingCommands, active: () => true });
+  state.client.enable();
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  root = createRoot(parent);
+  act(() => root.render(createElement(MachinesPanel)));
+  return commands;
+}
+async function paste(text: string) {
+  const field = document.querySelector("textarea")!;
+  await act(async () => {
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Continue");
+  expect(field.value).toBe("");
+}
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  state.machines = [];
+  state.disconnect.mockReset();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  state.client?.close();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it.each([true, false])("sends one invitation, handles the code before the IPC reply, and cancels while waiting, named %s", async wrapped => {
+  const { pair, answer, cancel } = mount();
+  await click("Add machine");
+  expect(dialog()?.textContent).toContain("zeros host invite");
+  await paste(JSON.stringify(wrapped ? { ...named, name: "stu\u202edio-\nlinux" } : invitation));
+  expect(pair).toHaveBeenCalledTimes(1);
+  expect(answer).toHaveBeenCalledExactlyOnceWith(id, true);
+  const label = wrapped ? named.name : "the other computer";
+  expect(dialog()?.textContent).toContain("Type this code on " + label);
+  expect(dialog()?.textContent).toContain("7K4\u00a0PQ2");
+  expect(dialog()?.textContent).toContain("Waiting for " + label + "…");
+  expect(JSON.stringify(state.client!.snapshot()).includes(invitation.secret)).toBe(false);
+  await click("Cancel");
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(id);
+  expect(dialog()).toBeNull();
+});
+
+it("refuses damaged and expired invitations without forwarding, retaining or logging the text", async () => {
+  const { pair } = mount();
+  const log = vi.spyOn(console, "error");
+  await click("Add machine");
+  await paste("broken " + invitation.secret);
+  expect(dialog()?.textContent).toContain("invitation");
+  await paste(JSON.stringify({ ...named, expiresAt: 1 }));
+  expect(dialog()?.textContent).toContain("expired");
+  expect(pair).not.toHaveBeenCalled();
+  expect(JSON.stringify(log.mock.calls).includes(invitation.secret)).toBe(false);
+  expect(document.body.textContent?.includes(invitation.secret)).toBe(false);
+  await click("Cancel");
+});
+
+it("cancels a late id without answering it", async () => {
+  const { pair, cancel, answer } = mount();
+  let finish!: () => void;
+  pair.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true, pairingId: id }); }));
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await click("Cancel");
+  await act(async () => finish());
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(id);
+  expect(answer).not.toHaveBeenCalled();
+});
+
+it("offers to resume a sealed comparison on restart without asking for the invitation again", async () => {
+  const { pair } = mount([pending]);
+  await click("Add machine");
+  expect(document.querySelector("textarea")).toBeNull();
+  expect(dialog()?.textContent).toContain(named.name);
+  expect(pair).not.toHaveBeenCalled();
+  await click("Continue");
+  expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", controllerName: "This Mac", resume: alias });
+});
+
+it.each(["refused", "relay-unavailable", "approval-unknown"])("removes the code and does not retry after %s", async reason => {
+  const { pair } = mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "failed", reason }));
+  expect(dialog()?.textContent).not.toContain("7K4");
+  expect(dialog()?.querySelector('[role="alert"]')).toBeTruthy();
+  expect(pair).toHaveBeenCalledTimes(1);
+});
+
+async function openMenu() {
+  const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for studio-linux"]')!;
+  await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+}
+
+it("forgets the exact offline pairing only after confirmation", async () => {
+  state.machines = [machine];
+  const { forget } = mount();
+  await openMenu();
+  await act(async () => document.querySelectorAll<HTMLElement>('[role="menuitem"]').forEach(row => {
+    if (row.textContent === "Forget") row.click();
+  }));
+  expect(dialog()?.textContent).toContain("Forget studio-linux?");
+  expect(dialog()?.textContent).toContain("This Mac loses access and deletes its saved chats. Workspaces stay on studio-linux.");
+  expect(forget).not.toHaveBeenCalled();
+  await click("Forget");
+  expect(forget).toHaveBeenCalledExactlyOnceWith(hostId, machine.pairing);
+});
+
+it.each([true, false])("places Disconnect above Forget for a reconnecting machine, online %s", async connected => {
+  state.machines = [{ ...machine, connected, reconnects: true }];
+  state.disconnect.mockResolvedValueOnce({ ok: false, reason: "unavailable" }).mockResolvedValueOnce({ ok: true });
+  mount();
+  await openMenu();
+  const rows = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  expect(rows().slice(-2).map(item => item.textContent)).toEqual(["Disconnect", "Forget"]);
+  await act(async () => rows().at(-2)!.click());
+  await openMenu();
+  await act(async () => rows().at(-2)!.click());
+  expect(state.disconnect).toHaveBeenCalledTimes(2);
+});
+
+it("closes when the approved host already has saved history and reconnects", async () => {
+  mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "approved", host: {
+    ...machine, hostKeyFingerprint: "SHA256:host", carrier: "relay", sshKeyFingerprint: null, lastSeen: null,
+    repositoryLabels: {}, state: null, grant: { repositories: {} }, savesHistory: true, reconnects: true,
+  } }));
+  expect(dialog()).toBeNull();
+});
+
+it("does not accept an invitation in a second, unauthorized window", async () => {
+  const { pair } = mount();
+  vi.spyOn(state.client!, "refresh").mockRejectedValue(new Error("not authorized"));
+  await click("Add machine");
+  expect(document.querySelector("textarea")?.disabled).toBe(true);
+  expect(dialog()?.querySelector('[role="alert"]')).toBeTruthy();
+  expect(pair).not.toHaveBeenCalled();
+});
+
+it("discards the copied text on Cancel without submitting it or putting it in storage", async () => {
+  const { pair, cancel } = mount();
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  await click("Add machine");
+  const field = document.querySelector("textarea")!;
+  field.value = JSON.stringify(named);
+  await click("Cancel");
+  expect(field.value).toBe("");
+  expect(pair).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(JSON.stringify(writes.mock.calls).includes(invitation.secret)).toBe(false);
+});
+
+it("cancels before comparison, without acting on a late code", async () => {
+  const { pair, cancel, answer } = mount();
+  pair.mockResolvedValueOnce({ ok: true, pairingId: id });
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await click("Cancel");
+  await act(async () => send({ step: "confirm-code", code }));
+  expect(answer).not.toHaveBeenCalled();
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(id);
+});
+
+it("keeps pasted text out of errors, saved preferences and logs when main fails", async () => {
+  const { pair } = mount();
+  const writes = vi.spyOn(Storage.prototype, "setItem");
+  const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "warn"), vi.spyOn(console, "error")];
+  pair.mockRejectedValueOnce(new Error(invitation.secret));
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  expect(dialog()?.querySelector('[role="alert"]')).toBeTruthy();
+  expect(document.body.innerHTML.includes(invitation.secret)).toBe(false);
+  for (const mock of [writes, ...logs]) expect(JSON.stringify(mock.mock.calls).includes(invitation.secret)).toBe(false);
+});
+
+it("does not resume expired comparisons or reveal the old code", async () => {
+  const { pair } = mount([{ ...pending, expiresAt: 1 }]);
+  await click("Add machine");
+  expect(document.querySelector("textarea")).toBeTruthy();
+  expect(pair).not.toHaveBeenCalled();
+});
+
+it("abandons a valid saved invitation if the person declines to continue", async () => {
+  const { abandon, pair } = mount([pending]);
+  await click("Add machine");
+  await click("Cancel");
+  expect(abandon).toHaveBeenCalledExactlyOnceWith(alias);
+  expect(pair).not.toHaveBeenCalled();
+});

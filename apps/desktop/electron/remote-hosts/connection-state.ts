@@ -111,3 +111,13 @@ export function remoteHostStateBlocksExecution(state: RemoteHostConnectionState)
   return state === "not-set-up" || state === "verify-ssh-key" || state === "ssh-key-changed" || state === "device-key-changed" ||
     state === "access-revoked" || state === "access-expired" || state === "permissions-changed";
 }
+
+/**
+ * Whether the host, or the proof of who it is, turned this person away: only
+ * their own Connect tries it again. A grant that changed, or a host still
+ * waiting for its list of people, says nothing against them.
+ */
+export function remoteHostRefused({ state, cause }: RemoteHostStateReading): boolean {
+  return (remoteHostStateBlocksExecution(state) && state !== "permissions-changed") || state === "ssh-access-denied" ||
+    cause === "not-a-member" || cause === "update-required";
+}

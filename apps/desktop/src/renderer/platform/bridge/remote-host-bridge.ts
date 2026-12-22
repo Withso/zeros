@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import {
   answersRemoteHistory, REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults, remoteTranscriptPrefix,
   RemoteAgentsListParamsSchema, RemoteAgentsListResultSchema, type RemoteAgentsList,
@@ -21,6 +22,7 @@ import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
+import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
 import { RemoteTranscripts, type RemoteChatEvent } from "./remote-transcripts";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
 import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
@@ -57,6 +59,10 @@ export interface RemoteHostView {
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
   /** This pairing of the host, opaque; a Forget and a new pairing of the same host give another. */
   pairing: string;
+  /** Its chats are kept on this device. */
+  savesHistory?: true;
+  /** The app connects it by itself at the next start. */
+  reconnects?: true;
 }
 
 export type RemoteHostsMessage =
@@ -94,10 +100,19 @@ const minimalOutcome = (result: CallResult): CallResult => {
 /** A change the host itself refused ends as `failed`, with why beside it. */
 const refusedBy = ({ reason, error }: CallResult) => new RemoteRefusedError(reason === "failed" ? error?.code ?? reason : reason ?? "refused");
 
+type HistoryChat = { hostId: string; workspaceId: string; chatId: string };
+/** What this device keeps to read without a connection. `accessRevision` and `bindingGeneration` say what a page was read under. */
+export type RemoteHistoryAction =
+  | { do: "keep"; on: boolean }
+  | { do: "clear" }
+  | ({ do: "read" } & HistoryChat)
+  | ({ do: "save"; accessRevision: string; bindingGeneration: number; page: RemoteSavedPage } & HistoryChat);
+
 /** The main-process commands, by literal name (the preload allowlist reads these call sites). */
 export interface RemoteHostCommands {
   list(): Promise<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>;
   connect(hostId: string): Promise<CallResult>;
+  disconnect(hostId: string): Promise<CallResult>;
   /** A workspace's scope, which main reads from the host and its own session. */
   open(hostId: string, workspaceId: string): Promise<CallResult>;
   /** What the host supports; `not-available` from one that keeps no such list. */
@@ -106,6 +121,7 @@ export interface RemoteHostCommands {
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   /** This device's own messages for a chat. Connected or not. */
   prompts(chat: { hostId: string; workspaceId: string; chatId: string }, action: RemotePromptAction): Promise<CallResult>;
+  history(action: RemoteHistoryAction): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
   pending(hostId: string): Promise<CallResult>;
   /** Makes the host's connection again from a fresh snapshot: only for a host the owner connected. */
@@ -320,6 +336,13 @@ export class RemoteHostBridge implements RemoteRouter {
 
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
+  private readonly saved = new RemoteSavedChats(async (chatKey, page) => {
+    const { target, chatId } = chatTarget(chatKey);
+    const scope = await this.connection(target).scope();
+    if ("reason" in scope || !this.live()) return false;
+    const { accessRevision, bindingGeneration } = scope;
+    return (await this.deps.commands.history({ do: "save", ...target, chatId, accessRevision, bindingGeneration, page })).ok;
+  });
   readonly agentLists = new RemoteAgentLists({
     connected: hostId => this.live() && !!this.hosts.get(hostId)?.connected,
     read: hostId => this.agents(hostId, { models: true }),
@@ -409,8 +432,18 @@ export class RemoteHostBridge implements RemoteRouter {
 
   private unfollow(hostId: string): void {
     this.streams.delete(hostId);
+    this.saved.forget(`remote:${hostId}:`);
     promptsMoved();
     this.transcripts.forget(hostId);
+  }
+
+  /** A chat as this device last saw it. Null when nothing is kept of it, or it may not be shown now. */
+  async savedMessages(chatKey: string): Promise<AgentMessage[] | null> {
+    const { target, chatId } = chatTarget(chatKey);
+    if (!this.live() || !this.hosts.get(target.hostId)?.savesHistory) return null;
+    const deliver = await this.prepareReply(() => this.deps.commands.history({ do: "read", ...target, chatId }), target.hostId, "read", target.workspaceId);
+    const answer = deliver();
+    return answer.ok ? savedMessages(answer.result) : null;
   }
 
   private changed(hostId: string, { workspaceId, chatId, kind, state }: RemoteChatEvent): void {
@@ -440,6 +473,7 @@ export class RemoteHostBridge implements RemoteRouter {
       const key = remoteWorkspaceKey({ hostId, workspaceId });
       this.workspaceRevisions.set(key, (this.workspaceRevisions.get(key) ?? 0) + 1);
       this.transcripts.forget(hostId, workspaceId);
+      this.saved.forget(`remote:${hostId}:${workspaceId}:`);
       this.connections.get(key)?.connection.close();
       if (removed.includes(workspaceId)) {
         this.connections.delete(key);
@@ -508,6 +542,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.deps.hostsChanged?.([]);
     this.streams.clear();
     this.transcripts.forget();
+    this.saved.forget();
     this.recovering.clear();
     for (const held of this.connections.values()) held.connection.close();
     this.connections.clear();
@@ -594,7 +629,7 @@ export class RemoteHostBridge implements RemoteRouter {
     return host;
   }
 
-  /** The owner's explicit Connect: the only thing that starts admission. */
+  /** The owner's explicit Connect. Main also connects again by itself what they left connected. */
   async connect(hostId: string): Promise<CallResult> {
     if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
     const epoch = this.epoch;
@@ -602,6 +637,12 @@ export class RemoteHostBridge implements RemoteRouter {
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
     await this.refresh();
     return deliver();
+  }
+
+  /** Main publishes the host as not connected before it answers, which ends what is open there. */
+  async disconnect(hostId: string): Promise<CallResult> {
+    if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
+    return minimalOutcome(await this.deps.commands.disconnect(hostId));
   }
 
   private connection(target: RemoteWorkspaceTarget): RemoteWorkspaceConnection {
@@ -628,7 +669,11 @@ export class RemoteHostBridge implements RemoteRouter {
       read: async <T>(operation: string, params?: Record<string, unknown>) =>
         (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T,
       terminals: ids => this.terminals.named(target, ids),
-      transcripts: this.transcripts,
+      transcripts: { latest: async (host, chatId) => {
+        const messages = await this.transcripts.latest(host, chatId);
+        if (this.hosts.get(target.hostId)?.savesHistory) this.saved.keep(remoteScopedId(target, chatId), messages);
+        return messages;
+      } },
       supports: async (operation, revision) => {
         const answer = await this.connection(target).supports(operation, revision);
         if ("reason" in answer) throw new RemoteRefusedError(answer.reason);
