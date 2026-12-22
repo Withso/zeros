@@ -752,7 +752,7 @@ export class RemoteHostsService {
     let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["agent-sessions", "transcript-binding", "repository-preparation"],
+        announce: ["agent-sessions", "transcript-binding", "repository-preparation", "grant-updates"],
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
@@ -761,6 +761,8 @@ export class RemoteHostsService {
           // Numbered only once emitted: nothing dropped here leaves a gap the window would read as lost.
           if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) delivered = seq;
         },
+        // The list names what the host allows now. A revalidation publishes it again when it ends.
+        onGrant: () => { if (this.generation === generation) this.publish(); },
         onSync: sync => {
           // Refused the same way: the controller installs nothing and keeps its cursor, so the next Connect syncs again.
           // A revalidation that started and already ended while the snapshot was held still invalidates it.

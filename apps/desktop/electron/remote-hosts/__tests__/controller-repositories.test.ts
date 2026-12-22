@@ -79,6 +79,39 @@ describeDirectHost("starting work on an empty host", () => {
     expect((await w.connect(hostId)).grant).toEqual({ grantEpoch: 1, repositories: { [repositoryId]: PREPARED } });
   }, 60_000);
 
+  it("gains and loses access on the connection it has, as its owner changes the permission", async () => {
+    const w = await emptyHost();
+    const local = path.join(w.t, "local");
+    git(w.t, "clone", "-q", path.join(w.remotes, "web.git"), local);
+    expect(await w.cli("repositories", "approve", "local", local)).toBe(0);
+    const host = await w.pair(["read create-workspace", "yes"]);
+    expect(await w.cli("preparation", "folder", w.folder)).toBe(0);
+    const source = pathToFileURL(path.join(w.remotes, "web.git")).href;
+    let told = 0;
+    const session = await w.connect(host.hostId, { announce: ["repository-preparation", "grant-updates"], onGrant: () => { told += 1; } });
+    const at = { kind: "host" as const, hostId: host.hostId };
+    const allow = (...sources: string[]) => w.cli("preparation", "allow", host.controllerId, ...sources.flatMap(value => ["--source", value]), "--grant", PREPARED.join(","));
+    expect(await session.operate("repository.prepare", at, { source })).toEqual({ ok: false, reason: "not-available" });
+    expect(await allow(source)).toBe(0);
+    // The granted copy has the same origin, so the device is offered that and brings nothing.
+    await expect.poll(async () => (await session.operate("repository.prepare", at, { source })).result).toMatchObject({ repositoryId: "local", origin: "existing" });
+    git(local, "remote", "remove", "origin");
+    const brought = await session.operate("repository.prepare", at, { source });
+    const { repositoryId } = brought.result as { repositoryId: string };
+    const create = () => session.operate("workspace.create", { kind: "repository", hostId: host.hostId, repositoryId }, {});
+    expect(await create()).toMatchObject({ ok: true });
+    expect(await allow(source, "https://git.example")).toBe(0);
+    expect(await create()).toMatchObject({ ok: true });
+    expect(await w.cli("preparation", "withdraw", host.controllerId)).toBe(0);
+    await expect.poll(() => session.grant.repositories).toEqual({ local: PREPARED });
+    expect(w.c.store.get(host.hostId)?.grant).toEqual({ grantEpoch: 1, repositories: { local: PREPARED } });
+    expect(told).toBeGreaterThan(0);
+    expect(await create()).toEqual({ ok: false, reason: "repository-not-granted" });
+    expect(await session.operate("repository.prepare", at, { source })).toEqual({ ok: false, reason: "not-available" });
+    expect(await session.operate("workspace.create", { kind: "repository", hostId: host.hostId, repositoryId: "local" }, {})).toMatchObject({ ok: true });
+    expect(session.closed).toBe(false);
+  }, 60_000);
+
   it("learns a clone it stopped waiting for from its status, and cancels one still running", async () => {
     const w = await emptyHost();
     const server = await gitServer(w.remotes);
