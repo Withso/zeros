@@ -416,11 +416,11 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   void main;
 
   // ── 410: what a person sees first in its workspace ──
-  const read = commands.remote_hosts_read!, files: string[] = [];
+  const readCommand = commands.remote_hosts_read!, files: string[] = [];
   commands.remote_hosts_read = ((args: { operation: string; params: { path?: string } }) => {
     if (args.operation === "checkout.read") files.push(args.params.path ?? "");
-    return read(args as never);
-  }) as typeof read;
+    return readCommand(args as never);
+  }) as typeof readCommand;
   // The chat before this one stays in the page, hidden.
   const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const first = () => page.getByRole("button", { name: /^Open workspace zeros\/w-1, / }).first();
