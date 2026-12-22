@@ -1435,7 +1435,7 @@ describe("connection lifecycle", () => {
     expect(sent).toEqual([]);
   });
 
-  it("publishes the verified state when a session ends, and the next call needs a new Connect", async () => {
+  it("publishes the verified state when a session ends, and refuses calls until it is connected again", async () => {
     const { service, c, events, opened } = await connectedService();
     expect(service.hosts(OWNER).hosts[0]!.connected).toBe(true);
     const session = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
@@ -1447,7 +1447,7 @@ describe("connection lifecycle", () => {
       hosts: [expect.objectContaining({ hostId: HOST, connected: false, state: expect.any(String) })],
     });
     expect(await service.pending(OWNER, HOST)).toEqual({ ok: false, reason: "not-connected" });
-    expect(opened()).toBe(1);
+    // It comes back by itself: this Connect joins that try.
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
     expect(opened()).toBe(2);
   });
@@ -1706,15 +1706,15 @@ describe("connecting again by itself", () => {
   it("keeps one that is only switched off, which can still be told to stop", async () => {
     const { service, h, opened } = await connectedService();
     await h.transport.stop();
-    await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
+    await until(() => opened() === 2 && !service.hosts(OWNER).hosts[0]!.connected, "the try after the drop");
     restart(service);
-    await until(() => service.hosts(OWNER).hosts[0]!.state !== null, "the one try");
+    await until(() => opened() === 3, "the try at the start");
     await settle(20);
-    expect([opened(), listed(service)]).toEqual([2, true]);
+    expect([opened(), listed(service)]).toEqual([3, true]);
     expect(service.disconnect(OWNER, HOST)).toEqual({ ok: true });
     restart(service);
     await settle(20);
-    expect([opened(), listed(service)]).toEqual([2, false]);
+    expect([opened(), listed(service)]).toEqual([3, false]);
   });
 
   it("says when a Disconnect could not be kept, and still ends the connection", async () => {

@@ -105,8 +105,9 @@ describe("Add a Mac through main", () => {
     const approved = s.steps(pairingId).at(-1);
     expect(approved).toMatchObject({ step: "approved", host: { connected: false, grant: { repositories: { web: [...FULL] } } } });
     // The window hears the new host list, and the pairing is no longer in progress.
-    expect(s.service.hosts(OWNER).hosts).toHaveLength(1);
+    expect(s.service.hosts(OWNER).hosts).toMatchObject([{ reconnects: true }]);
     expect(s.service.pairingState(OWNER)).toEqual({ ok: true, result: { active: [], pending: [] } });
+    await until(() => s.service.hosts(OWNER).hosts[0]!.connected, "the new computer to connect by itself");
     // Nothing about keys or SSH reaches the window: only fingerprints.
     expect(JSON.stringify(s.emitted)).not.toContain(SSH_PIN.key);
     expect(JSON.stringify(s.emitted)).not.toContain(offered.controllerKey);
@@ -371,7 +372,7 @@ describe("what the window learns about hosts (review 19)", () => {
     const [host] = s.service.hosts(OWNER).hosts;
     const stored = s.c.store.list()[0]!;
     expect(Object.keys(host!).sort()).toEqual([
-      "connected", "grant", "hostId", "hostKeyFingerprint", "lastSeen", "name", "pairing", "repositoryLabels", "sshKeyFingerprint", "state",
+      "connected", "grant", "hostId", "hostKeyFingerprint", "lastSeen", "name", "pairing", "reconnects", "repositoryLabels", "sshKeyFingerprint", "state",
     ]);
     expect(host).toMatchObject({
       name: SSH.host,
