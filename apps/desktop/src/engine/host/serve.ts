@@ -14,6 +14,7 @@ import { ensureHostIdentity, type HostIdentity } from "./host-db";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
+import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { HostWorkspaceAdmin } from "./workspace-removal";
 
@@ -45,6 +46,7 @@ export interface HostServeProfile {
   bootId: string;
   layout: { root: string; runtimeDir: string };
   hostDb: Database.Database;
+  verify(): void;
   release(): void;
 }
 
@@ -70,6 +72,10 @@ export interface HostServeSteps<P extends HostServeProfile, S extends HostServic
   uninstallChatWorkspaceResolver?(profile: P): void;
   /** How often unanswered prompts are checked for expiry. */
   expirySweepMs?: number;
+  /** How often the profile is checked to still be the folder this host owns. */
+  ownershipCheckMs?: number;
+  /** Ends the process once it is not; tests replace it. */
+  profileLost?(): void;
   /** Observes each step as it begins. */
   onStep?(step: HostServeStep): void;
 }
@@ -89,6 +95,13 @@ export interface RunningHost<P extends HostServeProfile, S extends HostServices>
 }
 
 const DEFAULT_EXPIRY_SWEEP_MS = 15_000;
+const DEFAULT_OWNERSHIP_CHECK_MS = 2_000;
+
+/** At once, closing nothing: another volume can be at the profile's path, and nothing on it may be written or removed. */
+function endWithoutProfile(): void {
+  console.error("The host stopped: its profile folder was unmounted, moved or replaced. Nothing at its path was changed. Restore the folder, then start the host again.");
+  process.exit(SERVICE_EXIT.failed);
+}
 
 /**
  * Starts a host profile in the one safe order: own the profile and open both
@@ -147,6 +160,14 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
       sweeping = pass;
     }, steps.expirySweepMs ?? DEFAULT_EXPIRY_SWEEP_MS);
     sweep.unref?.();
+    const checkOwnership = () => {
+      try { profile.verify(); } catch {
+        clearInterval(ownership);
+        (steps.profileLost ?? endWithoutProfile)();
+      }
+    };
+    const ownership = setInterval(checkOwnership, steps.ownershipCheckMs ?? DEFAULT_OWNERSHIP_CHECK_MS);
+    ownership.unref?.();
     let stopped = false;
     let stopping: Promise<void> | null = null;
     return {
@@ -158,7 +179,9 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
         if (stopped) return Promise.resolve();
         // Concurrent callers share one shutdown; a failed one can be retried.
         stopping ??= (async () => {
+          checkOwnership();
           clearInterval(sweep);
+          clearInterval(ownership);
           await unwind();
           stopped = true;
         })().finally(() => {
