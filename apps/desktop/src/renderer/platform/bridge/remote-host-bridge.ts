@@ -18,7 +18,7 @@ import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
-import { RemoteTranscripts, type RemoteTurnEvent } from "./remote-transcripts";
+import { RemoteTranscripts, type RemoteChatEvent } from "./remote-transcripts";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
 import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
@@ -315,7 +315,7 @@ export class RemoteHostBridge implements RemoteRouter {
         if (message.mode === "resynced") this.transcripts.forget(hostId);
         this.reread(hostId);
       } else {
-        const event = message.event as RemoteTurnEvent;
+        const event = message.event as RemoteChatEvent;
         this.transcripts.receive(hostId, event);
         this.changed(hostId, event);
       }
@@ -327,7 +327,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.transcripts.forget(hostId);
   }
 
-  private changed(hostId: string, { workspaceId, chatId, kind }: RemoteTurnEvent): void {
+  private changed(hostId: string, { workspaceId, chatId, kind }: RemoteChatEvent): void {
     const target = { hostId, workspaceId };
     const chat = remoteScopedId(target, chatId);
     const messages = () => {

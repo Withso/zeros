@@ -148,4 +148,19 @@ describe("a new workspace's base on a computer several people share", () => {
     expect(await files(w, await create(w, "main"))).toEqual(["README.md"]);
     expect(await files(w, await create(w))).toEqual(["README.md"]);
   }, 90_000);
+
+  itDirectHost("is no hidden branch when it is opened as it is, even by someone who knows its commit", async () => {
+    const w = await world();
+    const open = (branch: string, expectedTarget: string) => w.operate("priya", "workspace.createFromBranch", null, { branch, expectedTarget });
+    git(w.at, "switch", "-q", "secret-by-agent");
+    commit(w.at, "private.md");
+    const tip = git(w.at, "rev-parse", "HEAD");
+    git(w.at, "switch", "-q", "secret-merger");
+    expect(await open("secret-by-agent", tip)).toMatchObject({ ok: false, reason: "failed" });
+    expect(await open("secret-merger", w.head)).toMatchObject({ ok: false });
+    git(w.at, "push", "-q", "origin", `${w.head}:refs/heads/secret-by-agent`);
+    expect(await open("secret-by-agent", tip)).toMatchObject({ ok: false });
+    git(w.at, "push", "-q", "origin", "secret-by-agent");
+    expect(await files(w, await open("secret-by-agent", tip))).toEqual(["README.md", "private.md"]);
+  }, 90_000);
 });

@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
 import { HostDirectory } from "../../../src/engine/host/host-directory";
 import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
@@ -130,9 +131,8 @@ describe("the window's stream of a host's content", () => {
     await until(() => delivered().some(e => e.kind === "event" && e.event.kind === "queue"), "the pause");
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), open: (...args) => service.openWorkspace(OWNER, ...args),
-      operations: id => service.read(OWNER, id, "session.operations", undefined, {}), connect: unused, operate: unused, answer: unused, pending: unused,
-      read: (...args) => service.read(OWNER, ...args), resync: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      list: async () => service.hosts(OWNER), connect: unused, operate: unused, answer: unused, pending: unused,
+      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
     let snapshots = 0;

@@ -16,8 +16,9 @@ const MAX_WAITING = 1_000;
 const MAX_MESSAGES = 5_000;
 
 type Window = { chatId: string; entries: RemoteTranscriptEntry[]; hasOlder: boolean };
-/** An event of a turn, already checked by the stream. */
-export type RemoteTurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
+type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
+/** Already checked by the stream. A message that waits, and a queue, have no turn. */
+export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string };
 
 interface Chat {
   prefix: string;
@@ -28,7 +29,7 @@ interface Chat {
   /** The turn whose next event continues `messages`. */
   turn: string | null;
   /** Events `messages` doesn't hold: they began, or may have begun, with a prompt only the history has. */
-  waiting: RemoteTurnEvent[];
+  waiting: TurnEvent[];
   unread: boolean;
   reading?: Promise<void>;
 }
@@ -36,8 +37,9 @@ interface Chat {
 /**
  * The chats this window has read, kept current by the events of the host's
  * stream. A host records one entry for each event as it publishes it, so an
- * event continues what is held, under the number the host gave it. A prompt
- * has no event: a new turn takes one read of what came after the last entry.
+ * event continues what is held, under the number the host gave it. Where a
+ * prompt had no event, or a turn ended without one, a new turn takes one read
+ * of what came after the last entry.
  */
 export class RemoteTranscripts {
   private readonly chats = new Map<string, Chat>();
@@ -68,12 +70,12 @@ export class RemoteTranscripts {
     return held.messages;
   }
 
-  receive(hostId: string, event: RemoteTurnEvent): void {
-    const key = remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId);
+  receive(hostId: string, received: RemoteChatEvent): void {
+    const key = remoteScopedId({ hostId, workspaceId: received.workspaceId }, received.chatId);
     const chat = this.chats.get(key);
-    // The host keeps no entry for a prompt that waits for an answer.
-    if (!chat || event.kind === "permission" || event.kind === "question") return;
-    if (!chat.unread && event.turnId === chat.turn) return this.append(chat, event);
+    const event = recordedEvent(received);
+    if (!chat || !event) return;
+    if (!chat.unread && continues(chat, event)) return this.append(chat, event);
     chat.unread = true;
     chat.waiting.push(event);
     if (chat.waiting.length > MAX_WAITING) this.chats.delete(key);
@@ -95,14 +97,13 @@ export class RemoteTranscripts {
     // Without the exact place the events continue from, the next request reads again.
     if (recorded === undefined) return drop();
     const rest = chat.waiting.splice(0).slice(recorded);
-    const next = rest.findIndex(event => event.turnId !== chat.turn);
-    for (const event of next < 0 ? rest : rest.slice(0, next)) this.append(chat, event);
-    if (next < 0) return;
+    let next = 0;
+    for (; next < rest.length && continues(chat, rest[next]!); next += 1) this.append(chat, rest[next]!);
     chat.waiting = rest.slice(next);
-    chat.unread = true;
+    chat.unread = chat.waiting.length > 0;
   }
 
-  private append(chat: Chat, event: RemoteTurnEvent): void {
+  private append(chat: Chat, event: TurnEvent): void {
     this.add(chat, entryOf(event, chat.last + 1, Math.max(chat.at, this.deps.now())));
   }
 
@@ -115,7 +116,18 @@ export class RemoteTranscripts {
   }
 }
 
-function entryOf({ workspaceId: _, chatId: _chat, ...event }: RemoteTurnEvent, seq: number, recordedAt: number): RemoteTranscriptEntry {
+/** The event as the host recorded it, or undefined for one it keeps no entry for. */
+function recordedEvent(event: RemoteChatEvent): TurnEvent | undefined {
+  const { workspaceId, chatId, turnId, kind, text } = event;
+  if (!turnId || kind === "permission" || kind === "question" || kind === "queue") return undefined;
+  if (kind !== "message") return { ...event, turnId };
+  // Recorded as it is given to an agent, whether it starts a turn or joins one.
+  return event.state === "running" ? { workspaceId, chatId, turnId, kind: "user", text } as TurnEvent : undefined;
+}
+
+const continues = (chat: Chat, event: TurnEvent) => event.turnId === chat.turn || (chat.turn === null && event.kind === "user");
+
+function entryOf({ workspaceId: _, chatId: _chat, ...event }: TurnEvent, seq: number, recordedAt: number): RemoteTranscriptEntry {
   return RemoteTranscriptEntrySchema.parse({ ...event, seq, recordedAt });
 }
 
@@ -124,8 +136,8 @@ function entryOf({ workspaceId: _, chatId: _chat, ...event }: RemoteTurnEvent, s
  * here before it was asked for, at most those here when it answered. It ends
  * with exactly that many of them. Undefined when no number fits, or several.
  */
-function countRecorded(entries: readonly RemoteTranscriptEntry[], events: readonly RemoteTurnEvent[], least: number, most: number): number | undefined {
-  const same = (value: RemoteTranscriptEntry) => JSON.stringify({ ...value, seq: 0, recordedAt: 0 });
+function countRecorded(entries: readonly RemoteTranscriptEntry[], events: readonly TurnEvent[], least: number, most: number): number | undefined {
+  const same = (value: RemoteTranscriptEntry) => JSON.stringify({ ...value, seq: 0, recordedAt: 0, sender: undefined });
   const expected = events.slice(0, most).map(event => same(entryOf(event, 0, 0)));
   const held = entries.slice(Math.max(0, entries.length - most)).map(same);
   const fits: number[] = [];
