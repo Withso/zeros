@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, renameSync, unlinkSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
-  WorkspaceReplySchema, WorkspaceRequestSchema, workspaceScopeKey,
-  type DevicePrompt, type DevicePromptQueue, type PromptHold, type WorkspaceHistoryCache, type WorkspaceScope,
+  WorkspaceReplySchema, WorkspaceRequestSchema, WorkspaceScopeSchema, workspaceScopeKey,
+  type DeviceHistoryCache, type DevicePrompt, type DevicePromptQueue, type HistoryOwner, type PromptHold, type WorkspaceScope,
 } from "@zeros/protocol/workspace-client";
 import { acquireExclusiveLock, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import {
@@ -13,8 +13,11 @@ import {
 } from "./controller-identity";
 
 const HISTORY_LIMIT = 32;
+const HISTORY_BYTES = 8 * 1024 * 1024;
+const HISTORY_AGE_MS = 30 * 24 * 60 * 60_000;
 const queueName = /^workspace-queue-([a-f0-9]{64})\.sealed$/;
-const historyName = /^workspace-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
+const HISTORY = "workspace-saved-history-";
+const historyName = /^workspace-saved-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
 const STATE_ROOM = 256;
 /** Tells the person what to do without repeating what was being saved. */
@@ -74,11 +77,10 @@ export function promptQueueKey(
   return JSON.stringify([accountId, hostId, profileId, workspaceId, chatId]);
 }
 
-function page(value: unknown) {
-  const result = history.parse(value);
-  if (result.method !== "history") throw unavailable();
-  return result;
-}
+const page = history.refine(result => result.method === "history");
+type HistoryPage = Extract<z.infer<typeof history>, { method: "history" }>;
+const time = z.int().nonnegative();
+const saved = z.strictObject({ scope: WorkspaceScopeSchema, page, savedAt: time, openUntil: time.optional() });
 
 async function protect<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
@@ -132,14 +134,10 @@ async function serialize<T>(file: string, operation: () => Promise<T>) {
   }
 }
 
-/** What lost access takes away: everything of an account, or of one host, workspace or chat of it. */
-export type HistoryOwner = { accountId: string | null } & (
-  { hostId?: undefined } | { hostId: string; workspaceId?: undefined } | { hostId: string; workspaceId: string; chatId?: string });
-
 /** Leads a saved page's file name with its owners, so clearing them needs neither the keychain nor an index. */
 function historyPrefix(root: string, owner: HistoryOwner): string {
   const { accountId, hostId, workspaceId, chatId } = { workspaceId: undefined, chatId: undefined, ...owner };
-  let prefix = "workspace-history-";
+  let prefix = HISTORY;
   const parts = ["zeros.workspace.v1", root, "history"] as (string | null)[];
   for (const part of [accountId, hostId, workspaceId, chatId]) {
     if (part === undefined) break;
@@ -153,8 +151,9 @@ function historyPrefix(root: string, owner: HistoryOwner): string {
 const placeOf = (scope: WorkspaceScope) =>
   scope.placement === "remote" ? scope.hostId : scope.placement === "cloud" ? scope.ownerId : scope.profileId;
 
-export interface StoredHistoryCache extends WorkspaceHistoryCache {
-  clear(owner: HistoryOwner): void;
+export interface StoredHistoryCache extends DeviceHistoryCache {
+  /** What is saved for an owner, also what no longer opens. One that can't be read is left out. */
+  saved(owner: HistoryOwner): Promise<readonly WorkspaceScope[]>;
 }
 
 type StoredPrompt = DevicePrompt & { receiptHeld?: true };
@@ -176,7 +175,7 @@ export interface StoredPromptQueue extends DevicePromptQueue {
   dismissFailedDraft(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
 }
 
-export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): {
+export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, now: () => number = Date.now): {
   queue: StoredPromptQueue;
   cache: StoredHistoryCache;
 } {
@@ -184,12 +183,12 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
   const initial = lstatSync(root, { bigint: true });
   const keyOf = (kind: string, owner: string) =>
     createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, owner])).digest("hex");
-  async function decode(key: string, value: string) {
+  async function decode(key: string | null, value: string) {
     if (!await sealing.available()) throw new WorkspaceStorageError("locked");
     const bytes = Buffer.from(value, "base64");
     if (!value || bytes.toString("base64") !== value) throw unavailable();
     const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
-    const envelope = z.strictObject({ version: z.literal(1), key: z.literal(key), data: z.unknown() })
+    const envelope = z.strictObject({ version: z.literal(1), key: key === null ? z.string() : z.literal(key), data: z.unknown() })
       .parse(JSON.parse(plainText));
     return { data: envelope.data, shouldReEncrypt };
   }
@@ -375,16 +374,32 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     finally { release(); }
   }
 
-  function trim(keep: string) {
+  /** Room for `keep`, which may be older than another page. Needs no keychain. */
+  function trim(keep?: string) {
     const names = readdirSync(root);
     for (const name of names) {
       if (name.endsWith(".tmp") && historyName.test(name.slice(0, -4))) remove(path.join(root, name));
     }
-    const older = names.filter(name => historyName.test(name))
-      .map(name => path.join(root, name)).filter(file => file !== keep)
-      .map(file => ({ file, time: lstatSync(file, { bigint: true }).mtimeNs }))
-      .sort((a, b) => Number(b.time - a.time));
-    for (const { file } of older.slice(HISTORY_LIMIT - 1)) remove(file);
+    let count = 0, bytes = 0;
+    const kept = names.filter(name => historyName.test(name)).map(name => {
+      const file = path.join(root, name);
+      const { mtimeMs, mtimeNs, size } = lstatSync(file, { bigint: true });
+      return { file, at: Number(mtimeMs), order: file === keep ? null : mtimeNs, size: Number(size) };
+    }).sort((a, b) => a.order === null ? -1 : b.order === null ? 1 : Number(b.order - a.order));
+    for (const { file, at, size } of kept) {
+      count += 1;
+      bytes += size;
+      if (count > HISTORY_LIMIT || bytes > HISTORY_BYTES || now() - at > HISTORY_AGE_MS) remove(file);
+    }
+  }
+
+  /** A clock set back would open an organization's page past its end. */
+  const opens = ({ savedAt, openUntil }: z.infer<typeof saved>) =>
+    openUntil === undefined || (now() >= savedAt && now() < openUntil);
+
+  function save(file: string, value: string, savedAt: number) {
+    replace(file, value);
+    utimesSync(file, savedAt / 1000, savedAt / 1000);
   }
 
   // Only explicitly stored history is cached. Purge needs no Keychain and
@@ -396,23 +411,43 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
         for (const name of readdirSync(root)) if (name.startsWith(prefix)) remove(path.join(root, name));
       });
     },
+    saved: owner => protect(async () => {
+      changeHistory(() => trim());
+      const prefix = historyPrefix(root, owner);
+      const scopes: WorkspaceScope[] = [];
+      for (const name of readdirSync(root)) {
+        if (!name.startsWith(prefix) || !historyName.test(name)) continue;
+        try {
+          const value = readPrivateFile(path.join(root, name));
+          if (value === null) continue;
+          const { scope } = saved.parse((await decode(null, value)).data);
+          if (record(scope, "history").file === path.join(root, name)) scopes.push(scope);
+        } catch (error) {
+          if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
+        }
+      }
+      return scopes;
+    }),
     read: scope => protect(async () => {
       const entry = record(scope, "history");
       const value = readPrivateFile(entry.file);
       if (value === null) return null;
       const opened = await entry.decode(value);
-      const result = page(opened.data);
-      const rotated = opened.shouldReEncrypt ? await entry.encode(result) : null;
+      const held = saved.parse(opened.data);
+      const old = now() - held.savedAt > HISTORY_AGE_MS;
+      const rotated = !old && opened.shouldReEncrypt ? await entry.encode(held) : null;
       entry.verify();
       if (readPrivateFile(entry.file) !== value) return null;
-      if (rotated) changeHistory(() => {
+      if (old || rotated) changeHistory(() => {
         if (readPrivateFile(entry.file) !== value) throw unavailable();
-        replace(entry.file, rotated);
+        if (rotated) save(entry.file, rotated, held.savedAt);
+        else remove(entry.file);
       });
-      return result;
+      return old || !opens(held) ? null : held.page as HistoryPage;
     }),
-    store: (scope, input) => protect(async () => {
-      const data = page(input);
+    store: (scope, input, { openUntil } = {}) => protect(async () => {
+      const savedAt = now();
+      const data = saved.parse({ scope, page: input, savedAt, openUntil });
       const entry = record(scope, "history");
       const ticket = entry.file + ".pending";
       const nonce = randomUUID();
@@ -426,7 +461,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
           remove(ticket);
           if (value) {
             readPrivateFile(entry.file);
-            replace(entry.file, value);
+            save(entry.file, value, savedAt);
             trim(entry.file);
           }
         });
