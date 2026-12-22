@@ -96,10 +96,14 @@ describe.skipIf(process.platform === "win32")("the Linux assertion", () => {
 
   it("ends with a killed process, and never keeps one running", async () => {
     const dir = folder(), fake = inhibitor(dir), root = supplies(dir, PLUGGED);
-    const child = (after: string) => spawn(process.execPath, ["--import", "tsx", "-e", `
-      import { holdPower } from ${JSON.stringify(path.join(__dirname, "../power-assertion.ts"))};
-      holdPower(console.error, { platform: "linux", inhibitor: ${JSON.stringify(fake.file)}, supplies: ${JSON.stringify(root)} });
-      ${after}`], { stdio: "inherit" });
+    const script = path.join(dir, "child.ts");
+    const child = (after: string) => {
+      writeFileSync(script, `
+        import { holdPower } from ${JSON.stringify(path.join(__dirname, "../power-assertion.ts"))};
+        holdPower(console.error, { platform: "linux", inhibitor: ${JSON.stringify(fake.file)}, supplies: ${JSON.stringify(root)} });
+        ${after}`);
+      return spawn(process.execPath, ["--import", "tsx", script], { stdio: "inherit" });
+    };
     const serving = child("setInterval(() => {}, 1000);");
     await vi.waitFor(() => expect(fake.held()).toBe(true), 10_000);
     const helper = Number(readFileSync(path.join(dir, "held"), "utf8"));
