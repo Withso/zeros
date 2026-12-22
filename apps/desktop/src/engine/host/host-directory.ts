@@ -52,6 +52,8 @@ export class HostDirectory implements HostAccessDirectory {
   private people = new Map<string, Person>();
   private readonly listed = new Set<string>();
   private seen = new Map<string, string>();
+  /** The control plane knew less than this host, as after a restored backup. Told so, it answers with a higher revision. */
+  private behind = false;
 
   /** Null on a host nobody enrolled: grants alone decide there. */
   static open(deps: HostDirectoryDeps): HostDirectory | null {
@@ -122,7 +124,7 @@ export class HostDirectory implements HostAccessDirectory {
    */
   question(atOnce = false): DirectoryQuestion {
     const clock = this.clock;
-    const wait = !atOnce && this.held !== null && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4));
+    const wait = this.held !== null && (this.behind || !atOnce && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4)));
     const nonce = randomBytes(32).toString("base64url");
     const payload = canonicalRemoteJson({
       ...this.deps.identity, nonce, at: clock.wall(), formats: { ...REMOTE_DIRECTORY_FORMATS },
@@ -153,6 +155,7 @@ export class HostDirectory implements HostAccessDirectory {
       signed: parsed.data.directory, trust, nonce, held: this.held,
       audience: { ...this.deps.identity, hostKey: this.deps.signer.publicKey },
     });
+    this.behind = !answer.ok && answer.reason === "older";
     if (!answer.ok) return answer;
     if (answer.directory.machine.machineId !== this.machineId) return { ok: false, reason: "wrong-host" };
     this.trust = trust;

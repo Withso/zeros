@@ -288,8 +288,8 @@ describe("an answer", () => {
       db, signer, identity: { hostId: HOST, profileId: PROFILE }, clock: at.clock,
       devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone, pairedAt: () => 0 },
     })!;
-    const answer = (nonce: string) => ({ state: "directory", keys: [], directory: issuer.sign({
-      format: 1, audience: { hostId: HOST, profileId: PROFILE, hostKey: signer.publicKey }, revision: 1, nonce, issuedAt: 0, maxAgeMs: DAY,
+    const answer = (nonce: string, revision = 1) => ({ state: "directory", keys: [], directory: issuer.sign({
+      format: 1, audience: { hostId: HOST, profileId: PROFILE, hostKey: signer.publicKey }, revision, nonce, issuedAt: 0, maxAgeMs: DAY,
       machine: { machineId: MACHINE, kind: "organization", ownerId: ORG, trustedPeople: true, offlineHistory: "prohibited" }, projects: [],
       members: [{ accountId: ARUN, name: "Arun", role: "member", trusted: false, fullTerminal: false, git: null, devices: [phone], projects: [] }],
     }) });
@@ -313,6 +313,20 @@ describe("an answer", () => {
     expect(directory.take({ state: "unchanged" }, directory.question())).toEqual({ ok: true, changed: false, fresh: false });
     at.sleep(HOUR);
     expect(directory.refusal("phone")).toBe("directory-expired");
+  });
+
+  it("older than what it holds makes the next question say what that is, so a restored control plane can pass it", () => {
+    const { directory, answer, at } = open();
+    const first = directory.question();
+    directory.take(answer(first.nonce, 7), first);
+    at.sleep(2 * HOUR);
+    const asked = () => { const question = directory.question(); return { question, after: (JSON.parse(question.signed.payload) as { after: number | null }).after }; };
+    const stale = asked();
+    expect(stale.after).toBe(null);
+    expect(directory.take(answer(stale.question.nonce, 3), stale.question)).toEqual({ ok: false, reason: "older" });
+    const next = asked();
+    expect(next.after).toBe(7);
+    expect(directory.take(answer(next.question.nonce, 8), next.question)).toMatchObject({ ok: true, fresh: true });
   });
 
   it("about another machine is refused, though it is signed for this host", () => {
