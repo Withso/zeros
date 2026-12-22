@@ -528,13 +528,13 @@ describe("remote host transport: events", () => {
     const h = await host({ access: {
       machine: { kind: "organization", id: "org" },
       refusal: () => null,
-      member: id => ({ accountId: id, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
+      member: id => ({ accountId: id, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: [...FULL, "edit", "terminal"] }),
       sharing: () => ({ owner, projectId: "project", visibility, sharedWith: [], creator: { accountId: owner, device: owner } }),
       launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     } });
-    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const a = h.controllers.issue({ repositories: { web: [...FULL, "edit", "terminal"] } });
     owner = a.controllerId;
-    const b = h.controllers.issue({ repositories: { web: FULL } });
+    const b = h.controllers.issue({ repositories: { web: [...FULL, "edit", "terminal"] } });
     const A = await admit(h, a.controllerId, a.secret);
     const B = await admit(h, b.controllerId, b.secret);
     await B.client.call("resume", {});

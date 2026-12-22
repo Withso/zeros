@@ -1532,8 +1532,12 @@ export class HostAdapter {
     if (operation === "workspace.access") {
       if (!this.deps.access?.view) return refuse("not-available");
       const granted = this.deps.grant(session.controllerId)?.repositories[binding.repositoryId] ?? [];
-      return { ok: true, result: this.deps.access.view(session.controllerId, binding,
-        granted.filter(capability => this.permits(session, binding.repositoryId, capability, binding))) };
+      // Terminal is also a grant for agent commands. The interactive shell
+      // decision is separate and belongs in may.terminal.
+      const member = this.deps.access.member(session.controllerId, binding.repositoryId);
+      const capabilities = granted.filter(capability => capability === "terminal" ? member?.capabilities.includes(capability)
+        : this.permits(session, binding.repositoryId, capability, binding));
+      return { ok: true, result: this.deps.access.view(session.controllerId, binding, capabilities) };
     }
     if (operation === "workspace.get") {
       const { promptTarget, historyTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
