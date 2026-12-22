@@ -26,7 +26,7 @@ vi.mock("../auth-session", () => ({
 }));
 
 import {
-  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature, remoteHostsHistory,
+  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
   remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
@@ -35,7 +35,7 @@ import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import { RemoteHostsService } from "../../../remote-hosts/service";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
-import { fakePairedHost } from "../../../remote-hosts/__tests__/fake-host";
+import { fakePairedHost, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE = "00000000-0000-4000-8000-000000000002";
@@ -83,6 +83,7 @@ function fixtureController() {
       return { ok: true, session: { closed: false, close: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
     },
     shutdown: () => {},
+    reconnects: fakeReconnects(),
   } as unknown as RemoteHostController;
   return { state, controller };
 }
@@ -187,6 +188,8 @@ describe("remote_hosts_* arguments", () => {
         { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" },
         { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
       ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
+      [remoteHostsDisconnect, { hostId: "studio" }],
+      [remoteHostsDisconnect, { hostId: HOST, forget: true }],
       [remoteHostsPrompts, { hostId: HOST, workspaceId: "/etc", chatId: CHAT, action: { do: "list" } }],
       ...[
         { do: "keep" }, { do: "keep", on: "yes" }, { do: "clear", hostId: HOST }, { do: "read", hostId: HOST, workspaceId: "../x", chatId: CHAT },
@@ -696,6 +699,7 @@ describe("remote_hosts_* Add a Mac", () => {
       },
       forget: (hostId: string) => void calls.forgot.push(hostId),
       shutdown: () => {},
+      reconnects: fakeReconnects(),
     } as unknown as RemoteHostController;
     setRemoteHostsServiceForTests(new RemoteHostsService({
       controller: () => controller,

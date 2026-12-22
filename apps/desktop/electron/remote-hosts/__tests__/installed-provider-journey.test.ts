@@ -8,7 +8,7 @@ import { trustedExecutable } from "../../../src/engine/host/trusted-executable";
 import { RemoteHostBridge } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../../src/renderer/platform/bridge/remote-router";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
-import { socketCarrier, SSH, SSH_PIN, testController } from "./controller-fixtures";
+import { fixtureSealing, socketCarrier, SSH, SSH_PIN, testController } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { waitConfirmed } from "./journey";
 
@@ -71,38 +71,45 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
   const { hostId, controllerSocket } = JSON.parse(host.cli("host", "status", "--json")) as { hostId: string; controllerSocket: string };
   const identity = { account: name, session: "test" };
   // The installed host admits each controller on its private socket without an SSH daemon.
-  const { controller } = await testController(socketCarrier(() => controllerSocket), {
-    dir: join(host.staging, name), account: name, timeoutMs: 15_000,
-  });
-  const events: RemoteHostsEvent[] = [];
-  const app = new RemoteHostsService({
-    identity: () => identity, authorizer: { entitled: who => who.account === name },
-    controller: account => account === name ? controller : null,
-    emit: (_, event) => { events.push(event); bridge.apply(event); },
-  });
-  const bridge = new RemoteHostBridge({
-    active: () => true,
-    commands: {
-      list: async () => app.hosts(caller),
-      connect: id => app.connect(caller, id),
-      open: (...args) => app.openWorkspace(caller, ...args),
-      operations: id => app.read(caller, id, "session.operations", undefined, {}),
-      read: (...args) => app.read(caller, ...args),
-      operate: (...args) => app.operate(caller, ...args),
-      checkStatus: (...args) => app.checkStatus(caller, ...args),
-      retry: (...args) => app.retry(caller, ...args),
-      resync: id => app.resync(caller, id),
-      pending: id => app.pending(caller, id),
-      uncertain: async id => app.uncertain(caller, id),
-      dismiss: async (...args) => app.dismiss(caller, ...args),
-      prompts: async (...args) => app.devicePrompts(caller, ...args),
-      history: async action => action.do === "keep" ? app.keepHistory(caller, action.on) : action.do === "clear" ? app.clearHistory(caller)
-        : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page),
-      answer: async () => { throw new Error("Unexpected permission request"); },
-    },
-  });
-  cleanup.push(() => { bridge.close(); app.contentsEnded(caller.contents); });
-  expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
+  const sealing = fixtureSealing();
+  /** The desktop app started on this device's own folder. */
+  const start = async () => {
+    const { controller } = await testController(socketCarrier(() => controllerSocket), {
+      dir: join(host.staging, name), account: name, sealing, timeoutMs: 15_000,
+    });
+    const events: RemoteHostsEvent[] = [];
+    const app = new RemoteHostsService({
+      identity: () => identity, authorizer: { entitled: who => who.account === name },
+      controller: account => account === name ? controller : null,
+      emit: (_, event) => { events.push(event); bridge.apply(event); },
+    });
+    const bridge = new RemoteHostBridge({
+      active: () => true,
+      commands: {
+        list: async () => app.hosts(caller),
+        connect: id => app.connect(caller, id),
+        disconnect: async id => app.disconnect(caller, id),
+        open: (...args) => app.openWorkspace(caller, ...args),
+        operations: id => app.read(caller, id, "session.operations", undefined, {}),
+        read: (...args) => app.read(caller, ...args),
+        operate: (...args) => app.operate(caller, ...args),
+        checkStatus: (...args) => app.checkStatus(caller, ...args),
+        retry: (...args) => app.retry(caller, ...args),
+        resync: id => app.resync(caller, id),
+        pending: id => app.pending(caller, id),
+        uncertain: async id => app.uncertain(caller, id),
+        dismiss: async (...args) => app.dismiss(caller, ...args),
+        prompts: async (...args) => app.devicePrompts(caller, ...args),
+        history: async action => action.do === "keep" ? app.keepHistory(caller, action.on) : action.do === "clear" ? app.clearHistory(caller)
+          : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page),
+        answer: async () => { throw new Error("Unexpected permission request"); },
+      },
+    });
+    cleanup.push(() => { bridge.close(); app.contentsEnded(caller.contents); });
+    expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
+    return { app, bridge, events };
+  };
+  const { app, bridge, events } = await start();
   const { pairingId } = app.startPairing(caller, { controllerName: name, ssh: SSH, sshPin: SSH_PIN });
   expect(pairingId).toBeTruthy();
   const code = () => {
@@ -119,7 +126,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
   await bridge.refresh();
   expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
   expect(app.hosts(caller).hosts[0]?.grant.repositories).toEqual({ web: capabilities.split(" ") });
-  return { bridge, hostId, app };
+  return { bridge, hostId, app, start };
 }
 
 // macOS also probes the login Keychain, which changing HOME does not isolate.
@@ -132,7 +139,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       writeFileSync(join(host.repo, "calls.jsonl"), "", { flag: "wx" });
       host.git("add", "calls.jsonl");
       host.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "track fixture audit");
-      const { bridge, hostId, app } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
+      const { bridge, hostId, app, start } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
       const limited = await paired(host, cleanup, "Limited", "read edit create-workspace run-agent");
       // The draft store's type graph includes browser components. Keep it in the renderer test program.
       const { createOnInstalledHost, readOnInstalledHost } = await vi.importActual<{
@@ -214,12 +221,12 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(limited.app.uncertain(caller, hostId)).toMatchObject({ result: { sends: [] } });
       expect(await app.read(caller, hostId, "chats.queue", target, { chatId })).toMatchObject({ ok: true, result: { waiting: [] } });
       expect(await history()).toEqual(before);
-      const audit = async () => {
-        const result = await bridge.checkout(key, "checkout.read", { path: "calls.jsonl", encoding: "base64" });
+      const audit = async (from = bridge) => {
+        const result = await from.checkout(key, "checkout.read", { path: "calls.jsonl", encoding: "base64" });
         if (!("base64" in result)) throw new Error("Expected the fixture audit");
         return Buffer.from(result.base64, "base64").toString("utf8").trim().split("\n").map(line => JSON.parse(line));
       };
-      const prompts = async () => (await audit()).filter(entry => entry.method === "session/prompt");
+      const prompts = async (from = bridge) => (await audit(from)).filter(entry => entry.method === "session/prompt");
       const sent = await prompts();
       expect(sent).toHaveLength(1);
       expect(sent[0].wirePrompt).toContainEqual({ type: "text", text: marker });
@@ -431,16 +438,25 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await bridge.savedMessages(chatKey)).toBeNull();
       const offline = { operationId: randomUUID(), text: randomUUID(), modeId: null, modelId: "large" }, queued = { hostId, workspaceId, chatId };
       expect(await app.devicePrompts(caller, queued, { do: "save", ...offline })).toMatchObject({ ok: true, result: { prompts: [{ ...offline, state: "unsent" }] } });
-      const again = await host.start();
-      expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
-      await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(4);
-      expect((await prompts())[3].wirePrompt).toContainEqual({ type: "text", text: offline.text });
-      // The message keeps the model it was written with, though the chat's own is another.
-      expect((await audit()).filter(entry => entry.method === "session/prompt" || entry.method === "configured" && entry.value === "large")
-        .map(entry => entry.method)).toEqual([...Array(3).fill("session/prompt"), "configured", "session/prompt"]);
-      expect(await app.read(caller, hostId, "chats.queue", target, { chatId, includeChoice: true })).toMatchObject({ result: { choice: { modelId: null } } });
-      await expect.poll(async () => (await app.devicePrompts(caller, queued, { do: "list" })).result).toMatchObject({ prompts: [], failed: [] });
       app.contentsEnded(caller.contents);
+      const again = await host.start();
+      // The app opens again and nobody presses Connect: the message goes out.
+      const opened = await start();
+      await expect.poll(async () => (await prompts(opened.bridge)).length, { timeout: 20_000 }).toBe(4);
+      expect((await prompts(opened.bridge))[3].wirePrompt).toContainEqual({ type: "text", text: offline.text });
+      // The message keeps the model it was written with, though the chat's own is another.
+      expect((await audit(opened.bridge)).filter(entry => entry.method === "session/prompt" || entry.method === "configured" && entry.value === "large")
+        .map(entry => entry.method)).toEqual([...Array(3).fill("session/prompt"), "configured", "session/prompt"]);
+      expect(await opened.app.read(caller, hostId, "chats.queue", target, { chatId, includeChoice: true })).toMatchObject({ result: { choice: { modelId: null } } });
+      await expect.poll(async () => (await opened.app.devicePrompts(caller, queued, { do: "list" })).result).toMatchObject({ prompts: [], failed: [] });
+      expect(opened.app.hosts(caller).hosts).toMatchObject([{ connected: true, reconnects: true }]);
+      expect(await opened.bridge.disconnect(hostId)).toEqual({ ok: true });
+      expect(opened.app.hosts(caller).hosts).toMatchObject([{ hostId, connected: false }]);
+      opened.app.contentsEnded(caller.contents);
+      const stopped = await start();
+      await expect(stopped.bridge.workspaces(hostId)).rejects.toThrow();
+      expect(stopped.app.hosts(caller).hosts).toMatchObject([{ hostId, connected: false, state: null }]);
+      expect(stopped.app.hosts(caller).hosts[0]).not.toHaveProperty("reconnects");
       expect(await reopened.list()).toBeNull();
       expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toMatchObject({ ok: false });
       host.cli("host", "stop");

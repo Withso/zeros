@@ -7,7 +7,7 @@ import { SavedHistory } from "./saved-history";
 import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
 import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
-import { remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
+import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
@@ -62,6 +62,8 @@ export interface RemoteHostView {
   pairing: string;
   /** Its chats are kept on this device: the person turned that on, and no organization forbids it. */
   savesHistory?: true;
+  /** The app connects it by itself at the next start. */
+  reconnects?: true;
 }
 
 /** What the owner is asked to compare: the code typed on the host and both Zeros device keys, as the host's review shows them. */
@@ -263,6 +265,7 @@ export interface RemoteHostsServiceDeps {
 
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
+const RECONNECTS_AT_ONCE = 3;
 
 /** One Add a Mac pairing in progress: bound to the document that started it and the generation it started under. */
 interface PairingRun {
@@ -354,6 +357,8 @@ export class RemoteHostsService {
   private suspensions = 0;
   /** Each host's Connect in progress, with the generation and suspension count it started under. */
   private readonly connecting = new Map<string, { generation: number; suspensions: number; done: Promise<void> }>();
+  /** Counts each host's Disconnects: a connection begun before one is never handed out. */
+  private readonly disconnects = new Map<string, number>();
   /** The host on this computer under the current admission: its attachment, and the connection main keeps to it. */
   private local: { stop: AbortController; done: Promise<void> } | null = null;
   /** Accounts whose app already took over from a key the host refused, in this launch. */
@@ -561,6 +566,7 @@ export class RemoteHostsService {
       if (this.deps.authorizer.entitled(identity)) {
         this.localOnly = false;
         this.keepLocal();
+        this.reconnect();
         return { enabled: true };
       }
       if (this.deps.authorizer.decided?.(identity) === false) return { enabled: true, reason: "entitlement-unknown" };
@@ -585,6 +591,7 @@ export class RemoteHostsService {
     this.admit(caller, identity, false);
     this.publish();
     this.keepLocal();
+    this.reconnect();
     return { enabled: true };
   }
 
@@ -632,10 +639,10 @@ export class RemoteHostsService {
             this.publish();
           }
         }
-        // Paired over another route: only an explicit Connect reaches it.
+        // Paired over another route: it connects like any other computer.
         if (hostId !== undefined && controller.paired().find(host => host.hostId === hostId)?.carrier !== "local") return;
         if (hostId !== undefined) {
-          const connected = await this.connect(caller, hostId);
+          const connected = await this.reach(caller, hostId);
           const session = this.sessions.get(hostId);
           if (connected.ok && session) {
             // Until the session ends, or the admission does, which ends its sessions.
@@ -653,6 +660,40 @@ export class RemoteHostsService {
       }
     };
     this.local = { stop, done: run().catch(() => undefined) };
+  }
+
+  /** Tries each computer the person left connected once, a few at a time. */
+  private reconnect(): void {
+    const { generation } = this, caller = this.ownerCaller(), controller = this.current();
+    if (!caller || !controller) return;
+    const listed = controller.reconnects.aliases();
+    const waiting = controller.paired().filter(host => listed.includes(host.pairingAlias))
+      .map(({ hostId }) => ({ hostId, ended: this.disconnects.get(hostId) }));
+    const next = async (): Promise<void> => {
+      for (let host = waiting.shift(); host; host = waiting.shift()) {
+        // A try the role's revalidation cut short proved nothing about the computer, so it isn't the one.
+        for (let reason: string | undefined = "revalidating"; reason === "revalidating";) {
+          await this.suspension?.settled;
+          if (this.generation !== generation) return;
+          if (this.disconnects.get(host.hostId) !== host.ended) break;
+          ({ reason } = await this.reach(caller, host.hostId).catch(() => refuse("not-connected")));
+        }
+      }
+    };
+    for (let i = 0; i < RECONNECTS_AT_ONCE; i++) void next();
+  }
+
+  private setReconnects(hostId: string, on: boolean): boolean {
+    const controller = this.current(), paired = controller?.paired() ?? [];
+    const host = paired.find(entry => entry.hostId === hostId);
+    // The host on this computer has its own rule (keepLocal).
+    if (!controller || !host || host.carrier === "local") return true;
+    try {
+      controller.reconnects.set(host.pairingAlias, on, paired.map(entry => entry.pairingAlias));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** The owner's window started a new document or is gone. */
@@ -838,6 +879,7 @@ export class RemoteHostsService {
   private views(): RemoteHostView[] {
     const controller = this.current();
     if (!controller) return [];
+    const reconnects = controller.reconnects.aliases();
     return controller.paired().map(host => {
       const status = controller.status(host.hostId);
       const connected = status.connected && this.sessions.has(host.hostId);
@@ -859,6 +901,7 @@ export class RemoteHostsService {
         },
         pairing: pairingRevision(host),
         ...(this.history.savesFor(host.hostId) && { savesHistory: true as const }),
+        ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
       };
     });
   }
@@ -877,13 +920,40 @@ export class RemoteHostsService {
    * host decides admission and the views show the grant it confirmed.
    */
   async connect(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
-    const { generation, suspensions } = this;
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    // At the press, not once connected: a Disconnect meanwhile has the last word.
+    this.setReconnects(hostId, true);
+    return this.reach(caller, hostId);
+  }
+
+  /** Ends the connection and keeps the pairing and what is saved here. The app connects again only after a Connect. */
+  disconnect(caller: RemoteHostsCaller, hostId: string): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    const host = controller.paired().find(entry => entry.hostId === hostId);
+    if (!host) return refuse("not-paired");
+    if (host.carrier === "local") return refuse("not-available");
+    const kept = this.setReconnects(hostId, false);
+    this.disconnects.set(hostId, (this.disconnects.get(hostId) ?? 0) + 1);
+    this.sessions.delete(hostId);
+    controller.disconnect(hostId);
+    controller.requireSnapshot(hostId);
+    this.publish();
+    return kept ? { ok: true } : refuse("unavailable");
+  }
+
+  private async reach(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
+    const { generation, suspensions } = this, ended = this.disconnects.get(hostId);
     let reply = await this.dial(caller, hostId);
     // Zeros may be listing this device right now: the owner's Connect goes on then, instead of having to be made again.
     for (const ms of LISTED_WAITS_MS) {
       if (reply.ok || reply.reason !== "device-not-listed" || await this.registerDevice(hostId) !== "listed") return reply;
       await new Promise(resolve => setTimeout(resolve, ms));
       if (this.generation !== generation || this.suspensions !== suspensions) return this.refusal(caller) ?? refuse("revalidating");
+      if (this.disconnects.get(hostId) !== ended) return refuse("not-connected");
       reply = await this.dial(caller, hostId);
     }
     return reply;
@@ -913,6 +983,7 @@ export class RemoteHostsService {
     }
     const generation = this.generation;
     const suspensions = this.suspensions;
+    const ended = this.disconnects.get(hostId);
     // An earlier Connect for this host that a revalidation has since invalidated is never joined (a gate change
     // already ended it, with its controller): it is refused and closed by its own caller, so this one waits for it.
     // The wait never renews this request: it goes on only under the generation, owner and revalidation count it
@@ -925,6 +996,7 @@ export class RemoteHostsService {
       const changed = this.refusal(caller);
       if (changed) return changed;
       if (this.suspensions !== suspensions) return refuse("revalidating");
+      if (this.disconnects.get(hostId) !== ended) return refuse("not-connected");
     }
     let handedOut = false;
     /**
@@ -934,7 +1006,8 @@ export class RemoteHostsService {
      * attempt began.
      */
     const valid = () =>
-      this.generation === generation && this.owns(caller) && this.suspension === null && (handedOut || this.suspensions === suspensions);
+      this.generation === generation && this.owns(caller) && this.suspension === null && (handedOut || this.suspensions === suspensions) &&
+      this.disconnects.get(hostId) === ended;
     /** Content the host sent is handed over only under a grant that has not lapsed; a Connect can still find a renewed one. */
     const deliverable = () => valid() && !this.lapsed(hostId);
     let finish!: () => void;
@@ -986,6 +1059,10 @@ export class RemoteHostsService {
       if (outcome.ok) outcome.session.close();
       return refuse("feature-off");
     }
+    if (this.disconnects.get(hostId) !== ended) {
+      if (outcome.ok) outcome.session.close();
+      return refuse("not-connected");
+    }
     if (!outcome.ok && remoteHostStateBlocksExecution(outcome.reading.state)) {
       this.draftStreams.delete(hostId);
       this.deps.notices?.lost(hostId);
@@ -1027,8 +1104,10 @@ export class RemoteHostsService {
     return { ok: true };
   }
 
-  /** The host refused this device for good: the window lets go of every workspace it opened there. */
-  private accessEnded(hostId: string, { state, cause }: RemoteHostStateReading): void {
+  /** A host that turned the person away isn't tried by itself again. Refused for good, the window also lets go of every workspace it opened there. */
+  private accessEnded(hostId: string, reading: RemoteHostStateReading): void {
+    if (remoteHostRefused(reading)) this.setReconnects(hostId, false);
+    const { state, cause } = reading;
     if (state !== "access-revoked" && cause !== "not-a-member") return;
     const removed = [...this.opened.keys()].filter(key => key.startsWith(`${hostId}/`)).map(key => key.slice(hostId.length + 1));
     void this.accessMoved(hostId, { changed: [], removed });
@@ -1313,6 +1392,7 @@ export class RemoteHostsService {
     const generation = this.generation;
     const suspensions = this.suspensions;
     const owner = this.owner;
+    const ended = this.disconnects.get(hostId);
     // A sync is emitted while its Connect is still running, before main publishes that connection: a window with no
     // baseline asks right away. The request waits for that Connect, so it resyncs the connection the sync came from.
     const inFlight = this.connecting.get(hostId);
@@ -1335,11 +1415,12 @@ export class RemoteHostsService {
     const changed = this.refusal(caller);
     if (changed) return changed;
     if (this.suspensions !== suspensions) return refuse("revalidating");
+    if (this.disconnects.get(hostId) !== ended) return refuse("not-connected");
     const now = controller.paired().find(entry => entry.hostId === hostId);
     if (pairing === undefined || now?.pairingAlias !== pairing) return refuse("not-paired");
     // A grant that lapsed while the old connection ended needs the owner's explicit Connect, which can find a renewed one.
     if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
-    return this.connect(caller, hostId);
+    return this.reach(caller, hostId);
   }
 
   // ── Sends that may have run ────────────────────────────

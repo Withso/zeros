@@ -375,6 +375,10 @@ export const remoteHostsConnect: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.connect(callerOf(event), hostId);
 };
+export const remoteHostsDisconnect: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.disconnect(callerOf(event), hostId);
+};
 function githubQuestion(caller: RemoteHostsCaller) {
   const window = getMainWindow();
   if (!caller.appWindow || !window || window.webContents.id !== caller.contents) return undefined;

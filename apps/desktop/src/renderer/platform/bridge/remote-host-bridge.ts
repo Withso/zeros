@@ -61,6 +61,8 @@ export interface RemoteHostView {
   pairing: string;
   /** Its chats are kept on this device. */
   savesHistory?: true;
+  /** The app connects it by itself at the next start. */
+  reconnects?: true;
 }
 
 export type RemoteHostsMessage =
@@ -110,6 +112,7 @@ export type RemoteHistoryAction =
 export interface RemoteHostCommands {
   list(): Promise<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>;
   connect(hostId: string): Promise<CallResult>;
+  disconnect(hostId: string): Promise<CallResult>;
   /** A workspace's scope, which main reads from the host and its own session. */
   open(hostId: string, workspaceId: string): Promise<CallResult>;
   /** What the host supports; `not-available` from one that keeps no such list. */
@@ -626,7 +629,7 @@ export class RemoteHostBridge implements RemoteRouter {
     return host;
   }
 
-  /** The owner's explicit Connect: the only thing that starts admission. */
+  /** The owner's explicit Connect. Main also connects again by itself what they left connected. */
   async connect(hostId: string): Promise<CallResult> {
     if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
     const epoch = this.epoch;
@@ -634,6 +637,12 @@ export class RemoteHostBridge implements RemoteRouter {
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
     await this.refresh();
     return deliver();
+  }
+
+  /** Main publishes the host as not connected before it answers, which ends what is open there. */
+  async disconnect(hostId: string): Promise<CallResult> {
+    if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
+    return minimalOutcome(await this.deps.commands.disconnect(hostId));
   }
 
   private connection(target: RemoteWorkspaceTarget): RemoteWorkspaceConnection {

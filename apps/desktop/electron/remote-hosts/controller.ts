@@ -73,6 +73,7 @@ import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, typ
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
+import { ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -750,9 +751,11 @@ export class RemoteHostController {
   private readonly unclearedHistory = new Set<string>();
 
   readonly github: GithubAgreements;
+  readonly reconnects: ReconnectList;
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
+    this.reconnects = new ReconnectList(deps.profile.root);
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
@@ -1314,7 +1317,8 @@ export class RemoteHostController {
     return true;
   }
 
-  private disconnect(hostId: string) {
+  /** Ends the connection, or the attempt at one. The pairing, its key and what is kept of the host stay. */
+  disconnect(hostId: string): void {
     this.generations.set(hostId, this.generationOf(hostId) + 1);
     this.dialing.get(hostId)?.abort();
     this.dialing.delete(hostId);
@@ -1426,8 +1430,7 @@ export class RemoteHostController {
    * Connects wait until a random point in the ten minutes after it, so hosts
    * and devices refused together do not all dial at once. The room's own
    * `resetIn` is used when it gives one, since a skewed local clock would
-   * otherwise dial before the reset and be held a further day. The owner's
-   * Connect is still the only way a connection starts.
+   * otherwise dial before the reset and be held a further day.
    */
   private held(hostId: string, reading: RemoteHostStateReading): RemoteHostStateReading {
     if (reading.state !== "relay-allowance-used" || reading.retryAt !== undefined) return reading;

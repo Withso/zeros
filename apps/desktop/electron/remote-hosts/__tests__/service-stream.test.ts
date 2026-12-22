@@ -237,7 +237,7 @@ describe("chats kept on this device", () => {
     h.port.text(turnId, "an answer");
     h.port.finish(turnId, "end_turn");
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, operate: unused, answer: unused, pending: unused, resync: unused, prompts: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused, resync: unused, prompts: unused,
       uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
       open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}),
       read: (...args) => service.read(OWNER, ...args),
@@ -354,7 +354,7 @@ describe("the window's stream of a host's content", () => {
     await until(() => delivered().some(e => e.kind === "event" && e.event.kind === "queue"), "the pause");
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, operate: unused, answer: unused, pending: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, pending: unused,
       open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
@@ -431,7 +431,7 @@ describe("the window's stream of a host's content", () => {
     const resync = vi.fn(async () => ({ ok: true }));
     const unused = async () => { throw new Error("The window sent this by itself."); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, open: unused, operations: unused, read: unused, operate: unused, answer: unused, pending: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, open: unused, operations: unused, read: unused, operate: unused, answer: unused, pending: unused,
       resync, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     const show = () => { for (const event of emitted.splice(0)) view.apply(event as RemoteHostsMessage); };
@@ -474,7 +474,9 @@ describe("the window's stream of a host's content", () => {
 
 describe("a resync only under the admission it began with", () => {
   it("never reconnects after the gate went off and on again while the old connection ended", async () => {
-    const { service, carrier, delivered } = await connected();
+    const { c, service, carrier, delivered } = await connected();
+    // The try each turn-on makes by itself is another matter (service.test.ts).
+    c.controller.reconnects.set(c.store.get(HOST)!.pairingAlias, false, []);
     const opened = carrier.opened;
     const before = delivered().length;
     const asked = service.resync(OWNER, HOST);

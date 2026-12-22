@@ -7,7 +7,7 @@ import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../
 import { activeRemoteHostBridge, RemoteHostBridge, RemoteRefusedError, remoteRequestTarget, type RemoteHistoryAction, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { bridgeChatSummaries, bridgeChatTitleSeeds, bridgeChatTitleSeedsByOwner, bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
 import { remoteRouter, setRemoteRouter } from "../remote-router";
-import { remoteMachines, connectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
+import { remoteMachines, connectMachine, disconnectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import type { BridgeMessage } from "../messages";
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -61,6 +61,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
   const fake = {
     list: vi.fn(async () => ({ enabled: true, hosts: [hostView()] })),
     connect: vi.fn(async () => ({ ok: true })),
+    disconnect: async () => ({ ok: true }),
     open: vi.fn(async (hostId: string, workspaceId: string) => ({ ok: true, result: { scope: scopeOf(hostId, workspaceId) } })),
     operations: async () => ({ ok: false, reason: "not-available" }),
     // A new object each time, as main hands back what the host just said.
@@ -845,6 +846,30 @@ describe("routing follows the effective gate", () => {
       expect(remoteMachines()).toEqual([]);
     } finally { stop(); }
     expect(remoteMachines()).toEqual([]);
+  });
+
+  it("disconnects a machine that is connected or would connect by itself, and no other", async () => {
+    const rt = runtime();
+    const disconnect = vi.fn(async (): Promise<{ ok: boolean; reason?: string }> => ({ ok: true }));
+    rt.value.commands = { ...rt.fake, disconnect };
+    const stop = startRemoteWorkspaces(rt.value);
+    try {
+      await vi.waitFor(() => expect(remoteMachines()).toHaveLength(1));
+      const off = hostView({ connected: false });
+      rt.emit({ kind: "hosts", enabled: true, hosts: [off] });
+      expect(await disconnectMachine(remoteMachines()[0]!)).toBeUndefined();
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...off, reconnects: true }] });
+      const waiting = remoteMachines()[0]!;
+      expect(waiting).toMatchObject({ connected: false, reconnects: true });
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...off, reconnects: true, pairing: "different" }] });
+      expect(await disconnectMachine(waiting)).toBeUndefined();
+      expect(disconnect).not.toHaveBeenCalled();
+      expect(await disconnectMachine(remoteMachines()[0]!)).toEqual({ ok: true });
+      rt.emit({ kind: "hosts", enabled: true, hosts: [hostView()] });
+      disconnect.mockResolvedValueOnce({ ok: false, reason: "unavailable" });
+      expect(await disconnectMachine(remoteMachines()[0]!)).toEqual({ ok: false, reason: "unavailable" });
+      expect(disconnect.mock.calls).toEqual([[HOST_A], [HOST_A]]);
+    } finally { stop(); }
   });
 
   it("requests the selected host inventory without a workspace and rejects extra account data", async () => {
