@@ -443,7 +443,8 @@ function describeGrant(grant: ListedController): string {
   const repositories = Object.entries(grant.repositories)
     .map(([id, caps]) => `${id} (${caps.join(", ")}${grant.prepared?.includes(id) ? "; brought by this device" : ""})`).join("; ");
   const personal = grant.allPersonalProjects ? `all personal projects, now and later (${grant.allPersonalProjects.join(", ")})` : "";
-  const access = [personal, repositories, grant.preparation ? describePreparation(grant.preparation) : ""].filter(Boolean).join("  ");
+  const projects = grant.organizationProjects ? "follows organization projects" : personal;
+  const access = [projects, repositories, grant.preparation ? describePreparation(grant.preparation) : ""].filter(Boolean).join("  ");
   const state = grant.revokedAt !== undefined ? `revoked ${new Date(grant.revokedAt).toISOString()}`
     : grant.expiresAt !== undefined ? `expires ${new Date(grant.expiresAt).toISOString()}` : "no expiry";
   const scope = `${grant.ownWorkspaces ? "  own workspaces only" : ""}${grant.fullTerminal ? "  full terminal" : ""}${grant.untrackedFiles ? "  untracked files" : ""}`;

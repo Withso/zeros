@@ -9,6 +9,8 @@ import Database from "better-sqlite3";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
 import { mf, start } from "../../../../../apps/relay/test/harness";
+import * as relayVersions from "@zeros/protocol/relay/credentials";
+import { runHostCli } from "../../../src/engine/host/cli";
 import { accountVault } from "../../../src/cli-vault";
 import * as services from "../../../src/engine/host/service-inventory";
 import * as running from "../../../src/engine/host/direct-registration";
@@ -988,23 +990,46 @@ it.runIf(process.platform === "linux" && process.versions.node.startsWith("24.")
   };
   await expect.poll(enrolled).toBe(1);
   expect(await callHostAdmin(w.root, { op: "repositories.approve", repositoryId: "web", root: w.repo })).toMatchObject({ ok: true });
-  const client = internalController(join(w.dir, "Mac"), w.accountId, fixtureSealing(), w.target);
-  onTestFinished(() => client.shutdown());
-  let pairing!: ReturnType<typeof client.pairRelay>, code = "";
-  const asked: string[] = [];
-  const status = await inviteRelayDevice(["--profile", w.root], {
-    out: line => {
-      const { invitation, name } = JSON.parse(line);
-      pairing = client.pairRelay({ invitation, source: "copied-text", label: name, controllerName: "Mac",
-        confirmCode: async view => { code = view.code; return true; } });
-    }, err: () => {}, prompt: async question => { asked.push(question); return code; },
-  });
-  expect(asked).toEqual([expect.stringMatching(/code/)]);
+  const pair = async (label: string) => {
+    const client = internalController(join(w.dir, label), w.accountId, fixtureSealing(), w.target);
+    onTestFinished(() => client.shutdown());
+    let pairing!: ReturnType<typeof client.pairRelay>, code = "";
+    const asked: string[] = [], messages: string[] = [];
+    const status = await inviteRelayDevice(["--profile", w.root], {
+      out: line => {
+        const { invitation, name } = JSON.parse(line);
+        pairing = client.pairRelay({ invitation, source: "copied-text", label: name, controllerName: "Mac",
+          confirmCode: async view => { code = view.code; return true; } });
+      }, err: line => messages.push(line), prompt: async question => { asked.push(question); return code; },
+    });
+    expect(asked).toEqual([expect.stringMatching(/code/)]);
+    return { client, paired: await pairing, messages, status };
+  };
+  const legacy = vi.spyOn(relayVersions, "acceptsEmptyGrant").mockReturnValue(false);
+  try {
+    const old = await pair("Older Mac");
+    expect(old.status).toBe(1);
+    expect(old.paired.ok).toBe(false);
+    expect(old.messages).toContain("Update Zeros on that Mac.");
+  } finally { legacy.mockRestore(); }
+  const { status, client, paired } = await pair("Mac");
   expect(status).toBe(0);
-  const paired = await pairing;
   if (!paired.ok) throw Error(paired.reason);
   expect(paired.host.grant).toEqual({ grantEpoch: 1, repositories: {} });
   const { controllerId, controllerKey, hostId } = paired.host;
+  const checkListing = async () => {
+    const command = async (expected: number, ...args: string[]) => {
+      const lines: string[] = [];
+      const write = (line: string) => lines.push(line);
+      expect(await runHostCli([...args, "--profile", w.root], { io: { out: write, err: write } })).toBe(expected);
+      return lines.join("\n");
+    };
+    expect(await command(1, "preparation", "allow", controllerId, "--source", "https://example.test/web", "--grant", "read,create-workspace"))
+      .toContain("organization");
+    await command(0, "preparation", "withdraw", controllerId);
+    expect(await command(0, "devices")).toContain("follows organization projects");
+    expect(JSON.parse(await command(0, "devices", "--json")).grants).toMatchObject([{ controllerId, epoch: 1, organizationProjects: true }]);
+  };
   const current = async () => {
     const list = await callHostAdmin(w.root, { op: "grants.list" });
     if (!list.ok || !("grants" in list)) throw Error("Host stopped");
@@ -1022,6 +1047,7 @@ it.runIf(process.platform === "linux" && process.versions.node.startsWith("24.")
   expect(await place(projectId)).toMatchObject({ ok: true });
   const active = await connect();
   expect(await current()).toMatchObject({ epoch: 1, repositories: { web: ["read"] } });
+  await checkListing();
   if (!active.ok) throw Error(active.reading.state);
   expect(active.session.grant).toMatchObject({ grantEpoch: 1, repositories: { web: ["read"] } });
   expect((await active.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" })).ok).toBe(false);
@@ -1034,6 +1060,7 @@ it.runIf(process.platform === "linux" && process.versions.node.startsWith("24.")
   expect((await current())?.repositories).toEqual({});
   expect(await service.stop()).toBe(0);
 
+  await checkListing();
   const previous = process.env.ZEROS_TEST_PREVIOUS_INVITE_HOST;
   if (previous) {
     const older = await start(previous);
@@ -1052,6 +1079,13 @@ it.runIf(process.platform === "linux" && process.versions.node.startsWith("24.")
   finally { offline.release(); }
   const stale = await start();
   expect((await current())?.repositories).toEqual({});
+  const errors: string[] = [];
+  let printed = false;
+  expect(await inviteRelayDevice(["--profile", w.root], {
+    prompt: async () => "", err: line => errors.push(line), out: () => { printed = true; throw Error(); },
+  })).toBe(1);
+  expect(printed).toBe(false);
+  expect(errors.join(" ")).toContain("hasn't reached Zeros for too long");
   expect(await stale.stop()).toBe(0);
   const unreadable = openHostProfile({ root: w.root });
   try { unreadable.hostDb.prepare("UPDATE host_directory SET document = '{}'").run(); }

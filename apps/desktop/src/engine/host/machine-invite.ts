@@ -18,6 +18,7 @@ import { installedServices, serviceCommand } from "./service-inventory";
 type Prompt = (question: string) => Promise<string>;
 type IO = { out(line: string): void; err(line: string): void; prompt?: Prompt };
 const chooseProfile = "Name one host with zeros host invite --profile <absolute-folder>.";
+const directoryExpired = "This computer hasn't reached Zeros for too long. Reconnect it and try again.";
 const lastChoice = "invite-choices.json";
 const choices = z.strictObject({
   profileId: z.uuid(), repositories: z.array(z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/)).min(1),
@@ -92,6 +93,10 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
     if (!state.ok || !("status" in state) || !state.status.services.relay ||
         (target.profileId && state.status.profileId !== target.profileId)) return fail(chooseProfile);
     const { profileId, hostId, bootId } = state.status;
+    const before = await callHostAdmin(root, { op: "enrollment.show" });
+    if (!before.ok || !("enrollment" in before) || before.enrollment?.kind === null)
+      return fail("This computer needs to reach Zeros before you can invite a device.");
+    if (before.enrollment?.directoryExpired) return fail(directoryExpired);
     const issued = await callHostAdmin(root, { op: "relay.invite", mode: "pair" });
     if (!issued.ok || !("invitation" in issued)) return fail("The host could not issue an invitation.");
     const invitation = RelayInvitationSchema.parse(issued.invitation);
@@ -107,8 +112,6 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
         await sleep(500, undefined, { signal: stop.signal });
         continue;
       }
-      const before = await callHostAdmin(root, { op: "enrollment.show" });
-      if (!before.ok || !("enrollment" in before) || before.enrollment?.kind === null) break;
       const org = before.enrollment?.kind === "organization";
       err(`Pairing request from "${offer.name}".`);
       if (!org) err(REMOTE_READ_SCOPE_NOTICE);
@@ -144,6 +147,7 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
       if (!current.ok || !("status" in current) || current.status.bootId !== bootId ||
           !after.ok || !("enrollment" in after) || before.enrollment?.machineId !== after.enrollment?.machineId ||
           before.enrollment?.kind !== after.enrollment?.kind || stop.signal.aborted) break;
+      if (after.enrollment?.directoryExpired) return fail(directoryExpired);
       invitationId = undefined;
       const result = await callHostAdmin(root, {
         op: "relay.approve", pairingId: offer.pairingId, code, repositories,
@@ -153,6 +157,7 @@ export async function inviteMachine(requested: string | undefined, { out, err, p
         invitationId = offer.invitationId;
         continue;
       }
+      if (!result.ok && result.reason === "outdated-controller") return fail("Update Zeros on that Mac.");
       if (!result.ok || !("paired" in result)) return fail("Pairing refused. Check the code and try again.");
       if (selected) {
         try { writePrivateFile(root, lastChoice, JSON.stringify(selected), { exclusive: false }); }
