@@ -262,17 +262,20 @@ async function connect(host: Host, who: "arun" | "priya", announce = ["authority
   cleanups.push(() => client.close());
   const frames = () => client.frames.filter(frame => frame.type === "access") as unknown as RemoteAccessFrame[];
   const moved = () => frames().flatMap(frame => [...frame.changed.map(row => ({ changed: row.workspaceId })), ...frame.removed.map(id => ({ removed: id }))]);
-  const read = async (operation: string, workspaceId?: string) => {
-    const reply = await client.call("read", { request: { principal, operation, ...(workspaceId ? { destination: workspaceDestination(workspaceId) } : {}) } });
+  const ask = (operation: string, workspaceId?: string, params?: object) =>
+    client.call("read", { request: { principal, operation, ...(workspaceId ? { destination: workspaceDestination(workspaceId) } : {}), ...(params && { params }) } });
+  const must = async (operation: string, workspaceId?: string, params?: object) => {
+    const reply = await ask(operation, workspaceId, params);
     if (!reply.ok) throw new Error(reply.reason);
     return reply.result as never;
   };
+  const read = must;
   const access = (workspaceId: string) => read("workspace.access", workspaceId) as Promise<RemoteWorkspaceAccess>;
   const change = (name: string, workspaceId: string, params: object) => client.call("operate", operation(principal, name, workspaceDestination(workspaceId), params)) as
     Promise<{ ok: boolean; reason?: string; error?: { code: string } }>;
   const share = async (workspaceId: string, visibility: "private" | "shared" | "project", accounts: string[] = []) =>
     change("workspace.share", workspaceId, { visibility, accounts, expectedRevision: (await access(workspaceId)).sharing!.revision });
-  return { client, frames, moved, read, access, change, share, listed: async () => ((await read("workspace.list")) as { workspaces: { workspaceId: string; access: { accessRevision: string } }[] }).workspaces };
+  return { client, frames, moved, read, ask, must, access, change, share, listed: async () => ((await read("workspace.list")) as { workspaces: { workspaceId: string; access: { accessRevision: string } }[] }).workspaces };
 }
 
 describe("what a device is told", () => {
@@ -301,6 +304,33 @@ describe("what a device is told", () => {
     host.plane.publish({ members: [host.arun] });
     await vi.waitFor(() => expect(priya.moved().at(-1)).toEqual({ removed: shared }));
     expect(priya.frames().at(-1)!.account).toBeNull();
+  });
+
+  it("tells only a workspace's owner, and only when asked, who they could share it with: names in its project and nothing else", async () => {
+    const host = await enrolledHost();
+    const project = host.priya.projects[0]!;
+    const other = (accountId: string, name: string, projects: typeof host.priya.projects) => ({ ...host.priya, accountId, name, devices: [], projects });
+    const elsewhere = randomUUID();
+    const publish = (...members: typeof host.priya[]) => host.plane.publish({ projects: [...host.plane.facts.projects, { projectId: elsewhere, name: "Elsewhere" }].slice(0, 2), members });
+    const people = [host.arun, host.priya, other(SAM, "Sam", [project]), other(randomUUID(), "Own only", [{ ...project, otherWorkspaces: false }]),
+      other(randomUUID(), "No read", [{ ...project, capabilities: ["edit"] }]), other(randomUUID(), "Elsewhere", [{ ...project, projectId: elsewhere }])];
+    publish(...people);
+    await answered(host);
+    const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun"), priya = await connect(host, "priya");
+    const asked = (who: typeof arun) => who.ask("workspace.access", id, { candidates: true });
+    const { candidates, ...plain } = await arun.must("workspace.access", id, { candidates: true }) as RemoteWorkspaceAccess;
+    expect(candidates).toEqual({ project: host.plane.facts.projects[0]!.name, people: [{ accountId: PRIYA, name: "Priya" }, { accountId: SAM, name: "Sam" }], cut: false });
+    expect(plain).toEqual(await arun.access(id));
+    expect(await asked(priya)).toMatchObject({ ok: false, reason: "unknown-workspace" });
+    await arun.share(id, "project");
+    expect(await asked(priya)).toMatchObject({ ok: false, reason: "owner-required" });
+    expect(await arun.ask("workspace.access", id, { candidates: true, email: true })).toMatchObject({ ok: false, reason: "invalid-params" });
+
+    publish(host.arun, host.priya, ...Array.from({ length: 198 }, (_, n) => other(randomUUID(), `P${n}`, [project])));
+    await vi.waitFor(async () => expect(((await arun.must("workspace.access", id, { candidates: true })) as RemoteWorkspaceAccess).candidates!.people).toHaveLength(199));
+    publish(host.arun, host.priya);
+    await vi.waitFor(async () => expect(await arun.change("workspace.share", id, { visibility: "shared", accounts: [SAM], expectedRevision: (await arun.access(id)).sharing!.revision }))
+      .toMatchObject({ ok: false, error: { code: "access-changed" } }));
   });
 
   it("is told nothing moved while the host only can't tell who has access", async () => {

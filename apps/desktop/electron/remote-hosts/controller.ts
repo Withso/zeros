@@ -5,7 +5,7 @@ import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
   RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
-  RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
+  RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
@@ -1898,6 +1898,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return response.chatId === request.chatId && response.turnId === request.turnId && response.taskId === request.taskId;
     }
     case "workspace.access":
+      return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId &&
+        !!(result as RemoteWorkspaceAccess).candidates === !!(params as { candidates?: true } | undefined)?.candidates;
     case "workspace.share":
       return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId;
     case "chats.queue":

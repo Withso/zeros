@@ -1655,7 +1655,10 @@ export class HostAdapter {
       const member = this.deps.access.member(session.controllerId, binding.repositoryId);
       const capabilities = granted.filter(capability => capability === "terminal" ? member?.capabilities.includes(capability)
         : this.permits(session, binding.repositoryId, capability, binding));
-      return { ok: true, result: this.deps.access.view(session.controllerId, binding, capabilities) };
+      const result = this.deps.access.view(session.controllerId, binding, capabilities);
+      if (!(params as z.infer<(typeof HOST_READ_PARAMS)["workspace.access"]>).candidates) return { ok: true, result };
+      const candidates = this.deps.access.candidates?.(session.controllerId, binding);
+      return candidates ? { ok: true, result: { ...result, candidates } } : refuse("owner-required");
     }
     if (operation === "workspace.get") {
       const { promptTarget, historyTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
