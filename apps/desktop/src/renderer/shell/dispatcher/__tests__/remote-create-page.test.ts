@@ -111,7 +111,16 @@ it("follows a lost answer up by its own id, never makes a second workspace, and 
   await c.connect(false);
   expect(tray()).toContain("Waiting for studio.");
   c.statuses.push({ ok: true, result: { state: "succeeded", result: { workspaceId: WORKSPACE } } });
+  let answer!: () => void;
+  const upsert = c.bridge.operate, held = new Promise<void>(resolve => { answer = resolve; });
+  c.bridge.operate = async (...call) => { await held; return upsert(...call); };
   await c.connect(true);
+  // It goes on by itself now: nothing here may throw away the workspace that exists.
+  expect(button("Start over")).toBeUndefined();
+  expect(tray()).toBe("");
+  expect(prompt().readOnly).toBe(true);
+  answer();
+  await settle();
   expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
   expect(c.saved).toMatchObject([{ text: "Fix the menu" }]);
   expect(h.open).toHaveBeenCalledOnce();

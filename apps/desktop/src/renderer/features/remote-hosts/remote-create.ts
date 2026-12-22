@@ -157,6 +157,7 @@ export class RemoteCreateFlow {
    */
   recover(): Promise<RemoteCreateState> {
     return this.exclusive(async () => {
+      if (this.state.phase === "waiting") this.enter("running");
       for (const name of REMOTE_CREATE_STEPS) {
         const step = this.state.steps[name];
         if (step.status !== "uncertain") continue;
@@ -194,6 +195,7 @@ export class RemoteCreateFlow {
     return this.exclusive(async () => {
       const step = this.state.steps[name];
       if (step.status !== "uncertain" || !this.stepActions(name).includes("retry") || !this.live()) return this.snapshot();
+      this.enter("running");
       const reply = await this.call(() => this.send(name, step.operationId));
       // A retry refused here (no id: revalidating, not connected, expired) never left: the step keeps its id and evidence.
       if (reply !== null && (reply.ok || reply.operationId !== undefined)) this.applySend(name, reply);
@@ -215,6 +217,7 @@ export class RemoteCreateFlow {
       const step = this.state.steps.prompt;
       if (step.status !== "uncertain" || step.operationId !== acknowledged) return this.snapshot();
       if (!this.stepActions("prompt").includes("send-as-new") || this.state.workspaceId === null || !this.live()) return this.snapshot();
+      this.enter("running");
       this.set("prompt", { status: "todo" });
       return this.advance();
     });
@@ -228,6 +231,7 @@ export class RemoteCreateFlow {
   again(): Promise<RemoteCreateState> {
     return this.exclusive(async () => {
       if (this.state.workspaceId === null || !this.live()) return this.snapshot();
+      this.enter("running");
       for (const name of ["chat", "prompt"] as const) if (this.state.steps[name].status === "failed") this.set(name, { status: "todo" });
       return this.advance();
     });
@@ -275,26 +279,26 @@ export class RemoteCreateFlow {
       const step = this.state.steps[name];
       if (step.status === "done") continue;
       if (step.status === "confirmed") {
-        if (this.waitsOn(index)) return this.finish("unreadable");
+        if (this.waitsOn(index)) return this.enter("unreadable");
         continue;
       }
-      if (step.status === "uncertain") return this.finish("waiting");
-      if (step.status === "interrupted") return this.finish("interrupted");
-      if (step.status === "failed") return this.finish("failed");
+      if (step.status === "uncertain") return this.enter("waiting");
+      if (step.status === "interrupted") return this.enter("interrupted");
+      if (step.status === "failed") return this.enter("failed");
       const result = await this.call(() => this.send(name));
       if (result === null) {
         if (this.live()) this.set(name, { status: "interrupted" });
-        return this.finish("interrupted");
+        return this.enter("interrupted");
       }
       this.applySend(name, result);
       const after = this.state.steps[name];
       if (after.status === "confirmed") {
-        if (this.waitsOn(index)) return this.finish("unreadable");
+        if (this.waitsOn(index)) return this.enter("unreadable");
         continue;
       }
-      if (after.status !== "done") return this.finish(after.status === "failed" ? "failed" : "waiting");
+      if (after.status !== "done") return this.enter(after.status === "failed" ? "failed" : "waiting");
     }
-    return this.finish("done");
+    return this.enter("done");
   }
 
   /** Whether a step after this confirmed one still has to go: it may not until this one's result is read. */
@@ -414,7 +418,7 @@ export class RemoteCreateFlow {
     this.emit();
   }
 
-  private finish(phase: RemoteCreatePhase): RemoteCreateState {
+  private enter(phase: RemoteCreatePhase): RemoteCreateState {
     if (this.live()) {
       this.state = Object.freeze({ ...this.state, phase });
       this.emit();
