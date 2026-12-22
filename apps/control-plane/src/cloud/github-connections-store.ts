@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
+import type { PreviewDevelopmentIdentity } from "../development-environment.js";
 import { githubGitAuthor } from "../github-git-author.js";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import {
@@ -403,12 +404,16 @@ export class CloudGithubConnectionStore {
       assertCurrent,
     };
   }
-  async gitAuthor(scope: CloudGithubConnectionScope, tx: Tx) {
+  async gitAuthor(scope: CloudGithubConnectionScope, tx: Tx, preview?: PreviewDevelopmentIdentity) {
     // One snapshot binds the selected account and optional display name to
     // membership, without reading or decrypting credential material.
-    const row = (await tx.query<{ selected_id: string | null; selected_login: string | null;
+    // Zeros Internal holds the preview credential. A missing selection on a real
+    // Cloud connection still means no author, even when a profile exists.
+    const fallback = preview ? `, NOT EXISTS (SELECT 1 FROM cloud_github_credentials other
+      WHERE ${cloudGithubCredentialRowsSql("other", "m.org_id", "m.user_id", this.accountConnection)}) AS preview_only` : "";
+    const row = (await tx.query<{ selected_id: string | null; selected_login: string | null; preview_only?: boolean;
       github_user_id: string | null; github_login: string; git_author_name: string | null }>(`SELECT
-        c.github_user_id AS selected_id,c.github_login AS selected_login,a.github_user_id,a.github_login,a.git_author_name
+        c.github_user_id AS selected_id,c.github_login AS selected_login,a.github_user_id,a.github_login,a.git_author_name${fallback}
       FROM organization_members m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.org_id
       LEFT JOIN cloud_github_selections s ON s.org_id=m.org_id AND s.owner_user_id=m.user_id
       LEFT JOIN cloud_github_credentials c ON ${this.accountConnection ? selectedCloudGithubCredentialSql("c", "s", true)
@@ -417,7 +422,8 @@ export class CloudGithubConnectionStore {
       WHERE m.org_id=$1 AND m.user_id=$2 AND u.auth_status='active' AND u.deleted_at IS NULL
         AND o.deleted_at IS NULL AND cloud_organization_enabled(o)`, [scope.organizationId, scope.userId])).rows[0];
     if (!row) throw new HttpError(404, "not_found", "Organization not found.");
-    return row.selected_id && row.selected_login ? githubGitAuthor(row, { id: row.selected_id, login: row.selected_login }) : null;
+    if (row.selected_id && row.selected_login) return githubGitAuthor(row, { id: row.selected_id, login: row.selected_login });
+    return row.preview_only ? githubGitAuthor(row) : null;
   }
   async fingerprint(scope: CloudGithubConnectionScope, tx?: Tx): Promise<string> {
     return tx ? this.generation(tx, scope) : withSystemTx(this.pool, tx => this.generation(tx, scope));
