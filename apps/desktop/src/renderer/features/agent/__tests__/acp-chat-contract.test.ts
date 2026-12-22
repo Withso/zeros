@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 import type { AgentMessage, AgentTextMessage, AgentToolMessage } from "@zeros/protocol/agent-messages";
+import { useWorkspaceStore } from "../../../state/workspace-store";
+import { threadToRow } from "../../../state/chat-row-wire";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { toolPresentationReady } from "../renderers/tool-readiness";
@@ -9,6 +11,10 @@ import { advertisedSessionModels, changeSessionConfigOption, isSessionPlanMode, 
 import type { RuntimeClient } from "../../../platform/bridge/runtime-client";
 import { createChatRenderSnapshot } from "../local-live-text";
 import { partitionTurn } from "../turn-partition";
+
+vi.mock("../../../state/persist-composer-drafts", async (original) => ({
+  ...(await original<object>()), schedulePersistDrafts: () => {},
+}));
 
 const chatId = "chat";
 const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -130,6 +136,26 @@ describe("ACP chat state", () => {
     const wake: AgentTextMessage = { ...answer, id: "wake", text: "Agent resumed", createdAt: 2,
       wakeupNotice: { source: "provider_activity" } };
     expect(partitionTurn([answer, wake], { live: false })).toEqual({ working: [wake], finalOutput: [answer] });
+  });
+
+  it("keeps the confirmed Local OpenCode model on the chat that will reopen", async () => {
+    const getStore = useSessionsStore.getState;
+    const previous = useWorkspaceStore.getState().chats;
+    const folder = "/personal/local", agentId = "opencode";
+    useWorkspaceStore.setState({ chats: [{ id: chatId, folder, agentId, agentName: "OpenCode", model: "a/one",
+      title: "Untitled", permissionMode: "auto", effort: "high", createdAt: 1, updatedAt: 1 }] });
+    try {
+      getStore().setSession(chatId, { ...BLANK, cwd: folder, agentId, status: "ready",
+        sessionId: "execution", configOptions: options("a/one"), configRevision: 2 });
+      const request = vi.fn(async () => ({ type: "AGENT_SESSION_UPDATE", agentId,
+        requestId: "config-request", notification: update("execution", 3, "a/two"),
+      })) as unknown as RuntimeClient["request"];
+      await changeSessionConfigOption({ request }, getStore, chatId, "native:model", "a/two");
+      expect(getStore().sessions[chatId].configOptions?.[0].currentValue).toBe("a/two");
+      expect(threadToRow(useWorkspaceStore.getState().chats[0]!).model).toBe("a/two");
+    } finally {
+      useWorkspaceStore.setState({ chats: previous });
+    }
   });
 
   it("writes the observed revision and commits the full confirmed option snapshot", async () => {
