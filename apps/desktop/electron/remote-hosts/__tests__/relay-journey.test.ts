@@ -50,6 +50,7 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
     answer: () => { throw new Error("The window answered by itself."); }, pending: hostId => service.pending(caller, hostId),
     uncertain: async hostId => service.uncertain(caller, hostId), checkStatus: (hostId, id) => service.checkStatus(caller, hostId, id),
     retry: () => { throw new Error("The window retried by itself."); }, dismiss: async () => ({ ok: true }),
+    prompts: () => { throw new Error("Unused"); },
   } });
   expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
   type Args = Record<string, never>;

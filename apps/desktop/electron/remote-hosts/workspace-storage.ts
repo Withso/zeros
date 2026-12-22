@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   WorkspaceReplySchema, WorkspaceRequestSchema, workspaceScopeKey,
-  type RemotePromptQueue, type WorkspaceHistoryCache, type WorkspaceScope,
+  type DevicePrompt, type DevicePromptQueue, type PromptHold, type WorkspaceHistoryCache, type WorkspaceScope,
 } from "@zeros/protocol/workspace-client";
 import { acquireExclusiveLock, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import {
@@ -39,16 +39,22 @@ type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
 const target = z.strictObject({ pairingId: z.string(), deviceId: z.string(), bindingGeneration: z.int() });
 const targetOf = ({ pairingId, deviceId, bindingGeneration }: RemoteScope) => ({ pairingId, deviceId, bindingGeneration });
 const failed = z.array(draft).refine(items => new Set(items.map(item => item.operationId)).size === items.length);
-const row = draft.extend({ state: z.enum(["unsent", "uncertain"]), receiptHeld: z.literal(true).optional(), target })
-  .refine(item => !item.receiptHeld || item.state === "uncertain");
+const choice = z.string().min(1).max(128).nullable().optional();
+const prompt = draft.extend({ modeId: choice, modelId: choice });
+type Prompt = z.infer<typeof prompt>;
+const ORDER = ["waiting", "uncertain", "unsent"] as const;
+const row = prompt.extend({ state: z.enum(ORDER), receiptHeld: z.literal(true).optional(), target })
+  .refine(item => item.state === "unsent" ? !item.receiptHeld : item.state === "uncertain" || !!item.receiptHeld);
 type Row = z.infer<typeof row>;
 const rows = z.array(row).refine(items =>
   new Set(items.map(item => item.operationId)).size === items.length &&
-  items.every((item, index) => !index || item.state === "unsent"));
+  items.filter(item => item.state === "uncertain").length <= 1 &&
+  items.every((item, index) => !index || ORDER.indexOf(item.state) >= ORDER.indexOf(items[index - 1]!.state)));
+/** What is sent next, or what must be settled before anything else is sent. */
+const nextOf = (items: Row[]) => items.find(item => item.state !== "waiting");
+const uncertain = (items: Row[], id: string) => items.find(item => item.operationId === id && item.state === "uncertain");
 const history = WorkspaceReplySchema.shape.result;
 
-/** Why a saved prompt waits for the person: it was written for a pairing or workspace binding that is no longer the current one. */
-export type PromptHold = "pairing-changed" | "workspace-changed";
 function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
   if (item.target.pairingId !== scope.pairingId || item.target.deviceId !== scope.deviceId) return "pairing-changed";
   return item.target.bindingGeneration !== scope.bindingGeneration ? "workspace-changed" : undefined;
@@ -145,17 +151,16 @@ export interface StoredHistoryCache extends WorkspaceHistoryCache {
   clear(owner: HistoryOwner): void;
 }
 
-type StoredPrompt = Omit<Row, "target"> & { held?: PromptHold };
+type StoredPrompt = DevicePrompt & { receiptHeld?: true };
 
 /** Host receipt knowledge survives a controller restart and can only advance. */
-export interface StoredPromptQueue extends RemotePromptQueue {
+export interface StoredPromptQueue extends DevicePromptQueue {
   list(scope: RemoteScope): Promise<readonly StoredPrompt[]>;
-  putUnsent(scope: RemoteScope, draft: Draft, writable?: () => boolean): Promise<void>;
+  putUnsent(scope: RemoteScope, draft: Prompt, writable?: () => boolean): Promise<void>;
   cancelUnsent(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
-  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Draft | null>;
+  claimUnsent(scope: RemoteScope, operationId: string, expectedText?: string, writable?: () => boolean): Promise<Prompt | null>;
   noteReceipt(scope: RemoteScope, operationId: string): Promise<void>;
   canRetry(scope: RemoteScope, operationId: string): Promise<boolean>;
-  /** The person's own choice to stop following a send that may have run. */
   dismissUncertain(scope: RemoteScope, operationId: string, writable?: () => boolean): Promise<boolean>;
   retainFailedDraft(scope: RemoteScope, operationId: string): Promise<void>;
   failedDrafts(scope: RemoteScope): Promise<readonly Draft[]>;
@@ -240,8 +245,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     return editList(scope, "queue", rows, edit, writable, room);
   }
 
-  // Only the head can leave. Its durable uncertain state blocks later
-  // deliveries until the caller reconciles that exact operation ID.
+  // Prompts leave in order. A durable uncertain one blocks later deliveries
+  // until the caller reconciles that exact operation ID.
   const queue: StoredPromptQueue = {
     list: scope => protect(async () => {
       const entry = record(scope, "queue");
@@ -270,11 +275,11 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       throw unavailable();
     }),
     putUnsent: (scope, input, writable) => protect(async () => {
-      const item = draft.parse(input);
+      const item = prompt.parse(input);
       return update(scope, items => {
         const existing = items.find(row => row.operationId === item.operationId);
-        if (existing?.state === "uncertain") throw unavailable();
-        if (existing) Object.assign(existing, { text: item.text, target: targetOf(scope) });
+        if (existing && existing.state !== "unsent") throw unavailable();
+        if (existing) Object.assign(existing, { ...item, target: targetOf(scope) });
         else items.push({ ...item, state: "unsent", target: targetOf(scope) });
       }, writable, STATE_ROOM);
     }),
@@ -285,35 +290,41 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       return true;
     }, writable)),
     claimUnsent: (scope, id, expectedText, writable) => protect(() => update(scope, items => {
-      const head = items[0];
+      const head = nextOf(items);
       if (!head || head.operationId !== id || head.state !== "unsent" || heldFor(head, scope)) return null;
       if (expectedText !== undefined && head.text !== expectedText) return null;
       head.state = "uncertain";
-      return Object.freeze({ operationId: head.operationId, text: head.text });
+      const { state: _, target: _target, receiptHeld: _held, ...claimed } = head;
+      return Object.freeze(claimed);
     }, writable)),
     noteReceipt: (scope, id) => protect(() => update(scope, items => {
-      const head = items[0];
-      if (head?.operationId === id && head.state === "uncertain") head.receiptHeld = true;
+      const sent = uncertain(items, id);
+      if (sent) sent.receiptHeld = true;
+    })),
+    noteWaiting: (scope, id) => protect(() => update(scope, items => {
+      const sent = uncertain(items, id);
+      if (sent) Object.assign(sent, { state: "waiting", receiptHeld: true });
     })),
     canRetry: (scope, id) => protect(() => update(scope, items => {
-      const head = items[0];
-      return head?.operationId === id && head.state === "uncertain" && !head.receiptHeld && !heldFor(head, scope);
+      const sent = uncertain(items, id);
+      return !!sent && !sent.receiptHeld && !heldFor(sent, scope);
     })),
     dismissUncertain: (scope, id, writable) => protect(() => update(scope, items => {
-      if (items[0]?.operationId !== id || items[0].state !== "uncertain") return false;
-      items.shift();
+      const sent = uncertain(items, id);
+      if (!sent) return false;
+      items.splice(items.indexOf(sent), 1);
       return true;
     }, writable)),
     retainFailedDraft: (scope, id) => protect(() => update(scope, async items => {
-      const head = items[0];
-      if (head?.operationId !== id || !head.receiptHeld) return;
+      const sent = items.find(item => item.operationId === id);
+      if (!sent?.receiptHeld) return;
       // Persist first. An interrupted move leaves the original receipt held and can safely finish again.
       await editList(scope, "failed", failed, drafts => {
         const existing = drafts.find(item => item.operationId === id);
-        if (existing && existing.text !== head.text) throw unavailable();
-        if (!existing) drafts.push({ operationId: id, text: head.text });
+        if (existing && existing.text !== sent.text) throw unavailable();
+        if (!existing) drafts.push({ operationId: id, text: sent.text });
       });
-      items.shift();
+      items.splice(items.indexOf(sent), 1);
     })),
     failedDrafts: scope => protect(() => editList(scope, "failed", failed, drafts => drafts)),
     dismissFailedDraft: (scope, id, writable) => protect(() => editList(scope, "failed", failed, drafts => {
@@ -323,7 +334,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       return true;
     }, writable)),
     settle: (scope, id) => protect(() => update(scope, items => {
-      if (items[0]?.operationId === id && items[0].state === "uncertain") items.shift();
+      const index = items.findIndex(item => item.operationId === id && item.state !== "unsent");
+      if (index >= 0) items.splice(index, 1);
     })),
   };
 

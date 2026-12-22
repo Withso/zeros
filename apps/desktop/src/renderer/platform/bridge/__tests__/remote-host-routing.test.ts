@@ -74,6 +74,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
     checkStatus: vi.fn(async () => ({ ok: true })),
     retry: vi.fn(async () => ({ ok: true })),
     dismiss: vi.fn(async () => ({ ok: true })),
+    prompts: vi.fn(async () => ({ ok: true, result: { prompts: [], failed: [] } })),
     ...change,
   };
   return fake;
