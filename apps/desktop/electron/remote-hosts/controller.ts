@@ -254,6 +254,8 @@ export interface ConnectOptions {
   pendingRevalidation?: () => Promise<void> | undefined;
   /** The host changed what this controller may do, on the same grant epoch and connection. */
   onGrant?: () => void;
+  /** Workspaces this person can no longer see. */
+  onRemoved?: (workspaceIds: readonly string[]) => void;
 }
 
 /**
@@ -1542,6 +1544,7 @@ export class RemoteHostController {
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         ...(options.onGrant ? { onGrant: options.onGrant } : {}),
+        ...(options.onRemoved ? { onRemoved: options.onRemoved } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
         },
@@ -1806,6 +1809,7 @@ export interface RemoteHostSessionOptions {
   mayDispatch?: ConnectOptions["mayDispatch"];
   pendingRevalidation?: ConnectOptions["pendingRevalidation"];
   onGrant?: ConnectOptions["onGrant"];
+  onRemoved?: ConnectOptions["onRemoved"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
 
@@ -2222,7 +2226,10 @@ export class RemoteHostSession {
       const update = RemoteAccessFrameSchema.safeParse(frame);
       if (!update.success || !this.options.announce?.includes("authority") ||
           (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.link.close();
-      else this.access = update.data;
+      else {
+        this.access = update.data;
+        if (update.data.removed.length && this.options.alive()) this.options.onRemoved?.(update.data.removed);
+      }
       return true;
     }
     if (frame.type === "access-ended") {

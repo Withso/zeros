@@ -7,6 +7,7 @@ import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
+import type { RemoteNoticeSink } from "../remote-hosts/notices";
 import { macNotificationPermission } from "./mac-permission";
 import { agentNotificationsEnabled, onAgentNotificationsDisabled, setAgentNotificationsEnabled } from "./preference";
 
@@ -21,7 +22,7 @@ const agentMessages = {
   failed: "Agent finished",
 } satisfies Record<AgentNotificationKind, string>;
 
-export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; dispose(): void } {
+export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; remote: RemoteNoticeSink; dispose(): void } {
   // Keep each shown notification referenced, or its click handler can be collected.
   const shown = new Map<string, Notification>();
   const pending = new Map<string, symbol>();
@@ -95,6 +96,21 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     applyBadge();
   });
 
+  const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
+  const remote: RemoteNoticeSink = {
+    show: ({ chatId, workspaceName, kind, about }) => {
+      void show({ chatId }, workspaceName.slice(0, 120), agentMessages[kind], hash(about)).catch(() => {});
+    },
+    close: prefix => {
+      const from = notifyUserViewKey({ chatId: prefix });
+      for (const key of pending.keys()) if (key.startsWith(from)) pending.delete(key);
+      for (const [key, notification] of shown) if (key.startsWith(from)) {
+        notification.close();
+        shown.delete(key);
+      }
+      if (pendingOpen && notifyUserViewKey(pendingOpen).startsWith(from)) pendingOpen = null;
+    },
+  };
   const requireMainFrame = (event: IpcMainInvokeEvent) => {
     const window = getMainWindow();
     if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
@@ -107,7 +123,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   // Untitled or absent: the body keeps its bare message.
   const chatTitle = (value: unknown) => value === undefined ? undefined : text(value, 4096, true);
   const turnKey = (value: unknown) => value === undefined ? undefined
-    : createHash("sha256").update(text(value, 256)).digest("base64url");
+    : hash(text(value, 256));
   setCommand("notify_user_enabled", (args, event) => {
     requireMainFrame(event);
     if (args.enabled !== undefined && typeof args.enabled !== "boolean") throw new Error("Invalid notification setting.");
@@ -177,6 +193,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
         workspaceName: cloudWorkspaceDocumentTitle(event.workspace), chatTitle: event.chat.title, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
     },
+    remote,
     dispose: () => { stopSessionWatch(); stopNotificationWatch(); closeShown(); badgeCount = 0; applyBadge(); },
   };
 }
