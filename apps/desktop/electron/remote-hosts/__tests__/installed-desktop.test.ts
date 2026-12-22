@@ -580,8 +580,10 @@ it.runIf(!ownMac && !!bundle && liveShared)("owns a computer two people share, i
 it.runIf(!!bundle && process.env.ZEROS_TEST_RELAY_CLICKS === "1" && relayHosts.length > 0)("uses other machines by clicks, in the signed-in installed app", () => installedApp(async fixture => {
   const { app } = fixture, folder = process.env.ZEROS_TEST_HANDOVER!, nothingLanded = await watched(fixture);
   const questions = macQuestions(app, folder);
+  // The staging Relay ends its rooms with each window, so there one long window does it all.
+  const windows = process.env.ZEROS_TEST_RELAY_WINDOWS === "1" ? 1 : 2;
   // Beside the handover, not in it: what is handed over is removed, these stay for whoever looks.
-  const { hosts, secrets } = await clickJourney(app.window, relayHosts, { handover: folder, waitMs: 40 * 60_000, windows: 2, say: step,
+  const { hosts, secrets } = await clickJourney(app.window, relayHosts, { handover: folder, waitMs: 40 * 60_000, windows, say: step,
     picture: picturesOf(app.window, `${folder}-pictures`), 
     questions: { asked: async () => { await questions.refresh(); return questions.asked().map(({ message }) => message); }, allow: () => questions.answer("Allow") } });
   for (const host of hosts) console.log(`[relay-clicks] ${JSON.stringify(host)}`);
