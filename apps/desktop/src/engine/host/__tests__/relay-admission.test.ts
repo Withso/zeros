@@ -10,7 +10,7 @@ import { PassBook, type Pass } from "@zeros/protocol/relay/passes";
 import { respondToOffer, verifyReply } from "@zeros/protocol/relay/replies";
 import { RelayKeys } from "@zeros/protocol/relay/rotation";
 import { REMOTE_RELAY_RECOVERY_RENEW_MS } from "@zeros/protocol/remote-agents";
-import { HostControllers } from "../controllers";
+import { HostControllers, OutdatedControllerError } from "../controllers";
 import { generateDeviceKey } from "../device-keys";
 import { openHostStateDb } from "../host-db";
 import { HostRelayAdmission } from "../relay-admission";
@@ -80,8 +80,9 @@ function fixture() {
       server.session.close();
       client.close();
     };
-    const request = (key: ReturnType<typeof device>, identity: Parameters<typeof introduce>[2]) => {
-      const intro = introduce(client, key, identity);
+    const request = (key: ReturnType<typeof device>, identity: Parameters<typeof introduce>[2], versions?: number[]) => {
+      const made = introduce(client, key, identity);
+      const intro = versions ? { ...made, versions } as typeof made : made;
       const challenge = exchange.introduce(intro);
       if (!challenge) throw new Error("no-challenge");
       const answer = answerChallenge(client, room, cert.generation, pin, key, identity, intro, challenge);
@@ -492,4 +493,33 @@ it("keeps a held recovery pass that lasts as long as the grant, even near its en
   expect(pass.exp).toBe(grant.expiresAt);
   clock.time += RECOVERY_ISSUE_INTERVAL_MS;
   expect(await current.auth.recoveryFor(grant, () => true, pass.passId)).toEqual({ current: true });
+});
+
+it("registers a device with no repository only when it said it takes that, and leaves nothing of one that didn't", async () => {
+  const { current, invite, connect } = fixture();
+  const preparation = { sources: ["https://git.example/org"], capabilities: ["read" as const, "create-workspace" as const] };
+  const offer = async (versions?: number[]) => {
+    const inv = await invite();
+    const key = device();
+    const request = connect(inv.pass).request(key, {
+      mode: "pair", invitationId: inv.invitationId, secret: inv.secret, controllerName: "Fixture laptop",
+    }, versions);
+    const result = await request.authenticate();
+    if (result.kind !== "offer") throw new Error("expected offer");
+    const { frame, code } = request.decision(result.reply);
+    result.decide(frame);
+    return { request, result, inv, approve: () => current.auth.approve(frame.pairingId, code, { repositories: {}, preparation }) };
+  };
+  // An earlier controller's introduction, exactly as it sends it.
+  const older = await offer([4]);
+  expect(older.approve).toThrow(OutdatedControllerError);
+  expect(current.controllers.list()).toEqual([]);
+  current.auth.cancel(older.inv.invitationId);
+
+  const newer = await offer();
+  const { controllerId } = newer.approve();
+  const { reply } = await newer.result.verdict();
+  expect(newer.request.verify(reply)).toMatchObject({ type: "pair-verdict", controllerId, grant: { grantEpoch: 1, repositories: {} } });
+  expect(JSON.stringify(reply)).not.toContain("git.example");
+  expect(current.controllers.grant(controllerId)).toMatchObject({ repositories: {}, preparation });
 });

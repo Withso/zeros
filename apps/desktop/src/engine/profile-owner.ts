@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { acquireExclusiveLock, LockBusyError, lockOwnerIdentity, ownerAlive, pidAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
+import { acquireExclusiveLock, LockBusyError, ownerAlive, pidAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
 
 const ownerFile = "engine-owner.lock";
 const record = z.strictObject({
@@ -34,13 +34,9 @@ function checkedRecord(directory: string, raw: unknown): OwnerRecord {
   const expected = identity(directory);
   if (parsed.data.directory !== directory || parsed.data.inode !== expected.inode)
     throw new ProfileOwnerError("changed");
-  if (parsed.data.device !== expected.device) {
-    // Device numbers may change across boots. Never relax the check for a
-    // running or unknown boot, including an in-place remount.
-    const current = lockOwnerIdentity().machineBoot;
-    if (!current || !parsed.data.machineBoot || current === parsed.data.machineBoot)
-      throw new ProfileOwnerError("changed");
-  }
+  // A volume mounted again can get another device number. Only an owner proven
+  // to have ended lets the next one in; a running or unknown one never does.
+  if (parsed.data.device !== expected.device && ownerAlive(parsed.data)) throw new ProfileOwnerError("changed");
   return parsed.data;
 }
 

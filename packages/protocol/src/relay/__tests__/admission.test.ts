@@ -10,6 +10,7 @@ import {
   issueCertificate,
   verifyCertificate,
   relayContext,
+  emptyGrantInvitationId,
   randomToken,
 } from "../credentials";
 import { RelayChallenge, introduce, answerChallenge } from "../admission";
@@ -117,6 +118,64 @@ it("discloses no challenge on a downgrade, changed proof, unregistered key or ex
     expect(server.receive({ ...i, ...patch }, lookup, now)).toBeNull();
     expect(server.receive(i, lookup, now)).toBeNull();
   }
+});
+
+it("says a device takes a grant with no repository only to a host whose invitation accepts that", () => {
+  const secret = randomToken(32);
+  for (const [invitationId, emptyGrant] of [
+    [emptyGrantInvitationId(), true],
+    [randomToken(16), false],
+  ] as const) {
+    const access = { ...lookup, invitation: () => secret };
+    const pair = {
+      mode: "pair" as const,
+      invitationId,
+      secret,
+      controllerName: "Mac",
+    };
+    const { client, server } = tunnel();
+    const intro = introduce(client, controller, pair);
+    expect(intro.versions).toEqual(emptyGrant ? [4, 5] : [4]);
+    const challenge = server.receive(intro, access, now)!;
+    expect(challenge).toMatchObject({ version: 4, hostVersions: [4] });
+    const { frame } = answerChallenge(
+      client,
+      room,
+      1,
+      host,
+      controller,
+      pair,
+      intro,
+      challenge,
+    );
+    expect(server.verify(frame, now)).toMatchObject({ mode: "pair", emptyGrant });
+  }
+  expect(emptyGrantInvitationId()).not.toBe(emptyGrantInvitationId());
+});
+
+it("cannot be told that by anyone but the device: the offered versions are signed", () => {
+  const secret = randomToken(32);
+  const access = { ...lookup, invitation: () => secret };
+  const pair = {
+    mode: "pair" as const,
+    invitationId: randomToken(16),
+    secret,
+    controllerName: "Mac",
+  };
+  const { client, server } = tunnel();
+  const intro = introduce(client, controller, pair);
+  const challenge = server.receive({ ...intro, versions: [4, 5] }, access, now)!;
+  const { frame } = answerChallenge(
+    client,
+    room,
+    1,
+    host,
+    controller,
+    pair,
+    intro,
+    challenge,
+  );
+  expect(() => server.verify(frame, now)).toThrow("bad-signature");
 });
 
 it("rejects older certificates and same-generation substitutions while a live session continues across rotation", () => {

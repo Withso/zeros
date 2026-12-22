@@ -189,6 +189,10 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsOperate, { hostId: HOST, operation: "AGENT_PROMPT", destination: repository, params: { chatId: CHAT, prompt: "hi" } }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.delete", destination, params: {} }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: {}, ssh: "owner@studio" }],
+      [remoteHostsOperate, { hostId: HOST, operation: "repository.prepare", destination: repository, params: { source: "https://git.example/web" } }],
+      [remoteHostsOperate, { hostId: HOST, operation: "repository.prepare", destination, params: { source: "https://git.example/web" } }],
+      [remoteHostsOperate, { hostId: HOST, operation: "repository.prepare", destination: { kind: "host", hostId: HOST }, params: { source: "https://user:pass@git.example/web" } }],
+      [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: { kind: "host", hostId: HOST }, params: {} }],
       [remoteHostsAnswer, { hostId: HOST, answer: {}, response: { decision: "allow" } }],
       [remoteHostsAnswer, { hostId: HOST, answer: { ...answer, kind: "other" }, response: { decision: "allow" } }],
       [remoteHostsAnswer, { hostId: HOST, answer, response: { decision: "maybe" } }],
@@ -206,6 +210,12 @@ describe("remote_hosts_* arguments", () => {
     const read = { hostId: HOST, operation: "agents.list", params: { refresh: true, models: true } };
     expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });
     await expect(async () => remoteHostsRead({ ...read, destination }, from(app))).rejects.toThrow("Invalid remote host request");
+  });
+
+  it("accepts preparing a repository only on the host itself, with admission still required", async () => {
+    const host = { kind: "host", hostId: HOST };
+    for (const [operation, params] of [["repository.prepare", { source: "https://git.example/web" }], ["repository.cancelPrepare", { operationId: CHAT }]] as const)
+      expect(await remoteHostsOperate({ hostId: HOST, operation, destination: host, params }, from(app))).toEqual({ ok: false, reason: "feature-off" });
   });
 
   it("accepts well-formed requests in the host's shapes", async () => {

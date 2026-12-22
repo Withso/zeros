@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
+import { RemoteCapabilitySchema, RemotePreparationSchema } from "@zeros/protocol/remote-host";
 import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
@@ -10,7 +10,7 @@ import { describeHost, HostAdminChannel } from "./admin-channel";
 import { enrolledAccount } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
 import { cloudGrant, requestCloudText } from "./cloud-text";
-import type { DeviceApproval } from "./controllers";
+import { OutdatedControllerError, type DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
@@ -52,10 +52,13 @@ const command = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("refuse"), invitationId: encoded(16) }),
   request.extend({ action: z.literal("approve-repository"), repositoryId: repo, root: folder }),
   request.extend({ action: z.literal("retire-repository"), repositoryId: repo }),
+  /** Chooses where repositories a device brings go, or only reports it. */
+  request.extend({ action: z.literal("preparation-folder"), folder: folder.optional() }),
   request.extend({ action: z.literal("revoke"), controllerId: uuid }),
   request.extend({
     action: z.literal("approve"), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(repo, z.array(RemoteCapabilitySchema).min(1).max(16)),
+    preparation: RemotePreparationSchema.optional(),
     ownWorkspaces: z.literal(true).optional(),
     expiresAt: z.int().positive().optional(),
   }),
@@ -170,7 +173,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   };
   const approve = (pairingId: string, code: string, input: DeviceApproval) =>
     ingress.authority.approve(pairingId, code, {
-      repositories: input.repositories, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
+      repositories: input.repositories, preparation: input.preparation, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
     });
   const execute = async (message: z.infer<typeof command>) => {
     switch (message.action) {
@@ -180,8 +183,14 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       case "refuse": ingress.authority.cancel(message.invitationId); break;
       case "approve-repository": admin.approveRepository(message.repositoryId, message.root); break;
       case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
+      case "preparation-folder": return { preparation: message.folder === undefined ? admin.preparationFolder() : admin.setPreparationFolder(message.folder) };
       case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };
-      case "approve": return approve(message.pairingId, message.code, message);
+      case "approve":
+        try { return approve(message.pairingId, message.code, message); }
+        catch (error) {
+          if (!(error instanceof OutdatedControllerError)) throw error;
+          return { outdated: error.message };
+        }
     }
     return {};
   };
@@ -192,9 +201,9 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       const offer = ingress.authority.review();
       if (offer?.state !== "connected" || offer.pairingId !== pairingId || !offer.confirmed) return "not-confirmed";
       try { return approve(pairingId, code, input); }
-      catch {
+      catch (error) {
         ingress.authority.cancel(offer.invitationId);
-        return "refused";
+        return error instanceof OutdatedControllerError ? "outdated-controller" : "refused";
       }
     },
     refuse: invitationId => ingress.authority.cancel(invitationId),

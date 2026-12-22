@@ -35,7 +35,11 @@ type ReceiptRow = {
   recorded_at: number;
 };
 
+/** The repository id a receipt of an operation on the host itself is stored under (host.db schema 19). */
+const HOST_TARGET = "";
+
 function targetOf(row: ReceiptRow): RemoteResolvedTarget {
+  if (row.target_kind === "repository" && row.repository_id === HOST_TARGET) return { kind: "host" };
   return row.target_kind === "workspace"
     ? { kind: "workspace", repositoryId: row.repository_id, nativeWorkspaceId: row.native_workspace_id!, bindingGeneration: row.binding_generation! }
     : { kind: "repository", repositoryId: row.repository_id };
@@ -89,7 +93,7 @@ export class HostReceiptLedger implements RemoteOperationLedger {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, NULL, ?, ?)
       `).run(
         next.operationId, next.controllerId, next.hostId, next.profileId, next.payloadDigest,
-        target.kind, target.repositoryId,
+        target.kind === "host" ? "repository" : target.kind, target.kind === "host" ? HOST_TARGET : target.repositoryId,
         target.kind === "workspace" ? target.nativeWorkspaceId : null,
         target.kind === "workspace" ? target.bindingGeneration : null,
         this.bootId, next.recordedAt, next.recordedAt,

@@ -56,6 +56,10 @@ describe("what each session's version is shown", () => {
     }
     for (const request of [{ operation: "PTY_WRITE" }, { operation: "AGENT_PROMPT" }, { operation: "agents.list" }, null, "AGENT_SIGN_IN"])
       expect(operationForSession(request, false)).toBeNull();
+    for (const operation of ["repository.prepare", "repository.cancelPrepare"]) {
+      expect(operationForSession({ operation }, true), operation).toEqual({ ok: false, reason: "not-available" });
+      expect(operationForSession({ operation }, false, true), operation).toBeNull();
+    }
 
     const row = { provider: "codex", signIn: "signed-in", allowed: true, unavailable: [] };
     const list: HostResult = { ok: true, result: { checkedAt: 1, agents: [{ ...row, lastSignIn: { outcome: "signed-in", at: 2 } }, row] } };

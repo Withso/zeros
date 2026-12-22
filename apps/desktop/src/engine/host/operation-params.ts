@@ -1,6 +1,7 @@
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
+import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
   RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
@@ -81,6 +82,9 @@ export const HOST_OPERATION_PARAMS = {
   /** Starts the provider's own login on the host for a link and code; `agents.signIn` reads them. */
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkParamsSchema,
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
+  /** On the host itself, under its own permission: finds or clones the repository a workspace then starts in. */
+  "repository.prepare": RepositoryPrepareParamsSchema,
+  "repository.cancelPrepare": RepositoryCancelPrepareParamsSchema,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;

@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalRemoteOperationInput,
+  remoteHostOperationPermission,
   REMOTE_OPERATIONS,
   RemoteGrantSchema,
   type RemoteDestination,
@@ -267,10 +268,11 @@ describe("host adapter", () => {
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
-      "git.unstage", "messages.search", "messages.window",
+      "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
       "workspace.create", "workspace.get", "workspace.list",
     ]);
-    for (const name of HOST_IMPLEMENTED_OPERATIONS) expect(Object.hasOwn(REMOTE_OPERATIONS, name)).toBe(true);
+    for (const name of HOST_IMPLEMENTED_OPERATIONS)
+      expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
     const host = setup();
     const workspaceId = await createWorkspace(host);
     host.port.calls = [];

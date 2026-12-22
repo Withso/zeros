@@ -10,7 +10,7 @@ import {
   RemoteAgentLinkProviderSchema, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema,
   RemoteAgentModelSchema, RemoteAgentSetModeResultSchema, RemoteAgentSetModelResultSchema,
 } from '../remote-agents';
-import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
+import { REMOTE_DEVICE_KEY_VERSIONS, REMOTE_EMPTY_GRANT_VERSION, REMOTE_STRUCTURED_REFUSALS_VERSION } from '../remote-pairing';
 import { remoteOperationCapability, RemoteGrantSchema, type RemoteGrant, type RemotePrincipal } from '../remote-host';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -37,7 +37,7 @@ describe('session capabilities', () => {
     expect(acceptedSessionCapabilities(['later-thing'], ['agent-sessions'])).toEqual([]);
     expect(acceptedSessionCapabilities(['agent-sessions'], [])).toEqual([]);
     // No device-key version stands for agent sessions.
-    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION]);
+    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION, REMOTE_EMPTY_GRANT_VERSION]);
   });
 
   it('bounds what may be announced and answered', () => {

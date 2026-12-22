@@ -2,7 +2,7 @@ import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
-import { RemoteDestinationSchema } from "@zeros/protocol/remote-host";
+import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
 import type { CommandHandler } from "../router";
 import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
@@ -264,8 +264,7 @@ const HostArgs = z.object({ hostId: uuid }).strict();
 const OperateArgs = z.object({
   hostId: uuid, operation: z.enum(operationNames), destination: RemoteDestinationSchema, params: z.unknown(),
 }).strict().superRefine((args, context) => {
-  const kind = args.operation === "workspace.create" ? "repository" : "workspace";
-  if (args.destination.kind !== kind) context.addIssue({ code: "custom", message: "destination" });
+  if (args.destination.kind !== remoteOperationDestination(args.operation)) context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_OPERATION_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
 const ReadArgs = z.object({

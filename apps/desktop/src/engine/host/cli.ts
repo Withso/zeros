@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant } from "@zeros/protocol/remote-host";
+import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant, type RemotePreparation } from "@zeros/protocol/remote-host";
 import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { callHostAdmin, describeHost, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import { hostApprovalCode, OWN_WORKSPACES_NOTICE } from "./approval-args";
@@ -47,7 +47,11 @@ const USAGE = `Usage:
   zeros host pairing review --profile <dir>
   zeros host repositories list --profile <dir> [--json]
   zeros host repositories approve <repository-id> <folder> --profile <dir>
-  zeros host repositories retire <repository-id> --profile <dir>`;
+  zeros host repositories retire <repository-id> --profile <dir>
+  zeros host preparation show --profile <dir> [--json]
+  zeros host preparation folder (<folder> | --none) --profile <dir>
+  zeros host preparation allow <controller-id> --source <address>... --grant <capability,...> --profile <dir>
+  zeros host preparation withdraw <controller-id> --profile <dir>`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -63,7 +67,11 @@ type Command =
   | { kind: "pairing-review"; profile: string }
   | { kind: "repositories-list"; profile: string; json: boolean }
   | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string }
-  | { kind: "repositories-retire"; profile: string; repositoryId: string };
+  | { kind: "repositories-retire"; profile: string; repositoryId: string }
+  | { kind: "preparation-show"; profile: string; json: boolean }
+  | { kind: "preparation-folder"; profile: string; folder: string | null }
+  | { kind: "preparation-allow"; profile: string; controllerId: string; preparation: RemotePreparation }
+  | { kind: "preparation-withdraw"; profile: string; controllerId: string };
 
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 
@@ -74,6 +82,9 @@ export function parseHostArgs(args: readonly string[]): Command {
   const positional: string[] = [];
   let profile: string | undefined;
   let json = false;
+  let none = false;
+  let grant: string | undefined;
+  const sources: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--help" || arg === "-h") return { kind: "help" };
@@ -83,6 +94,14 @@ export function parseHostArgs(args: readonly string[]): Command {
       if (!value || value.startsWith("-")) throw new UsageError("--profile needs a folder.");
       profile = value;
       index += 1;
+    } else if (arg === "--source" || (arg === "--grant" && grant === undefined)) {
+      const value = args[index + 1];
+      if (!value || value.startsWith("-")) throw new UsageError(`${arg} needs a value.`);
+      if (arg === "--source") sources.push(value);
+      else grant = value;
+      index += 1;
+    } else if (arg === "--none" && !none) {
+      none = true;
     } else if (arg === "--json") {
       json = true;
     } else if (arg.startsWith("-")) {
@@ -97,6 +116,20 @@ export function parseHostArgs(args: readonly string[]): Command {
     if (profile === undefined) throw new UsageError("--profile is required.");
     return path.resolve(profile);
   };
+  if (verb === "preparation" && (json ? sub === "show" : true)) {
+    const plain = !sources.length && grant === undefined;
+    if (sub === "show" && !target && plain && !none) return { kind: "preparation-show", profile: needProfile(), json };
+    if (sub === "folder" && plain && rest.length === 0 && none !== (target !== undefined))
+      return { kind: "preparation-folder", profile: needProfile(), folder: none ? null : path.resolve(target!) };
+    if ((sub === "allow" || sub === "withdraw") && target && rest.length === 0 && !none) {
+      if (!UUID.test(target)) throw new UsageError("A controller id is a lowercase UUID.");
+      if (sub === "withdraw" && plain) return { kind: "preparation-withdraw", profile: needProfile(), controllerId: target };
+      const capabilities = grant === undefined ? null : parseCapabilities(grant);
+      if (sub === "allow" && sources.length && capabilities?.length)
+        return { kind: "preparation-allow", profile: needProfile(), controllerId: target, preparation: { sources, capabilities } };
+    }
+  }
+  if (sources.length || grant !== undefined || none) throw new UsageError("--source, --grant and --none belong to zeros host preparation.");
   if (verb === "start" && positional.length === 1 && !json) return { kind: "start", profile: needProfile() };
   if (verb === "stop" && positional.length === 1 && !json) return { kind: "stop", profile: needProfile() };
   if (verb === "status" && positional.length === 1) return { kind: "status", profile: needProfile(), json };
@@ -207,6 +240,14 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return await repositoriesApprove(command.profile, command.repositoryId, command.root, io);
       case "repositories-retire":
         return await repositoriesRetire(command.profile, command.repositoryId, io);
+      case "preparation-show":
+        return await preparationShow(command.profile, command.json, io);
+      case "preparation-folder":
+        return await preparationFolder(command.profile, command.folder, io);
+      case "preparation-allow":
+        return await preparationChange(command.profile, command.controllerId, command.preparation, io);
+      case "preparation-withdraw":
+        return await preparationChange(command.profile, command.controllerId, null, io);
     }
   } catch (error) {
     io.err(error instanceof HostProfileBusyError
@@ -343,12 +384,17 @@ async function withGrants<T>(
   }
 }
 
+const describePreparation = ({ sources, capabilities }: RemotePreparation) =>
+  `may bring repositories from ${sources.join(", ")} (${capabilities.join(", ")})`;
+
 function describeGrant(grant: ListedController): string {
-  const repositories = Object.entries(grant.repositories).map(([id, caps]) => `${id} (${caps.join(", ")})`).join("; ");
+  const repositories = Object.entries(grant.repositories)
+    .map(([id, caps]) => `${id} (${caps.join(", ")}${grant.prepared?.includes(id) ? "; brought by this device" : ""})`).join("; ");
+  const access = [repositories, grant.preparation ? describePreparation(grant.preparation) : ""].filter(Boolean).join("  ");
   const state = grant.revokedAt !== undefined ? `revoked ${new Date(grant.revokedAt).toISOString()}`
     : grant.expiresAt !== undefined ? `expires ${new Date(grant.expiresAt).toISOString()}` : "no expiry";
   const scope = grant.ownWorkspaces ? "  own workspaces only" : "";
-  return `${grant.controllerId}  epoch ${grant.epoch}  ${state}${scope}  ${repositories}`;
+  return `${grant.controllerId}  epoch ${grant.epoch}  ${state}${scope}  ${access}`;
 }
 
 async function grantsList(profile: string, json: boolean, io: HostCliIo, devicesOnly = false): Promise<number> {
@@ -466,7 +512,12 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   if (!reposResult.ok || !("repositories" in reposResult)) throw new Error("The host could not list its repositories.");
   // Only repositories usable now: a grant naming any other is refused.
   const active = reposResult.repositories.filter(row => !row.retired && row.state === "approved");
-  if (!active.length) return refuse("this host has no approved repositories. Approve one with `zeros host repositories approve`.");
+  // Offered only once the owner chose where such repositories go.
+  const chosen = await callHostAdmin(layout.root, { op: "preparation.show" });
+  const preparing = chosen.ok && "preparation" in chosen && chosen.preparation.usable;
+  if (!active.length && !preparing)
+    return refuse("this host has no approved repositories. Approve one with `zeros host repositories approve`, " +
+      "or let the device bring its own: choose where they go with `zeros host preparation folder`.");
   io.out(`Capabilities: ${RemoteCapabilitySchema.options.join(", ")}. Each is separate; none is implied by another.`);
   io.out(ownWorkspaces ? OWN_WORKSPACES_NOTICE : REMOTE_READ_SCOPE_NOTICE);
   const repositories: RemoteGrant["repositories"] = {};
@@ -478,12 +529,25 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
       return refuse(`run-agent on ${row.repositoryId} needs read on the same repository. Choose both, or neither.`);
     if (capabilities.length) repositories[row.repositoryId] = capabilities;
   }
-  if (!Object.keys(repositories).length) return refuse("no repository was chosen.");
-  const summary = Object.entries(repositories).map(([id, caps]) => `${id} (${caps.join(", ")})`).join("; ");
+  let preparation: RemotePreparation | undefined;
+  if (preparing) {
+    const sources = (await prompt("Addresses it may bring repositories from, separated by spaces (Enter for none): ")).split(/\s+/).filter(Boolean);
+    if (sources.length) {
+      const typed = await prompt("Capabilities in the repositories it brings (Enter for none): ");
+      const capabilities = parseCapabilities(typed);
+      if (!capabilities) return refuse(`"${typed.trim()}" is not a list of capabilities.`);
+      if (!capabilities.includes("create-workspace")) return refuse("bringing repositories needs create-workspace among the capabilities it gives.");
+      preparation = { sources, capabilities };
+    }
+  }
+  if (!Object.keys(repositories).length && !preparation) return refuse("no repository was chosen.");
+  const summary = [
+    ...Object.entries(repositories).map(([id, caps]) => `${id} (${caps.join(", ")})`), ...(preparation ? [describePreparation(preparation)] : []),
+  ].join("; ");
   const answer = await prompt(`Allow "${pairing.controllerName}": ${summary}? Type yes to approve: `);
   if (answer.trim() !== "yes") return refuse("not confirmed.");
   const approved = await callHostAdmin(layout.root, {
-    op: "pairing.approve", pairingId: pairing.pairingId, repositories, ...(ownWorkspaces && { ownWorkspaces: true }),
+    op: "pairing.approve", pairingId: pairing.pairingId, repositories, ...(preparation && { preparation }), ...(ownWorkspaces && { ownWorkspaces: true }),
   });
   if (!approved.ok) {
     io.err(`The pairing was not approved (${approved.reason}${approved.message ? `: ${approved.message}` : ""}).`);
@@ -552,5 +616,48 @@ async function repositoriesRetire(profile: string, repositoryId: string, io: Hos
     return HOST_CLI_EXIT.failed;
   }
   io.out(`Retired repository ${repositoryId}. Its id is never reused.`);
+  return HOST_CLI_EXIT.ok;
+}
+
+// ── Bringing repositories to this host ──────────────────
+
+async function preparationShow(profile: string, json: boolean, io: HostCliIo): Promise<number> {
+  const outcome = await withRepositories(profile, dir => callHostAdmin(dir, { op: "preparation.show" }), repositories => repositories.preparations.chosen());
+  const chosen = "offline" in outcome ? outcome.offline : outcome.online.ok && "preparation" in outcome.online ? outcome.online.preparation : null;
+  if (!chosen) throw new Error("The host could not report its clone folder.");
+  if (json) io.out(JSON.stringify(chosen));
+  else if (chosen.folder === null) io.out("No folder is chosen, so no device can bring a repository to this host.");
+  else io.out(`Repositories brought by a paired device go in ${chosen.folder}${chosen.usable ? "." : ", which can't be used now. Choose it again to see why."}`);
+  return HOST_CLI_EXIT.ok;
+}
+
+async function preparationFolder(profile: string, folder: string | null, io: HostCliIo): Promise<number> {
+  const outcome = await withRepositories(profile, dir => callHostAdmin(dir, { op: "preparation.folder", folder }), repositories => {
+    repositories.preparations.setFolder(folder);
+    return repositories.preparations.chosen();
+  });
+  if ("online" in outcome && !outcome.online.ok) {
+    io.err(`Not changed: ${outcome.online.message ?? outcome.online.reason}`);
+    return HOST_CLI_EXIT.failed;
+  }
+  const chosen = "offline" in outcome ? outcome.offline.folder : folder;
+  io.out(chosen === null ? "No device can bring a repository to this host now." : `Repositories brought by a paired device go in ${chosen}.`);
+  return HOST_CLI_EXIT.ok;
+}
+
+/** Null takes the permission back, with the access it gave. */
+async function preparationChange(profile: string, controllerId: string, preparation: RemotePreparation | null, io: HostCliIo): Promise<number> {
+  const outcome = await withGrants(profile,
+    dir => callHostAdmin(dir, preparation ? { op: "preparation.allow", controllerId, preparation } : { op: "preparation.withdraw", controllerId }),
+    controllers => preparation ? controllers.allowPreparation(controllerId, preparation) : controllers.withdrawPreparation(controllerId) ?? null);
+  const grant = "offline" in outcome ? outcome.offline : outcome.online.ok && "grant" in outcome.online ? outcome.online.grant : null;
+  if (!grant) {
+    const message = "online" in outcome && !outcome.online.ok ? outcome.online.message : undefined;
+    io.err(message ?? `No controller ${controllerId} was admitted to this host.`);
+    return HOST_CLI_EXIT.failed;
+  }
+  io.out(preparation ? `${controllerId} ${describePreparation(preparation)} (epoch ${grant.epoch}).`
+    : grant.revokedAt !== undefined ? `Revoked ${controllerId}: it had no other access (epoch ${grant.epoch}).`
+      : `${controllerId} can no longer bring repositories, and lost those it brought (epoch ${grant.epoch}).`);
   return HOST_CLI_EXIT.ok;
 }

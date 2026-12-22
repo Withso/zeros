@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { createHmac } from "node:crypto";
 import { REMOTE_PAIRING_TTL_MS } from "@zeros/protocol/remote-pairing";
-import { randomToken } from "@zeros/protocol/relay/credentials";
+import { emptyGrantInvitationId } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { RelayRestoreRefused, type RestoreRefusal } from "../transport/relay-link";
 import { withImmediate } from "./host-db";
@@ -117,7 +117,7 @@ export class RelayRoutes {
   }
 
   async invite(mode: "pair" | "reentry") {
-    const id = randomToken(16);
+    const id = emptyGrantInvitationId();
     const now = this.now();
     const pass = await this.broker.issue("pairing", now + 45 * minute);
     try {

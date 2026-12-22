@@ -1,4 +1,5 @@
 import { REMOTE_REFUSAL_FALLBACK_TEXT, REMOTE_STRUCTURED_REFUSALS_VERSION } from "@zeros/protocol/remote-pairing";
+import { remoteHostOperationPermission } from "@zeros/protocol/remote-host";
 import { remoteUpdateText, RemoteStopReasonSchema } from "@zeros/protocol/remote-agents";
 import type { HostResult, RemoteHostEvent } from "../host/adapter";
 import type { HostTranscriptEntry } from "../host/transcript";
@@ -72,8 +73,11 @@ const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
 ]);
 
 /** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */
-export function operationForSession(request: unknown, agentSessions: boolean): HostResult | null {
-  return !agentSessions && AGENT_SESSION_OPERATIONS.has(operationOf(request)) ? { ok: false, reason: "not-available" } : null;
+export function operationForSession(request: unknown, agentSessions: boolean, repositoryPreparation = false): HostResult | null {
+  const operation = operationOf(request);
+  const spoken = (agentSessions || !AGENT_SESSION_OPERATIONS.has(operation)) &&
+    (repositoryPreparation || typeof operation !== "string" || !remoteHostOperationPermission(operation));
+  return spoken ? null : { ok: false, reason: "not-available" };
 }
 
 /** Fields of an `agents.list` row that only agent sessions know. */

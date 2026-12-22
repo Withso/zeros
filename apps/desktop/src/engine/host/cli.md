@@ -122,6 +122,26 @@ For a foreground Relay host, `zeros host start --relay <origin> --profile <host-
 
 The devices and grants lists mark a restricted pairing as `own workspaces only` and include `ownWorkspaces: true` in its JSON entry. The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
 
+## Let a device bring its own repositories
+
+A paired device can use only what the owner granted. To let one start work in a repository the host doesn't have yet, choose where such repositories go, then give the device the permission. Without a folder the host doesn't offer it.
+
+```sh
+zeros host preparation folder <folder> --profile <host-directory>
+zeros host preparation allow <controller-id> --source https://<server>/<organization> --grant read,edit,create-workspace --profile <host-directory>
+zeros host preparation withdraw <controller-id> --profile <host-directory>
+```
+
+The folder must exist, belong to this account with no one else able to write to it, and be outside the host profile and every desktop profile. `zeros host preparation show` reports it, and `folder --none` stops offering preparation. Once a folder is set, `zeros host pair` and `zeros host pairing review` ask for the same addresses and capabilities, so a host with no approved repository can pair. A device on an older version of Zeros can't take that pairing: it is refused, and the terminal says to update Zeros there or approve a repository first.
+
+An address allows itself and everything below it, compared by server, port and whole path parts: `https://git.example/org` doesn't allow `https://git.example/org-evil`. A `file:///<folder>` address needs its own `--source`. Plain HTTP works only for this computer. The host doesn't clone over SSH: clone such a repository by hand and approve its folder with `zeros host repositories approve`.
+
+The host reuses a checkout the device may already start workspaces in when its `origin` is the same address, and asks the device once when several match. Otherwise it clones into a new folder named after the repository. The clone follows no redirect and runs no hook, template or submodule. It signs in only with what the host profile's own Git configuration holds, `state/git-home/gitconfig` in the profile: name a credential helper there by its absolute path, and a proxy if the host needs one. It never uses the account's own Git configuration, keychain settings, environment or agent. A shallow or empty repository is refused.
+
+The device then has the `--grant` capabilities in what it brought. `zeros host grants list` marks those repositories and shows the permission. Withdrawing the permission or revoking the device ends that access and stops a clone still running, and nothing of an unfinished clone is kept. Finished clones stay on disk and stay approved for the owner to grant or retire.
+
+For a foreground Relay host, add `--prepare <address>` (repeatable), `--prepare-folder <folder>` and `--grant` to `zeros host start --relay`.
+
 ## Retire and remove one workspace on an installed host
 
 Stop the host and wait for it to exit. Run these commands on the host machine with the signed internal launcher. Use the same profile path each time.

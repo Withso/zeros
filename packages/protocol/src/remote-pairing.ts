@@ -1,5 +1,5 @@
 /**
- * Device-key admission and pairing for `zeros.remote` (versions 2 and 3).
+ * Device-key admission and pairing for `zeros.remote` (versions 2, 3 and 5).
  *
  * The controller speaks first with a bounded introduction; the host answers
  * with a challenge held only by that connection. Every later signature covers
@@ -33,8 +33,15 @@ export const REMOTE_DEVICE_KEY_VERSION = 2;
  * place of each refusal, under the same sequence number.
  */
 export const REMOTE_STRUCTURED_REFUSALS_VERSION = 3;
+/**
+ * Version 3, and the controller also takes a grant that names no repository.
+ * Version 4 is the Relay protocol's, which offers this version beside its own.
+ */
+export const REMOTE_EMPTY_GRANT_VERSION = 5;
 /** The device-key versions this code implements: the only ones either side may negotiate. */
-export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([REMOTE_DEVICE_KEY_VERSION, REMOTE_STRUCTURED_REFUSALS_VERSION]);
+export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([
+  REMOTE_DEVICE_KEY_VERSION, REMOTE_STRUCTURED_REFUSALS_VERSION, REMOTE_EMPTY_GRANT_VERSION,
+]);
 /** What a version 2 controller is shown for a structured refusal. Fixed: it never carries host detail. */
 export const REMOTE_REFUSAL_FALLBACK_TEXT = 'Edit was not granted for this turn.';
 const implemented = (value: number) => REMOTE_DEVICE_KEY_VERSIONS.includes(value);
@@ -134,8 +141,8 @@ export type RemoteDeviceHello = z.infer<typeof RemoteDeviceHelloSchema>;
 /** What the host confirms a controller may do, as signed in a welcome or an approval. */
 export const RemoteGrantSummarySchema = z.object({
   grantEpoch: z.number().int().positive().safe(),
-  repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7))
-    .refine(value => Object.keys(value).length > 0, 'A grant names at least one repository'),
+  /** Empty for a controller that may only bring repositories, which only a version that takes it is ever sent. */
+  repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
   expiresAt: time.optional(),
 }).strict();
 export type RemoteGrantSummary = z.infer<typeof RemoteGrantSummarySchema>;

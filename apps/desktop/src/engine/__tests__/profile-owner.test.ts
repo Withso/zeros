@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -87,20 +87,26 @@ describe("one writer per physical data directory", () => {
     } finally { replacement.release(); }
   });
 
-  it.skipIf(process.platform === "win32")("permits a renumbered device only with proof that the previous boot ended", () => {
+  it.skipIf(process.platform === "win32")("permits a renumbered device only with proof that the previous owner ended", () => {
     const data = fixture();
     const file = join(data, "engine-owner.lock");
     const owner = claimProfile(data, "service");
     const record = JSON.parse(readFileSync(file, "utf8"));
-    owner.release();
-    if (!record.machineBoot) return;
     record.device = String(BigInt(record.device) + 1n);
     writeFileSync(file, JSON.stringify(record));
+    // The volume moved under a running owner: it stops, and nothing replaces it.
+    expect(() => owner.verify()).toThrow(ProfileOwnerError);
     expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
-    record.machineBoot = randomUUID();
-    writeFileSync(file, JSON.stringify(record));
+    // Another live process this one cannot tell apart from the owner.
+    writeFileSync(file, JSON.stringify({ ...record, pid: process.ppid, at: Date.now(), started: null, machineBoot: null }));
+    expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
+    const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(file, JSON.stringify({ ...record, pid: ended }));
     expect(inspectProfileOwner(data)).toBeNull();
     claimProfile(data, "service").release();
+    // Another folder at the same path is still refused, whoever owned it.
+    writeFileSync(file, JSON.stringify({ ...record, pid: ended, inode: String(BigInt(record.inode) + 1n) }));
+    expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
   });
 
   it("rejects ambiguous database aliases and isolated host data on Local", () => {

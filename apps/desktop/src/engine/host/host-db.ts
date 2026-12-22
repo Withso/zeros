@@ -760,6 +760,67 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A paired device cannot change workspace scope'); END;
     `,
   },
+  {
+    version: 19,
+    name: "repository preparation",
+    sql: `
+      -- The permission to bring repositories to this host, NULL for every
+      -- controller until its owner gives it. It changes only by a new epoch,
+      -- like the rest of the grant.
+      --
+      -- A receipt of an operation on the host itself is a 'repository' receipt
+      -- whose repository_id is empty, which no approved repository can have.
+      ALTER TABLE host_controllers ADD COLUMN preparation TEXT CHECK (preparation IS NULL OR json_valid(preparation));
+
+      -- Access a controller has only because it brought the repository. Kept
+      -- apart from what its owner granted, and gone with the permission.
+      CREATE TABLE host_prepared_repositories (
+        controller_id TEXT NOT NULL REFERENCES host_controllers(controller_id),
+        repository_id TEXT NOT NULL REFERENCES host_repositories(repository_id),
+        prepared_at   INTEGER NOT NULL,
+        PRIMARY KEY (controller_id, repository_id)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_prepared_repositories_permitted BEFORE INSERT ON host_prepared_repositories
+        WHEN NOT EXISTS (SELECT 1 FROM host_controllers
+          WHERE controller_id = NEW.controller_id AND revoked_at IS NULL AND preparation IS NOT NULL)
+        BEGIN SELECT RAISE(ABORT, 'Prepared access needs the preparation permission'); END;
+      CREATE TRIGGER host_prepared_repositories_follow AFTER UPDATE ON host_controllers
+        WHEN NEW.revoked_at IS NOT NULL OR NEW.preparation IS NOT OLD.preparation
+        BEGIN DELETE FROM host_prepared_repositories WHERE controller_id = NEW.controller_id; END;
+
+      -- Where cloned repositories go. No row until the owner chooses.
+      CREATE TABLE host_preparation_folder (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        folder    TEXT NOT NULL CHECK (substr(folder, 1, 1) = '/'),
+        chosen_at INTEGER NOT NULL
+      );
+
+      -- The checkout a controller chose when several matched a source.
+      CREATE TABLE host_repository_choices (
+        controller_id TEXT NOT NULL REFERENCES host_controllers(controller_id),
+        source        TEXT NOT NULL,
+        repository_id TEXT NOT NULL REFERENCES host_repositories(repository_id),
+        PRIMARY KEY (controller_id, source)
+      ) WITHOUT ROWID;
+
+      -- One row per clone, written before anything exists on disk. The folder
+      -- identities let a later start remove what an interrupted clone left,
+      -- and nothing else.
+      CREATE TABLE host_repository_preparations (
+        operation_id  TEXT PRIMARY KEY REFERENCES remote_receipts(operation_id),
+        controller_id TEXT NOT NULL,
+        repository_id TEXT NOT NULL UNIQUE,
+        folder        TEXT NOT NULL CHECK (substr(folder, 1, 1) = '/'),
+        state         TEXT NOT NULL CHECK (state IN ('cloning', 'publishing', 'approved', 'removed')),
+        staging       TEXT,
+        checkout      TEXT,
+        started_at    INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_repository_preparations_ended BEFORE UPDATE ON host_repository_preparations
+        WHEN OLD.state IN ('approved', 'removed')
+        BEGIN SELECT RAISE(ABORT, 'An ended preparation cannot change'); END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never
