@@ -255,16 +255,17 @@ describe("host.db upgrades from every schema version", () => {
   it("never takes a directory, its key or a workspace's access back, and releases a host only without devices", () => {
     const { db, controllerId } = peopled();
     const key = "A".repeat(43), other = "B".repeat(43);
-    db.prepare("INSERT INTO host_directory (singleton, machine_id, key_sequence, key, enrolled_at) VALUES (1, ?, 2, ?, 1)").run(randomUUID(), key);
+    db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, 'https://api.example.test', 2, ?, 1)").run(randomUUID(), key);
     const set = (change: string, ...values: unknown[]) => db.prepare(`UPDATE host_directory SET ${change}`).run(...values);
     set("revision = 5, document = '{}', age_ms = 0, age_at = 1");
     expect(() => set("revision = 4")).toThrow("never go back");
     expect(() => set("revision = NULL, document = NULL")).toThrow("never go back");
     expect(() => set("key_sequence = 1")).toThrow("never go back");
     expect(() => set("key = ?", other)).toThrow("never go back");
+    expect(() => set("origin = 'https://other.example.test'")).toThrow("never go back");
     set("key_sequence = 3, key = ?", other);
     set("revision = 6, age_ms = NULL, age_at = NULL");
-    expect(() => db.prepare("INSERT OR REPLACE INTO host_directory (singleton, machine_id, key_sequence, key, enrolled_at) VALUES (1, ?, 1, ?, 1)").run(randomUUID(), key))
+    expect(() => db.prepare("INSERT OR REPLACE INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, 'https://api.example.test', 1, ?, 1)").run(randomUUID(), key))
       .toThrow("already enrolled");
     expect(() => db.prepare("DELETE FROM host_directory").run()).toThrow("End every device");
 
@@ -281,6 +282,19 @@ describe("host.db upgrades from every schema version", () => {
 
     db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = 2 WHERE controller_id = ?").run(controllerId);
     db.prepare("DELETE FROM host_directory").run();
+  });
+
+  it("asks only a control plane named by its origin alone, over HTTPS or on this computer", () => {
+    const { db } = peopled();
+    const enroll = (origin: string) => db.transaction(() => {
+      db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, ?, 1, ?, 1)").run(randomUUID(), origin, "A".repeat(43));
+      throw new Error("kept nothing");
+    })();
+    for (const origin of ["https://api.example.test", "https://api.example.test:8443", "http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000"])
+      expect(() => enroll(origin), origin).toThrow("kept nothing");
+    for (const origin of ["http://api.example.test", "https://", "https://api.example.test/", "https://api.example.test/v1", "https://api.example.test?x", "https://api.example.test#x",
+      "https://me@api.example.test", "https://API.example.test", "http://127.0.0.1.example.test:80", "http://localhost.example.test:80", "http://127.0.0.1:4000/x"])
+      expect(() => enroll(origin), origin).toThrow(/CHECK/);
   });
 
   it("ends what the owner allowed a device with that device's access, and allows an unpaired one nothing", () => {
