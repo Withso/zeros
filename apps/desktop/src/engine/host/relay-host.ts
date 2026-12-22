@@ -33,6 +33,8 @@ import { openHostProfile } from "./start";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
 
+declare const __ZEROS_HOST_PACKAGE__: boolean;
+
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
   "[--repository <id>=<folder>]... [--prepare <address>]... [--prepare-folder <folder>] [--grant <capability,...>] " +
   "[--own-workspaces] [--terminal] [--stored-unlock]";
@@ -74,7 +76,7 @@ export type RelayHostDeps = {
   account?: CliAccountDependencies;
   /** Spreads long reconnection waits; `Math.random` by default. */
   random?: () => number;
-  /** What runs `host relay`: the parent's own signed launcher and flags by default. */
+  /** What runs `host relay`: this program again, with its flags, by default. */
   launch?: { file: string; execArgv: string[] };
   signal?: AbortSignal;
   /** Where `--stored-unlock` reads the profile's unlock key. */
@@ -86,6 +88,12 @@ type Options = {
   /** Addresses a paired device may bring repositories from, and where they go. */
   prepare: string[]; prepareFolder?: string;
 };
+/**
+ * An installed release runs the build its launcher verified and loaded here.
+ * The launcher itself would refuse: this process holds the installation's run
+ * lock, which also keeps that build from being replaced while the child runs.
+ */
+const ownProgram = () => typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ ? __filename : process.argv[1]!;
 /** A refusal the owner reads, with the exit code a service manager acts on. */
 class Refused extends Error {
   constructor(message: string, readonly exit: number = SERVICE_EXIT.failed) { super(message); }
@@ -432,7 +440,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const token = randomToken(32);
     // Its own process group on macOS and Linux: Ctrl-C reaches only this
     // parent, which then stops the host in order.
-    child = fork(deps.launch?.file ?? process.argv[1]!, ["host", "relay"], {
+    child = fork(deps.launch?.file ?? ownProgram(), ["host", "relay"], {
       serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"], execArgv: deps.launch?.execArgv ?? process.execArgv,
       detached: process.platform !== "win32",
     });
