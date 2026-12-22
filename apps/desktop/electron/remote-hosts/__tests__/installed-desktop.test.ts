@@ -317,7 +317,8 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
   assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
   const releaseStorage = reserveSafeStorage();
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
+  // A person's projects are in their home. Zeros spells a folder under macOS's own /tmp and /var in two ways.
+  const root = realpathSync(mkdtempSync(join(ownMac ? homedir() : tmpdir(), "zeros-installed-")));
   const { engineBase } = await pickLocalPorts(randomUUID());
   const fixture = isolatedEnvironment(root, engineBase);
   const release = reserveMacProfile(fixture);
