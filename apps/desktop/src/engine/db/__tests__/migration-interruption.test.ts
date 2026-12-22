@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../database";
 import { classifyDatabaseSchema, migrationBackups, prepareMigrationBackup } from "../migration-backup";
-import { latestSchemaVersion, MIGRATIONS } from "../migrations";
+import { latestSchemaVersion, MIGRATIONS, runMigrations } from "../migrations";
 import { openSqlite } from "../sqlite";
 
 function profileAt(version: number) {
@@ -69,6 +69,26 @@ it("leaves the old schema whole when a later step of the same upgrade fails, how
   repaired.exec("DROP TRIGGER reject_step");
   repaired.close();
   expect(openZerosDb({ requireMigrationBackup: true }).prepare("SELECT title FROM chats WHERE id = 'chat'").get()).toEqual({ title: "saved" });
+});
+
+// v0.1.0, the first release, shipped schema 23.
+it("keeps a v0.1.0 database whole wherever the disk fills during its upgrade", () => {
+  const { file, db } = profileAt(23);
+  const contents = () => JSON.stringify([db.prepare("SELECT * FROM sqlite_master").all(), db.prepare("SELECT * FROM schema_migrations").all(), db.prepare("SELECT * FROM chats").all()]);
+  const before = contents(), pages = db.pragma("page_count", { simple: true }) as number;
+  let refused = 0;
+  for (let free = 0; ; free += 8) {
+    db.pragma(`max_page_count = ${pages + free}`);
+    try { runMigrations(db); break; } catch (error) {
+      expect(error).toMatchObject({ code: "SQLITE_FULL" });
+      expect(contents()).toBe(before);
+      refused++;
+    }
+  }
+  db.close();
+  expect(refused).toBeGreaterThan(3);
+  expect(versionOf(file)).toEqual({ kind: "versioned", version: latestSchemaVersion() });
+  expect(openZerosDb().prepare("SELECT title FROM chats WHERE id = 'chat'").get()).toEqual({ title: "saved" });
 });
 
 it("refuses to replace an existing copy of the same name", () => {
