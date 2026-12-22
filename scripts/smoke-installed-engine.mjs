@@ -265,6 +265,29 @@ async function smoke(bundle) {
     assert.deepEqual(await owner(restarted.port), restarted);
     await stop();
     assert.deepEqual(storedWorkspace(fixture), snapshot);
+    console.log("[installed] stop the engine with the app when that choice is remembered");
+    const remember = async value => {
+      const win = await launch();
+      const live = await windowOwner(win);
+      await bounded(win.evaluate(choice => globalThis.__ZEROS_NATIVE__.invoke("app_setting_set", { key: "engineAfterQuit", value: choice }), value));
+      return live;
+    };
+    const kept = await remember("stop");
+    await quit();
+    assert.deepEqual(await owner(kept.port), kept);
+    const last = await windowOwner(await launch());
+    assert.deepEqual(last, kept);
+    await quit();
+    assert(!existsSync(lockFile) && command("status") === "Engine stopped");
+    assert.deepEqual(storedWorkspace(fixture), snapshot);
+    // The app reads the choice at launch, so clearing it applies from the next one.
+    await remember("");
+    await quit();
+    assert(!existsSync(lockFile));
+    const again = await windowOwner(await launch());
+    await quit();
+    assert.deepEqual(await owner(again.port), again);
+    await stop();
     console.log("[installed] start with CLI and attach the signed app");
     await cliFirst();
     assert.deepEqual(storedWorkspace(fixture), snapshot);
