@@ -180,6 +180,16 @@ async function interrupted() {
         return info;
       };
     }
+    if (stage?.startsWith("full-")) {
+      const open = fs.openSync;
+      const failAt = Number(stage.split("-")[1]);
+      let saves = 0;
+      fs.openSync = (file, flags, mode) => {
+        if (typeof file === "string" && path.basename(file).startsWith(".pending-update.") && ++saves === failAt)
+          throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
+        return open(file, flags, mode);
+      };
+    }
     const move = fs.renameSync;
     fs.renameSync = (from, to) => {
       if (path.basename(to) === "build-2") cut("publishing");
@@ -202,7 +212,7 @@ async function interrupted() {
         fs.unlinkSync(path.join(dir, "service.json"));
       }
       if (verb === "start") {
-        if (published() && process.env.REJECT) process.exitCode = 1;
+        if (stage === "full-3-down" || (published() && process.env.REJECT)) process.exitCode = 1;
         else fs.writeFileSync(flag, "");
       }
       if (verb === "health" && !active) process.exitCode = 3;
@@ -554,3 +564,30 @@ it.runIf(process.platform === "linux").each(["retry", "uninstall"])(
     expect(f.run("", ["uninstall"]).status).toBe(0);
     expect(fs.existsSync(f.pending)).toBe(false);
   }, 30000);
+
+it.runIf(process.platform === "linux").each([1, 2, 3])(
+  "restores previously stopped services if recovery write %i runs out of space", async number => {
+    const f = await interrupted();
+    const result = f.run("full-" + number);
+    expect(result.status).not.toBe(0);
+    expect(f.active()).toEqual(["a", "b"]);
+    expect(result.output).toMatch(/space.*nothing was updated/i);
+    expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+    expect(fs.existsSync(f.pending)).toBe(false);
+    expect(fs.existsSync(join(f.root, "pending-update-id"))).toBe(false);
+    expect(f.events().match(/ start/g) ?? []).toHaveLength(number - 1);
+    expect(f.events()).not.toContain("off start");
+  }, 30000);
+
+it.runIf(process.platform === "linux")("retains recovery and lists each restart command if the disk stays full", async () => {
+  const f = await interrupted();
+  const result = f.run("full-3-down");
+  expect(result.status).toBe(8);
+  expect(result.output).toMatch(/space.*nothing was updated/i);
+  for (const name of ["a", "b"]) expect(result.output).toContain("zeros host service start --profile " + join(f.home, name));
+  expect(f.active()).toEqual([]);
+  expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+  expect(fs.existsSync(f.pending)).toBe(true);
+  expect(f.run().status).toBe(0);
+  expect(f.active()).toEqual(["a", "b"]);
+}, 30000);

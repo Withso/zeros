@@ -344,10 +344,23 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   };
   const names = (targets: readonly Target[]) => targets.map(target => target.name).join(", ");
   const startCommands = (targets: readonly Target[]) => targets.map(target => "zeros " + target.command("start").join(" ")).join("; ");
-  const restore = (targets: Target[], confirmed = true) => {
+  const restore = (targets: Target[], confirmed = true, reason = "Nothing was updated.") => {
     const down = journal ? restart(targets) : start(targets);
-    if (down.length) throw new UpdateRefused(`Nothing was updated. Check the profiles and service status of ${names(down)} before restarting.`, 8);
+    if (down.length) throw new UpdateRefused(
+      `${reason} Could not restore ${names(down)}. Check available space, profiles and service status, then run ${startCommands(down)}.`, 8);
     if (confirmed) clear();
+  };
+  // Before publication the old version is still selected. Only restore stops already confirmed.
+  const checkpoint = (record: Pending) => {
+    try {
+      if (record.phase === "stopping" && record.services.length === 1)
+        writePrivateFile(root, UPDATE_ID, record.id, { exclusive: false });
+      savePending(root, record);
+    } catch {
+      const reason = "Cannot save recovery information. Check available space and permissions. Nothing was updated.";
+      restore(stopped, true, reason);
+      throw new UpdateRefused(reason);
+    }
   };
   let published: PublishedVersion;
   if (pending && releases && installed) {
@@ -374,7 +387,6 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       const from = releases.current(), to = releases.candidate();
       if (to.version <= from.version) throw new UpdateRefused("The update must be newer than the installed version.");
       journal = { format: 2, id: randomUUID(), installation: installation(root), from, to, phase: "stopping", services: [] };
-      writePrivateFile(root, UPDATE_ID, journal.id, { exclusive: false });
     }
     for (const target of running) {
       try { deps.beforeStop?.(); } catch (error) {
@@ -383,7 +395,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       }
       if (journal) {
         journal.services.push({ label: target.label, ...before.get(target)!, manual: false });
-        savePending(root, journal);
+        checkpoint(journal);
       }
       const stop = run(target, "stop");
       if (stop.status !== 0) {
@@ -401,7 +413,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     }
     if (journal) {
       journal.phase = "publishing";
-      savePending(root, journal);
+      checkpoint(journal);
     }
     try { published = publishLocked(journal?.to); } catch (error) {
       if (error instanceof UpdateRefused && error.exit === 8) throw error;
