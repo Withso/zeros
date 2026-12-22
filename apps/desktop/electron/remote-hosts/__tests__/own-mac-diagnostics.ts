@@ -1,5 +1,6 @@
 import { lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { OpenCodeState } from "./installed-own-mac";
 import type { Page } from "@playwright/test";
 
 const labels = new Set([
@@ -19,7 +20,7 @@ const controls = [
   ["data-composer-ask", "Local composer"], ["data-app-rail", "App rail"],
 ] as const;
 const known = new Set([
-  "GitHub publishing is not off", "Local project not selected", "No Local chat selected", "Different Local chat selected",
+  "OpenCode is unavailable in Create", "GitHub publishing is not off", "Local project not selected", "No Local chat selected", "Different Local chat selected",
   "Missing Local service owner", "The packaged engine is not the sole Local writer", "Step unavailable",
   "Invitation unavailable", "Missing confirmation", "Pairing refused", "Duplicate message", "Expected a fresh profile",
   "No packaged connector", "Unexpected delivery", "Connector replaced", "Writer changed",
@@ -60,7 +61,7 @@ export async function saveWindow(page: Page, folder?: string) {
   } catch { return false; }
 }
 
-export async function reportOwnMacFailure(error: unknown, page: Page | undefined, folder?: string) {
+export async function reportOwnMacFailure(error: unknown, page: Page | undefined, folder?: string, openCode?: OpenCodeState) {
   const names = async (selector: string) => page?.locator(selector).evaluateAll(nodes => nodes.map(node => {
     const label = node.getAttribute("aria-labelledby");
     return (node.getAttribute("aria-label") || (label && node.ownerDocument.getElementById(label)?.textContent) ||
@@ -72,6 +73,6 @@ export async function reportOwnMacFailure(error: unknown, page: Page | undefined
   const detail = describeFailure(error, buttons, dialogs);
   const saved = page && await saveWindow(page, folder);
   const picture = saved ? "own-mac-window.png saved privately for the operator to inspect and delete" : "unavailable";
-  process.stderr.write("\nzeros-own-mac-failure " + JSON.stringify({ ...detail, picture }) + "\n");
+  process.stderr.write("\nzeros-own-mac-failure " + JSON.stringify({ ...detail, picture, openCode }) + "\n");
   return new Error([detail.type, detail.message, detail.source, detail.control].join(" | "));
 }

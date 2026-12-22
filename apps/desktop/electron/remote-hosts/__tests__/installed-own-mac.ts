@@ -42,7 +42,17 @@ export async function visibleLocalChat(page: Page) {
   return id;
 }
 
-export async function createPersonalChat(page: Page, root: string, stage: (name: string) => void = () => {}): Promise<string> {
+export type OpenCodeState = {
+  found: boolean | null;
+  version: string | null;
+  enabled: boolean | null;
+  models: number | null;
+};
+
+export const openCodeState = (): OpenCodeState => ({ found: null, version: null, enabled: null, models: null });
+
+export async function createPersonalChat(page: Page, root: string, stage: (name: string) => void = () => {},
+  openCode = openCodeState()): Promise<string> {
   await rail(page).getByRole("button", exact("Create workspace")).click(click);
   const create = page.locator('main[aria-labelledby="create-workspace-title"]');
   await create.waitFor(click);
@@ -71,8 +81,24 @@ export async function createPersonalChat(page: Page, root: string, stage: (name:
   stage("repository-made");
   await create.locator("[data-model-pill-label]:visible").click(click);
   const models = page.locator("[data-model-picker-panel]");
-  await models.getByPlaceholder("Search models").fill("Local Qwen", click);
-  await models.locator('[data-value="opencode:localtest/qwenlocal"]').click(click);
+  // Managed providers discover models on their own page. Search alone
+  // only sees the provider whose list has already loaded.
+  const visited = new Set<string>();
+  for (;;) {
+    const agent = await models.locator("[data-model-page]").getAttribute("data-model-page", click);
+    if (agent === "opencode") break;
+    if (!agent || !/^[a-z0-9._-]+$/i.test(agent) || visited.has(agent)) {
+      openCode.enabled = false;
+      throw new Error("OpenCode is unavailable in Create");
+    }
+    visited.add(agent);
+    await models.getByPlaceholder("Search models").press("ArrowRight", click);
+    await models.locator(`[data-model-page]:not([data-model-page="${agent}"])`).waitFor(click);
+  }
+  openCode.enabled = true;
+  const model = models.locator('[data-value="opencode:localtest/qwenlocal"]');
+  await model.waitFor({ timeout: 180_000 });
+  await model.click(click);
   await models.waitFor({ state: "hidden", ...click });
   await create.getByRole("button", exact("Create")).click(click);
   await page.locator('[data-workspace-tab][data-workspace-id][data-active="true"]:visible').first().waitFor(click);

@@ -358,7 +358,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
-    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder);
+    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder, model?.openCode);
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
     step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
     throw error;
@@ -398,9 +398,9 @@ it.runIf(ownMac)("sends once through the installed Mac window and keeps Local af
       const login = () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin);
       expect(await login()).toBe(false);
       stage("model");
-      await chooseModel(app.window);
+      await chooseModel(app.window, model.openCode);
       stage("chat");
-      const chatId = await createPersonalChat(app.window, root, stage);
+      const chatId = await createPersonalChat(app.window, root, stage, model.openCode);
       await expect.poll(() => localChatStored(data, root, chatId), { timeout: 60_000 }).toBe(true);
       stage("chat-stored");
       const localWorkspace = await storedWorkspace(data, chatId);

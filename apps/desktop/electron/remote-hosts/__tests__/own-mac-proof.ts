@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
-import { packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
+import { openCodeState, packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
 import { offlineOpenCode } from "./scripted-opencode-model";
 
 export function connectorPid(listing: string, parent: number, engine: string) {
@@ -93,7 +93,7 @@ export async function localModel() {
     provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
       options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
   };
-  return { prompt, reply, local, again, count: () => seen,
+  return { prompt, reply, local, again, openCode: openCodeState(), count: () => seen,
     env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }
@@ -111,19 +111,36 @@ async function until(available: () => boolean | Promise<boolean>, ms = timeout) 
   throw new Error("Step unavailable");
 }
 
-export async function chooseModel(page: Page) {
+export async function chooseModel(page: Page, openCode = openCodeState()) {
   const nav = page.locator('nav[aria-label="Settings sections"]');
   await nav.getByRole("tab", exact("Agents")).click({ timeout });
   await page.getByRole("tab", exact("OpenCode")).click({ timeout });
   await page.getByRole("button", exact("Configure")).click({ timeout });
   const dialog = page.getByRole("dialog", exact("Configure models"));
-  const local = dialog.getByRole("checkbox", { name: /Local Qwen|qwenlocal/i });
-  await local.waitFor({ timeout: 180_000 });
+  const available = dialog.getByRole("group", exact("Personal"));
+  const local = available.getByRole("checkbox", { name: /Local Qwen|qwenlocal/i });
+  const version = page.getByText(/^Installed v?\d+\.\d+\.\d+/).filter({ visible: true }).first();
+  const readVersion = async () => {
+    const shown = await version.innerText({ timeout }).catch(() => "");
+    return /^Installed v?(\d+\.\d+\.\d+)/.exec(shown.trim())?.[1] ?? null;
+  };
+  try {
+    await local.waitFor({ timeout: 180_000 });
+    openCode.found = true;
+  } finally {
+    openCode.models = await available.getByRole("checkbox").count().catch(() => null);
+    if (await version.isVisible().catch(() => false)) openCode.version = await readVersion();
+    if (openCode.found === null && openCode.models !== null) openCode.found = !!openCode.version || openCode.models > 0;
+  }
   if (!await local.isChecked()) {
     await local.locator("xpath=ancestor::label").click({ timeout });
     await dialog.getByRole("button", exact("Save models")).click({ timeout });
   } else await dialog.getByRole("button", exact("Cancel")).click({ timeout });
   await dialog.waitFor({ state: "hidden", timeout });
+  if (!openCode.version) {
+    if (!await version.isVisible()) await page.getByRole("button", exact("Refresh")).click({ timeout });
+    openCode.version = await readVersion();
+  }
   await back(page);
 }
 

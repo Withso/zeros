@@ -2,8 +2,10 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, it } from "vitest";
 import { assignedLaunch, createPersonalChat, ownMacSignIn, showMachines, soleWriter } from "./installed-own-mac";
 
-function windowActions(options: { staff?: boolean; remote?: boolean; publishing?: boolean; crumb?: boolean } = {}) {
+function windowActions(options: { staff?: boolean; remote?: boolean; publishing?: boolean; crumb?: boolean; pages?: string[] } = {}) {
   const actions: string[] = [];
+  const pages = options.pages ?? ["favorites", "opencode"];
+  let index = 0;
   let remote = !!options.remote, publishing = options.publishing ?? true;
   const item = (name: string): Locator => ({
     ...selectors,
@@ -14,9 +16,14 @@ function windowActions(options: { staff?: boolean; remote?: boolean; publishing?
       if (name === "Create a private GitHub repo") publishing = !publishing;
     },
     async getAttribute(key: string) {
+      if (key === "data-model-page") return pages[index];
       if (key === (options.crumb ? "data-session-crumb" : "data-chat-id") && (!options.crumb || name.includes("data-session-crumb"))) return "existing-chat";
       if (key === "aria-checked") return String(name === "Remote workspaces" ? remote : publishing);
       return null;
+    },
+    async press(key: string) {
+      actions.push(key);
+      if (key === "ArrowRight") index = (index + 1) % pages.length;
     },
     async fill(value: string) { actions.push(name + "=" + value); },
     getByPlaceholder: (name: string) => item(name),
@@ -53,7 +60,7 @@ it.each([true, false])("creates a Local project and chat without publishing when
   expect(await createPersonalChat(page, "/scratch")).toBe("existing-chat");
   expect(actions).toEqual(["Create workspace", "Choose project", "Start from scratch",
     "Parent folder=/scratch", "Project name=local-proof", ...(publishing ? ["Create a private GitHub repo"] : []), "Create",
-    "[data-model-pill-label]:visible", "Search models=Local Qwen", '[data-value="opencode:localtest/qwenlocal"]', "Create"]);
+    "[data-model-pill-label]:visible", "ArrowRight", '[data-value="opencode:localtest/qwenlocal"]', "Create"]);
 });
 
 it("needs one matching writer even when Local opens the same database twice", () => {
@@ -86,4 +93,16 @@ it("uses the preview account when handed over and still accepts a one-use assign
 it("recognizes a single session in the workspace header without a split pane or a chat tab", async () => {
   const { page } = windowActions({ crumb: true });
   expect(await createPersonalChat(page, "/scratch")).toBe("existing-chat");
+});
+
+it("opens OpenCode in Create from a different default before waiting for its model", async () => {
+  const { page, actions } = windowActions({ pages: ["favorites", "claude", "codex", "opencode"] });
+  await createPersonalChat(page, "/scratch");
+  expect(actions.slice(-5)).toEqual(["ArrowRight", "ArrowRight", "ArrowRight", '[data-value="opencode:localtest/qwenlocal"]', "Create"]);
+});
+
+it("stops after one circuit if OpenCode is not available in Create", async () => {
+  const { page, actions } = windowActions({ pages: ["favorites", "claude"] });
+  await expect(createPersonalChat(page, "/scratch")).rejects.toThrow("OpenCode is unavailable in Create");
+  expect(actions.slice(-2)).toEqual(["ArrowRight", "ArrowRight"]);
 });
