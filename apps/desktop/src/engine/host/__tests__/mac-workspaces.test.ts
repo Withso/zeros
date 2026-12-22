@@ -296,7 +296,7 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     revision: 1, maxAgeMs: null, projects: [],
     machine: { machineId, kind: "personal", ownerId: owner, trustedPeople: false, offlineHistory: "prohibited" },
     members: [{ accountId: owner, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null,
-      devices: [deviceKey], projects: [] }],
+      devices: [], projects: [] }],
   });
   const a = local("a");
   selected = "all";
@@ -307,16 +307,16 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     return { kind: "accepted", turnId: message.turnId, executionId: "session" };
   });
   const ports = { startTurn: start, liveChat: () => ({ activeTurn: null }), agentConnection: () => ({ connected: true }) };
-  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay,
+  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay, askDirectory: askDirectoryAt(plane.origin),
     accountId: owner, currentAccount: () => owner, projects: () => selected, ports: ports as never, tripwire: new CredentialTripwire() });
   try {
     const principal = principalOf(host.controllers.register({ deviceKey, displayName: "Laptop",
       repositories: { [a.repositoryId]: ["read", "run-agent"] } }));
-    const question = host.directory.question();
-    const reply = await askDirectoryAt(plane.origin)(question.signed, new AbortController().signal);
-    expect(host.directory.take(reply, question).ok).toBe(true);
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     await host.start();
+    await vi.waitFor(() => expect(host.directory.refusal(principal.controllerId)).toBe("device-not-listed"));
+    plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [deviceKey] })) });
+    await vi.waitFor(() => expect(host.directory.refusal(principal.controllerId)).toBeNull(), { timeout: 3000 });
     expect(relay.listen).toHaveBeenCalledOnce();
     expect(host.transport.socketPath).toBeNull();
     const history = host.adapter.openHistory(vi.fn());

@@ -4,6 +4,8 @@ import { z } from "zod";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import { RelayConnector, RelayRefusedError } from "../../../electron/remote-hosts/relay-connector";
 import { RelayChildLink } from "../transport/relay-child";
+import { askDirectoryAt } from "./directory-requests";
+import { serveDirectory } from "./mac-directory";
 import { deviceSigner } from "./device-keys";
 import { waitForMacRelay } from "./mac-relay-ready";
 import { RelayRetry, type RelayAttempt } from "./relay-retry";
@@ -11,7 +13,7 @@ import { provisionRoom, room } from "./relay-room";
 
 const start = z.strictObject({
   channel: z.literal("mac-relay"), action: z.literal("start"), origin: z.string().max(256),
-  saved: room.nullable(), token: encoded(32),
+  directoryOrigin: z.url({ protocol: /^https$/ }).max(2048), saved: room.nullable(), token: encoded(32),
 });
 const issuerReply = z.strictObject({ status: z.int(), data: z.unknown() });
 
@@ -23,7 +25,8 @@ export async function runMacRelay() {
   const { signal } = stop;
   process.once("disconnect", () => process.exit(0));
   const first = await new Promise<unknown>(resolve => process.once("message", resolve));
-  const { origin, saved, token } = start.parse(first);
+  const { origin, directoryOrigin, saved, token } = start.parse(first);
+  serveDirectory(process, data => process.send!(data), askDirectoryAt(directoryOrigin));
   if (saved && saved.origin !== origin) throw new Error("Unexpected Relay");
   const link = new RelayChildLink(process);
   let sequence = 0;

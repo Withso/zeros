@@ -15,7 +15,7 @@ it("runs the connector with an empty environment over private IPC and reports a 
   const stop = new AbortController();
   try {
     const link = openMacConnector({
-      origin: "https://zeros-relay-staging.example.workers.dev", saved: null, signal: stop.signal,
+      origin: "https://zeros-relay-staging.example.workers.dev", directoryOrigin: "https://example.test", saved: null, signal: stop.signal,
       issuer: vi.fn(), save: vi.fn(), ready, start: vi.fn(), publish: vi.fn(),
     }, launch);
     await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());

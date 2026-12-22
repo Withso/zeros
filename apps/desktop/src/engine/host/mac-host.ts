@@ -4,6 +4,7 @@ import { RemoteHostTransport, type ControllerListener } from "../transport/remot
 import { HostAdapter } from "./adapter";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, type HostControllers } from "./controllers";
+import { DirectoryRequests, type AskDirectory } from "./directory-requests";
 import type { HostIdentity } from "./host-db";
 import { HostDirectory } from "./host-directory";
 import { MacEnginePort } from "./mac-engine-port";
@@ -18,17 +19,19 @@ type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   bootId: string;
   runtimeDir: string;
   signer: RemoteDeviceSigner;
+  askDirectory: AskDirectory;
   relay(controllers: HostControllers): ControllerListener;
 };
 
-/** Attach to the profile's existing engine. Only remote receipts, pairings
- * and bindings live in this ledger. Local keeps the only chat database. */
+/** Attach to the existing profile writer. Only waiting messages need durable
+ * text in the remote queue. Finished chats are read directly from Local. */
 export function composeMacHost(options: Options) {
   const { db, identity, signer, bootId, runtimeDir, accountId } = options;
   const port = new MacEnginePort({ ...options, emit: event => adapter.onAgentEvent(event) });
   const controllers: HostControllers = port.controllers(db, identity, () => directory);
   const directory = HostDirectory.open({ db, identity, signer, devices: controllers });
   if (!directory) throw new Error("This Mac needs its own signed directory.");
+  const requests = new DirectoryRequests(directory, options.askDirectory);
   const bindings = new HostWorkspaceBindings(db);
   const adapter: HostAdapter = new HostAdapter({
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
@@ -86,6 +89,7 @@ export function composeMacHost(options: Options) {
     async start() {
       refresh();
       adapter.recoverPrompts();
+      requests.start();
       await transport.start();
       sweep = setInterval(() => {
         if (sweeping) return;
@@ -100,6 +104,7 @@ export function composeMacHost(options: Options) {
       await sweeping;
       unsubscribe();
       adapter.stopQueuedTurns();
+      await requests.stop();
       await transport.stop();
       await Promise.allSettled(checking);
     },

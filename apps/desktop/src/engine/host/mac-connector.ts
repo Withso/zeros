@@ -2,6 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { z } from "zod";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
+import { askThroughConnector } from "./mac-directory";
+import type { AskDirectory } from "./directory-requests";
 import { room, type Room, type RoomIssuer } from "./relay-room";
 
 const header = { channel: z.literal("mac-relay"), id: z.int().positive() };
@@ -18,11 +20,11 @@ const request = z.discriminatedUnion("action", [
 type Launch = (file: string, args: string[], options: import("node:child_process").SpawnOptions) => ChildProcess;
 
 export function openMacConnector(options: {
-  origin: string; saved: Room | null; signal: AbortSignal;
+  origin: string; directoryOrigin: string; saved: Room | null; signal: AbortSignal;
   issuer: RoomIssuer;
   save(record: Room): void;
   ready(): void;
-  start(room: { roomId: string; roomKey: string; link: RelayChildLink; token: string }): Promise<void>;
+  start(room: { roomId: string; roomKey: string; link: RelayChildLink; token: string; askDirectory: AskDirectory }): Promise<void>;
   publish(): Promise<void>;
 }, launch: Launch = spawn) {
   options.signal.throwIfAborted();
@@ -39,6 +41,9 @@ export function openMacConnector(options: {
     try { child.send({ ...data, channel: "mac-relay" }, error => { if (error) kill(); }); }
     catch { kill(); }
   };
+  const askDirectory = askThroughConnector(child, data => {
+    if (!stopped && child.connected) child.send(data, error => { if (error) kill(); });
+  });
   const handle = async (msg: z.infer<typeof request>) => {
     switch (msg.action) {
       case "ready": return options.ready();
@@ -46,7 +51,7 @@ export function openMacConnector(options: {
         if (msg.value.origin !== options.origin) throw new Error("Unexpected Relay");
         return options.save(msg.value);
       }
-      case "attach": return options.start({ ...msg.value, token, link });
+      case "attach": return options.start({ ...msg.value, token, link, askDirectory });
       case "publish": return options.publish();
       default: return options.issuer(msg.action, msg.value);
     }
@@ -70,6 +75,6 @@ export function openMacConnector(options: {
     const { id } = msg.data;
     flight = handle(msg.data).then(value => send({ id, value }), kill).finally(() => { flight = undefined; });
   });
-  send({ action: "start", origin: options.origin, saved: options.saved, token });
+  send({ action: "start", origin: options.origin, directoryOrigin: options.directoryOrigin, saved: options.saved, token });
   return { ended, pid: child.pid };
 }
