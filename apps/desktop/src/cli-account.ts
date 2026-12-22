@@ -663,11 +663,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       }
       return { status: reply.status, data: await json(reply) };
     },
-    fileLinkRequest(method, path, body) {
+    async fileLinkRequest(method, path, body) {
       if (!Object.hasOwn(FILE_LINK_ROUTES, method) || !FILE_LINK_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
       return call(method, path, body);
     },
-    machineRequest(method, path, body) {
+    async machineRequest(method, path, body) {
       if (!Object.hasOwn(MACHINE_ROUTES, method) || !MACHINE_ROUTES[method].test(path)) throw new Error("Invalid machine request");
       return call(method, path, body);
     },
