@@ -53,7 +53,7 @@ export class DesktopAttachment {
 
   constructor(private readonly deps: {
     root: string;
-    controllers: Pick<HostControllers, "device" | "grant" | "accessChanged">;
+    controllers: Pick<HostControllers, "device" | "grant">;
     repositories: Pick<HostRepositories, "approvedIds" | "list">;
     /** Null where nothing can attach: a stopped host's grants are only read. */
     pairings: Pick<HostPairings, "pending" | "approve"> | null;
@@ -102,11 +102,6 @@ export class DesktopAttachment {
   derived(controllerId: string): RemoteGrant["repositories"] | undefined {
     const current = this.current();
     return current && !current.revoked && current.controllerId === controllerId ? everything(this.deps.repositories.approvedIds()) : undefined;
-  }
-
-  repositoriesChanged(): void {
-    const current = this.current();
-    if (current && !current.revoked) this.deps.controllers.accessChanged(current.controllerId);
   }
 
   /** A stored grant may only name folders that are there now. {@link derived} adds the others while they are missing. */

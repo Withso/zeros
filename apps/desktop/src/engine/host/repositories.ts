@@ -220,6 +220,11 @@ export class HostRepositories {
     }
   }
 
+  /** Whether its owner retired this repository. One whose folder is only missing is not. */
+  isRetired(repositoryId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM host_repositories WHERE repository_id = ? AND retired_at IS NOT NULL").get(repositoryId) !== undefined;
+  }
+
   /** Unretired ids, unverified. */
   approvedIds(): string[] {
     return (this.db.prepare("SELECT repository_id FROM host_repositories WHERE retired_at IS NULL ORDER BY repository_id")

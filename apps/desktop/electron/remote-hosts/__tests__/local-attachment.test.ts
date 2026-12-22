@@ -10,7 +10,8 @@ import { callHostAdmin, type HostAdminOp } from "../../../src/engine/host/admin-
 import { runHostCli } from "../../../src/engine/host/cli";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { onWindows } from "../../../src/engine/host/__tests__/profile-fixtures";
-import { RemoteHostController, type RemoteHostPrompt } from "../controller";
+import type { RemoteCapability, RemoteDestination } from "@zeros/protocol/remote-host";
+import { RemoteHostController, type RemoteCallResult, type RemoteHostPrompt } from "../controller";
 import { controllerResources } from "../direct-controller";
 import { RemoteHostsEntitlements } from "../entitlement";
 import { localHostOwner } from "../local-attachment";
@@ -72,7 +73,25 @@ async function setup() {
   };
   const live = async () => ((await admin({ op: "grants.list" })) as { grants: { controllerId: string; revokedAt?: number; repositories: object }[] })
     .grants.filter(grant => grant.revokedAt === undefined && Object.values(grant.repositories).flat().includes("terminal"));
-  return { ...host, homes, state, start, stop, open, admin, live, scan, dial };
+  /** Another device, paired with a typed code: the owner chooses what it may do. */
+  const device = async (name: string, repositories: Record<string, RemoteCapability[]>) => {
+    const controller = new RemoteHostController({ ...controllerResources(path.join(homes, name), name, sealing), openLocal: () => openHostAt(state.profile) });
+    cleanups.push(() => controller.shutdown());
+    const paired = await controller.pair({ carrier: "local", profileId: profileId()!, controllerName: name, confirmCode: async () => true, onWaiting: view => {
+      void (async () => {
+        for (;;) {
+          const { pairings } = await admin({ op: "pairing.pending" }) as { pairings: { pairingId: string; controllerKey: string; state: string }[] };
+          const mine = pairings.find(entry => entry.controllerKey === view.controllerKey && entry.state === "confirmed");
+          if (mine) return admin({ op: "pairing.approve", pairingId: mine.pairingId, repositories });
+        }
+      })();
+    } });
+    if (!paired.ok) throw new Error(paired.reason);
+    const connection = await controller.connect(paired.host.hostId, { announce: ["agent-sessions", "grant-updates"] });
+    if (!connection.ok) throw new Error(connection.reading.state);
+    return connection.session;
+  };
+  return { ...host, homes, state, start, stop, open, device, admin, live, scan, dial };
 }
 
 describe.skipIf(onWindows)("this computer's app and its host", () => {
@@ -146,7 +165,7 @@ describe.skipIf(onWindows)("this computer's app and its host", () => {
     await next.connected();
   }, 40_000);
 
-  it("ends an agent waiting in a repository its owner retires, and drops it from the app", async () => {
+  it("ends every device's agents in a repository its owner retires, and only there", async () => {
     const h = await setup();
     const { hostId } = h.identity;
     const docs = path.join(h.t, "docs");
@@ -155,22 +174,43 @@ describe.skipIf(onWindows)("this computer's app and its host", () => {
     const app = h.open("app");
     await app.enable();
     await app.connected();
-    const turns = new Map<string, string>();
-    for (const repositoryId of ["web", "docs"]) {
-      const created = await app.service.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId }, {});
+    const all: RemoteCapability[] = ["read", "edit", "create-workspace", "run-agent"];
+    const device = await h.device("phone", { web: all, docs: all });
+    type Operate = (operation: "workspace.create" | "chats.upsert" | "AGENT_PROMPT", destination: RemoteDestination, params: Record<string, unknown>) => Promise<RemoteCallResult>;
+    const sides = {
+      app: { operate: ((...args) => app.service.operate(caller, hostId, ...args)) as Operate, pending: () => app.service.pending(caller, hostId), names: () => Object.keys(app.shown()[0]!.grant.repositories) },
+      device: { operate: ((...args) => device.operate(...args)) as Operate, pending: () => device.pending(), names: () => Object.keys(device.grant.repositories) },
+    };
+    const started = new Map<string, string>();
+    for (const [side, { operate }] of Object.entries(sides)) for (const repositoryId of ["web", "docs"]) {
+      const created = await operate("workspace.create", { kind: "repository", hostId, repositoryId }, {});
       const dest = { kind: "workspace" as const, hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
       const chatId = randomUUID();
-      expect(await app.service.operate(caller, hostId, "chats.upsert", dest, { chat: { chatId } })).toMatchObject({ ok: true });
-      expect(await app.service.operate(caller, hostId, "AGENT_PROMPT", dest, { chatId, prompt: "go" })).toMatchObject({ ok: true });
-      turns.set(chatId, repositoryId);
+      expect(await operate("chats.upsert", dest, { chat: { chatId } })).toMatchObject({ ok: true });
+      expect(await operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).toMatchObject({ ok: true });
+      started.set(chatId, `${side} ${repositoryId}`);
     }
-    const waiting = async () => ((await app.service.pending(caller, hostId)).result as { requests: RemoteHostPrompt[] }).requests.map(request => turns.get(request.chatId)).sort();
-    await expect.poll(waiting).toEqual(["docs", "web"]);
+    const waiting = async () => (await Promise.all(Object.values(sides).map(side => side.pending())))
+      .flatMap(result => (result.result as { requests: RemoteHostPrompt[] }).requests.map(request => started.get(request.chatId))).sort();
+    await expect.poll(waiting).toEqual(["app docs", "app web", "device docs", "device web"]);
+    // Out of reach is not retired: approving something else must end nothing.
+    fs.renameSync(docs, docs + "-away");
+    const other = path.join(h.t, "other");
+    execFileSync("git", ["clone", "-q", h.repo, other]);
+    await h.admin({ op: "repositories.approve", repositoryId: "other", root: other });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    fs.renameSync(docs + "-away", docs);
+    expect(await waiting()).toHaveLength(4);
     await h.admin({ op: "repositories.retire", repositoryId: "web" });
-    await expect.poll(waiting).toEqual(["docs"]);
-    expect(Object.keys(app.shown()[0]!.grant.repositories)).toEqual(["docs"]);
-    expect(app.shown()[0]!.connected).toBe(true);
-  }, 40_000);
+    await expect.poll(waiting).toEqual(["app docs", "device docs"]);
+    await expect.poll(() => [sides.app.names().sort(), sides.device.names()]).toEqual([["docs", "other"], ["docs"]]);
+    // The last one a device had: it stays paired, with nothing it may do.
+    await h.admin({ op: "repositories.retire", repositoryId: "docs" });
+    await expect.poll(waiting).toEqual([]);
+    await expect.poll(sides.device.names).toEqual([]);
+    expect(device.closed).toBe(false);
+    expect(await device.operate("workspace.create", { kind: "repository", hostId, repositoryId: "docs" }, {})).toEqual({ ok: false, reason: "repository-not-granted" });
+  }, 60_000);
 
   it("attaches again after the host's data was restored from before it", async () => {
     const h = await setup();

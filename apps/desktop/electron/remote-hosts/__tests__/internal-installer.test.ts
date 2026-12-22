@@ -693,6 +693,8 @@ installed("stops a service on a full disk, and leaves an installation every comm
   // An earlier release left these two behind.
   fs.writeFileSync(join(f.root, `install-${randomUUID()}.tmp`), "");
   fs.writeFileSync(join(f.root, `recovery-${"a".repeat(64)}.lock`), "");
+  // Finder adds this to a folder someone opens.
+  fs.writeFileSync(join(f.root, ".DS_Store"), "finder");
   expect(f.run("", ["build-version"])).toMatchObject({ status: 0, output: expect.stringContaining("version 1") });
   expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")])).toMatchObject({ status: 0 });
   expect(f.active()).toEqual(["a", "b"]);

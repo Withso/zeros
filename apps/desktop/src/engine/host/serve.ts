@@ -286,6 +286,7 @@ export function composeHostServices(
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
     derived: controllerId => attachment?.derived(controllerId),
+    retired: repositoryId => repositories.isRetired(repositoryId),
   });
   // A missing or mismatched device key stops here, before anything listens.
   const signer = options.deviceAdmission ? hostDeviceSigner(db, options.deviceAdmission.store, now) : null;
@@ -294,11 +295,8 @@ export function composeHostServices(
     root: profile.layout.root, controllers, repositories, pairings, enrolled: options.deviceAdmission?.enrolled ?? null,
     inUse: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0 || sink.adapter?.hasTurnFor(controllerId) === true,
   }) : null;
-  repositories.onChange = () => {
-    attachment?.repositoriesChanged();
-    // Nobody can approve or stop an agent in a repository that was retired.
-    void sink.adapter?.endTurnsWithoutAccess().catch(() => undefined);
-  };
+  // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
+  repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(

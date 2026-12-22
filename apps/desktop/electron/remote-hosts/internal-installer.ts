@@ -178,9 +178,9 @@ function privateStage(root: string, name: string) {
     entry.isFile() && (entry.name === "release.json" || entry.name === "update.json" || names.safeParse(entry.name).success));
 }
 
-/** A lock's unfinished file, or a recovery fence, that an ended run left. Neither holds anything. */
-const lockLeftover = (root: string, name: string) =>
-  (/^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && lstatSync(join(root, name)).isFile();
+/** A lock's unfinished file or recovery fence that an ended run left, or what Finder adds to a folder someone opens. None matters here. */
+const incidental = (root: string, name: string) =>
+  (name === ".DS_Store" || /^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && lstatSync(join(root, name)).isFile();
 
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
@@ -189,7 +189,7 @@ function installedVersions(root: string, removing = false) {
   const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
     z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && lstatSync(join(root, name)).isFile();
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
-  const versions = entries.filter(name => !fixed.includes(name) && !lockLeftover(root, name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
+  const versions = entries.filter(name => !fixed.includes(name) && !incidental(root, name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
     (removing || (!temporary(name) && !privateStage(root, name)))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
@@ -530,9 +530,12 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
   try {
     check(base, true);
     // Without a profile, another installer may have made this folder a moment ago.
-    if (!lstatSync(root, { throwIfNoEntry: false })) return readdirSync(base).join() === "profile";
+    if (!lstatSync(root, { throwIfNoEntry: false })) return readdirSync(base).filter(name => name !== ".DS_Store").join() === "profile";
     check(root, true);
-    return readdirSync(root).length === 0;
+    const names = readdirSync(root);
+    if (!names.every(name => incidental(root, name))) return false;
+    for (const name of names) unlinkSync(join(root, name));
+    return true;
   } catch { return false; }
 }
 
@@ -686,7 +689,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
           unlinkSync(join(root, name));
         }
         unlinkSync(__filename);
-        for (const name of readdirSync(root)) if (lockLeftover(root, name)) unlinkSync(join(root, name));
+        for (const name of readdirSync(root)) if (incidental(root, name)) unlinkSync(join(root, name));
         return console.log("Uninstalled internal host. Profiles retained.");
       }
       if (holding && run) process.once("exit", () => run.release());

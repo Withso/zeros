@@ -118,6 +118,7 @@ export class HostControllers implements ControllerAuthority {
   private readonly newSecret: () => string;
   private readonly repositoryActive: (repositoryId: string) => boolean;
   private readonly derived: (controllerId: string) => RemoteGrant["repositories"] | undefined;
+  private readonly retired: (repositoryId: string) => boolean;
 
   constructor(
     private readonly db: Database.Database,
@@ -126,11 +127,14 @@ export class HostControllers implements ControllerAuthority {
       now?: () => number; newId?: () => string; newSecret?: () => string;
       /** Whether a repository is approved and not retired; a grant may only name such repositories. */
       repositoryActive?: (repositoryId: string) => boolean;
-      /** Access worked out when it is checked, in place of the stored grant's and without a new epoch. */
+      /** Whether the owner retired a repository for good, whatever grants still name it. */
+      retired?: (repositoryId: string) => boolean;
+      /** Access worked out when it is checked, added to the stored grant without a new epoch. */
       derived?: (controllerId: string) => RemoteGrant["repositories"] | undefined;
     } = {},
   ) {
     this.derived = deps.derived ?? (() => undefined);
+    this.retired = deps.retired ?? (() => false);
     this.repositoryActive = deps.repositoryActive ?? (() => true);
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
@@ -410,9 +414,7 @@ export class HostControllers implements ControllerAuthority {
     }
     if (derived) {
       if (preparation) repositories = { ...repositories, ...this.preparedAccess(row, preparation) };
-      const everything = this.derived(row.controller_id);
-      // In place of what was stored: a repository retired since then is no longer part of it.
-      if (everything && Object.keys(everything).length) repositories = everything;
+      repositories = { ...repositories, ...this.derived(row.controller_id) };
     }
     const parsed = RemoteGrantSchema.safeParse({
       hostId: row.host_id, profileId: row.profile_id, controllerId: row.controller_id, epoch: row.grant_epoch,
@@ -420,7 +422,10 @@ export class HostControllers implements ControllerAuthority {
       ...(row.expires_at === null ? {} : { expiresAt: row.expires_at }),
       ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
     });
-    return parsed.success ? parsed.data : undefined;
+    if (!parsed.success) return undefined;
+    // Retiring a repository is final and ends everyone's access. The stored grant keeps naming it, under the same
+    // epoch, and stands even when it names nothing else.
+    return derived ? { ...parsed.data, repositories: Object.fromEntries(Object.entries(parsed.data.repositories).filter(([id]) => !this.retired(id))) } : parsed.data;
   }
 
   /**

@@ -375,7 +375,7 @@ async function withGrants<T>(
     const identity = ensureHostIdentity(opened.hostDb);
     const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
     const controllers: HostControllers = new HostControllers(opened.hostDb, identity, {
-      repositoryActive: id => repositories.isActive(id), derived: id => attachment.derived(id),
+      repositoryActive: id => repositories.isActive(id), derived: id => attachment.derived(id), retired: id => repositories.isRetired(id),
     });
     const attachment = new DesktopAttachment({ root: opened.layout.root, controllers, repositories, pairings: null });
     return { offline: offline(controllers) };
