@@ -794,9 +794,10 @@ export class RealHostEnginePort implements HostEnginePort {
     }
     const { branch: recorded, ...others } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
     // A name can be deleted with Git and used again by someone else: a record is good only for the branch it was made for.
+    // Once Git no longer says when that was, as after 90 days, only having it open keeps it theirs.
     for (const [name, at] of recorded) {
-      const maker = origins.madeIn(name), created = origins.created(name), since = Math.floor(at / 1000);
-      if (maker ? theirs.has(maker) : created !== null ? created <= since : origins.openedSince(name, since).every(checkout => theirs.has(checkout))) branch.add(name);
+      const maker = origins.madeIn(name), created = origins.created(name);
+      if (maker ? theirs.has(maker) : created !== null && created <= Math.floor(at / 1000)) branch.add(name);
     }
     return { ...others, branch };
   }

@@ -66,20 +66,55 @@ describe("a name used again after its branch was deleted", () => {
     expect(await w.names("priya")).toContain("fix-login");
   }, 60_000);
 
-  itDirectHost("is not the first one's either while nobody can say who made it", async () => {
+  /** Every way Git's logs can stop saying who made a branch. */
+  const LOST: Array<[string, (w: Awaited<ReturnType<typeof world>>) => void]> = [
+    ["they expired", w => { git(w.repo, "reflog", "expire", "--expire=now", "--all"); }],
+    ["they expired and her checkout is gone", w => {
+      git(w.repo, "reflog", "expire", "--expire=now", "--all");
+      git(w.repo, "worktree", "remove", "--force", w.checkout(w.ids.priya));
+    }],
+    ["they grew past what is read", w => {
+      const line = `${"1".repeat(40)} ${"1".repeat(40)} priya <priya@users.noreply.github.com> 1 +0000\tcommit: ${"x".repeat(900)}\n`.repeat(4_800);
+      const admin = fs.readFileSync(path.join(w.checkout(w.ids.priya), ".git"), "utf8").slice("gitdir: ".length).trim();
+      for (const log of [path.join(w.repo, ".git/logs/refs/heads/fix-login"), path.join(admin, "logs/HEAD")]) fs.appendFileSync(log, line);
+    }],
+    ["they were deleted", w => { fs.rmSync(path.join(w.repo, ".git/logs"), { recursive: true }); }],
+  ];
+  itDirectHost.each(LOST)("is not the first one's to read once Git no longer says who made it: %s", async (_how, lose) => {
     const w = await world(), head = w.as("arun", "rev-parse", "HEAD");
     await w.must(w.operate("arun", "git.createBranch", w.ids.arun, { name: "fix-login", expectedHead: head }));
     w.as("arun", "branch", "-D", "fix-login");
     await new Promise(resolve => setTimeout(resolve, 1_100));
-    w.as("priya", "branch", "fix-login");
-    expect(await w.names("arun")).not.toContain("fix-login");
-    fs.rmSync(path.join(w.repo, ".git/logs/refs/heads/fix-login"));
-    w.as("priya", "switch", "-q", "fix-login");
+    w.as("priya", "switch", "-q", "-c", "fix-login");
     w.commit("priya", "private.md");
     w.as("priya", "switch", "-q", w.first.priya);
-    fs.rmSync(path.join(w.repo, ".git/logs/refs/heads/fix-login"), { force: true });
-    expect(await w.names("arun")).not.toContain("fix-login");
+    lose(w);
     expect(await w.operate("arun", "workspace.create", null, { baseBranch: "fix-login" })).toMatchObject({ ok: false });
+    expect(await w.names("arun")).toEqual(["main", w.first.arun].sort());
+  }, 60_000);
+
+  itDirectHost("is not the first one's to read when it was made again in the main folder", async () => {
+    const w = await world(), head = w.as("arun", "rev-parse", "HEAD");
+    await w.must(w.operate("arun", "git.createBranch", w.ids.arun, { name: "fix-login", expectedHead: head }));
+    git(w.repo, "branch", "-D", "fix-login");
+    git(w.repo, "switch", "-q", "-c", "fix-login");
+    fs.writeFileSync(path.join(w.repo, "private.md"), "private\n");
+    git(w.repo, "add", "private.md");
+    git(w.repo, "commit", "-q", "-m", "private");
+    git(w.repo, "switch", "-q", "main");
+    git(w.repo, "reflog", "expire", "--expire=now", "--all");
+    expect(await w.operate("arun", "workspace.create", null, { baseBranch: "fix-login" })).toMatchObject({ ok: false });
+    expect(await w.names("arun")).not.toContain("fix-login");
+  }, 60_000);
+
+  itDirectHost("stays someone's own while they have it open, whatever Git still says", async () => {
+    const w = await world();
+    w.as("arun", "switch", "-q", "-c", "his-one");
+    git(w.repo, "reflog", "expire", "--expire=now", "--all");
+    const second = await w.workspace("arun");
+    expect((await w.must<{ names: string[] }>(w.read("arun", "git.branches", second, {}))).names).toContain("his-one");
+    expect(await w.operate("arun", "workspace.create", null, { baseBranch: "his-one" })).toMatchObject({ ok: true });
+    expect(await w.names("priya")).not.toContain("his-one");
   }, 60_000);
 
   itDirectHost("can't be claimed by pointing a checkout at someone else's log", async () => {
