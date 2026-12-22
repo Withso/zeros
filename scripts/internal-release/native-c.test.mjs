@@ -13,7 +13,7 @@ import { result } from "../../apps/desktop/electron/remote-hosts/__tests__/share
 import { install, localRelay } from "./shared-release.mjs";
 import { pairedDevice, portablePeers } from "./shared-peers.mjs";
 import { cloneOverSsh } from "./c-ssh.mjs";
-import { configure, scriptCases } from "./c-scripts.mjs";
+import { configure, scriptCases, terminalCase } from "./c-scripts.mjs";
 import { liveChat } from "./c-live.mjs";
 import { gitCases, paging } from "./c-git.mjs";
 import { journeyTrace, phases } from "./c-checks.mjs";
@@ -174,21 +174,7 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
     }
     if (opened) await attempt("agentBranch", () => live.branches(git));
     await attempt("paging", () => paging(ctx));
-    await attempt("terminal", async () => {
-      const proof = randomUUID();
-      writeFileSync(join(host.folder, "terminal-proof"), proof + "\n", { flag: "wx", mode: 0o600 });
-      const { terminalId } = await change("PTY_CREATE", { cols: 100, rows: 24 });
-      try {
-        const data = windows ? 'type "%USERPROFILE%\\terminal-proof"\r' : 'cat "$HOME/terminal-proof"\r';
-        await change("PTY_WRITE", { terminalId, data });
-        await expect.poll(async () => (await read("PTY_LIST", { terminalId })).output.includes(proof),
-          { timeout: 12_000, interval: 200 }).toBe(true);
-        expect((await other.read("PTY_LIST", dest, { terminalId })).ok).toBe(false);
-      } finally {
-        await change("PTY_KILL", { terminalId });
-      }
-      mark("terminal");
-    });
+    await attempt("terminal", () => terminalCase(ctx));
     await attempt("setup", async () => { running = await scriptCases(ctx); });
     if (windows) await ssh();
   } catch (error) {

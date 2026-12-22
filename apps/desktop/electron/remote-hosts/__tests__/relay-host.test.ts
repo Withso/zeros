@@ -212,14 +212,18 @@ async function pairAndResume(w: Awaited<ReturnType<typeof setup>>) {
   await expect.poll(() => invitations().length, { timeout: 15_000 }).toBe(3);
   expect(await first.stop()).toBe(0);
 
-  const calls = w.calls.length;
+  const calls = w.calls.length, before = w.output.length;
   const second = w.run(w.base);
   onTestFinished(async () => { await second.stop(); });
   await expect.poll(async () => {
+    // Each offline dial spends two requests from the same pass's ten-per-minute allowance.
+    if (!session.session.closed || !w.output.slice(before).some(line => line.startsWith(`Host ${hostId} is online through Relay.`)))
+      return { state: "waiting-for-restart" };
     const again = await controller.connect(hostId);
-    if (!again.ok) return null;
-    return (await again.session.read("checkout.read", destination, { path: "sample.txt" }));
-  }, { timeout: 30_000, interval: 1000 }).toMatchObject({ ok: true, result: { text: "from peer" } });
+    if (!again.ok) return again.reading;
+    const reply = await again.session.read("checkout.read", destination, { path: "sample.txt" });
+    return { ...reply, restarted: again.session.bootId !== session.session.bootId };
+  }, { timeout: 30_000, interval: 1000 }).toMatchObject({ ok: true, restarted: true, result: { text: "from peer" } });
   expect(w.calls.length).toBe(calls);
   expect(await second.stop()).toBe(0);
 }
