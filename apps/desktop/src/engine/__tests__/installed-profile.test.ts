@@ -65,6 +65,25 @@ describe("installed Dev profile owner", () => {
     expect(claim).toHaveBeenCalledTimes(1);
   });
 
+  it("serves only the installed profile when its engine is run by hand", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "zeros-cli-")));
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    packaged();
+    vi.stubEnv("HOME", home);
+    const installed = zerosDataDir();
+    vi.stubEnv("ZEROS_CHANNEL", undefined);
+    const argv = process.argv;
+    process.argv = ["node", "cli.ts", "serve"];
+    const claim = vi.spyOn(ownership, "claimProfile").mockImplementation(() => { throw new Error("at claim"); });
+    const exited = new Promise(resolve => vi.spyOn(process, "exit").mockImplementation(code => resolve(code) as never));
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => { process.argv = argv; vi.restoreAllMocks(); });
+    await import("../../cli");
+    expect(await exited).toBe(1);
+    expect(claim.mock.calls.map(([directory]) => directory)).toEqual([installed]);
+  });
+
   it.each(["", "preview-abc"])("separates installed Dev and hosted Dev storage for instance '%s'", slug => {
     packaged();
     vi.stubEnv("ZEROS_INSTANCE", slug);

@@ -64,7 +64,8 @@ function sync(target: string, flags: string) {
  * The unfinished name is fixed: the next attempt replaces what a kill left. */
 function writeCopy(db: Database.Database, file: string, target: string) {
   const partial = `${file}.pre-migration.partial`;
-  rmSync(partial, { force: true });
+  const discard = () => { for (const suffix of ["", "-journal"]) rmSync(partial + suffix, { force: true }); };
+  discard();
   try {
     // SQLite accepts an empty target, so the copy is private from its first byte.
     closeSync(openSync(partial, "wx", 0o600));
@@ -73,7 +74,7 @@ function writeCopy(db: Database.Database, file: string, target: string) {
     sync(partial, "r+");
     renameSync(partial, target);
   } catch (error) {
-    rmSync(partial, { force: true });
+    discard();
     throw error;
   }
   if (process.platform !== "win32") sync(path.dirname(target), "r");

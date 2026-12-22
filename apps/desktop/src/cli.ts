@@ -220,7 +220,8 @@ function getFlag(flag: string): string | undefined {
 }
 
 if (command === "serve" || command === "engine") {
-  if (command === "engine" && installedDevProfile()) process.env.ZEROS_CHANNEL ??= "dev";
+  // Without a channel, serve would open and upgrade the released app's profile.
+  if (installedDevProfile()) process.env.ZEROS_CHANNEL ??= "dev";
   const port = getFlag("--port")
     ? parseInt(getFlag("--port")!, 10)
     : engineBasePort();

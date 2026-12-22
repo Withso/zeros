@@ -67,6 +67,25 @@ describe("local database copy before migrations", () => {
     db.close();
   });
 
+  it("leaves nothing behind of a copy that stopped part way", () => {
+    const { dir, file, db } = database(1);
+    const unfinished = () => fs.readdirSync(dir).filter(name => name.includes(".partial"));
+    const journal = `${file}.pre-migration.partial-journal`;
+    // SQLite leaves the journal of a copy it ran out of space for.
+    const prepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => sql.startsWith("VACUUM")
+      ? { run: () => { fs.writeFileSync(journal, ""); throw new Error("database or disk is full"); } }
+      : prepare(sql)) as typeof db.prepare;
+    expect(backupBeforeMigrations(db, file, 5)).toBeNull();
+    expect(unfinished()).toEqual([]);
+    // A kill skips that cleanup, so the next copy starts with it.
+    db.prepare = prepare;
+    fs.writeFileSync(journal, "");
+    expect(backupBeforeMigrations(db, file, 5)).not.toBeNull();
+    db.close();
+    expect(unfinished()).toEqual([]);
+  });
+
   it("copies a v49 database before v50 extends its settings table", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-migration-backup-"));
     dirs.push(dir);
