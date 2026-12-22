@@ -16,6 +16,7 @@
     "./remote-host": "./src/remote-host.ts",
     "./remote-pairing": "./src/remote-pairing.ts",
     "./remote-agents": "./src/remote-agents.ts",
+    "./remote-history": "./src/remote-history.ts",
     "./remote-scripts": "./src/remote-scripts.ts",
     "./remote-repositories": "./src/remote-repositories.ts",
     "./remote-authority": "./src/remote-authority.ts",
