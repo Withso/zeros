@@ -19,7 +19,10 @@ const ENGINE_KEY = "engineAfterQuit";
 export function installQuitConfirm(stopEngine?: () => Promise<void>): void {
   installQuitConfirmHost({
     ...(stopEngine ? { engine: {
-      remembered: getAppSetting(ENGINE_KEY) === "stop" ? "stop" as const : "keep" as const,
+      remembered: () => {
+        const choice = getAppSetting(ENGINE_KEY);
+        return choice === "stop" || choice === "keep" ? choice : null;
+      },
       remember: choice => setAppSetting(ENGINE_KEY, choice),
       stop: stopEngine,
     } } : {}),

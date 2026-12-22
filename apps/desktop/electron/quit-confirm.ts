@@ -1,7 +1,8 @@
 /** Asks before a quit while Local agents are working. The app window reports how
  * many Local chats are working; cloud work runs on its VM and never counts.
  * Quitting stops those agents unless the engine outlives the app. Then the
- * person chooses to keep it running or to stop it with the app.
+ * person chooses to keep it running or to stop it with the app: the first
+ * quit always asks, and later ones follow the last answer.
  * Electron-free, so the updater can mark its own restart without importing the
  * app, and the decision can be tested without a window. */
 
@@ -16,7 +17,8 @@ export type EngineOnQuit = "keep" | "stop";
 
 /** Present when the engine keeps running after the app quits. */
 export interface QuitEngineHost {
-  remembered: EngineOnQuit;
+  /** The last answer; null until the person gave one. */
+  remembered(): EngineOnQuit | null;
   remember(choice: EngineOnQuit): void;
   /** Resolves once the engine saved its work and exited; rejects while it still runs. */
   stop(): Promise<void>;
@@ -47,9 +49,8 @@ export function quitConfirmDetail(count: number): string {
 }
 
 export function quitEngineDetail(count: number, stopFailed: boolean): string {
-  const agents = count === 1 ? "1 agent is still working." : `${count} agents are still working.`;
-  if (stopFailed) return `The engine couldn't finish saving, so it is still running.${count ? " " + agents : ""}`;
-  return `${agents} The engine can keep running after Zeros quits.`;
+  const agents = count === 0 ? "" : count === 1 ? "1 agent is still working. " : `${count} agents are still working. `;
+  return agents + (stopFailed ? "The engine couldn't finish saving, so it is still running." : "The engine can keep running after Zeros quits.");
 }
 
 export function installQuitConfirmHost(next: QuitConfirmHost, initiallyAsking: boolean): void {
@@ -92,12 +93,13 @@ export function holdQuitForConfirm(event: { preventDefault(): void }): boolean {
   // A second Cmd-Q while the confirm is open is the answer.
   const unasked = dialogOpen || skipping || !asking || working === 0 || !host;
   if (host?.engine && !dialogOpen && !skipping) {
-    if (unasked && host.engine.remembered === "keep") {
+    const remembered = host.engine.remembered();
+    if (unasked && remembered === "keep") {
       proceeding = true;
       return false;
     }
     event.preventDefault();
-    if (unasked) void stopEngine(host, host.engine);
+    if (unasked && remembered === "stop") void stopEngine(host, host.engine);
     else void askEngine(host, host.engine, false);
     return true;
   }
@@ -131,11 +133,8 @@ async function askEngine(current: QuitConfirmHost, engine: QuitEngineHost, stopF
     dialogOpen = false;
   }
   if (!answer.quit || proceeding) return;
-  if (answer.dontAskAgain) {
-    engine.remembered = answer.stopEngine ? "stop" : "keep";
-    engine.remember(engine.remembered);
-    setAskingBeforeQuit(false);
-  }
+  engine.remember(answer.stopEngine ? "stop" : "keep");
+  if (answer.dontAskAgain) setAskingBeforeQuit(false);
   if (answer.stopEngine) return stopEngine(current, engine);
   proceeding = true;
   current.quit();
