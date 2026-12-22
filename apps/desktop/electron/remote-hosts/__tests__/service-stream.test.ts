@@ -301,7 +301,7 @@ describe("chats kept on this device", () => {
     const draft = { do: "save" as const, operationId: uuid(93), text: "later" };
     expect(await restarted.devicePrompts(OWNER, chat, draft)).toEqual({ ok: false, reason: "not-connected" });
     expect(await restarted.savedChats(SECOND)).toEqual({ ok: false, reason: "not-authorized" });
-    expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [{ ...chat, ...names, organizationId: uuid(77) }] } });
+    expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [{ ...chat, ...names, savedAt: world.h.clock.now, organizationId: uuid(77) }] } });
     expect(await restarted.devicePrompts(OWNER, chat, draft)).toMatchObject({ ok: true, result: { prompts: [{ text: "later", state: "unsent" }] } });
     expect(await restarted.connect(OWNER, HOST)).toEqual({ ok: true });
     await expect.poll(async () => ((await restarted.devicePrompts(OWNER, chat, { do: "list" })).result as { prompts: { state: string }[] }).prompts[0]?.state).not.toBe("unsent");

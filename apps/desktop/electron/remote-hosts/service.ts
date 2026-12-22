@@ -515,7 +515,7 @@ export class RemoteHostsService {
         if (!this.sessions.has(hostId) && !this.opened.has(key)) this.opened.set(key, { account, repositoryId, bindingGeneration, accessRevision, saved: true });
       }
       this.watchExpiry();
-      return { ok: true, result: { chats: chats.map(({ scope: { hostId, workspaceId, chatId }, names }) => ({ hostId, workspaceId, chatId, ...names })) } };
+      return { ok: true, result: { chats: chats.map(({ scope: { hostId, workspaceId, chatId }, names, savedAt }) => ({ hostId, workspaceId, chatId, savedAt, ...names })) } };
     } catch {
       return refuse("unavailable");
     }

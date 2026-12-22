@@ -101,7 +101,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
         dismiss: async (...args) => app.dismiss(caller, ...args),
         prompts: async (...args) => app.devicePrompts(caller, ...args),
         history: async action => action.do === "keep" ? app.keepHistory(caller, action.on) : action.do === "clear" ? app.clearHistory(caller)
-          : action.do === "state" ? app.historyState(caller) : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page),
+          : action.do === "state" ? app.historyState(caller) : action.do === "list" ? app.savedChats(caller) : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page, action.names),
         answer: async () => { throw new Error("Unexpected permission request"); },
       },
     });
@@ -459,9 +459,14 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       opened.app.contentsEnded(caller.contents);
       const stopped = await start();
       await stopped.bridge.refresh();
+      cleanup.push(stopped.bridge.rows.subscribe(() => {}));
+      await expect.poll(() => stopped.bridge.rows.view(), { timeout: 10_000 }).toMatchObject([
+        { key, repository: { repositoryId: "web" }, organizationId: null, saved: [{ key: chatKey, title: "Synthetic turn", agentId: "opencode" }] },
+      ]);
       expect((await stopped.bridge.savedMessages(chatKey))?.map(message => message.id)).toEqual(readable);
       expect(await stopped.bridge.keepChats(false)).toBe(true);
       expect(await stopped.bridge.savedMessages(chatKey)).toBeNull();
+      await expect.poll(() => stopped.bridge.rows.view()).toEqual([]);
       expect(await stopped.bridge.offlineChats()).toEqual({ on: false, count: 0, bytes: 0 });
       await expect(stopped.bridge.workspaces(hostId)).rejects.toThrow();
       expect(stopped.app.hosts(caller).hosts).toMatchObject([{ hostId, connected: false, state: null }]);

@@ -188,7 +188,7 @@ export interface StoredHistoryCache extends DeviceHistoryCache {
   /** What is saved for an owner, also what no longer opens. One that can't be read is left out. */
   saved(owner: HistoryOwner): Promise<readonly WorkspaceScope[]>;
   /** Those that open now and have names. */
-  named(owner: HistoryOwner): Promise<readonly { scope: WorkspaceScope; names: SavedNames; openUntil?: number }[]>;
+  named(owner: HistoryOwner): Promise<readonly { scope: WorkspaceScope; names: SavedNames; savedAt: number; openUntil?: number }[]>;
 }
 
 type StoredPrompt = DevicePrompt & { receiptHeld?: true };
@@ -478,7 +478,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     },
     saved: owner => protect(async () => (await held(owner)).map(row => row.scope)),
     named: owner => protect(async () => (await held(owner)).flatMap(row => row.names && opens(row)
-      ? [{ scope: row.scope, names: row.names, ...(row.openUntil !== undefined && { openUntil: row.openUntil }) }] : [])),
+      ? [{ scope: row.scope, names: row.names, savedAt: row.savedAt, ...(row.openUntil !== undefined && { openUntil: row.openUntil }) }] : [])),
     read: scope => protect(async () => {
       const entry = record(scope, "history");
       const value = kept() ? readPrivateFile(entry.file) : null;

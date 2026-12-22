@@ -17,7 +17,7 @@ import {
 } from "../../platform/bridge/remote-host-bridge";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { forgetRemoteWorkspaces } from "./open-remote-workspace";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces } from "./open-remote-workspace";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -134,7 +134,11 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     if (!live) return;
     bridge.apply(message);
     // Forgetting a computer, or losing one workspace on it, takes what it sent out of the window.
-    if (message.kind === "hosts") forgetRemoteWorkspaces(({ hostId }) => bridge.host(hostId) !== undefined);
+    if (message.kind === "hosts") {
+      forgetRemoteWorkspaces(({ hostId }) => bridge.host(hostId) !== undefined);
+      hideExpiredRemoteWorkspaces(bridge);
+      void confirmRemoteWorkspaces(bridge);
+    }
     if (message.kind === "access") forgetRemoteWorkspaces(({ hostId, workspaceId }) => hostId !== message.hostId || !message.removed.includes(workspaceId));
     pairing.apply(message);
   }).then(stop => {

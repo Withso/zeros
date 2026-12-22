@@ -138,15 +138,15 @@ export class SavedHistory {
   }
 
   /** The saved chats that open without a connection. */
-  async list(fits: (scope: RemoteScope) => boolean): Promise<{ scope: RemoteScope; names: SavedNames }[]> {
+  async list(fits: (scope: RemoteScope) => boolean): Promise<{ scope: RemoteScope; names: SavedNames; savedAt: number }[]> {
     const accountId = this.deps.account(), cache = this.on && this.settled() ? this.deps.cache() : undefined;
     if (accountId === undefined || !cache) return [];
-    const chats: { scope: RemoteScope; names: SavedNames }[] = [];
-    for (const { scope, names, openUntil } of await cache.named({ accountId })) {
+    const chats: { scope: RemoteScope; names: SavedNames; savedAt: number }[] = [];
+    for (const { scope, names, savedAt, openUntil } of await cache.named({ accountId })) {
       if (scope.placement !== "remote" || !this.savesFor(scope.hostId) || !fits(scope)) continue;
       // After a restart the computer's own word on this is only in what was saved.
       if (openUntil !== undefined && !this.hosts.has(scope.hostId)) this.hosts.set(scope.hostId, { prohibited: false, openUntil });
-      chats.push({ scope, names });
+      chats.push({ scope, names, savedAt });
     }
     return chats;
   }
