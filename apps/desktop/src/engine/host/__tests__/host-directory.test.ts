@@ -1,3 +1,5 @@
+import { HostAdminChannel } from "../admin-channel";
+import { runHostCli } from "../cli";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import * as fs from "node:fs";
@@ -740,6 +742,144 @@ it.each([403, 410])("asks at least every five minutes while it is refused with %
 });
 
 describe("a personal machine", () => {
+  it("keeps personal projects bound to the same device, owner, machine and workspace restriction across restart", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers, repositories } = host.services;
+    const other = generateDeviceKey().signer.publicKey;
+    host.plane.publish({ members: [{ ...host.plane.facts.members[0]!, devices: [host.devices.arun, other] }] });
+    await answered(host);
+    const device = controllers.register({ deviceKey: other, displayName: "Phone", repositories: { web: ["read"] }, ownWorkspaces: true });
+    const id = device.controllerId;
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ["read"] });
+    const repo = tempDir("zhd-owned-");
+    cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+    execFileSync("git", ["init", "-q", repo]);
+    repositories.approve("notes", repo);
+    expect(controllers.grant(host.people.arun.controllerId)?.repositories).not.toHaveProperty("notes");
+    await host.running.stop();
+    const restarted = await host.serve();
+    const grants = restarted.services.controllers;
+    const extra = () => grants.grant(id)?.repositories.notes;
+    expect(extra()).toEqual(["read"]);
+    expect(grants.list().find(row => row.controllerId === id)?.ownWorkspaces).toBe(true);
+    const db = restarted.profile.hostDb;
+    for (const [column, original] of [["machine_id", MACHINE], ["owner_id", ARUN]]) {
+      db.prepare(`UPDATE host_personal_projects SET ${column} = ?`).run(randomUUID());
+      expect(extra()).toBeUndefined();
+      db.prepare(`UPDATE host_personal_projects SET ${column} = ?`).run(original);
+      expect(extra()).toEqual(["read"]);
+    }
+    db.prepare("UPDATE host_personal_projects SET capabilities = ?").run(JSON.stringify(["read", "edit"]));
+    expect(extra()).toBeUndefined();
+    new HostDirectoryStore(db).release(Date.now());
+    expect(db.prepare("SELECT 1 FROM host_personal_projects").get()).toBeUndefined();
+  });
+
+  it("previews all personal projects before accepting a yes on the host, preserving narrower grants", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers, repositories } = host.services;
+    for (const name of ["notes", "private"]) {
+      const repo = tempDir("zhd-personal-");
+      cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+      execFileSync("git", ["init", "-q", repo]);
+      repositories.approve(name, repo);
+    }
+    const id = host.people.arun.controllerId;
+    controllers.regrant(id, { repositories: { web: ALL, private: ["read"] } });
+    const channel = new HostAdminChannel({ profileRoot: host.dir, runtimeDir: host.profile.layout.runtimeDir,
+      admin: host.services.admin, status: () => { throw new Error("Unexpected status"); } });
+    await channel.start();
+    cleanups.push(() => channel.stop());
+    const output: string[] = [];
+    const command = (args: string[], answer = "") => runHostCli(["devices", "projects", id, "--profile", host.dir, ...args], {
+      io: { out: line => output.push(line), err: line => output.push(line) },
+      prompt: async () => {
+        expect(output.join(" ")).toContain("notes");
+        expect(output.join(" ")).toContain("later");
+        expect(controllers.grant(id)?.repositories).not.toHaveProperty("notes");
+        return answer;
+      },
+    });
+    const enable = ["--all-personal", "--grant", "read,edit"];
+    expect(await command(enable, "no")).not.toBe(0);
+    expect(controllers.grant(id)?.repositories).not.toHaveProperty("notes");
+    expect(await command(enable, "yes")).toBe(0);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read"], notes: ["read", "edit"] });
+    controllers.regrant(id, { repositories: { web: ALL, private: ["read", "create-workspace"] } });
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read", "create-workspace"], notes: ["read", "edit"] });
+    expect(await command([])).toBe(0);
+    expect(await command(["--selected"])).toBe(0);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read", "create-workspace"] });
+    expect(await command(enable, "yes")).toBe(0);
+    controllers.regrant(id, { repositories: { web: ["read"] } });
+    expect(controllers.personalProjects(id).capabilities).toBeNull();
+    controllers.regrant(id, { repositories: { web: ALL } });
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL });
+  });
+
+  it("limits all personal projects to the owner's listed device and ends only the turns it added", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers, repositories } = host.services;
+    const principal = host.people.arun, id = principal.controllerId;
+    const approve = (name: string) => {
+      const repo = tempDir("zhd-project-");
+      cleanups.push(() => fs.rmSync(repo, { recursive: true, force: true }));
+      execFileSync("git", ["init", "-q", repo]);
+      repositories.approve(name, repo);
+    };
+    approve("notes");
+    const preview = controllers.personalProjects(id);
+    expect(preview).toMatchObject({ covered: ["notes"], selected: ["web"], capabilities: null });
+    expect(() => controllers.personalProjects(host.people.priya.controllerId)).toThrow(/listed/);
+    approve("later");
+    expect(() => controllers.personalProjects(id, { preview: preview.preview, capabilities: ALL })).toThrow(/changed/);
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL });
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ALL });
+    approve("new");
+    expect(controllers.grant(id)).toMatchObject({ epoch: 1, repositories: { web: ALL, notes: ALL, later: ALL, new: ALL } });
+    expect(controllers.grant(host.people.priya.controllerId)?.repositories).toEqual({ web: ALL });
+    const existing = await turnOf(host, principal, await workspaceOf(host, principal));
+    const made = await run(host, principal, "workspace.create", repoDestination("new"), {});
+    if (!made.ok) throw new Error(made.reason);
+    const extra = await turnOf(host, principal, (made.result as { workspaceId: string }).workspaceId);
+    controllers.personalProjects(id, null);
+    await vi.waitFor(() => expect(host.port.cancels).toEqual([extra.turnId]));
+    expect(host.port.turns.get(existing.turnId)?.running).toBe(true);
+    expect(controllers.grant(id)).toMatchObject({ epoch: 1, repositories: { web: ALL } });
+    expect(controllers.grant(id)?.repositories).toEqual({ web: ALL });
+  });
+
+  it("rejects all personal projects on an organization machine", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    expect(() => host.services.controllers.personalProjects(host.people.arun.controllerId)).toThrow(/organization/);
+  });
+
+  it("never expands a pairing or carries all personal projects past removal and re-registration", async () => {
+    const host = await enrolledHost({ kind: "personal" });
+    await answered(host);
+    const { controllers } = host.services, id = host.people.arun.controllerId;
+    controllers.regrant(id, { repositories: { web: ["read"] } });
+    const preview = controllers.personalProjects(id).preview;
+    expect(() => controllers.personalProjects(id, { preview, capabilities: ["read", "edit"] })).toThrow(/pairing/);
+    controllers.personalProjects(id, { preview, capabilities: ["read"] });
+    const saved = () => host.profile.hostDb.prepare("SELECT count(*) FROM host_personal_projects").pluck().get();
+    expect(saved()).toBe(1);
+    const members = host.plane.facts.members;
+    host.plane.publish({ members: [{ ...members[0]!, devices: [] }] });
+    await answered(host);
+    expect(saved()).toBe(0);
+    host.plane.publish({ members });
+    await answered(host);
+    expect(controllers.personalProjects(id).capabilities).toBeNull();
+    controllers.personalProjects(id, { preview: controllers.personalProjects(id).preview, capabilities: ["read"] });
+    controllers.revoke(id);
+    expect(saved()).toBe(0);
+  });
+
   it("gives its owner every workspace it had, for all their devices, and never runs out", async () => {
     const earlier = randomUUID();
     const host = await enrolledHost({

@@ -1,3 +1,4 @@
+import type { PersonalProjectChoice } from "./personal-projects";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -43,6 +44,7 @@ const USAGE = `Usage:
   zeros host stop --profile <dir>
   zeros host status --profile <dir> [--json]
   zeros host grants list --profile <dir> [--json]
+  zeros host devices projects <controller-id> [--all-personal [--grant <capability,...>] | --selected] --profile <dir>
   zeros host grants revoke <controller-id> --profile <dir>
   zeros host pair <comparison-code> --profile <dir> [--own-workspaces]
   zeros host pairing review --profile <dir>
@@ -66,6 +68,7 @@ type Command =
   | { kind: "stop"; profile: string }
   | { kind: "status"; profile: string; json: boolean }
   | { kind: "grants-list"; profile: string; json: boolean }
+  | { kind: "device-projects"; profile: string; controllerId: string; mode: "show" | "all" | "selected"; capabilities?: RemoteCapability[] }
   | { kind: "grants-revoke"; profile: string; controllerId: string }
   | { kind: "pairing-review"; profile: string }
   | { kind: "repositories-list"; profile: string; json: boolean }
@@ -88,6 +91,7 @@ export function parseHostArgs(args: readonly string[]): Command {
   let profile: string | undefined;
   let json = false;
   let none = false;
+  let projects: "all" | "selected" | undefined;
   let grant: string | undefined;
   const sources: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -105,6 +109,8 @@ export function parseHostArgs(args: readonly string[]): Command {
       if (arg === "--source") sources.push(value);
       else grant = value;
       index += 1;
+    } else if (!projects && (arg === "--all-personal" || arg === "--selected")) {
+      projects = arg === "--selected" ? "selected" : "all";
     } else if (arg === "--none" && !none) {
       none = true;
     } else if (arg === "--json") {
@@ -121,6 +127,13 @@ export function parseHostArgs(args: readonly string[]): Command {
     if (profile === undefined) throw new UsageError("--profile is required.");
     return path.resolve(profile);
   };
+  if (projects || (verb === "devices" && sub === "projects")) {
+    if (verb !== "devices" || sub !== "projects" || !target || !UUID.test(target) || rest.length || json || none || sources.length ||
+        (grant !== undefined && projects !== "all")) throw new UsageError("Choose one paired controller and one project setting.");
+    const capabilities = grant === undefined ? undefined : parseCapabilities(grant);
+    if (capabilities === null || capabilities?.length === 0) throw new UsageError("Choose one or more valid capabilities.");
+    return { kind: "device-projects", profile: needProfile(), controllerId: target, mode: projects ?? "show", capabilities };
+  }
   if (verb === "clone-key" && !json && !none && !sources.length && !grant && !rest.length) {
     if (sub === "set" && target) return { kind: "clone-key", profile: needProfile(), file: path.resolve(target) };
     if (!target && (sub === "show" || sub === "clear"))
@@ -242,6 +255,8 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
       }
       case "status":
         return await status(command.profile, command.json, io);
+      case "device-projects":
+        return await deviceProjects(command, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined));
       case "grants-list":
         return await grantsList(command.profile, command.json, io);
       case "grants-revoke":
@@ -420,6 +435,40 @@ function describeGrant(grant: ListedController): string {
     : grant.expiresAt !== undefined ? `expires ${new Date(grant.expiresAt).toISOString()}` : "no expiry";
   const scope = grant.ownWorkspaces ? "  own workspaces only" : "";
   return `${grant.controllerId}  epoch ${grant.epoch}  ${state}${scope}  ${access}`;
+}
+
+async function deviceProjects(command: Extract<Command, { kind: "device-projects" }>, io: HostCliIo, prompt?: HostCliDeps["prompt"]) {
+  const { profile, controllerId, mode } = command;
+  const ask = async (choice?: PersonalProjectChoice) => {
+    const outcome = await withGrants(profile, dir => callHostAdmin(dir, { op: "devices.projects", controllerId, choice }),
+      controllers => controllers.personalProjects(controllerId, choice));
+    if ("offline" in outcome) return outcome.offline;
+    const reply = outcome.online;
+    if (!reply.ok || !("projects" in reply)) throw new Error(!reply.ok && reply.message || "This host cannot change personal projects.");
+    return reply.projects;
+  };
+  if (mode === "selected") {
+    await ask(null);
+    io.out("Only separately granted repositories remain available. Work that depended on this setting stops.");
+    return HOST_CLI_EXIT.ok;
+  }
+  const view = await ask();
+  io.out(`Device ${controllerId}: ${view.capabilities ? "all personal projects (" + view.capabilities.join(", ") + ")" : "selected projects"}.`);
+  io.out(`Separate grants stay unchanged: ${view.selected.join(", ") || "none"}.`);
+  if (view.capabilities || mode === "all") {
+    io.out(view.covered.length ? `This adds ${view.covered.join(", ")}.` : "No additional repositories are approved yet.");
+    io.out("This includes repositories you approve later on this personal computer.");
+    io.out(view.ownWorkspaces ? OWN_WORKSPACES_NOTICE : REMOTE_READ_SCOPE_NOTICE);
+  }
+  if (mode === "show") return HOST_CLI_EXIT.ok;
+  if (!prompt) throw new Error("Use an interactive terminal to confirm access to personal projects.");
+  const capabilities = command.capabilities ?? parseCapabilities(await prompt(`Choose permissions (${RemoteCapabilitySchema.options.join(", ")}): `));
+  if (!capabilities?.length) throw new Error("Choose one or more valid capabilities.");
+  const answer = await prompt(`Allow ${capabilities.join(", ")} on all these projects, now and later? Type yes to approve: `);
+  if (answer.trim() !== "yes") throw new Error("Access unchanged.");
+  await ask({ capabilities, preview: view.preview });
+  io.out("Allowed all personal projects on this device.");
+  return HOST_CLI_EXIT.ok;
 }
 
 async function grantsList(profile: string, json: boolean, io: HostCliIo, devicesOnly = false): Promise<number> {

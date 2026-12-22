@@ -1109,6 +1109,44 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       );
     `,
   },
+  {
+    version: 22,
+    name: "personal projects on a paired device",
+    sql: `
+      CREATE TABLE host_personal_projects (
+        controller_id TEXT PRIMARY KEY REFERENCES host_controllers(controller_id),
+        machine_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        capabilities TEXT NOT NULL CHECK (json_valid(capabilities) AND json_type(capabilities) = 'array'
+          AND json_array_length(capabilities) BETWEEN 1 AND 7),
+        confirmed_at INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_personal_projects_follow AFTER UPDATE OF revoked_at, repositories ON host_controllers
+        WHEN NEW.revoked_at IS NOT NULL OR NEW.repositories IS NOT OLD.repositories
+        BEGIN
+          DELETE FROM host_personal_projects WHERE controller_id = NEW.controller_id AND (
+            NEW.revoked_at IS NOT NULL OR NOT EXISTS (
+              SELECT 1 FROM json_each(NEW.repositories) grant_row WHERE NOT EXISTS (
+                SELECT value FROM json_each(host_personal_projects.capabilities)
+                EXCEPT SELECT value FROM json_each(grant_row.value)
+              )
+            )
+          );
+        END;
+      CREATE TRIGGER host_personal_projects_release AFTER DELETE ON host_directory
+        BEGIN DELETE FROM host_personal_projects; END;
+      -- A removed device cannot regain this choice by being listed again.
+      CREATE TRIGGER host_personal_projects_listed AFTER UPDATE OF document ON host_directory
+        BEGIN
+          DELETE FROM host_personal_projects
+          WHERE machine_id IS NOT NEW.machine_id OR machine_id IS NOT json_extract(NEW.document, '$.machine.machineId')
+            OR owner_id IS NOT json_extract(NEW.document, '$.machine.ownerId')
+            OR json_extract(NEW.document, '$.machine.kind') IS NOT 'personal'
+            OR NOT EXISTS (SELECT 1 FROM host_controllers c, json_each(NEW.document, '$.members[0].devices') d
+              WHERE c.controller_id = host_personal_projects.controller_id AND c.device_key = d.value);
+        END;
+    `,
+  },
 ]);
 
 /** Commit before signing. A crash after allocation skips a number, never

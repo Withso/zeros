@@ -1,3 +1,4 @@
+import { PersonalProjectChoiceSchema, type PersonalProjectView } from "./personal-projects";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -72,6 +73,7 @@ export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; stopping: true }
   | { ok: true; grants: ListedController[] }
+  | { ok: true; projects: PersonalProjectView }
   | { ok: true; grant: RemoteGrant | null }
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
@@ -118,6 +120,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("stop") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
+  z.strictObject({ ...envelope, op: z.literal("devices.projects"), controllerId: uuid, choice: PersonalProjectChoiceSchema.optional() }),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("pairing.pending") }).strict(),
   z.object({
@@ -397,6 +400,13 @@ export class HostAdminChannel {
             this.deps.prepareUpdate?.() === true ? { ok: true, stopping: true } : { ok: false, reason: "not-available" };
         case "status":
           return { ok: true, status: this.deps.status() };
+        case "devices.projects":
+          if (!this.deps.admin.personalProjects) return { ok: false, reason: "not-available" };
+          try {
+            return { ok: true, projects: this.deps.admin.personalProjects(request.controllerId, request.choice) };
+          } catch (error) {
+            return { ok: false, reason: "invalid-grant", message: (error as Error).message };
+          }
         case "grants.list":
           return { ok: true, grants: this.deps.admin.listControllers() };
         case "grants.revoke": {
