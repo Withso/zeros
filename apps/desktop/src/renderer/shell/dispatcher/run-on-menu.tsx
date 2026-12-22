@@ -1,8 +1,9 @@
 import { Check, ChevronDown, Cloud, Laptop, Server } from "lucide-react";
 import { useSyncExternalStore } from "react";
+import { machineShownHere } from "../../features/remote-hosts/machine-owner";
 import { machineOwner } from "../../features/remote-hosts/remote-create-here";
 import { remoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
-import { getActiveOrganizationIdSnapshot, useTeams } from "../../features/team/team-store";
+import { useTeams } from "../../features/team/team-store";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { Button } from "../../shared/ui/primitives/button";
 import {
@@ -22,12 +23,12 @@ export function RunOnMenu({ machines, value, disabled, onPlacement, onMachine }:
   onPlacement(placement: CreatePlacement): void;
   onMachine(machine: RemoteMachine): void;
 }) {
-  const { me } = useTeams(), active = getActiveOrganizationIdSnapshot();
+  const { me } = useTeams();
   useSyncExternalStore(onRemoteRouterChange, () => JSON.stringify(machines.map(machineOwner)), () => "");
   /** Its workspaces show only under their own owner, so a new one would vanish here. */
   const elsewhere = (machine: RemoteMachine) => {
     const owner = machineOwner(machine);
-    return owner === active ? undefined : owner ? `In ${(me?.organizations ?? me?.teams)?.find(row => row.id === owner)?.name ?? "another organization"}` : owner === null ? "In Personal" : "";
+    return machineShownHere(owner) ? undefined : owner ? `In ${(me?.organizations ?? me?.teams)?.find(row => row.id === owner)?.name ?? "another organization"}` : owner === null ? "In Personal" : "";
   };
   const selected = typeof value === "string" ? placements.find(p => p.key === value)! : { Icon: Server, label: value.name };
   return (
