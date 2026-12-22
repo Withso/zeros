@@ -10,7 +10,8 @@ import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope }
 import { changeFile } from "./checkout-files";
 import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
 import { pathspecBatches } from "./checkout-pathspecs";
-import { abortInProgress, concludeMerge, mergeIncoming } from "./checkout-merge";
+import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
+import { finishSequence } from "./checkout-sequence";
 import { HostCheckoutUploads } from "./checkout-uploads";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
@@ -817,6 +818,11 @@ export class RealHostEnginePort implements HostEnginePort {
       const beforeSpawn = () => {
         if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !authorize())
           throw new HostEnginePortError("Checkout or access changed.");
+        if (request.operation === "git.continue" || request.operation === "git.abort") {
+          const file = path.join(proof.admin, PSEUDO_REFS[request.params.kind]);
+          if (dispatched || smallFile(file)?.text.trim() !== request.params.expectedTarget)
+            throw new HostEnginePortError("Git operation changed.");
+        }
         dispatched = true;
       };
       try {
@@ -833,9 +839,16 @@ export class RealHostEnginePort implements HostEnginePort {
             const branch = "zeros/" + scope.workspaceId;
             result = await mergeIncoming(proof.path, "refs/remotes/" + branch, request.params,
               `Merge remote-tracking branch '${branch}'`, beforeSpawn);
-          } else if (request.operation === "git.continue") result = await concludeMerge(proof.path, request.params, beforeSpawn);
-          else result = await abortInProgress(proof.path, request.params, beforeSpawn);
-          if (dispatched && !this.stillOwned(proof)) throw new CheckoutUncertain();
+          } else if (request.operation === "git.continue" && request.params.kind === "merge") {
+            result = await concludeMerge(proof.path, request.params, beforeSpawn);
+          } else {
+            result = await finishSequence(proof, request, beforeSpawn);
+          }
+          if (dispatched && proof.rebasingFrom) {
+            const after = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
+            if (!after || after.path !== proof.path || after.dev !== proof.dev || after.ino !== proof.ino ||
+                after.registration !== proof.registration) throw new CheckoutUncertain();
+          } else if (dispatched && !this.stillOwned(proof)) throw new CheckoutUncertain();
           return result;
         }
         if (request.operation === "git.checkoutBranch") {

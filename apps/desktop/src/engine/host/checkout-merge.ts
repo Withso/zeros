@@ -13,12 +13,12 @@ import { pathspecBatches } from "./checkout-pathspecs";
 type Params<K extends CheckoutWrite["operation"]> = Extract<CheckoutWrite, { operation: K }>["params"];
 type Env = { GIT_INDEX_FILE: string };
 
-const PSEUDO_REFS = { merge: "MERGE_HEAD", rebase: "REBASE_HEAD", "cherry-pick": "CHERRY_PICK_HEAD", revert: "REVERT_HEAD" } as const;
+export const PSEUDO_REFS = { merge: "MERGE_HEAD", rebase: "REBASE_HEAD", "cherry-pick": "CHERRY_PICK_HEAD", revert: "REVERT_HEAD" } as const;
 
 const read = async (root: string, args: string[], env?: Env) =>
   (await runGitRead(root, args, { timeoutMs: 15_000, maxBufferBytes: 16 * 1024 * 1024, env })).stdout;
 
-async function resolve(root: string, name: string): Promise<string | null> {
+export async function resolve(root: string, name: string): Promise<string | null> {
   try { return (await read(root, ["rev-parse", "--verify", "--quiet", name + "^{commit}"])).trim() || null; }
   catch { return null; }
 }
@@ -60,7 +60,7 @@ export async function listFiles(root: string, options: string[], names: string[]
 // target adds even with --no-overwrite-ignore (Git 2.50 ort). Tracked changes were refused first. On a case-insensitive
 // checkout (core.ignorecase) an added path can find a tracked file or folder under another case, as a case-only rename
 // does, so names compare case-insensitively.
-async function untrackedInTheWay(root: string, target: string) {
+export async function untrackedInTheWay(root: string, target: string) {
   const added = (await read(root, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", target, "--"]))
     .split("\0").filter(Boolean);
   const icase = await read(root, ["config", "--bool", "core.ignorecase"]).then(value => value.trim() === "true", () => false);
@@ -94,7 +94,7 @@ async function untrackedInTheWay(root: string, target: string) {
   return { total: all.length, paths, truncated: paths.length < all.length };
 }
 
-async function identity(root: string): Promise<boolean> {
+export async function identity(root: string): Promise<boolean> {
   try {
     await runGit(root, ["var", "GIT_AUTHOR_IDENT"], { timeoutMs: 5_000 });
     await runGit(root, ["var", "GIT_COMMITTER_IDENT"], { timeoutMs: 5_000 });
@@ -166,6 +166,20 @@ async function mergeMessage(root: string, target: string) {
   } catch { return fallback; }
 }
 
+export async function hasConflictMarkers(root: string, env?: Env) {
+  try {
+    await runGitRead(root, ["diff", "--cached", "--check", "--no-color", "--no-ext-diff", "--no-textconv", "--"],
+      { env: { ...env, LC_ALL: "C" }, timeoutMs: 15_000 });
+    return false;
+  } catch (error) {
+    // Git honors conflict-marker-size. Exit 2 also covers unrelated whitespace warnings.
+    if (!(error instanceof GitError) || error.context?.exitCode !== 2) throw error;
+    const output = (error.cause as { stdout?: string })?.stdout;
+    if (!output) throw error;
+    return output.includes("leftover conflict marker");
+  }
+}
+
 /**
  * Records the merge from a copy of the index, so the commit holds exactly the
  * index the controller reviewed. HEAD moves only from the commit it was on.
@@ -186,6 +200,7 @@ export async function concludeMerge(root: string, params: Params<"git.continue">
     // As a Local continue: a merge commits Code and Design together, so its Design registrations must stay consistent.
     const staged = (await read(root, ["diff-index", "--cached", "--name-only", "-z", "--no-renames", head, "--"], snapshot.env))
       .split("\0").filter(Boolean);
+    if (await hasConflictMarkers(root, snapshot.env)) return null;
     await assertDesignCommitMetadata(root, snapshot.env, staged);
     if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
     const tree = (await runGit(root, ["write-tree"], { env: snapshot.env, timeoutMs: 30_000 })).stdout.trim();
@@ -201,14 +216,4 @@ export async function concludeMerge(root: string, params: Params<"git.continue">
   } finally {
     await rm(snapshot.directory, { recursive: true, force: true }).catch(() => {});
   }
-}
-
-export async function abortInProgress(root: string, params: Params<"git.abort">, beforeSpawn: () => void) {
-  const progress = await operationInProgress(root);
-  if (progress?.kind !== params.kind || progress.target !== params.expectedTarget) return null;
-  if (await gitIndexFingerprint(root) !== params.expectedIndexFingerprint) return null;
-  await runGit(root, [params.kind, "--abort"], { beforeSpawn, timeoutMs: 60_000 });
-  const head = await resolve(root, "HEAD");
-  if (!head || await getInProgressState(root)) throw new CheckoutUncertain();
-  return { state: "aborted" as const, kind: params.kind, sha: head };
 }

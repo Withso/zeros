@@ -1418,6 +1418,7 @@ export async function revert(
  *  remaining conflicts as data (not thrown). */
 export async function continueOperation(
   workspaceId: string,
+  beforeSpawn?: (kind: string) => void,
 ): Promise<{ conflicts: string[]; kind: string }> {
   const ws = getWorkspace(workspaceId);
   const kind = await getInProgressState(ws.path);
@@ -1432,6 +1433,7 @@ export async function continueOperation(
   const staged = await runGit(ws.path, ["diff", "--cached", "--name-only", "-z"], { readOnly: true });
   await assertDesignCommitMetadata(ws.path, {}, staged.stdout.split("\0").filter(Boolean));
   const result = await runGit(ws.path, [...NO_EDITOR, kind, "--continue"], {
+    beforeSpawn: beforeSpawn && (() => beforeSpawn(kind)),
     treatAsExpected: ["conflict"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {
@@ -1443,6 +1445,7 @@ export async function continueOperation(
 /** Abort the in-progress merge/rebase/cherry-pick/revert. */
 export async function abortOperation(
   workspaceId: string,
+  beforeSpawn?: (kind: string) => void,
 ): Promise<{ kind: string }> {
   const ws = getWorkspace(workspaceId);
   const kind = await getInProgressState(ws.path);
@@ -1452,7 +1455,7 @@ export async function abortOperation(
       message: "No merge/rebase/cherry-pick/revert is in progress",
     });
   }
-  await runGit(ws.path, [kind, "--abort"]);
+  await runGit(ws.path, [kind, "--abort"], { beforeSpawn: beforeSpawn && (() => beforeSpawn(kind)) });
   return { kind };
 }
 

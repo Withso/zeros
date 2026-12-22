@@ -420,3 +420,111 @@ it("allows conflict repair only on a paused rebase of the registered workspace b
   c.git(c.path, "switch", "--detach", target);
   expect(await rawStatus()).toBeNull();
 }, windowsTimeout(60_000));
+
+type Fixture = Awaited<ReturnType<typeof checkout>>;
+type Kind = "merge" | "rebase" | "cherry-pick" | "revert";
+
+async function paused(kind: Kind, twice = false) {
+  const c = await checkout();
+  const first = c.commitIn(c.path, { "shared.txt": "ours\n" }, "ours");
+  if (kind === "revert" || twice) c.commitIn(c.path, { "shared.txt": "later\n" }, "later");
+  const original = c.head();
+  const target = kind === "revert" ? first : c.publish({ "shared.txt": "incoming\n" });
+  expect(() => c.git(c.path, kind, target)).toThrow();
+  const status = await c.status();
+  expect(status.operation).toEqual({ kind, target: kind === "rebase" ? first : target });
+  const reviewed = { kind, expectedTarget: status.operation!.target, expectedIndexFingerprint: status.indexFingerprint };
+  return { c, original, reviewed };
+}
+
+function dispatch(c: Fixture, operation: string, params: Record<string, unknown>, authorize = () => true) {
+  return c.port.changeCheckout(c.nativeWorkspaceId, "web", { operation, params } as never, authorize, c.scope);
+}
+
+it.each(["merge", "rebase", "cherry-pick", "revert"] as const)("continues the reviewed %s only after resolution", async kind => {
+  const { c, reviewed } = await paused(kind);
+  const head = c.head();
+  expect(await dispatch(c, "git.continue", reviewed)).toEqual({ state: "conflicted", sha: head, conflicts: ["shared.txt"], truncated: false });
+  await c.change("git.stage", { paths: ["shared.txt"] });
+  expect(await dispatch(c, "git.continue", { ...reviewed, expectedIndexFingerprint: (await c.status()).indexFingerprint })).toBeNull();
+  writeFileSync(join(c.path, "shared.txt"), "resolved\n");
+  await c.change("git.stage", { paths: ["shared.txt"] });
+  const ready = { ...reviewed, expectedIndexFingerprint: (await c.status()).indexFingerprint };
+  expect(await dispatch(c, "git.continue", reviewed)).toBeNull();
+  expect(await dispatch(c, "git.continue", { ...ready, expectedTarget: c.base })).toBeNull();
+  let checks = 0;
+  await expect(dispatch(c, "git.continue", ready, () => ++checks === 1)).rejects.toMatchObject({ cause: { message: "Checkout or access changed." } });
+  expect(c.head()).toBe(head);
+  const result = await dispatch(c, "git.continue", ready);
+  expect(result).toEqual({ state: kind === "merge" ? "merged" : "continued", sha: c.head() });
+  expect(c.git(c.path, "show", "HEAD:shared.txt")).toBe("resolved");
+  expect((await c.status()).operation).toBeNull();
+  expect(await dispatch(c, "git.continue", ready)).toBeNull();
+}, windowsTimeout(60_000));
+
+it.each(["rebase", "cherry-pick", "revert"] as const)("aborts only the reviewed %s on its own branch", async kind => {
+  const { c, original, reviewed } = await paused(kind);
+  expect(await dispatch(c, "git.abort", { ...reviewed, kind: "merge" })).toBeNull();
+  expect(await dispatch(c, "git.abort", { ...reviewed, expectedTarget: c.base })).toBeNull();
+  await c.change("git.stage", { paths: ["shared.txt"] });
+  expect(await dispatch(c, "git.abort", reviewed)).toBeNull();
+  const request = { ...reviewed, expectedIndexFingerprint: (await c.status()).indexFingerprint };
+  expect(await dispatch(c, "git.abort", request)).toEqual({ state: "aborted", sha: original, kind });
+  expect(c.head()).toBe(original);
+  expect(c.git(c.path, "status", "--porcelain")).toBe("");
+  expect((await c.status()).operation).toBeNull();
+}, windowsTimeout(60_000));
+
+it("reports a second rebase conflict and refuses the previous resolution", async () => {
+  const { c, reviewed, original } = await paused("rebase", true);
+  writeFileSync(join(c.path, "shared.txt"), "resolved first\n");
+  await c.change("git.stage", { paths: ["shared.txt"] });
+  const next = { ...reviewed, expectedIndexFingerprint: (await c.status()).indexFingerprint };
+  const progress = await dispatch(c, "git.continue", next);
+  expect(progress).toEqual({ state: "conflicted", sha: c.head(), conflicts: ["shared.txt"], truncated: false });
+  const status = await c.status();
+  expect(status.operation).toEqual({ kind: "rebase", target: original });
+  expect(await dispatch(c, "git.abort", next)).toBeNull();
+  expect(await dispatch(c, "git.abort", { kind: "rebase", expectedTarget: original, expectedIndexFingerprint: status.indexFingerprint }))
+    .toEqual({ state: "aborted", kind: "rebase", sha: original });
+}, windowsTimeout(60_000));
+
+it("refuses an unreviewed rebase instruction and never discards a new file on abort", async () => {
+  const c = await checkout();
+  const ours = c.commitIn(c.path, { "shared.txt": "ours\n" }, "ours");
+  const incoming = c.publish({ "shared.txt": "incoming\n", "doomed.txt": null });
+  expect(() => c.git(c.path, "rebase", incoming)).toThrow();
+  const todo = join(c.git(c.path, "rev-parse", "--absolute-git-dir"), "rebase-merge", "git-rebase-todo");
+  writeFileSync(join(c.path, "shared.txt"), "resolved\n");
+  await c.change("git.stage", { paths: ["shared.txt"] });
+  const reviewed = { kind: "rebase", expectedTarget: ours, expectedIndexFingerprint: (await c.status()).indexFingerprint };
+  writeFileSync(todo, "break\n");
+  expect(await dispatch(c, "git.continue", reviewed)).toBeNull();
+  writeFileSync(todo, "");
+  writeFileSync(join(c.path, "doomed.txt"), "new work\n");
+  expect(await dispatch(c, "git.abort", reviewed)).toBeNull();
+  expect(readFileSync(join(c.path, "doomed.txt"), "utf8")).toBe("new work\n");
+  expect(c.head()).toBe(incoming);
+}, windowsTimeout(60_000));
+
+it("does not reset unrelated tracked edits when aborting a rebase", async () => {
+  const { c, reviewed } = await paused("rebase");
+  writeFileSync(join(c.path, "README.md"), "later edit\n");
+  expect(await dispatch(c, "git.abort", reviewed)).toBeNull();
+  expect(readFileSync(join(c.path, "README.md"), "utf8")).toBe("later edit\n");
+}, windowsTimeout(60_000));
+
+it("respects the repository's conflict marker size without blocking ordinary whitespace", async () => {
+  const c = await checkout();
+  c.commitIn(c.path, { "shared.txt": "ours\n", ".gitattributes": "shared.txt conflict-marker-size=5\n" }, "ours");
+  const target = c.publish({ "shared.txt": "incoming\n" });
+  expect(() => c.git(c.path, "cherry-pick", target)).toThrow();
+  expect(readFileSync(join(c.path, "shared.txt"), "utf8")).toContain("<<<<< HEAD");
+  const finish = async () => {
+    await c.change("git.stage", { paths: ["shared.txt"] });
+    return dispatch(c, "git.continue", { kind: "cherry-pick", expectedTarget: target, expectedIndexFingerprint: (await c.status()).indexFingerprint });
+  };
+  expect(await finish()).toBeNull();
+  writeFileSync(join(c.path, "shared.txt"), "resolved  \n");
+  expect(await finish()).toEqual({ state: "continued", sha: c.head() });
+}, windowsTimeout(60_000));
