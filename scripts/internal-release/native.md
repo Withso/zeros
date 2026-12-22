@@ -26,9 +26,11 @@ Use the same prerequisites and disposable account as the shared-host check above
 node scripts/internal-release/native-c.mjs
 ```
 
+To rerun just this test on Windows, open PowerShell in the same checkout under the same test account and repeat the command above. It selects only `native-c.test.mjs`. Keep the same Node, Git and pinned archive. The wrapper creates a fresh short `.zb-<id>` folder under the local user profile and sets the test home, temporary and application data folders together. Let it set `ZEROS_SHARED_RUN` and clean up. Running Vitest directly with a hand-made folder changes the bootstrap environment.
+
 This builds a signed standalone release and runs it through the application service over a loopback Relay. The fixture owns the checkout, Git server, peers and signed personal directory. It records the two devices’ full-terminal and untracked-file consent in the disposable profile while the host is stopped. It runs real OpenCode with a local scripted model and approves only the expected fixture commands. The test kills its own host during a script, checks the captured process tree, restarts the host and checks the original run ID.
 
-Share only the single JSON line. A successful run has `ok: true`, `cleaned: true` and every entry in `checks` true. A false entry failed or was not reached. The separate `ssh` field is true only after an unknown key was refused and a clone succeeded against a temporary loopback OpenSSH server. It says `"not available"` when the system server binary is missing. The runner never enables an OS service or changes account SSH settings. An installed server that fails to start or clone fails the run. The controller stops the run after 13 minutes to leave time for cleanup.
+Share only the single JSON line. A successful run has `ok: true`, `cleaned: true` and every entry in `checks` true. A false entry failed or was not reached. On failure, use `failure.step` and, when present, `operation`, `reason`, and the fixture `file` and `line`. Enrollment, reconnect, access and the SSH check run between `publication` and `files`. The separate `ssh` field is true only after an unknown key was refused and a clone succeeded against a temporary loopback OpenSSH server. It says `"not available"` when the system server binary is missing. The runner never enables an OS service or changes account SSH settings. An installed server that fails to start or clone fails the run. The controller stops the run after 13 minutes to leave time for cleanup.
 
 ## Ubuntu
 

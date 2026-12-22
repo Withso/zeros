@@ -6,8 +6,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runFolder } from "./shared-checks.mjs";
 
+export function nativeCommand(args) {
+  const drop = process.platform === "linux" && existsSync("/usr/bin/setpriv");
+  return drop ? ["/usr/bin/setpriv", "--no-new-privs", "--ambient-caps=-all", "--inh-caps=-all", "--", process.execPath, ...args]
+    : [process.execPath, ...args];
+}
+
 export async function runNative(config, resultFor) {
-  const windows = process.platform === "win32", linux = process.platform === "linux";
+  const windows = process.platform === "win32";
   const cwd = fileURLToPath(new URL("../../", import.meta.url));
   let root, held, child, timer;
   let completed = false, cleaned = false, observed = {};
@@ -30,10 +36,8 @@ export async function runNative(config, resultFor) {
     const env = { ...Object.fromEntries(inherited.filter(key => process.env[key]).map(key => [key, process.env[key]])),
       ZEROS_SHARED_RUN: root, HOME: root, TMPDIR: root, TMP: root, TEMP: root, TSX_DISABLE_CACHE: "1",
       ...(windows && { USERPROFILE: root, APPDATA: join(root, "Roaming"), LOCALAPPDATA: join(root, "Local") }) };
-    const args = ["node_modules/vitest/vitest.mjs", "run", "--config", config];
-    const drop = linux && existsSync("/usr/bin/setpriv");
-    child = spawn(drop ? "/usr/bin/setpriv" : process.execPath,
-      drop ? ["--no-new-privs", "--bounding-set=-all", "--ambient-caps=-all", "--inh-caps=-all", "--", process.execPath, ...args] : args,
+    const [command, ...args] = nativeCommand(["node_modules/vitest/vitest.mjs", "run", "--config", config]);
+    child = spawn(command, args,
       { env, cwd, stdio: "ignore", windowsHide: true, detached: !windows });
     timer = setTimeout(stop, 13 * 60_000);
     process.once("SIGINT", stop);

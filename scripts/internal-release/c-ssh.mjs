@@ -21,14 +21,16 @@ async function portNumber() {
   return port;
 }
 
-export async function cloneOverSsh({ host, first, mark, cleanup }, bare, folder) {
+export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, folder) {
   if (!existsSync(sshd)) return mark("ssh", "not available");
+  step("ssh-keygen");
   const dir = join(host.folder, ".ssh");
   if (windows) createPrivateWindowsProfile(dir);
   else mkdirSync(dir, { mode: 0o700 });
   const file = name => join(dir, name).replaceAll("\\", "/");
   for (const name of ["server", "client"]) execFileSync(keygen, ["-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", file(name)],
     { env: host.env, timeout: 10_000, windowsHide: true, stdio: "ignore" });
+  step("ssh-config");
   const port = await portNumber();
   const git = host.gitBin.replaceAll("\\", "/");
   const repository = bare.replaceAll("\\", "/");
@@ -42,6 +44,7 @@ export async function cloneOverSsh({ host, first, mark, cleanup }, bare, folder)
     'ForceCommand "' + git + '" upload-pack "' + repository + '"',
   ];
   writeFileSync(file("config"), config.join("\n") + "\n", { flag: "wx", mode: 0o600 });
+  step("ssh-listen");
   const server = spawn(sshd, ["-D", "-e", "-f", file("config")], { cwd: dir, env: host.env, windowsHide: true, stdio: "ignore" });
   await once(server, "spawn");
   const exit = once(server, "exit");
@@ -57,14 +60,19 @@ export async function cloneOverSsh({ host, first, mark, cleanup }, bare, folder)
   expect(server.exitCode).toBeNull();
   const source = "ssh://" + userInfo().username + "@127.0.0.1:" + port + "/org/web.git";
   const cli = (...args) => host.cli("host", ...args, "--profile", host.profile);
+  step("ssh-select");
   cli("clone-key", "set", file("client"));
+  step("ssh-grant");
   cli("preparation", "allow", first.controllerId, "--source", source, "--grant", "read,create-workspace");
   const clone = () => first.operate("repository.prepare", { kind: "host", hostId: host.id }, { source });
+  step("ssh-unknown");
   expect(await clone()).toMatchObject({ ok: false, error: { code: "repository-ssh-host-unknown" } });
+  step("ssh-clone");
   writeFileSync(file("known_hosts"), "[127.0.0.1]:" + port + " " + readFileSync(file("server.pub"), "utf8"), { flag: "wx", mode: 0o600 });
   const reply = await clone();
   expect(reply).toMatchObject({ ok: true, result: { origin: "cloned" } });
   expect(readFileSync(join(folder, reply.result.repositoryId, "shared.txt"), "utf8")).toBe("base\n");
+  step("ssh-clear");
   cli("clone-key", "clear");
   mark("ssh");
 }
