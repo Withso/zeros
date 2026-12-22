@@ -11,7 +11,7 @@ import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { changeFile } from "./checkout-files";
-import { branchOrigins } from "./branch-origins";
+import { branchOrigins, sharedGitDir } from "./branch-origins";
 import { branchStart, bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
 import { pathspecBatches } from "./checkout-pathspecs";
@@ -237,7 +237,7 @@ export class RealHostEnginePort implements HostEnginePort {
       throw new HostEnginePortError("This host runs the fixture agent only.");
     const repoRoot = this.repositories.root(input.repositoryId);
     if (!repoRoot) throw new HostEnginePortError("That repository isn't approved on this host.");
-    const shown = await this.shown(repoRoot, input.repositoryId, input.seen);
+    const shown = this.shown(repoRoot, input.repositoryId, input.seen);
     const baseBranch = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
     if (baseBranch === null) throw new HostEnginePortError("That branch isn't here.");
     const created = await createWorkspace({
@@ -783,9 +783,14 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   /** `seen`: the workspaces of this repository a person may see, on a machine they share with others. */
-  private async shown(root: string, repositoryId: string, seen: SeenWorkspaces | undefined): Promise<ShownNames | undefined> {
+  private shown(root: string, repositoryId: string, seen: SeenWorkspaces | undefined): ShownNames | undefined {
     if (!seen) return undefined;
-    const origins = await branchOrigins(root), theirs = new Set<string>(), branch = new Set<string>();
+    const { tag, stash } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
+    return { tag, stash, branches: async () => this.branchesOf(await sharedGitDir(root), repositoryId, seen) };
+  }
+
+  private branchesOf(common: string, repositoryId: string, seen: SeenWorkspaces): ReadonlySet<string> {
+    const origins = branchOrigins(common), theirs = new Set<string>(), branch = new Set<string>();
     for (const { workspaceId, nativeWorkspaceId } of seen) {
       const checkout = getWorkspaceById(nativeWorkspaceId)?.path;
       if (!checkout) continue;
@@ -798,13 +803,14 @@ export class RealHostEnginePort implements HostEnginePort {
         if (origins.madeIn(name) === checkout && !this.repositories.refs.owns({ repositoryId, workspaceId }, "branch", name)) this.repositories.refs.record({ repositoryId, workspaceId }, "branch", name);
       }
     }
-    const { branch: recorded, ...others } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
+    const { branch: recorded } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
     // A name can be deleted with Git and used again by someone else: a record is good only for the branch it was made for.
+    // Once Git no longer says when that was, as after 90 days, only having it open keeps it theirs.
     for (const [name, at] of recorded) {
-      const maker = origins.madeIn(name), created = origins.created(name), since = Math.floor(at / 1000);
-      if (maker ? theirs.has(maker) : created !== null ? created <= since : origins.openedSince(name, since).every(checkout => theirs.has(checkout))) branch.add(name);
+      const maker = origins.madeIn(name), created = origins.created(name);
+      if (maker ? theirs.has(maker) : created !== null && created <= Math.floor(at / 1000)) branch.add(name);
     }
-    return { ...others, branch };
+    return branch;
   }
 
   async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces) {
@@ -817,7 +823,7 @@ export class RealHostEnginePort implements HostEnginePort {
       const ws = getWorkspaceById(nativeWorkspaceId);
       if (!ws || !current()) throw new HostEnginePortError("Checkout changed.");
       return allChangesFloor(ws);
-    }, await this.shown(proof.path, repositoryId, seen));
+    }, this.shown(proof.path, repositoryId, seen));
     return this.stillOwned(proof) && current() ? result : null;
   }
 
@@ -906,7 +912,7 @@ export class RealHostEnginePort implements HostEnginePort {
           const ref = "refs/heads/" + name;
           const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
           await read("check-ref-format", ref);
-          const shown = await this.shown(proof.path, repositoryId, scope?.seen);
+          const shown = this.shown(proof.path, repositoryId, scope?.seen);
           const start = shown && await branchStart(proof.path, shown, name);
           if (start === null || (start && start !== ref && await read("rev-parse", "--verify", start) !== expectedTarget)) return null;
           const branch = await read("symbolic-ref", "--quiet", "HEAD");
