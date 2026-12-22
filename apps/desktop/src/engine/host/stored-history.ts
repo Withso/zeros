@@ -15,7 +15,7 @@ import { projectHistoryRow, type HistoryProtection } from "./stored-history-row"
 type Scope = { workspaceId: string; nativeWorkspaceId: string; bindingGeneration: number };
 type Source = HostPathRoots & { localId: string };
 type Dependencies = {
-  resolve(nativeWorkspaceId: string, chatId: string): Source | null;
+  resolve(nativeWorkspaceId: string, chatId: string, workspaceId: string): Source | null;
   tripwire: HistoryProtection;
   notify(event: RemoteHistoryEvent): void;
 };
@@ -46,7 +46,7 @@ export class StoredChatHistory {
     if (this.watches.size >= MAX_CHATS) this.watches.values().next().value!.stop();
     const watch: Watch = {
       workspaceId: scope.workspaceId, generation: scope.bindingGeneration, localId, cursor: next(), changes: [],
-      current: () => allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId)?.localId === localId,
+      current: () => allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId, scope.workspaceId)?.localId === localId,
       stop: () => {
         unsubscribe();
         clearTimeout(watch.timer);
@@ -84,7 +84,7 @@ export class StoredChatHistory {
   prune() { for (const watch of this.watches.values()) if (!watch.current()) watch.stop(); }
 
   page(scope: Scope, { chatId, limit, beforeMsgId }: RemoteHistoryParams, allowed: () => boolean): RemoteChatHistory | null {
-    const source = allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId);
+    const source = allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId, scope.workspaceId);
     if (!source) return null;
     const { localId } = source, db = openZerosDb();
     flushStreamingChatMessages(localId);
@@ -124,7 +124,7 @@ export class StoredChatHistory {
   }
 
   changes(scope: Scope, { chatId, since }: RemoteHistoryChangesParams, allowed: () => boolean): RemoteChatHistoryChanges | null {
-    const source = allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId);
+    const source = allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId, scope.workspaceId);
     if (!source) return null;
     const watch = this.watches.get(chatId);
     if (!watch || !this.same(watch, scope, source.localId) || !watch.current()) return { chatId, reset: true };
