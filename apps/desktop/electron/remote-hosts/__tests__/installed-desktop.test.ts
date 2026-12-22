@@ -1,0 +1,254 @@
+// The installed, signed-in Dev app on a disposable Mac, opening work a
+// headless host on that Mac made before the app was installed. Everything goes
+// through the app window's own commands. scripts/smoke-installed-engine.mjs
+// covers the app's own engine; installed-local.test.ts covers the same host
+// journey without the app.
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { _electron, type ElectronApplication, type Page } from "@playwright/test";
+import { expect, it } from "vitest";
+import { callHostAdmin } from "../../../src/engine/host/admin-channel";
+import { RemoteHostController } from "../controller";
+import { controllerResources } from "../direct-controller";
+import { openHostAt } from "../local-carrier";
+import type { RemoteCallResult } from "../controller";
+import type { RemoteHostsCaller, RemoteHostsEvent, RemoteHostsService } from "../service";
+import { fixtureSealing } from "./controller-fixtures";
+import { installedDirectHost } from "./installed-direct-host";
+import { installOpenCode } from "./installed-opencode";
+
+/** The repository's own untyped scripts. */
+const script = <T>(name: string) => import(pathToFileURL(resolve("scripts", name)).href) as Promise<T>;
+interface Installed {
+  assertBuild(plist: unknown): void;
+  isolatedEnvironment(root: string, port: number): { data: string; project: string; env: Record<string, string> };
+  reserveMacProfile(fixture: unknown): () => void;
+}
+
+const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
+const caller: RemoteHostsCaller = { contents: 1, document: 1, appWindow: true };
+const HOSTED_SIGN_IN = ["dev-app.zeros.build", "api.workos.com", "forwarder.workos.com", ".authkit.app"];
+
+/** A private file the runner writes once and this test removes as it reads it. */
+async function handedOver<T>(name: string, waitMs: number): Promise<T> {
+  const file = join(process.env.ZEROS_TEST_HANDOVER!, name);
+  await expect.poll(() => existsSync(file), { timeout: waitMs, interval: 1000 }).toBe(true);
+  const stat = lstatSync(file);
+  expect(stat.isFile() && stat.uid === process.getuid!() && (stat.mode & 0o077) === 0).toBe(true);
+  const value = JSON.parse(readFileSync(file, "utf8")) as T;
+  unlinkSync(file);
+  return value;
+}
+
+/** The packaged app under its own profile, and the window commands a person's clicks would send. */
+function desktop(executablePath: string, env: Record<string, string>, cwd: string) {
+  const events: RemoteHostsEvent[] = [];
+  let app: ElectronApplication | undefined;
+  let win: Page | undefined;
+  let closing = false;
+  const invoke = <T>(command: string, args: Record<string, unknown> = {}) => win!.evaluate(
+    ({ command, args }) => (globalThis as unknown as { __ZEROS_NATIVE__: { invoke(name: string, args: unknown): Promise<unknown> } })
+      .__ZEROS_NATIVE__.invoke(command, args), { command, args }) as Promise<T>;
+  const listen = () => win!.evaluate(() => {
+    const scope = globalThis as unknown as {
+      __ZEROS_NATIVE__: { listen(name: string, handler: (event: unknown) => void): unknown };
+      recordRemote(event: unknown): Promise<void>;
+    };
+    scope.__ZEROS_NATIVE__.listen("remote-hosts", event => void scope.recordRemote(event));
+  });
+  const hosts = () => invoke<ReturnType<RemoteHostsService["hosts"]>>("remote_hosts_list");
+  const api = {
+    events, invoke, hosts,
+    get window() { return win!; },
+    get application() { return app!; },
+    async launch() {
+      app = await _electron.launch({ executablePath, env, cwd, timeout: 80_000 });
+      // The first quit asks about the app's own engine. The person keeps it.
+      await app.evaluate(({ dialog, shell }) => {
+        dialog.showMessageBox = (async (...args: unknown[]) => ({
+          response: Math.max(0, (args.at(-1) as { buttons: string[] }).buttons.indexOf("Keep Running")), checkboxChecked: false,
+        })) as typeof dialog.showMessageBox;
+        shell.openExternal = async url => { (globalThis as { openedUrl?: string }).openedUrl = url; };
+      });
+      win = await app.firstWindow({ timeout: 60_000 });
+      await win.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
+      await win.exposeFunction("recordRemote", (event: RemoteHostsEvent) => { events.push(event); });
+      await listen();
+    },
+    async quit() {
+      const child = app!.process();
+      const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
+      await app!.close();
+      await exited;
+      app = win = undefined;
+    },
+    async signIn(account: { email: string; password: string }) {
+      await win!.getByRole("button", { name: "Sign in" }).first().click();
+      const opened = () => app!.evaluate(() => (globalThis as { openedUrl?: string }).openedUrl);
+      await expect.poll(opened, { timeout: 30_000 }).toBeTruthy();
+      const { startEgressGuard } = await script<{ startEgressGuard(options: object): Promise<{ url: string; close(): Promise<void> }> }>("native-alpha/egress.mjs");
+      const { completeHostedSignIn } = await script<{ completeHostedSignIn(input: object): Promise<{ link: string }> }>("native-alpha/signin.mjs");
+      const proxy = await startEgressGuard({ allowed: HOSTED_SIGN_IN });
+      try {
+        const { link } = await completeHostedSignIn({ ...account, authorizeUrl: (await opened())!, proxyUrl: proxy.url });
+        await app!.evaluate(({ app }, url) => { app.emit("open-url", { preventDefault() {} }, url); }, link);
+      } finally { await proxy.close(); }
+      await win!.getByText("Home", { exact: true }).first().waitFor({ timeout: 90_000 });
+    },
+    /** Remote is an internal feature: its switch is a stored preference, and main still checks the account's role. */
+    async turnOnRemote() {
+      await win!.evaluate(() => {
+        const key = "zeros.internalFeatures";
+        const { localStorage: stored } = globalThis as unknown as { localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } };
+        stored.setItem(key, JSON.stringify({ ...JSON.parse(stored.getItem(key) ?? "{}"), remoteWorkspaces: true }));
+      });
+      await win!.reload({ waitUntil: "domcontentloaded" });
+      await win!.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
+      await listen();
+    },
+    attached: (hostId: string, timeout = 60_000) => expect.poll(async () => (await hosts()).hosts, { timeout, interval: 500 })
+      .toMatchObject([{ hostId, carrier: "local", connected: true }]),
+  };
+  const read = async (...args: Parameters<RemoteHostsService["read"]>) => {
+    const [, hostId, operation, destination, params] = args;
+    return invoke<RemoteCallResult>("remote_hosts_read", { hostId, operation, ...(destination ? { destination } : {}), params });
+  };
+  // What installOpenCode's journey needs of the service, sent from the window instead.
+  const service = {
+    read,
+    operate: (...[, hostId, operation, destination, params]: Parameters<RemoteHostsService["operate"]>) =>
+      invoke("remote_hosts_operate", { hostId, operation, destination, params }),
+    pending: (_: RemoteHostsCaller, hostId: string) => invoke("remote_hosts_pending", { hostId }),
+    contentsEnded: () => { closing = true; },
+    async answer(...[, hostId, answer, response]: Parameters<RemoteHostsService["answer"]>) {
+      if (closing) await invoke("remote_hosts_feature", { enabled: false });
+      return invoke("remote_hosts_answer", { hostId, answer, response });
+    },
+    /** After `contentsEnded`: the person quit with an approval waiting, and opened the app again. */
+    async connect(_: RemoteHostsCaller, hostId: string) {
+      if (!closing) return { ok: true };
+      closing = false;
+      await api.quit();
+      await api.launch();
+      await api.attached(hostId);
+      return { ok: true };
+    },
+  } as unknown as RemoteHostsService;
+  return { ...api, get window() { return win!; }, get application() { return app; }, service };
+}
+
+it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in installed app", async () => {
+  expect(process.platform).toBe("darwin");
+  const { assertBuild, isolatedEnvironment, reserveMacProfile } = await script<Installed>("smoke-installed-engine.mjs");
+  const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
+  const contents = join(realpathSync(bundle!), "Contents");
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
+  assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
+  const host = await installedDirectHost({ localModel: true });
+  const openCode = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! });
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
+  const { engineBase } = await pickLocalPorts(randomUUID());
+  const fixture = isolatedEnvironment(root, engineBase);
+  const release = reserveMacProfile(fixture);
+  const { ZEROS_CHANNEL: _, ...env } = fixture.env;
+  const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
+  // The host keeps its own HOME so its provider settings stay disposable. The
+  // app looks in the real one, where a host of this user would have listed itself.
+  const listed = join(host.folder, ".zeros-host", "running");
+  const running = join(homedir(), ".zeros-host", "running");
+  const [registration] = readdirSync(listed);
+  const step = (name: string) => console.log(`[installed-desktop] ${name}`);
+  let earlier: RemoteHostController | undefined;
+  try {
+    const { hostId, profileId } = JSON.parse(host.cli("host", "status", "--json")) as { hostId: string; profileId: string };
+    step("a device paired before the app made work here");
+    earlier = new RemoteHostController({ ...controllerResources(join(host.staging, "earlier"), "earlier", fixtureSealing()), openLocal: () => openHostAt(host.profile) });
+    const paired = await earlier.pair({ carrier: "local", profileId, controllerName: "Earlier", confirmCode: async () => true, onWaiting: view => {
+      void (async () => {
+        for (;;) {
+          const pending = await callHostAdmin(host.profile, { op: "pairing.pending" });
+          const mine = pending.ok && "pairings" in pending ? pending.pairings.find(entry => entry.controllerKey === view.controllerKey && entry.state === "confirmed") : undefined;
+          if (mine) return callHostAdmin(host.profile, { op: "pairing.approve", pairingId: mine.pairingId, repositories: { web: ["read", "edit", "create-workspace"] } });
+        }
+      })();
+    } });
+    expect(paired.ok).toBe(true);
+    const before = await earlier.connect(hostId);
+    if (!before.ok) throw new Error(before.reading.state);
+    const created = await before.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" });
+    const { workspaceId } = created.result as { workspaceId: string };
+    const dest = { kind: "workspace" as const, hostId, workspaceId };
+    const text = randomUUID();
+    expect(await before.session.operate("checkout.create", dest, { path: "preserved.txt", text })).toMatchObject({ ok: true });
+
+    mkdirSync(running, { recursive: true, mode: 0o700 });
+    cpSync(join(listed, registration!), join(running, registration!));
+    step("install, launch and sign in");
+    await app.launch();
+    await app.signIn(await handedOver("account.json", 15 * 60_000));
+    step("waiting for the staff role");
+    await handedOver("role.json", 10 * 60_000);
+    await app.quit();
+    await app.launch();
+    await app.turnOnRemote();
+    step("attach without a code");
+    await app.attached(hostId);
+    const read = (operation: Parameters<RemoteHostsService["read"]>[2], params: Record<string, unknown> = {}, to: typeof dest | undefined = dest) =>
+      app.service.read(caller, hostId, operation, to, params);
+    expect(await read("workspace.list", {}, undefined)).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
+    expect(await read("checkout.read", { path: "preserved.txt" })).toMatchObject({ ok: true, result: { text } });
+
+    step("create, edit, compare and use a terminal");
+    const own = await app.service.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+    expect(own).toMatchObject({ ok: true });
+    expect(await app.service.operate(caller, hostId, "checkout.create", dest, { path: "from-app.txt", text })).toMatchObject({ ok: true });
+    expect(await read("git.diff")).toMatchObject({ ok: true, result: { patch: expect.stringContaining("+" + text) } });
+    const trees = () => host.git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).map(line => line.slice(9));
+    const edited = trees().find(tree => existsSync(join(tree, "preserved.txt")))!;
+    expect(readFileSync(join(edited, "from-app.txt"), "utf8")).toBe(text);
+
+    step("deny after quitting with an approval waiting, cancel after a host restart, then allow");
+    const context = { caller, events: app.events, hostId, workspaceId, edited, home: fixture.data, text: "original", reopen: () => app.service };
+    await openCode.run(app.service, context, "deny");
+    host.cli("host", "stop");
+    expect(await host.host.exit).toBe(0);
+    await expect.poll(async () => (await app.hosts()).hosts[0]?.state, { timeout: 20_000 }).toBe("host-not-running");
+    const restarted = await host.start();
+    cpSync(join(listed, readdirSync(listed)[0]!), join(running, registration!));
+    await app.attached(hostId, 60_000);
+    await openCode.run(app.service, context, "cancel");
+    await openCode.run(app.service, context, "allow");
+
+    step("quit and reopen");
+    await app.quit();
+    expect(JSON.parse(host.cli("host", "status", "--json"))).toMatchObject({ hostId, pid: restarted.pid });
+    await app.launch();
+    await app.attached(hostId);
+    expect(await read("workspace.get")).toMatchObject({ ok: true, result: { workspaceId } });
+
+    step("revoke, and stay out");
+    const { grants } = JSON.parse(host.cli("host", "grants", "list", "--json")) as { grants: { controllerId: string; repositories: Record<string, string[]> }[] };
+    host.cli("disconnect", grants.find(grant => grant.repositories.web?.includes("terminal"))!.controllerId);
+    await expect.poll(async () => (await app.hosts()).hosts[0]?.state, { timeout: 20_000 }).toBe("access-revoked");
+    expect(await app.service.operate(caller, hostId, "checkout.create", dest, { path: "denied.txt", text })).toMatchObject({ ok: false });
+    for (const tree of trees()) expect(existsSync(join(tree, "denied.txt"))).toBe(false);
+    await app.quit();
+    step("PASS");
+  } finally {
+    earlier?.shutdown();
+    if (app.application) await app.quit().catch(() => {});
+    openCode.close();
+    host.cleanup();
+    rmSync(join(running, registration!), { force: true });
+    const engine = join(contents, "Resources", "zeros-engine");
+    const control = { ...env, ZEROS_CHANNEL: "dev" };
+    try { execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, timeout: 45_000 }); } catch { /* it never started */ }
+    release();
+    rmSync(root, { recursive: true, force: true });
+    expect(basename(root)).toMatch(/^zeros-installed-/);
+  }
+}, 45 * 60_000);
