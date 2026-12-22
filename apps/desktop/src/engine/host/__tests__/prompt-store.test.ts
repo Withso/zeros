@@ -99,6 +99,35 @@ it("rolls back the status, prompt and transcript on SQLITE_FULL without dispatch
   expect(launches).toBe(1);
 });
 
+it("holds the next launch when SQLite fills during promotion and releases it once after recovery", () => {
+  const { db } = fixture();
+  const store = new SqlitePromptStore(db);
+  const launches: string[] = [];
+  let turn = 40;
+  const queue = new HostPromptQueue(store, {
+    newId: () => id(++turn), allowed: () => true, publish() {}, interrupted() {},
+    start: async input => { launches.push(input.prompt); return true; },
+  });
+  queue.send(message(1));
+  queue.send(message(2));
+  db.exec(`
+    CREATE TABLE ballast (bytes BLOB);
+    CREATE TRIGGER need_space AFTER UPDATE ON host_prompt_states
+    BEGIN INSERT INTO ballast VALUES(zeroblob(100000)); END;
+  `);
+  db.pragma("max_page_count = " + db.pragma("page_count", { simple: true }));
+  const before = snapshot(db);
+  queue.finish(message(1));
+  expect(snapshot(db)).toEqual(before);
+  expect(launches).toEqual(["message 1"]);
+  expect(queue.active(message(1))).toBeUndefined();
+  db.pragma("max_page_count = 100000");
+  queue.recheck();
+  queue.recheck();
+  expect(launches).toEqual(["message 1", "message 2"]);
+  expect(store.status(id(2))?.state).toBe("running");
+});
+
 it.runIf(process.platform === "linux")("survives SIGKILL on both sides of every row write and commit", () => {
   const { db, dir, file } = fixture();
   const snapshots = [snapshot(db)];

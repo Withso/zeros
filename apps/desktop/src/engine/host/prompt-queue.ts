@@ -47,6 +47,8 @@ export class HostPromptQueue {
   private readonly chats = new Map<string, QueueState>();
   private closed = false;
   private readonly stopping = new Set<string>();
+  private readonly finishing = new Map<string, boolean>();
+  private readonly revoked = new Set<string>();
 
   constructor(private readonly store: HostPromptStore, private readonly hooks: QueueHooks) {}
 
@@ -77,7 +79,8 @@ export class HostPromptQueue {
   }
 
   active(input: PromptChat) {
-    return this.chats.get(promptQueueKey(input))?.active;
+    const active = this.chats.get(promptQueueKey(input))?.active;
+    return active && !this.finishing.has(active.turnId) ? active : undefined;
   }
 
   stopped(turnId: string) { return this.stopping.has(turnId); }
@@ -108,17 +111,36 @@ export class HostPromptQueue {
 
   recheck(): void {
     for (const chat of [...this.chats.values()]) {
-      const lost = chat.waiting.filter(message => !this.hooks.allowed(message));
-      if (lost.length) this.save({ ...chat, waiting: chat.waiting.filter(item => !lost.includes(item)) },
-        lost.map(message => ({ message, state: "dropped", turnId: null })));
+      for (const item of chat.waiting)
+        if (!this.hooks.allowed(item)) this.revoked.add(item.sender.operationId);
+      const lost = chat.waiting.filter(item => this.revoked.has(item.sender.operationId));
+      if (lost.length) {
+        try {
+          this.save({ ...chat, waiting: chat.waiting.filter(item => !lost.includes(item)) },
+            lost.map(message => ({ message, state: "dropped", turnId: null })));
+        } catch {
+          // A failed write cannot restore authority or block revocation in another chat.
+          continue;
+        }
+      }
+      if (chat.active && this.finishing.has(chat.active.turnId))
+        this.finish(chat.active, this.finishing.get(chat.active.turnId));
     }
   }
 
   finish(message: HostPrompt, dropped = false): void {
     const chat = this.chats.get(promptQueueKey(message));
     if (chat?.active?.sender.operationId !== message.sender.operationId) return;
-    this.stopping.delete(chat.active.turnId);
-    this.advance({ ...chat, active: undefined }, dropped ? [{ message, state: "dropped", turnId: null }] : []);
+    const { turnId } = chat.active;
+    this.stopping.delete(turnId);
+    try {
+      this.advance({ ...chat, active: undefined }, dropped ? [{ message, state: "dropped", turnId: null }] : []);
+      this.finishing.delete(turnId);
+    } catch {
+      // No caller is waiting for completion. Retry the transaction at the
+      // next access check, without restarting the provider or accepting Stop.
+      this.finishing.set(turnId, dropped);
+    }
   }
 
   private advance(chat: QueueState, changes: Change[] = [], incoming?: HostPrompt) {
@@ -127,7 +149,7 @@ export class HostPromptQueue {
       const waiting = [...chat.waiting];
       while (waiting.length) {
         const message = waiting.shift()!;
-        if (this.hooks.allowed(message)) {
+        if (!this.revoked.has(message.sender.operationId) && this.hooks.allowed(message)) {
           started = { ...message, turnId: this.hooks.newId() };
           changes.push({ message, state: "running", turnId: started.turnId });
           break;
@@ -154,6 +176,7 @@ export class HostPromptQueue {
     if (keep) this.chats.set(key, chat);
     else this.chats.delete(key);
     for (const change of changes) {
+      this.revoked.delete(change.message.sender.operationId);
       try {
         this.hooks.publish(change);
       } catch {

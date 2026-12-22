@@ -136,6 +136,21 @@ describe("host prompt queue", () => {
     expect(store.status(message.sender.operationId)?.state).toBe("running");
   });
 
+  it("does not revive a revoked prompt if the drop write failed and permission returned", () => {
+    let allowed = true;
+    const { queue, store, starts } = boot(new Store(), () => allowed);
+    const first = prompt("first"), next = prompt("next");
+    queue.send(first);
+    queue.send(next);
+    allowed = false;
+    vi.spyOn(store, "save").mockImplementationOnce(() => { throw new Error("full"); });
+    queue.recheck();
+    allowed = true;
+    queue.finish(first);
+    expect(starts).toEqual(["first"]);
+    expect(store.status(next.sender.operationId)?.state).toBe("dropped");
+  });
+
   it("never launches an unsaved message or removes one that already started", () => {
     const { store, starts, queue } = boot();
     vi.spyOn(store, "save").mockImplementationOnce(() => { throw new Error("write failed"); });
