@@ -1212,6 +1212,28 @@ export class RemoteHostTransport {
     return !!session.repositoryPreparation && this.deps.adapter.mayPrepareRepositories?.(session.principal) === true;
   }
 
+  workspaceChanged(workspaceId: string, creator?: string): void {
+    const { directory, adapter } = this.deps;
+    if (!this.admitting || !directory) return;
+    const binding = this.deps.binding(workspaceId);
+    if (binding && !this.deps.repositoryApproved(binding.repositoryId)) return;
+    for (const [controllerId, sessions] of this.sessions) {
+      if (controllerId === creator || directory.refusal(controllerId)) continue;
+      for (const session of [...sessions]) {
+        if (session.ended || !session.authority || !this.standing(session)) continue;
+        if (binding) {
+          const accessRevision = adapter.workspaceRevision?.(session.principal, workspaceId);
+          if (!accessRevision) continue;
+          const frame = directory.frame(controllerId, { changed: [{ workspaceId, accessRevision }], removed: [] });
+          if (frame.account && this.send(session, frame)) (session.shown ??= new Map()).set(workspaceId, accessRevision);
+        } else if (session.shown?.delete(workspaceId)) {
+          session.history?.prune();
+          this.send(session, directory.frame(controllerId, { changed: [], removed: [workspaceId] }));
+        }
+      }
+    }
+  }
+
   /** A fresh list of people lets this host, and what a device kept of it, last longer. */
   accessRenewed(): void {
     for (const sessions of this.sessions.values()) for (const session of [...sessions]) if (!session.ended && this.standing(session)) this.sendAccess(session);

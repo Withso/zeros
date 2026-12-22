@@ -202,6 +202,22 @@ describe("a workspace whose access changed on a connected computer", () => {
     answers[2]!();
     expect((await again).key).toBe(remoteKey);
   });
+
+  it("only lists again one named under the access it had, and one it never saw", async () => {
+    const { instance, answers } = shown(), frames: unknown[] = [];
+    onTestFinished(instance.rows.subscribe(() => {}));
+    await vi.waitFor(() => expect(instance.rows.view()).not.toEqual([]));
+    const late = instance.diff(remoteKey), refresh = vi.spyOn(instance.rows, "refresh"), before = instance.content(HOST_A)!;
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    onTestFinished(onRemoteRouterChange(frame => { if (frame) frames.push(frame); }));
+    instance.apply({ kind: "access", hostId: HOST_A, changed: ["99999999-9999-4999-8999-999999999999"], removed: [], listed: [WS] });
+    expect(refresh).toHaveBeenCalledWith(HOST_A);
+    answers[0]!();
+    expect((await late).key).toBe(remoteKey);
+    const { transcripts, workspaces, prompts } = instance.content(HOST_A)!;
+    expect({ transcripts, workspaces, prompts }).toEqual({ transcripts: before.transcripts, workspaces: before.workspaces, prompts: before.prompts });
+    expect(frames).toEqual([{ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [remoteKey] }]);
+  });
 });
 
 describe("a chat kept on this device", () => {

@@ -367,6 +367,12 @@ export function composeHostServices(
       },
     } : {}),
   });
+  if (directory) bindings.onChange = workspaceId => {
+    try {
+      const binding = bindings.get(workspaceId);
+      transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
+    } catch { /* A failed notification cannot undo a committed workspace change. */ }
+  };
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
   // Deferred, so every device a new directory changes is told before any of their turns ends.
   controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
