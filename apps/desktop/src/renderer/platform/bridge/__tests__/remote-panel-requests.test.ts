@@ -566,10 +566,46 @@ describe("changes through a paired workspace", () => {
     } finally { warning.mockRestore(); }
   });
 
+  it("fetches the current destination once after each reconnect before pushing", async () => {
+    const { commands, bridge } = setup(read, undefined, revisions);
+    const calls: string[] = [];
+    let remote = sha;
+    commands.operate = vi.fn(async (_host, op, _destination, input) => {
+      calls.push(op);
+      if (op === "git.fetch") return ok({ project, branch, sha: remote, state: "fetched" });
+      if (input.expectedRemote !== remote) return ok({ project, branch, sha: remote, state: "conflict" });
+      remote = head;
+      return ok({ project, branch, sha: head, state: "published" });
+    });
+    const push = () => bridgeGitPush(runtime, { workspaceId: key });
+    await push();
+    await push();
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    await push();
+    expect(calls).toEqual(["git.fetch", "git.push", "git.push", "git.fetch", "git.push"]);
+  });
+
+  it("checks an unresolved Push before a reconnect can trigger even the preliminary fetch", async () => {
+    const { commands } = setup(read, undefined, revisions);
+    commands.uncertain = async () => ok({ pairing: view().pairing, unreadable: 0, sends: [{
+      operation: "git.push", operationId: TURN(6), destination: { kind: "workspace", ...target }, status: "sent", sentAt: 1,
+    }] });
+    await expect(bridgeGitPush(runtime, { workspaceId: key })).rejects.toMatchObject({ operationId: TURN(6) });
+    expect(commands.operate).not.toHaveBeenCalled();
+  });
+
+  it("does not push on a refused fetch", async () => {
+    const { commands } = setup(read, undefined, revisions);
+    commands.operate = vi.fn(async () => ({ ok: false, reason: "fetch-refused" }));
+    await expect(bridgeGitPush(runtime, { workspaceId: key })).rejects.toThrow(/GitHub/);
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "git.fetch", expect.anything(), { project });
+  });
+
   it("checks a missing push reply by the host's operation id, never by repeating the push", async () => {
     const { commands } = setup(read, undefined, revisions);
-    const send = vi.fn(async () => ({ ok: false, reason: "uncertain", operationId: TURN(1) }));
-    commands.operate = send;
+    const send = vi.fn<RemoteHostCommands["operate"]>(async () => ({ ok: false, reason: "uncertain", operationId: TURN(1) }));
+    commands.operate = async (_, op, dest, params) => op === "git.fetch" ? ok({ project, branch, sha: null, state: "missing" }) : send(_, op, dest, params);
     commands.checkStatus = vi.fn(async () => ok({ state: "succeeded", result: { project, branch, sha: head, state: "published" } }));
     expect(await bridgeGitPush(runtime, { workspaceId: key })).toMatchObject({ remoteRef: branch });
     expect(send).toHaveBeenCalledExactlyOnceWith(HOST, "git.push", { kind: "workspace", ...target }, { project, expectedHead: head, expectedRemote: null });
@@ -681,6 +717,58 @@ describe("changes through a paired workspace", () => {
 
   const scripts = { ...revisions, "workspace.setupInfo": 1, "workspace.stopSetup": 1, "workspace.rerunSetup": 1,
     "workspace.runInfo": 1, "workspace.startRun": 1, "workspace.stopRun": 1, "workspace.runLog": 1 };
+  it.each(["workspace.runLog", "workspace.setupInfo"])("continues %s at its byte cursor and resets after truncation or reconnect", async op => {
+    const operationId = TURN(7), actionId = "dev", chunk = "あ".repeat(5461) + "!";
+    const size = 16 * 1024, cursors: number[] = [];
+    let cut = false;
+    const { reads, bridge } = setup((name, params) => {
+      if (name !== op) return read(name);
+      const from = Number(params.cursor ?? 0);
+      cursors.push(from);
+      const cursor = cut ? 10 * size : from;
+      const log = cut ? "now" : from < size * 8 ? chunk : "";
+      const output = { operationId, cursor, nextCursor: cursor + (cut ? 3 : log ? size : 0), truncated: cut, more: cursor < 7 * size, log };
+      return ok(op === "workspace.runLog" ? output : {
+        hasCommand: true, latest: { operationId, state: "running", mayStop: true }, output,
+      });
+    }, undefined, scripts);
+    const show = () => workspaceOp(runtime, op, { workspaceId: key,
+      ...(op === "workspace.runLog" && { operationId, actionId, sessionId: runSessionId(key, actionId) }) });
+    expect(await show()).toMatchObject({ log: chunk.repeat(8), truncated: false });
+    cursors.length = 0;
+    expect(await show()).toMatchObject({ log: chunk.repeat(8) });
+    expect(cursors).toEqual([8 * size]);
+    expect(reads).toHaveBeenLastCalledWith(HOST, op, expect.anything(), expect.objectContaining({ operationId, cursor: 8 * size }));
+    cut = true;
+    expect(await show()).toMatchObject({ log: "now", truncated: true });
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    await show();
+    expect(cursors.at(-1)).toBe(0);
+  });
+
+  it("starts with an empty log when setup has been replaced, and drops the cursor on loss of permission", async () => {
+    let operationId = TURN(1), full = true;
+    const requested: unknown[] = [];
+    setup((op, params) => {
+      if (op === "workspace.access") return ok({ ...access, may: { ...access.may, terminal: full ? "full" : "isolated" } });
+      requested.push(params.operationId);
+      if (params.operationId && params.operationId !== operationId) return { ok: false, reason: "failed" };
+      return ok({ hasCommand: true, latest: { operationId, state: "running", mayStop: true }, ...(!params.omitLog && {
+        output: { operationId, log: operationId, cursor: 0, nextCursor: operationId.length, truncated: false, more: false },
+      }) });
+    }, undefined, scripts);
+    const show = () => workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key });
+    expect(await show()).toMatchObject({ log: TURN(1) });
+    operationId = TURN(2);
+    expect(await show()).toMatchObject({ log: TURN(2) });
+    full = false;
+    expect(await show()).toMatchObject({ log: "" });
+    full = true;
+    expect(await show()).toMatchObject({ log: TURN(2) });
+    expect(requested).toEqual([undefined, TURN(1), undefined, undefined, undefined]);
+  });
+
   it("pages only one setup operation and stops the reviewed instance, never its replacement", async () => {
     const operationId = TURN(1);
     const { commands, reads } = setup((op, params) => op === "workspace.setupInfo" ? ok({
