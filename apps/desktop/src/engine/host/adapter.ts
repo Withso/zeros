@@ -1491,7 +1491,11 @@ export class HostAdapter {
       const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>));
       // Detection runs provider CLIs; the grant may have changed meanwhile.
       const still = this.agentListRefusal(session);
-      return still ? refuse(still) : { ok: true, result: list };
+      if (still) return refuse(still);
+      if (!this.administersSignIns(session)) {
+        list.agents = list.agents.map(({ lastSignIn: _lastSignIn, ...agent }) => agent);
+      }
+      return { ok: true, result: list };
     }
 
     if (destination?.kind !== "workspace") return refuse("invalid-request");
@@ -1521,6 +1525,7 @@ export class HostAdapter {
         const held = this.recheck(session, capability, target, binding.workspaceId);
         if (!held.ok) return refuse(held.reason);
       }
+      if (!this.administersSignIns(session)) return refuse("capability-not-granted");
       if (!this.deps.port.signInLinkState || target.kind !== "workspace") return refuse("not-available");
       const { signInId } = params as z.infer<(typeof HOST_READ_PARAMS)["agents.signIn"]>;
       const state = RemoteAgentSignInStateSchema.safeParse(this.deps.port.signInLinkState({
@@ -1897,10 +1902,7 @@ export class HostAdapter {
       return { workspaceId };
     }
     if (operation === "AGENT_SIGN_IN") {
-      // A sign-in runs the provider's own program outside the workspace sandbox, and is host-wide: the account it
-      // signs in to then serves every controller with Run agent on this host, in every repository. It takes every
-      // grant a real agent turn does, here and on every later read or write of its terminal. That adds no power to
-      // what such a controller already has: an agent's tools run as the host account and can reach its files.
+      // The provider login applies to all repositories on this machine, even when opened from a single workspace.
       this.assertAccess(session, "read", target, workspaceId);
       this.assertAccess(session, "edit", target, workspaceId);
       this.assertAccess(session, "terminal", target, workspaceId);
@@ -1909,7 +1911,7 @@ export class HostAdapter {
       const { provider, cols, rows } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN"]>;
       const result = await this.deps.port.signIn(native, target.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
-      }, { provider, cols, rows }, () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+      }, { provider, cols, rows }, () => this.signInAllowed(session, target, workspaceId));
       if (result === "busy") throw new HostFailure("sign-in-busy");
       if (result === "unsupported") throw new HostFailure("sign-in-unsupported");
       if (result == null) throw new HostFailure("sign-in-unavailable");
@@ -1933,7 +1935,7 @@ export class HostAdapter {
       if (!this.deps.port.signInLink) throw new HostFailure("sign-in-unavailable");
       const { provider } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN_LINK"]>;
       const result = await this.deps.port.signInLink(native, target.repositoryId, scope, provider,
-        () => this.terminalAllowed(session, target, workspaceId) && this.finalCheck(session, "run-agent", target, workspaceId).ok);
+        () => this.signInAllowed(session, target, workspaceId));
       if (result === "busy") throw new HostFailure("sign-in-busy");
       if (result == null) throw new HostFailure("sign-in-unavailable");
       const verified = RemoteAgentSignInLinkResultSchema.safeParse(result);
@@ -2220,15 +2222,24 @@ export class HostAdapter {
     }
   }
 
+  private administersSignIns({ controllerId }: RemotePrincipal): boolean {
+    return this.deps.access?.administers?.(controllerId) ?? !this.deps.access;
+  }
+
+  private signInAllowed(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {
+    return this.administersSignIns(session) && this.terminalAllowed(session, target, workspaceId) &&
+      this.finalCheck(session, "run-agent", target, workspaceId).ok;
+  }
+
+  private assertAdministersSignIns(session: RemotePrincipal): void {
+    if (!this.administersSignIns(session)) throw new HostFailure("sign-in-administrators-only");
+  }
+
   /**
    * The remote id and the native id are reserved together before the engine
    * creates anything, so a crash at any point leaves a record naming both. A
    * create the engine cannot prove finished or absent reports `unknown`.
    */
-  private assertAdministersSignIns({ controllerId }: RemotePrincipal): void {
-    if (this.deps.access?.administers && !this.deps.access.administers(controllerId)) throw new HostFailure("sign-in-administrators-only");
-  }
-
   private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
     let reservation: WorkspaceReservation;
     try {

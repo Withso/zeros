@@ -647,3 +647,42 @@ describe("a personal machine", () => {
     expect(await run(host, principal, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: false });
   });
 });
+
+it("withdraws both machine sign-ins, their links and last outcome on demotion", async () => {
+  const host = await enrolledHost();
+  host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
+  await answered(host);
+  const principal = host.people.arun, destination = workspaceDestination(await workspaceOf(host, principal));
+  const signInId = randomUUID(), allowed: (() => boolean)[] = [];
+  const signInLinkState = vi.fn(() => ({ state: "checking" }));
+  const agent = { provider: "codex", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] };
+  const lastSignIn = { outcome: "signed-out", at: 1 };
+  host.port.terminalIsolation = "anyone";
+  Object.assign(host.port, {
+    listAgents: async () => ({ checkedAt: 1, agents: [{ ...agent, lastSignIn }] }),
+    signIn: async (...args: [unknown, unknown, unknown, unknown, () => boolean]) => {
+      allowed.push(args[4]);
+      return { terminalId: randomUUID() };
+    },
+    signInLink: async (...args: [unknown, unknown, unknown, unknown, () => boolean]) => {
+      allowed.push(args[4]);
+      return { signInId, expiresAt: Date.now() + 60_000 };
+    },
+    signInLinkState,
+  });
+  const agents = () => host.services.adapter.read(principal, { principal, operation: "agents.list", params: {} });
+  const state = () => host.services.adapter.read(principal, { principal, destination, operation: "agents.signIn", params: { signInId } });
+  expect(await agents()).toMatchObject({ result: { agents: [{ lastSignIn }] } });
+  expect(await run(host, principal, "AGENT_SIGN_IN", destination, { provider: "codex", cols: 80, rows: 24 })).toMatchObject({ ok: true });
+  expect(await run(host, principal, "AGENT_SIGN_IN_LINK", destination, { provider: "codex" })).toMatchObject({ ok: true });
+  expect(await state()).toMatchObject({ ok: true });
+  expect(allowed.map(check => check())).toEqual([true, true]);
+  host.plane.publish({ members: [host.arun, host.priya] });
+  await answered(host);
+  expect.soft(allowed.map(check => check())).toEqual([false, false]);
+  expect.soft(await state()).toMatchObject({ ok: false, reason: "capability-not-granted" });
+  expect.soft(signInLinkState).toHaveBeenCalledOnce();
+  expect.soft(await agents()).toEqual({ ok: true, result: { checkedAt: 1, agents: [agent] } });
+  for (const [operation, params] of [["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId }]] as const)
+    expect(await run(host, principal, operation, destination, params)).toMatchObject({ error: { code: "sign-in-administrators-only" } });
+});
