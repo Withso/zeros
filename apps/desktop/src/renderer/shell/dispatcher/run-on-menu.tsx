@@ -1,5 +1,9 @@
 import { Check, ChevronDown, Cloud, Laptop, Server } from "lucide-react";
+import { useSyncExternalStore } from "react";
+import { machineOwner } from "../../features/remote-hosts/remote-create-here";
 import { remoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { getActiveOrganizationIdSnapshot, useTeams } from "../../features/team/team-store";
+import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -16,8 +20,15 @@ export function RunOnMenu({ machines, value, disabled, onPlacement, onMachine }:
   value: CreatePlacement | RemoteMachine;
   disabled: boolean;
   onPlacement(placement: CreatePlacement): void;
-  onMachine?(machine: RemoteMachine): void;
+  onMachine(machine: RemoteMachine): void;
 }) {
+  const { me } = useTeams(), active = getActiveOrganizationIdSnapshot();
+  useSyncExternalStore(onRemoteRouterChange, () => JSON.stringify(machines.map(machineOwner)), () => "");
+  /** Its workspaces show only under their own owner, so a new one would vanish here. */
+  const elsewhere = (machine: RemoteMachine) => {
+    const owner = machineOwner(machine);
+    return owner === active ? undefined : owner ? `In ${(me?.organizations ?? me?.teams)?.find(row => row.id === owner)?.name ?? "another organization"}` : owner === null ? "In Personal" : "";
+  };
   const selected = typeof value === "string" ? placements.find(p => p.key === value)! : { Icon: Server, label: value.name };
   return (
     <div className="ml-auto min-w-0">
@@ -41,14 +52,14 @@ export function RunOnMenu({ machines, value, disabled, onPlacement, onMachine }:
           {machines.map(machine => (
             <DropdownMenuItem
               key={machine.pairing}
-              disabled={disabled || !machine.connected || !onMachine}
+              disabled={disabled || !machine.connected || elsewhere(machine) !== undefined}
               onSelect={() => {
-                if (remoteMachines().includes(machine)) onMachine?.(machine);
+                if (remoteMachines().includes(machine)) onMachine(machine);
               }}
             >
               <Server strokeWidth={1.5} aria-hidden />
               <span className="flex-1 truncate">{machine.name}</span>
-              {!machine.connected && <span className="text-fg3 text-3xxs">Offline</span>}
+              {machine.connected ? elsewhere(machine) && <span className="text-fg3 max-w-24 truncate text-3xxs">{elsewhere(machine)}</span> : <span className="text-fg3 text-3xxs">Offline</span>}
               {typeof value !== "string" && value.pairing === machine.pairing && <Check className="text-fg1" aria-hidden />}
             </DropdownMenuItem>
           ))}

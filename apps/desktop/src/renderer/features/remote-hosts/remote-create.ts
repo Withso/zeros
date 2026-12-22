@@ -15,7 +15,7 @@ import type { RemoteHostBridge, RemoteHostView } from "../../platform/bridge/rem
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 import { remoteUncertainCard, type RemoteUncertainAction } from "./remote-uncertain-sends";
 
-export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string; started?: false };
+export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string; started?: false; error?: { code: string } };
 
 export interface RemoteCreateOps {
   /** Only offline fixture callers omit the admitted host and its inventory. */
@@ -107,7 +107,7 @@ export function classifySend(result: RemoteCallResult): RemoteCreateStep {
   // Refused before it left (no id), or refused by the host before any receipt.
   if (result.started === false || result.operationId === undefined || NOT_STARTED.has(reason)) return { status: "failed", reason };
   // A failure the host recorded carries its error.
-  if (reason === "failed" && (result as { error?: unknown }).error !== undefined) return { status: "failed", reason };
+  if (reason === "failed" && result.error) return { status: "failed", reason: result.error.code };
   if (reason === "uncertain") return { status: "uncertain", operationId: result.operationId, evidence: "sent" };
   if (reason === "outcome-unknown") return { status: "uncertain", operationId: result.operationId, evidence: "unknown" };
   return { status: "uncertain", operationId: result.operationId, evidence: "may-have-run" };
@@ -216,6 +216,19 @@ export class RemoteCreateFlow {
       if (step.status !== "uncertain" || step.operationId !== acknowledged) return this.snapshot();
       if (!this.stepActions("prompt").includes("send-as-new") || this.state.workspaceId === null || !this.live()) return this.snapshot();
       this.set("prompt", { status: "todo" });
+      return this.advance();
+    });
+  }
+
+  /**
+   * Goes on after a refused chat or prompt: the host said it did not happen,
+   * and the workspace is already there. A refused workspace is another
+   * create, which the person starts anew.
+   */
+  again(): Promise<RemoteCreateState> {
+    return this.exclusive(async () => {
+      if (this.state.workspaceId === null || !this.live()) return this.snapshot();
+      for (const name of ["chat", "prompt"] as const) if (this.state.steps[name].status === "failed") this.set(name, { status: "todo" });
       return this.advance();
     });
   }
@@ -446,6 +459,12 @@ export class RemoteCreates {
     for (const { flow, scope: owner } of this.flows.values())
       if (remoteDraftKey(owner) === key && HOLDING.has(flow.snapshot().phase)) return flow;
     return undefined;
+  }
+
+  /** The latest create for this scope, settled or not. */
+  latest(scope: RemoteDraftScope): RemoteCreateFlow | undefined {
+    const key = remoteDraftKey(scope);
+    return [...this.flows.values()].find(entry => remoteDraftKey(entry.scope) === key)?.flow;
   }
 
   /** The person gave up on this scope's create: it sends nothing more and the scope is free. */

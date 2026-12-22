@@ -228,54 +228,40 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   });
   const { hosts } = await commands.remote_hosts_list!({} as never) as { hosts: { hostId: string }[] };
   const hostId = hosts[0]?.hostId ?? "";
-  await step("choose it under Run on, to create a workspace there", async () => {
-    await page.getByRole("button", { name: "Back", exact: true }).click();
-    await page.getByRole("button", { name: /^(Create|New workspace|Create workspace)/ }).first().click();
-    await page.getByRole("button", { name: "Run on" }).click();
-    const items = await page.getByRole("menuitem").allInnerTexts();
-    const enabled = await page.getByRole("menuitem").evaluateAll(all => all.map(item => !item.hasAttribute("data-disabled")));
-    await page.keyboard.press("Escape");
-    const last = items.length - 1;
-    if (!enabled[last]) throw new Error(`Listed, but can't be chosen: ${items.map((item, n) => `${item.replace(/\n/g, " ")}${enabled[n] ? "" : " (off)"}`).join(", ")}`);
-    return items.join(", ");
-  });
-  // Nothing a person has makes one, so the test does, through the window's own bridge, to walk on.
-  const made = await page.evaluate(`(async () => {
-    const { activeRemoteHostBridge } = await import("${src}/platform/bridge/remote-host-bridge.ts");
-    return activeRemoteHostBridge().operate({ kind: "repository", hostId: "${hostId}", repositoryId: "web" }, "workspace.create", {});
-  })()`) as { ok: boolean; result?: { workspaceId: string } };
-  const workspaceId = made.result?.workspaceId ?? "";
-  await step("see its workspace while Personal is chosen", async () => { await page.waitForTimeout(1500); await row().waitFor({ timeout: 5_000 }); return sidebar(); });
+  const box = () => page.getByRole("textbox", { name: "Message" });
   await step("choose the organization", async () => {
+    await page.getByRole("button", { name: "Back", exact: true }).click();
     await page.getByRole("button", { name: /Person A|Account|Switch|organization/i }).first().click();
     await page.getByText("Live run", { exact: true }).first().click();
   });
-  await step("see its workspace", async () => { await row().waitFor({ timeout: 10_000 }); return sidebar(); });
-  await step("open it", async () => { await row().click(); await page.waitForTimeout(2500); return page.url(); });
-  const box = () => page.getByRole("textbox", { name: "Message" });
-  await step("write to an agent there", async () => { await box().waitFor({ timeout: 5_000 }); });
-  if (!await box().isVisible()) {
-    await page.evaluate(`(async () => {
-      const { activeRemoteHostBridge } = await import("${src}/platform/bridge/remote-host-bridge.ts");
-      const { openRemoteWorkspace } = await import("${src}/features/remote-hosts/open-remote-workspace.ts");
-      const target = { kind: "workspace", hostId: "${hostId}", workspaceId: "${workspaceId}" };
-      await activeRemoteHostBridge().operate(target, "chats.upsert", { chat: { chatId: crypto.randomUUID(), title: "First chat", agentId: "opencode" } });
-      await openRemoteWorkspace("remote://${hostId}/${workspaceId}");
-    })()`);
-    await step("open the chat the test made there", async () => {
-      if (!await box().isVisible()) await page.getByText("First chat").first().click();
-      await box().waitFor({ timeout: 8_000 });
-    });
-  }
-  await step("send a message", async () => {
-    await box().fill(promptFor("allow"));
-    await page.getByRole("button", { name: /^(Send|Queue)/ }).last().click();
-    await page.locator("[data-permission-card]").waitFor({ timeout: 60_000 });
+  await step("choose it under Run on", async () => {
+    await page.getByRole("button", { name: /^(Create|New workspace|Create workspace)/ }).first().click();
+    await page.getByRole("button", { name: "Run on" }).click();
+    await page.getByRole("menuitem").last().click();
+    await page.locator("[data-remote-create]").waitFor();
+    await page.getByRole("button", { name: "Agent", exact: true }).getByText("OpenCode").last().waitFor();
+    return (await page.locator("[data-remote-create]").innerText()).replace(/\s*\n\s*/g, " | ");
   });
+  await step("write the first message and create", async () => {
+    await page.getByRole("textbox", { name: "Prompt" }).fill(promptFor("allow"));
+    await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
+    await page.locator("[data-permission-card]").waitFor({ timeout: 60_000 });
+    return sidebar();
+  });
+  const { rows } = await page.evaluate(`(async () => {
+    const { activeRemoteHostBridge } = await import("${src}/platform/bridge/remote-host-bridge.ts");
+    return { rows: activeRemoteHostBridge().rows.view().map(row => row.workspaceId) };
+  })()`) as { rows: string[] };
+  await step("make exactly one workspace", async () => { if (rows.length !== 1) throw new Error(`${rows.length} workspaces`); });
+  const workspaceId = rows[0] ?? "";
   await step("answer the approval", async () => {
     await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click();
     await page.locator("[data-permission-card]").waitFor({ state: "hidden" });
     await page.getByText("Finished").first().waitFor({ timeout: 40_000 });
+  });
+  await step("send a message", async () => {
+    await box().fill("And once more");
+    await page.getByRole("button", { name: /^(Send|Queue)/ }).last().click();
   });
   await step("see the diff", async () => {
     await page.getByText("Changes", { exact: true }).first().click();
