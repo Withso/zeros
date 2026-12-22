@@ -851,10 +851,11 @@ export class RemoteHostsService {
           const seq = delivered + 1;
           const order = { bootId: cursor.bootId, sequence: cursor.sequence };
           // Numbered only once emitted: nothing dropped here leaves a gap the window would read as lost.
+          if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) {
+            delivered = seq;
+            this.deps.notices?.event(hostId, this.reader(hostId), event);
+          }
           void this.prompts.receive(hostId, event);
-          if (!this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) return;
-          delivered = seq;
-          this.deps.notices?.event(hostId, this.reader(hostId), event);
         },
         // The list names what the host allows now. A revalidation publishes it again when it ends.
         onGrant: () => { if (this.generation === generation) this.publish(); },

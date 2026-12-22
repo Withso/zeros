@@ -110,11 +110,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   const delivered = () => emitted.filter((event): event is Delivered => event.kind === "event" || event.kind === "sync");
-  const leave = async () => {
-    await register!(null, permissions);
-    for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id);
-  };
-  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, update, alerts, open, leave };
+  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, alerts, open, update, leave: async () => { await register!(null, permissions); for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); } };
 }
 
 async function startTurn(service: RemoteHostsService) {
