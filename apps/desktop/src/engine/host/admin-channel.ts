@@ -79,6 +79,7 @@ export type HostAdminResult =
   | { ok: true; standing: DesktopStanding }
   | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
   | { ok: true; suggestion?: string | null; repository: { repositoryId: string; root: string; retired: boolean } }
+  | { ok: true; cloneKeySet: boolean }
   | { ok: true; preparation: { folder: string | null; usable: boolean } }
   | { ok: true; enrollment: EnrollmentView | null }
   | { ok: true; placed: true }
@@ -135,6 +136,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("repositories.approve"), github: RemoteGithubProjectSchema.optional(), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.github"), repositoryId: z.string().min(1).max(256), project: RemoteGithubProjectSchema }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
+  z.strictObject({ ...envelope, op: z.literal("clone-key"), file: z.string().min(1).max(4096).nullable().optional() }),
   z.object({ ...envelope, op: z.literal("preparation.show") }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.folder"), folder: z.string().min(1).max(4096).nullable() }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.allow"), controllerId: uuid, preparation: RemotePreparationSchema }).strict(),
@@ -440,6 +442,10 @@ export class HostAdminChannel {
         case "repositories.retire":
           if (!this.deps.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
           return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+        case "clone-key":
+          if (!this.deps.admin.cloneKey) return { ok: false, reason: "not-available" };
+          try { return { ok: true, cloneKeySet: this.deps.admin.cloneKey(request.file) }; }
+          catch (error) { return { ok: false, reason: "preparation-refused", message: (error as Error).message }; }
         case "preparation.show":
           return { ok: true, preparation: this.deps.admin.preparationFolder() };
         case "preparation.folder":

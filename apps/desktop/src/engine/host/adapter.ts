@@ -1832,8 +1832,8 @@ export class HostAdapter {
     try {
       prepared = await this.deps.port.prepareRepository({
         operationId, controllerId: session.controllerId, grantEpoch: session.grantEpoch, ...params,
-        usable, reuseOnly: !!this.deps.access,
-        permission: () => allowed().ok ? this.deps.grant(session.controllerId)?.preparation : undefined,
+        usable, reuseOnly: !!this.deps.access, personal: this.deps.access?.machine?.kind === "personal",
+        permission: () => !this.refusedDevice(session) && allowed().ok ? this.deps.grant(session.controllerId)?.preparation : undefined,
       });
     } catch (error) {
       const after = allowed();
