@@ -8,8 +8,9 @@ import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
 import { DesktopAttachment } from "./desktop-attachment";
 import type { DirectoryClock } from "./directory-age";
-import { DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
+import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
+import { askGithubAt, HostGithubAccess } from "./github-access";
 import { HostDirectory } from "./host-directory";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
@@ -274,8 +275,14 @@ export function resolveHostAdmission(
   return undefined;
 }
 
+function installedDirectory(): HostDirectoryOptions | undefined {
+  const origin = process.env.ZEROS_HOST_CONTROL_PLANE_ORIGIN;
+  return origin ? { origin, ask: askDirectoryAt(origin) } : undefined;
+}
+
 export interface HostDirectoryOptions {
   ask: AskDirectory;
+  origin?: string;
   problem?: (reason: DirectoryProblem) => void;
   clock?: DirectoryClock;
   timing?: DirectoryRequestOptions["timing"];
@@ -327,6 +334,9 @@ export function composeHostServices(
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     ...(access ? { access } : {}),
+    github: directory && signer && options.directory?.origin ? new HostGithubAccess({
+      signer, deviceKey: id => controllers.deviceKey(id), origin: id => repositories.origin(id), ask: askGithubAt(options.directory.origin),
+    }) : undefined,
     grant: controllerId => controllers.grant(controllerId),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
@@ -414,7 +424,7 @@ export function hostServeSteps(options: {
       deviceAdmission: options.deviceAdmission
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
-      ...(options.directory ? { directory: options.directory } : {}),
+      directory: options.directory ?? installedDirectory(),
       ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };

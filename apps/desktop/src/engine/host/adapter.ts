@@ -1,3 +1,6 @@
+import type { HostGithubAccess } from "./github-access";
+import type { PublishBinding } from "./publish-branch";
+import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { hostGitActor, sameGitActor, type HostGitActor } from "./git-actor";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
@@ -85,6 +88,15 @@ export const HOST_IMPLEMENTED_OPERATIONS: readonly string[] = Object.freeze([
 ].sort());
 
 const isOperation = (name: string): name is HostOperationName => Object.hasOwn(HOST_OPERATION_PARAMS, name);
+// Delivery signs the request afresh. Receipts identify the operation, including the project, without that proof.
+function receiptParams(operation: string, params: unknown) {
+  if ((operation === "git.push" || operation === "git.fetch") && params && typeof params === "object" && "intent" in params) {
+    const { intent: _intent, ...input } = params;
+    return input;
+  }
+  return params;
+}
+
 const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_PARAMS, name);
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
@@ -94,7 +106,7 @@ export interface HostEnginePort {
   readCheckout?(native: string, repository: string, request: CheckoutRead): Promise<unknown>;
   readonly publishingEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding }): Promise<unknown>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
@@ -322,6 +334,7 @@ export interface HostAdapterDeps {
   /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
   access?: HostAccessDirectory;
+  github?: HostGithubAccess;
   promptStore?: HostPromptStore;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
@@ -680,7 +693,9 @@ export class HostAdapter {
     if (!this.prompts && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
         request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
         ("modeId" in checked.data || "modelId" in checked.data)))) return refuse("not-available");
-    if ((request.operation === "git.fetch" || (request.operation === "git.push" && !this.deps.access) || request.operation === "git.merge") &&
+    const transfer = request.operation === "git.fetch" || request.operation === "git.push";
+    if (transfer && !this.deps.access && "intent" in checked.data) return refuse("invalid-params");
+    if (((transfer && !this.deps.access) || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
@@ -690,7 +705,7 @@ export class HostAdapter {
     const decision = await acceptRemoteOperation({
       ledger: this.deps.ledger,
       input,
-      params,
+      params: receiptParams(request.operation, params),
       authenticated: session,
       grant: () => this.operationGrant(session, request),
       binding: workspaceId => {
@@ -773,7 +788,9 @@ export class HostAdapter {
     const request = parsed.data;
     if (!isOperation(request.operation))
       return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
-    if (!HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success) return refuse("invalid-params");
+    if (!HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success &&
+        !(request.operation === "git.fetch" && this.deps.access && z.strictObject({ project: RemoteGithubProjectSchema }).safeParse(params).success))
+      return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
     const refused = this.refusedDevice(session);
     if (refused) return refuse(refused);
@@ -781,7 +798,7 @@ export class HostAdapter {
     const found = await lookupRemoteOperationStatus({
       receipts: this.deps.ledger,
       input,
-      params,
+      params: receiptParams(request.operation, params),
       authenticated: session,
       grant: () => this.operationGrant(session, request),
       binding: workspaceId => this.visibleBinding(session, workspaceId),
@@ -1883,21 +1900,33 @@ export class HostAdapter {
       const switching = operation === "git.checkoutBranch" || operation === "git.merge" || operation === "git.continue" ||
         operation === "git.abort";
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
-      // A launch-time binding has no evidence that this person requested a push.
-      if (operation === "git.push" && this.deps.access) throw new HostFailure("publish-refused");
+      const sender = this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId;
       const writesCommit = operation === "git.commit" || operation === "git.merge" || operation === "git.continue";
       const actor = writesCommit ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       if (actor === null) throw new HostFailure("git-actor-missing");
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
+        (!this.deps.access || (!!sender && sender === this.deps.access.member(session.controllerId, target.repositoryId)?.accountId)) &&
         (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&
         (!actor || sameGitActor(actor, hostGitActor(this.deps.access, session.controllerId, target.repositoryId))) &&
         this.finalCheck(session, "read", target, workspaceId).ok;
       if (switching) this.membershipRevision++;
-      const result = await this.deps.port.changeCheckout?.(native, target.repositoryId, request, authorize, {
-        ...session, workspaceId, bindingGeneration: target.bindingGeneration, ...(actor && { gitActor: actor }),
-      }).finally(() => {
-        if (switching) this.membershipRevision++;
-      });
+      const scope = { ...session, workspaceId, bindingGeneration: target.bindingGeneration };
+      const change = async (current: () => boolean, publishing?: PublishBinding) =>
+        this.deps.port.changeCheckout?.(native, target.repositoryId, request, current, {
+          ...scope, ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
+        });
+      let result;
+      if (this.deps.access && (request.operation === "git.push" || request.operation === "git.fetch")) {
+        if (!request.params.intent) throw new HostFailure(request.operation === "git.push" ? "publish-refused" : "fetch-refused");
+        if (!this.deps.github) throw new HostFailure("github-unavailable");
+        const bound = { ...scope, repositoryId: target.repositoryId };
+        const reply = await this.deps.github.transfer(bound, operationId, request, authorize,
+          (github, current) => change(current, { scope: bound, target: github }));
+        if ("refusal" in reply) throw new HostFailure(reply.refusal);
+        result = reply.result;
+      } else {
+        try { result = await change(authorize); } finally { if (switching) this.membershipRevision++; }
+      }
       if (result == null) throw new HostFailure("host-operation-failed");
       const verified = checkoutWriteResults[request.operation].safeParse(result);
       if (!verified.success) throw new CheckoutUncertain();

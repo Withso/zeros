@@ -1,3 +1,4 @@
+import { RemoteGithubRequestSchema, remoteGithubSigned, type RemoteGithubIntent, RemoteGithubIntentSchema } from "@zeros/protocol/remote-github";
 import { randomBytes } from "node:crypto";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -10,6 +11,7 @@ type Facts = Omit<RemoteDirectory, "format" | "audience" | "nonce" | "issuedAt">
 /** A control plane on loopback that answers one host over HTTP, holding a question until it has something newer. */
 export async function loopbackDirectory(audience: RemoteDirectory["audience"], facts: Facts, holdMs = 25_000) {
   let current = facts, reachable = true, secrets = [{ sequence: 1, secret: randomBytes(32) }], issuer = directorySigner(secrets);
+  const github: RemoteGithubIntent[] = [];
   const asked: Array<{ after: number | null; keySequence: number }> = [];
   const waiting = new Set<() => void>();
   const wake = () => { for (const resume of [...waiting]) resume(); };
@@ -19,6 +21,18 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
       for await (const part of request) text += part;
       const { payload, signature } = JSON.parse(text) as { payload: string; signature: string };
       if (!reachable) return void response.destroy();
+      if (request.url === "/host/v1/github-access") {
+        const { hostId, profileId, intent } = RemoteGithubRequestSchema.parse(JSON.parse(payload));
+        const signed = RemoteGithubIntentSchema.parse(JSON.parse(intent.payload));
+        if (hostId !== audience.hostId || profileId !== audience.profileId || signed.hostId !== hostId || signed.profileId !== profileId ||
+            !current.members.some(m => m.devices.includes(intent.deviceKey)) ||
+            !nodeRemoteCrypto.verify(audience.hostKey, remoteGithubSigned("request", payload), signature) ||
+            !nodeRemoteCrypto.verify(intent.deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature))
+          return void response.writeHead(403).end();
+        github.push(signed);
+        if (signed.use === "fetch") return void response.destroy();
+        return void response.writeHead(200).end(JSON.stringify({ state: "refused", reason: "repository-refused" }));
+      }
       if (request.url !== "/host/v1/directory" ||
           !nodeRemoteCrypto.verify(audience.hostKey, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`), signature))
         return void response.writeHead(403).end();
@@ -41,7 +55,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked,
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github,
     trust: { sequence: issuer.sequence, key: issuer.publicKey },
     get facts() { return current; },
     /** The next revision, sent to a host that is waiting. */

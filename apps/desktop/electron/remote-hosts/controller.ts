@@ -1,3 +1,4 @@
+import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
   RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
@@ -1480,6 +1481,7 @@ export class RemoteHostController {
 
       const session = new RemoteHostSession(this, host, link, admitted.principal, admitted.grant, admitted.transcript, admitted.bootId, {
         timeoutMs: this.timeoutMs,
+        signer,
         alive: current,
         relay,
         announce: options.announce ?? CONTROLLER_SESSION_CAPABILITIES,
@@ -1731,6 +1733,7 @@ export class RemoteHostController {
 }
 
 export interface RemoteHostSessionOptions {
+  signer?: RemoteDeviceSigner;
   relay?: ControllerRelay;
   timeoutMs: number;
   /** See `ConnectOptions.announce`. */
@@ -1843,7 +1846,7 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       const report = result as { branch: string; project: string; state: string; sha: string | null };
       const input = params as { expectedHead: string; project: string };
       if (destination?.kind !== "workspace" || report.branch !== "zeros/" + destination.workspaceId) return false;
-      return operation === "git.fetch" || (input.project === report.project &&
+      return (operation === "git.fetch" && !input.project) || (input.project === report.project &&
         (report.state !== "published" || report.sha === input.expectedHead));
     }
     case "git.checkoutBranch": {
@@ -2435,7 +2438,11 @@ export class RemoteHostSession {
     if (refused) return refused;
     if (!isOperationName(operation)) return refuse("not-available");
     const frozen = frozenJson(params);
-    if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
+    const transfer = operation === "git.fetch" || operation === "git.push";
+    if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
+    if (transfer && this.access?.machine && operation === "git.fetch") {
+      if (!z.strictObject({ project: RemoteGithubProjectSchema }).safeParse(frozen).success) return refuse("invalid-params");
+    } else if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
     const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
     const sentAt = this.controller.clock();
@@ -2464,7 +2471,20 @@ export class RemoteHostSession {
     const operationId = request.operationId;
     const uncertain = { ok: false as const, reason: "uncertain", operationId };
     const listed = this.controller.listRevision(this.host.hostId);
-    const result = await this.call("operate", { request, params });
+    let delivery = params;
+    if (this.access?.machine && (operation === "git.push" || operation === "git.fetch")) {
+      const { signer } = this.options;
+      const project = RemoteGithubProjectSchema.safeParse((params as { project?: unknown }).project);
+      if (!project.success || !signer || !this.access.account) {
+        this.controller.settleSend(operationId);
+        return { ok: false, reason: "invalid-params", operationId };
+      }
+      const { hostId, profileId } = request.principal;
+      const payload = canonicalRemoteJson({ format: 1, hostId, profileId, operationId, at: this.controller.clock(),
+        project: project.data, use: operation === "git.push" ? "push" : "fetch" } satisfies RemoteGithubIntent);
+      delivery = { ...params as object, intent: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) } };
+    }
+    const result = await this.call("operate", { request, params: delivery });
     if (!result) return uncertain;
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);

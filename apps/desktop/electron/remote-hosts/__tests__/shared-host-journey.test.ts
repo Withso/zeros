@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { REMOTE_PROTOCOL, type RemoteDestination } from "@zeros/protocol/remote-host";
+import { REMOTE_PROTOCOL, type RemoteCapability, type RemoteDestination } from "@zeros/protocol/remote-host";
 import { type RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { REMOTE_DEVICE_KEY_VERSIONS, signRemoteAdmission, verifyRemoteWelcome, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
@@ -26,6 +26,8 @@ import { installOpenCode } from "./installed-opencode";
 import { installedDirectHost } from "./installed-direct-host";
 import { GRANT } from "./relay-journey-handover";
 import { promptFor } from "./scripted-opencode-model";
+
+const permissions: RemoteCapability[] = [...GRANT, "push-publish"];
 
 type Permission = Extract<RemoteHostEvent, { kind: "permission" }>;
 type Device = {
@@ -57,7 +59,7 @@ async function enroll(db: Database.Database, audience: RemoteDirectory["audience
     projects: [{ projectId, name: "Project" }],
     members: [...new Set(devices.map(d => d.accountId))].map((accountId, i) => ({
       accountId, name: i ? "Priya" : "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
-      projects: [{ projectId, revision: 1, capabilities: GRANT, otherWorkspaces: true, workspaceLimit: null }],
+      projects: [{ projectId, revision: 1, capabilities: permissions, otherWorkspaces: true, workspaceLimit: null }],
       devices: devices.filter(d => d.accountId === accountId).map(d => d.controllerKey),
     })),
   });
@@ -167,6 +169,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
     onTestFinished(async () => {
       try { host.cli("host", "stop"); await running.exit; } finally { host.cleanup(); }
     });
+    host.git("remote", "add", "origin", "https://github.com/example/web.git");
     const status = await callHostAdmin(host.profile, { op: "status" }) as { status: { hostId: string; profileId: string } };
     const { hostId, profileId } = status.status;
     const caller = { contents: 1, document: 1, appWindow: true };
@@ -191,7 +194,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
       await expect.poll(async () => (await offer())?.state, { timeout: 15_000 }).toBe("confirmed");
       const pending = (await offer())!;
       expect(pending.comparisonCode === shown.code.code).toBe(true);
-      const approved = await callHostAdmin(host.profile, { op: "pairing.approve", pairingId: pending.pairingId, repositories: { web: GRANT } });
+      const approved = await callHostAdmin(host.profile, { op: "pairing.approve", pairingId: pending.pairingId, repositories: { web: permissions } });
       expect(approved.ok).toBe(true);
       await expect.poll(() => progress().some(step => step.step === "approved"), { timeout: 15_000 }).toBe(true);
       const { controllerKey, hostKey } = resources.store!.get(hostId)!;
@@ -227,6 +230,14 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
         if (!row?.allowed || row.unavailable.length) throw new Error("OpenCode unavailable " + row?.unavailable.join(","));
       },
     });
+    const own = result<{ workspaces: { workspaceId: string }[] }>(await first.read("workspace.list", undefined)).workspaces[0]!;
+    const dest = { hostId, workspaceId: own.workspaceId, kind: "workspace" as const };
+    const push = { project: "example/web", expectedHead: host.git("rev-parse", "HEAD").trim(), expectedRemote: null };
+    expect(await first.operate("git.push", dest, { ...push, project: "other/repo" })).toMatchObject({ error: { code: "publish-refused" } });
+    expect(plane.github).toHaveLength(0);
+    expect(await first.operate("git.push", dest, push)).toMatchObject({ error: { code: "publish-refused" } });
+    expect(await second.operate("git.fetch", dest, { project: push.project })).toMatchObject({ error: { code: "github-unavailable" } });
+    expect(plane.github.map(i => [i.use, i.project])).toEqual([["push", push.project], ["fetch", push.project]]);
   }, 180_000);
 
 it("runs the shared turns over authenticated sockets with a signed test directory", async () => {
@@ -269,7 +280,7 @@ it("runs the shared turns over authenticated sockets with a signed test director
   };
 
   const connected = await Promise.all(devices.map(async ({ accountId, key }): Promise<Device> => {
-    const { controllerId } = h.controllers.register({ deviceKey: key.publicKey, displayName: "Desktop", repositories: { web: GRANT } });
+    const { controllerId } = h.controllers.register({ deviceKey: key.publicKey, displayName: "Desktop", repositories: { web: permissions } });
     const client = await Client.connect(h.socketPath);
     clients.push(client);
     const intro: RemoteIntroduction = { type: "introduce", protocol: REMOTE_PROTOCOL, mode: "admit", versions: [...REMOTE_DEVICE_KEY_VERSIONS], nonce: newRemoteNonce() };

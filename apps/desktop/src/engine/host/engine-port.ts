@@ -772,7 +772,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding }) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return null;
     return withHostGitActor(scope?.gitActor, () => withWorkspaceGitMutation(proof.path, async () => {
@@ -833,8 +833,9 @@ export class RealHostEnginePort implements HostEnginePort {
       try {
         if (request.operation === "git.fetch" || request.operation === "git.push") {
           const root = this.repositories.recordedRoot(repositoryId);
-          if (!root || !scope || !this.publishing) return null;
-          return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
+          const publishing = scope?.publishing ?? this.publishing;
+          if (!root || !scope || !publishing || !authorize()) return null;
+          return await exchangeBranch(publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn);
         }
         if (request.operation === "git.merge" || request.operation === "git.continue" || request.operation === "git.abort") {
