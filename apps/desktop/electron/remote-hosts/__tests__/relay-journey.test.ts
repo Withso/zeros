@@ -4,6 +4,7 @@
 // and the app's main service. A courier carries each handover, as slowly as
 // a person would. Needs the official Node 24 distribution and the network
 // for OpenCode's own download.
+import { REMOTE_HOSTS_ARGS } from "../../ipc/commands/remote-hosts-args";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -68,7 +69,10 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   };
   return {
     events,
-    invoke: async <T>(command: string, args = {}) => await commands[command]!(args) as T,
+    invoke: async <T>(command: string, args = {}) => {
+      REMOTE_HOSTS_ARGS[command]?.parse(args);
+      return await commands[command]!(args) as T;
+    },
     wire: async input => relayWire(undefined, input),
     close() { service.contentsEnded(caller.contents); controller.shutdown(); },
   };
