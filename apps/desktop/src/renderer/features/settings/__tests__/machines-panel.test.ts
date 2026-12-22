@@ -313,3 +313,18 @@ it("shows a paired device’s two independent permissions, allowing through main
   await open();
   expect(document.body.textContent).toContain("Hide untracked files");
 });
+
+it("keeps the devices and says so when a change fails", async () => {
+  const refused = vi.spyOn(toast, "error").mockReturnValue(1);
+  onTestFinished(() => refused.mockRestore());
+  state.devices.mockResolvedValue([{ key: "a".repeat(64), name: "Tablet", fullTerminal: true, untrackedFiles: false, canAllowFullTerminal: true }]);
+  mount();
+  await act(async () => {});
+  await act(async () => document.querySelector('[aria-label="More actions for Tablet"]')!
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  state.devices.mockRejectedValueOnce(new Error("private detail"));
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Take away full terminal")!.click());
+  expect(refused.mock.calls).toEqual([["Couldn't change that device. Try again."]]);
+  expect(document.body.textContent).toContain("Full terminal · Tracked files");
+  expect(document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!.disabled).toBe(false);
+});

@@ -104,7 +104,7 @@ function useLocalDevices(active: boolean) {
       const rows = await nativeInvoke<LocalDevice[]>("remote_hosts_local_devices", { ...request });
       if (version.current.id === at) setDevices(rows);
     } catch {
-      if (version.current.id === at) setDevices([]);
+      toast.error("Couldn't change that device. Try again.");
     } finally {
       if (version.current.id === at) {
         version.current.changing = false;

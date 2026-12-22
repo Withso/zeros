@@ -1,4 +1,4 @@
-import { RemoteRunLog } from "../../terminal/remote-run";
+import { RemoteRunLog } from "../../terminal/remote-run-log";
 // Setup, configured Run actions and plain shells appear in the main terminal
 // sidebar; selecting a row opens or focuses that destination's tab, and each
 // tab can dock into the bottom panel. Stable portal hosts move between the two

@@ -1,0 +1,89 @@
+// @vitest-environment jsdom
+import { act, createElement as h } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const screen = vi.hoisted(() => ({ text: "", resets: 0, writes: [] as string[] }));
+const readRunLog = vi.hoisted(() => vi.fn());
+vi.mock("@xterm/xterm", () => ({ Terminal: class {
+  options = {}; rows = 24; cols = 80;
+  loadAddon() {} open() {} refresh() {} dispose() {}
+  reset() { screen.resets++; screen.text = ""; }
+  write(chunk: string) { screen.writes.push(chunk); screen.text += chunk; }
+} }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { proposeDimensions() { return undefined; } fit() {} } }));
+vi.mock("../../../platform/git", async original => ({
+  ...await original<typeof import("../../../platform/git")>(), workspaceRunLog: readRunLog,
+}));
+
+import { toast } from "../../../shared/ui/primitives/elements";
+import { RemoteRunLog } from "../remote-run-log";
+
+let root: Root, error: ReturnType<typeof vi.spyOn>;
+const render = (props: Partial<Parameters<typeof RemoteRunLog>[0]> = {}) => act(async () => root.render(h(RemoteRunLog, {
+  workspaceId: "/fixture/run", actionId: "check", operationId: "first", running: true, ...props,
+})));
+const later = (ms = 1500) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const reply = (log: string, truncated = false) => ({ log, truncated });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  Object.assign(screen, { text: "", resets: 0, writes: [] });
+  readRunLog.mockReset();
+  error = vi.spyOn(toast, "error").mockReturnValue(1);
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.innerHTML = "";
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it("writes only what is new, and starts afresh for a different log", async () => {
+  readRunLog.mockResolvedValueOnce(reply("one\r\n")).mockResolvedValueOnce(reply("one\r\ntwo\r\n")).mockResolvedValueOnce(reply("two\r\nthree\r\n", true));
+  await render();
+  await later();
+  expect(screen.writes).toEqual(["one\r\n", "two\r\n"]);
+  await later();
+  expect(screen).toMatchObject({ text: "…\r\ntwo\r\nthree\r\n", resets: 1 });
+});
+
+it("keeps the log and keeps reading when a read fails, and says so once", async () => {
+  readRunLog.mockResolvedValueOnce(reply("one\r\n"))
+    .mockRejectedValueOnce(new Error("Too late")).mockRejectedValueOnce(new Error("Too late")).mockResolvedValueOnce(reply("one\r\ntwo\r\n"))
+    .mockRejectedValueOnce(new Error("Again"));
+  await render();
+  await later();
+  await later();
+  expect(screen.text).toBe("one\r\n");
+  expect(document.body.textContent).toBe("");
+  expect(error.mock.calls).toEqual([["Too late"]]);
+  await later();
+  expect(screen.text).toBe("one\r\ntwo\r\n");
+  await later();
+  expect(error.mock.calls).toEqual([["Too late"], ["Again"]]);
+});
+
+it("reads the end of a finished run again when that read fails, but not for ever", async () => {
+  readRunLog.mockResolvedValueOnce(reply("one\r\n")).mockRejectedValueOnce(new Error("Gone")).mockResolvedValueOnce(reply("one\r\nend\r\n"));
+  await render();
+  await render({ running: false });
+  await later();
+  expect(screen.text).toBe("one\r\nend\r\n");
+  readRunLog.mockReset().mockRejectedValue(new Error("Gone"));
+  await render({ running: false, operationId: "second" });
+  await later(60_000);
+  expect(readRunLog).toHaveBeenCalledTimes(4);
+});
+
+it("drops the answer for a run that is no longer shown", async () => {
+  let answer!: (value: object) => void;
+  readRunLog.mockReturnValueOnce(new Promise(resolve => { answer = resolve; })).mockResolvedValue(reply("second\r\n"));
+  await render();
+  await render({ operationId: "second" });
+  await act(async () => answer(reply("first\r\n")));
+  expect(screen.text).toBe("second\r\n");
+});
