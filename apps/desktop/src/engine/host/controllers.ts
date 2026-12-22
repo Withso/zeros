@@ -126,7 +126,7 @@ export class HostControllers implements ControllerAuthority {
       now?: () => number; newId?: () => string; newSecret?: () => string;
       /** Whether a repository is approved and not retired; a grant may only name such repositories. */
       repositoryActive?: (repositoryId: string) => boolean;
-      /** Access worked out when it is checked, added to the stored grant without a new epoch. */
+      /** Access worked out when it is checked, in place of the stored grant's and without a new epoch. */
       derived?: (controllerId: string) => RemoteGrant["repositories"] | undefined;
     } = {},
   ) {
@@ -408,7 +408,12 @@ export class HostControllers implements ControllerAuthority {
     } catch {
       return undefined;
     }
-    if (derived) repositories = { ...repositories, ...(preparation ? this.preparedAccess(row, preparation) : {}), ...this.derived(row.controller_id) };
+    if (derived) {
+      if (preparation) repositories = { ...repositories, ...this.preparedAccess(row, preparation) };
+      const everything = this.derived(row.controller_id);
+      // In place of what was stored: a repository retired since then is no longer part of it.
+      if (everything && Object.keys(everything).length) repositories = everything;
+    }
     const parsed = RemoteGrantSchema.safeParse({
       hostId: row.host_id, profileId: row.profile_id, controllerId: row.controller_id, epoch: row.grant_epoch,
       repositories, ...(preparation ? { preparation } : {}), issuedAt: row.issued_at,

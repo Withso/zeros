@@ -294,7 +294,11 @@ export function composeHostServices(
     root: profile.layout.root, controllers, repositories, pairings, enrolled: options.deviceAdmission?.enrolled ?? null,
     inUse: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0 || sink.adapter?.hasTurnFor(controllerId) === true,
   }) : null;
-  repositories.onChange = () => attachment?.repositoriesChanged();
+  repositories.onChange = () => {
+    attachment?.repositoriesChanged();
+    // Nobody can approve or stop an agent in a repository that was retired.
+    void sink.adapter?.endTurnsWithoutAccess().catch(() => undefined);
+  };
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(

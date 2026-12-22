@@ -146,6 +146,32 @@ describe.skipIf(onWindows)("this computer's app and its host", () => {
     await next.connected();
   }, 40_000);
 
+  it("ends an agent waiting in a repository its owner retires, and drops it from the app", async () => {
+    const h = await setup();
+    const { hostId } = h.identity;
+    const docs = path.join(h.t, "docs");
+    execFileSync("git", ["clone", "-q", h.repo, docs]);
+    await h.admin({ op: "repositories.approve", repositoryId: "docs", root: docs });
+    const app = h.open("app");
+    await app.enable();
+    await app.connected();
+    const turns = new Map<string, string>();
+    for (const repositoryId of ["web", "docs"]) {
+      const created = await app.service.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId }, {});
+      const dest = { kind: "workspace" as const, hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
+      const chatId = randomUUID();
+      expect(await app.service.operate(caller, hostId, "chats.upsert", dest, { chat: { chatId } })).toMatchObject({ ok: true });
+      expect(await app.service.operate(caller, hostId, "AGENT_PROMPT", dest, { chatId, prompt: "go" })).toMatchObject({ ok: true });
+      turns.set(chatId, repositoryId);
+    }
+    const waiting = async () => ((await app.service.pending(caller, hostId)).result as { requests: RemoteHostPrompt[] }).requests.map(request => turns.get(request.chatId)).sort();
+    await expect.poll(waiting).toEqual(["docs", "web"]);
+    await h.admin({ op: "repositories.retire", repositoryId: "web" });
+    await expect.poll(waiting).toEqual(["docs"]);
+    expect(Object.keys(app.shown()[0]!.grant.repositories)).toEqual(["docs"]);
+    expect(app.shown()[0]!.connected).toBe(true);
+  }, 40_000);
+
   it("attaches again after the host's data was restored from before it", async () => {
     const h = await setup();
     await h.stop();
