@@ -6,6 +6,8 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect } from "vitest";
+import { quoteSetupArgument } from "@zeros/protocol/run-actions";
+import { hostGitPaths, hostProfileLayout } from "../../apps/desktop/src/engine/host/profile";
 import { inspectWindowsStorage, createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
 
 const windows = process.platform === "win32";
@@ -49,6 +51,30 @@ async function diagnoseClient(host, dir, port, trace) {
     await probe;
     trace.sshProbe(0, "");
   } catch (error) { trace.sshProbe(error.code, error.stderr ?? error.code ?? ""); }
+  if (!windows) return;
+  const git = join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe");
+  const { SystemRoot, ComSpec, PATHEXT, TMP, TEMP, ProgramData } = host.env;
+  const own = hostGitPaths(hostProfileLayout(host.profile));
+  const env = {
+    SystemRoot, ComSpec, PATHEXT, TEMP, TMP, USERPROFILE: own.home,
+    APPDATA: join(own.home, "AppData", "Roaming"), LOCALAPPDATA: join(own.home, "AppData", "Local"),
+    PATH: join(git, "..") + ";" + join(SystemRoot, "System32"), LANG: "C", LC_ALL: "C",
+    HOME: own.home, XDG_CONFIG_HOME: own.xdgConfigHome, GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "ssh", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
+    GIT_SSH_COMMAND: [ssh.replaceAll("\\", "/"), ...args.slice(0, -4)].map(quoteSetupArgument).join(" "),
+    GIT_SSH_VARIANT: "ssh", GIT_TRACE: "1",
+  };
+  const source = "ssh://" + userInfo().username + "@127.0.0.1:" + port + "/org/web.git";
+  const check = async (extra, report) => {
+    try {
+      const { stderr } = await promisify(execFile)(git, ["ls-remote", "--", source, "HEAD"],
+        { cwd: dir, env: { ...env, ...extra }, timeout: 10_000, windowsHide: true });
+      report(0, stderr);
+    } catch (error) { report(error.code, error.stderr ?? error.code ?? ""); }
+  };
+  await check({}, trace.gitProbe);
+  await check({ ProgramData }, (code, text) => trace.alternate("dataProbe", code, text));
+  await check({ USERPROFILE: host.folder }, (code, text) => trace.alternate("profileProbe", code, text));
 }
 
 async function portNumber() {

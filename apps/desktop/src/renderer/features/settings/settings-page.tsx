@@ -5,7 +5,7 @@ import {
   UNIFIED_PERSONAL_SECTIONS,
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
-import { MachinesPanel } from "./machines-panel";
+import { MachinesPanel, type OpenMachine } from "./machines-panel";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -244,7 +244,7 @@ type SectionDef = {
   icon: NavIcon;
   unifiedIcon?: NavIcon;
   navClassName?: string;
-  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void }>;
+  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine): void }>;
 };
 
 function GithubNavIcon({ size }: { size?: number }) {
@@ -512,6 +512,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   const { projects } = useOrganizationProjects();
   const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, personal, unified));
   const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
+  const [openMachine, setOpenMachine] = useState<OpenMachine | null>(null);
   const setActive = useCallback((next: string) => {
     showProviderDirectory(null);
     setActiveState(next);
@@ -544,6 +545,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       subscribeUserSettingsSection((section) => {
         if (isStaticSection(section)) {
           showProviderDirectory(null);
+          setOpenMachine(null);
           setActiveState(userSelection(section));
         }
       }, owner),
@@ -759,6 +761,10 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       showProviderDirectory(section);
       return;
     }
+    if (selection.scope === "user" && section === "machines" && openMachine) {
+      setOpenMachine(null);
+      return;
+    }
     handleBack();
   });
 
@@ -774,6 +780,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       }
       onClick={() => {
         setActive(userSelection(section.id));
+        setOpenMachine(null);
         if (unified && (section.id === "integrations" || section.id === "org-github")) showProviderDirectory(section.id);
       }}
       onIntent={
@@ -1017,6 +1024,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                             </IconButton>
                             <h1 className={cn(PAGE_HEADING_CLS, "flex items-center gap-2")}><GithubIcon aria-hidden />GitHub</h1>
                           </div>
+                        ) : section.id === "machines" && openMachine ? (
+                          <h1 className={cn(PAGE_HEADING_CLS, "truncate")}>{openMachine.name}</h1>
                         ) : <h1 className={PAGE_HEADING_CLS}>{(unified && section.unifiedLabel) || section.label}</h1>}
                         {description && (
                           <p className="text-fg2 m-0 text-xs leading-4.5">{description}</p>
@@ -1033,7 +1042,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                           onClick={() => showProviderDirectory(null)} />
                       </SettingsList>
                     ) : <Panel surfaceActive={pageActive && isActive} unified={unified} openCloudRepository={openCloudRepository}
-                      onConfigureIdentity={() => setActive(userSelection("integrations"))}
+                      onConfigureIdentity={() => setActive(userSelection("integrations"))} openMachine={openMachine} onOpenMachine={setOpenMachine}
                       onNewProject={canCreateProject ? () => setNewProject(true) : undefined} />}
                   </div>
                 );

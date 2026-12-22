@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const gate = vi.hoisted(() => ({ active: true, toast: vi.fn() }));
 vi.mock("../../settings/internal-features", async original => ({
@@ -19,7 +19,7 @@ import { useWorkspaceStore } from "../../../state/store";
 import { peekLiveWorkspaceUnion } from "../../../state/use-projects";
 import { findProjectForFolder } from "../../../state/workspace-resolution";
 import { BLANK, useSessionsStore } from "../../agent/sessions-store";
-import { forgetRemoteWorkspaces, openRemoteWorkspace } from "../open-remote-workspace";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, openRemoteWorkspace } from "../open-remote-workspace";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../remote-workspaces-sync";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -115,6 +115,62 @@ it("leaves the person where they went while the host answered", async () => {
   expect(await pending).toBe(false);
   expect(opened).not.toHaveBeenCalled();
   expect(remoteChats()).toEqual([]);
+});
+
+describe("a workspace of a computer that is off", () => {
+  const savedChat = { hostId: HOST, workspaceId: WS, chatId: CHATS[1], savedAt: 1, github: null, organizationId: null, workspace: { title: "Kept", branch: "zeros/fix", repository: row.repository }, chat: { title: "Kept chat", agentId: "codex", updatedAt: 2 } };
+  const report = (change: Partial<RemoteHostView>) => {
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ savesHistory: true, ...change })] });
+    hideExpiredRemoteWorkspaces(bridge);
+  };
+  const history = vi.fn(async () => ({ ok: true, result: { chats: [savedChat] } }));
+  beforeEach(() => { Object.assign(commands, { history }); });
+  const title = () => useWorkspaceStore.getState().chats.filter(chat => chat.folder === key).map(chat => chat.title);
+
+  it("opens with the chats this device kept, and has all of them once the computer answers", async () => {
+    report({ connected: false });
+    expect(await openRemoteWorkspace(chatKey(1))).toBe(true);
+    expect(opened).toHaveBeenCalledOnce();
+    expect(title()).toEqual(["Kept chat"]);
+    expect(read).not.toHaveBeenCalled();
+    await confirmRemoteWorkspaces(bridge);
+    expect(read).not.toHaveBeenCalled();
+    report({});
+    await confirmRemoteWorkspaces(bridge);
+    expect(title().sort()).toEqual(["Chat 0", "Chat 1"]);
+    expect(findProjectForFolder(key, [])).toMatchObject({ name: "web" });
+  });
+
+  it("leaves the window when the computer says it is gone", async () => {
+    report({ connected: false });
+    await openRemoteWorkspace(key);
+    report({});
+    read.mockResolvedValueOnce({ ok: false, reason: "unknown-workspace" });
+    await confirmRemoteWorkspaces(bridge);
+    expect(title()).toEqual([]);
+    expect(findProjectForFolder(key, [])).toBeNull();
+  });
+
+  it("keeps nothing readable past the limit, stays where it was, and is itself again afterwards", async () => {
+    await openRemoteWorkspace(chatKey(1));
+    useSessionsStore.setState({ sessions: { [chatKey(1)]: { ...BLANK, messages: [{ id: "1", kind: "text", role: "agent", text: "private", createdAt: 1 }] } } });
+    report({ connected: false, expired: true });
+    expect(title()).toEqual(["", ""]);
+    expect(useSessionsStore.getState().sessions[chatKey(1)]).toBeUndefined();
+    expect(findProjectForFolder(key, [])).toMatchObject({ name: "studio" });
+    expect(useWorkspaceStore.getState().activeChatId).toBe(chatKey(1));
+    expect(await openRemoteWorkspace(key)).toBe(true);
+    report({});
+    await confirmRemoteWorkspaces(bridge);
+    expect(title()).toEqual(["Chat 0", "Chat 1"]);
+    expect(findProjectForFolder(key, [])).toMatchObject({ name: "web" });
+  });
+
+  it("says why it doesn't open past the limit", async () => {
+    report({ connected: false, expired: true });
+    expect(await openRemoteWorkspace(key)).toBe(false);
+    expect(gate.toast).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("offline too long"));
+  });
 });
 
 it("starts no chat of its own there", async () => {

@@ -1,5 +1,5 @@
 import { ChevronDown, Ellipsis, Server } from "lucide-react";
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
@@ -9,11 +9,17 @@ import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { AddMachine, ForgetMachine, machineName } from "./machine-pairing";
 import { connectMachine, disconnectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
-import { SettingsAddRow, SettingsGroup, SettingsRow } from "./settings-ui";
+import { MachinePeoplePage } from "./machine-people-page";
+import { useAdministeredMachines } from "./machine-people-store";
+import { OfflineChats } from "./offline-chats";
+import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
+
+/** `name`: what this Mac calls it. */
+export type OpenMachine = { machine: ComponentProps<typeof MachinePeoplePage>["machine"]; name: string };
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
 
-function MachineRow({ machine, onForget }: { machine: RemoteMachine; onForget(): void }) {
+function MachineRow({ machine, onForget, onOpen }: { machine: RemoteMachine; onForget(): void; onOpen?(): void }) {
   const [busy, setBusy] = useState(false);
   const name = machineName(machine.name);
   const disconnect = async () => {
@@ -27,36 +33,40 @@ function MachineRow({ machine, onForget }: { machine: RemoteMachine; onForget():
       setBusy(false);
     }
   };
-  return (
-    <SettingsRow
-      leading={<Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />}
-      label={<bdi>{name}</bdi>}
-      hint={machine.connected ? "Online" : "Offline"}
-    >
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <IconButton size="inline" label={`More actions for ${name}`} disabled={busy}>
-            <Ellipsis />
-          </IconButton>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          {!machine.connected && <DropdownMenuItem onSelect={() => {
-            setBusy(true);
-            void connectMachine(machine).catch(() => toast.error("Couldn’t connect to this machine.")).finally(() => setBusy(false));
-          }}>Connect</DropdownMenuItem>}
-          {(machine.connected || machine.reconnects) && <DropdownMenuItem onSelect={() => void disconnect()}>Disconnect</DropdownMenuItem>}
-          <DropdownMenuItem variant="destructive" onSelect={onForget}>Forget</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </SettingsRow>
+  const row = {
+    leading: <Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />,
+    label: <bdi>{name}</bdi>, hint: machine.connected ? "Online" : "Offline",
+  };
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton size="inline" label={`More actions for ${name}`} disabled={busy}>
+          <Ellipsis />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {!machine.connected && <DropdownMenuItem onSelect={() => {
+          setBusy(true);
+          void connectMachine(machine).catch(() => toast.error("Couldn’t connect to this machine.")).finally(() => setBusy(false));
+        }}>Connect</DropdownMenuItem>}
+        {(machine.connected || machine.reconnects) && <DropdownMenuItem onSelect={() => void disconnect()}>Disconnect</DropdownMenuItem>}
+        <DropdownMenuItem variant="destructive" onSelect={onForget}>Forget</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
+  return onOpen ? <SettingsLinkRow {...row} action={menu} onClick={onOpen} /> : <SettingsRow {...row}>{menu}</SettingsRow>;
 }
 
-export function MachinesPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
+/** `openMachine`: whose people and rules show instead of the list. */
+export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpenMachine }: {
+  surfaceActive?: boolean; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine): void;
+}) {
   const { engine, saving } = useQuitConfirmPreference(surfaceActive);
   const machines = useRemoteMachines();
   const [dialog, setDialog] = useState<"add" | RemoteMachine | null>(null);
   const close = () => setDialog(null);
+  const administered = useAdministeredMachines(surfaceActive);
+  if (openMachine) return <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} surfaceActive={surfaceActive} />;
   return (
     <>
       {engine && (
@@ -82,9 +92,14 @@ export function MachinesPanel({ surfaceActive = true }: { surfaceActive?: boolea
         </SettingsGroup>
       )}
       <SettingsGroup title="Machines" aria-label="Machines">
-        {machines.map(machine => <MachineRow key={machine.pairing} machine={machine} onForget={() => setDialog(machine)} />)}
+        {machines.map(row => {
+          const machine = administered.get(row.hostId);
+          return <MachineRow key={row.pairing} machine={row} onForget={() => setDialog(row)}
+            onOpen={machine && onOpenMachine && (() => onOpenMachine({ machine, name: machineName(row.name) }))} />;
+        })}
         <SettingsAddRow label="Add machine" onClick={() => setDialog("add")} />
       </SettingsGroup>
+      <OfflineChats surfaceActive={surfaceActive} />
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
         <ForgetMachine machine={dialog} onClose={close} />}
