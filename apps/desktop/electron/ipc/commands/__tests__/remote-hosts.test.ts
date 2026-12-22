@@ -204,6 +204,9 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsAnswer, { hostId: HOST, answer, response: { decision: "maybe" } }],
       [remoteHostsAnswer, { hostId: HOST, answer, response: null }],
       [remoteHostsAnswer, { hostId: HOST, answer, response: { decision: "allow" }, cwd: "/" }],
+      // A prompt with a file is refused whole, never sent without it.
+      [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action: { do: "save", operationId: CHAT, text: "look", attachments: [{ path: "a.png" }] } }],
+      [remoteHostsOperate, { hostId: HOST, operation: "AGENT_PROMPT", destination, params: { chatId: CHAT, prompt: "look", attachments: [{ path: "a.png" }] } }],
     ];
     for (const [handler, args] of invalid)
       await expect(async () => handler(args as Record<string, unknown>, from(app)), JSON.stringify(args)).rejects.toThrow("Invalid remote host request");
