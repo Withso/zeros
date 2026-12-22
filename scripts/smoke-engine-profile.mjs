@@ -17,6 +17,7 @@ const bun = process.argv[2] === "--bun";
 const binary = process.argv[2] === "--binary";
 const runtime = bun || binary ? resolve(process.argv[3]) : process.execPath;
 const entry = resolve(bun ? "apps/desktop/src/cli.ts" : "dist-engine/cli.js");
+let earlier;
 const root = mkdtempSync("/tmp/zp-");
 const dir = name => join(root, name);
 const repo = dir("repo");
@@ -50,7 +51,7 @@ function launch(command, extra = {}, project = repo) {
   const legacy = command === "serve";
   const pipe = legacy || command === "attach";
   const child = spawn(runtime, [
-    ...(binary ? [] : [entry]), ...(legacy ? ["serve"] : ["engine", command, "--allow-user-file"]),
+    ...(binary ? [] : [earlier ?? entry]), ...(legacy ? ["serve"] : ["engine", command, "--allow-user-file"]),
     "--root", project, "--port", env.ZEROS_ENGINE_BASE_PORT, "--port-span", "1",
   ], {
     env: { ...env, ...(pipe ? { ZEROS_CONTROL_FD: "3" } : {}), ...extra },
@@ -236,6 +237,51 @@ try {
   check(isDeepStrictEqual(snapshot, await restarted.snapshot()), "read changed on restart");
   await stop();
   check(await bounded(restarted.exit, "proxy shutdown") === 0, "unconfirmed client shutdown");
+
+  if (!bun && !binary) {
+    phase = "engine from another release";
+    const built = readFileSync(entry, "utf8");
+    const version = Number(/PROTOCOL_VERSION = (\d+);/.exec(built)?.[1]);
+    check(version > 1, "protocol constant not found");
+    // Beside the real bundle, so its helpers and dependencies resolve.
+    const copy = earlier = join(dirname(entry), "cli-earlier-" + randomUUID() + ".js");
+    writeFileSync(copy, built.replace(/PROTOCOL_VERSION = \d+;/, "PROTOCOL_VERSION = " + (version - 1) + ";"), { flag: "wx" });
+    let old, idle;
+    try {
+      idle = launch("start");
+      await bounded(Promise.race([idle.ready, idle.exit]), "earlier release did not start");
+      const release = earlier;
+      earlier = undefined;
+      const replaced = await attach();
+      check(await bounded(idle.exit, "idle earlier release") === 0 && replaced.pid !== idle.child.pid, "idle earlier release kept the profile");
+      check(isDeepStrictEqual(snapshot, await replaced.snapshot()), "read changed after an automatic replacement");
+      await stop();
+      await bounded(replaced.exit, "replacement shutdown");
+      earlier = release;
+      old = launch("start");
+      await bounded(Promise.race([old.ready, old.exit]), "earlier release did not restart");
+      const busy = await attach();
+      const held = randomUUID();
+      check((await busy.terminal(held)).type === "PTY_CREATED", "earlier release terminal");
+      await detach(busy);
+    } finally {
+      earlier = undefined;
+      rmSync(copy, { force: true });
+    }
+    await command("status", 0);
+    const waiting = launch("attach");
+    check(await Promise.race([waiting.ready.then(() => "attached"), waiting.exit, wait(6000).then(() => "waiting")]) === "waiting",
+      "attached across releases or stopped a live terminal");
+    check(old.child.exitCode === null, "owner with a live terminal was replaced");
+    waiting.child.kill("SIGKILL");
+    await waiting.exit;
+    await stop();
+    check(await bounded(old.exit, "earlier release shutdown") === 0, "earlier release not stopped cleanly");
+    const upgraded = await attach();
+    check(isDeepStrictEqual(snapshot, await upgraded.snapshot()), "read changed after replacing the earlier release");
+    await stop();
+    await bounded(upgraded.exit, "upgraded shutdown");
+  }
 
   phase = "compatible rollback";
   const legacy = await attach(true);

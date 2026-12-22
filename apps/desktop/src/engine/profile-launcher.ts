@@ -98,21 +98,61 @@ function launch(options: Launch) {
   return child;
 }
 
+/** Why a desktop could not use the engine that owns its profile, for its log. */
+export class ProfileUpgradeError extends Error {
+  override name = "ProfileUpgradeError";
+}
+
+/**
+ * An installed owner outlives the app that started it, so a replaced app can
+ * find an earlier release holding the profile. True once that owner stopped;
+ * false while it still works. Never replaces an owner whose database this
+ * release may not open.
+ */
+export async function retireEarlierOwner(endpoint: ServiceEndpoint, refused: unknown): Promise<boolean> {
+  const current = await connectProfile(endpoint, "status").catch(() => { throw refused; });
+  current.close();
+  const { schema, protocol } = current.ready;
+  if (schema > endpoint.schema)
+    throw new ProfileUpgradeError("A newer Zeros version already opened this profile. Update this app, then reopen it.");
+  try {
+    (await connectProfile(endpoint, "retire")).close();
+    return true;
+  } catch {
+    // The same release refused for another reason, such as a desktop already attached.
+    if (schema === endpoint.schema && protocol === endpoint.protocol) throw refused;
+    return false;
+  }
+}
+
 async function desktop(options: Launch, access: DesktopAccess) {
   const data = zerosDataDir();
   const deadline = Date.now() + 60_000;
-  const starter = !inspectProfileOwner(data) ? launch(options) : null;
-  if (starter) await once(starter, "spawn");
+  let starter: ReturnType<typeof launch> | null = null;
+  let retired: string | undefined;
+  let working = false;
   while (Date.now() < deadline) {
     const owner = inspectProfileOwner(data);
     if (!owner) {
-      if (!starter || starter.exitCode !== null || starter.signalCode !== null) break;
-    } else {
+      if (starter && (starter.exitCode !== null || starter.signalCode !== null)) break;
+      if (!starter) {
+        starter = launch(options);
+        await once(starter, "spawn");
+      }
+    } else if (owner.bootId !== retired) {
       if (owner.mode !== "service") throw new Error("Incompatible engine owner");
       let endpoint: ServiceEndpoint | undefined;
       try {
         endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile);
-        const client = await connectProfile(endpoint, "attach", access);
+        let client: Awaited<ReturnType<typeof connectProfile>>;
+        try { client = await connectProfile(endpoint, "attach", access); }
+        catch (refused) {
+          if (starter) throw refused;
+          working = !await retireEarlierOwner(endpoint, refused);
+          if (!working) retired = owner.bootId;
+          await wait(working ? 2000 : 75);
+          continue;
+        }
         try {
           if (inspectProfileOwner(data)?.bootId !== owner.bootId) throw new Error("Engine owner changed");
           writeFileSync(3, JSON.stringify({ type: "engine.profileReady", pid: process.pid, ownerPid: owner.pid, instance: client.ready.instance, port: client.ready.port }) + "\n");
@@ -132,6 +172,7 @@ async function desktop(options: Launch, access: DesktopAccess) {
     }
     await wait(75);
   }
+  if (working) throw new ProfileUpgradeError("The previous Zeros version is still running work in this profile. Let it finish or stop it, then reopen Zeros.");
   throw new Error("Engine did not accept attachment");
 }
 

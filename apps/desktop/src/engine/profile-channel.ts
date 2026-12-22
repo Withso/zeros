@@ -5,6 +5,9 @@ import {
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./transport/remote-frames";
 
 export const PROFILE_CONTROL_LIMIT = 2 * 1024 * 1024;
+// Compatibility contract: a running owner outlives app updates, so this never
+// follows PROTOCOL_VERSION. The first installed owners speak 22.
+const PROFILE_CHANNEL_VERSION = 22;
 
 function identity(key: Uint8Array, role: "owner" | "client") {
   const secretKey = hkdfSha256(key, utf8Encode("zeros.engine.profile.v1"), utf8Encode(role), 32);
@@ -38,8 +41,8 @@ export async function openProfileChannel(socket: Socket, key: Uint8Array, role: 
   const io = { send, recv: receive };
   try {
     const channel = role === "owner"
-      ? await serverHandshake(io, { identityKeyPair: owner, isTrusted: offered => offered === toBase64(client.publicKey) })
-      : await clientHandshake(io, { identityKeyPair: client, expectedServerIdPublicKeyB64: toBase64(owner.publicKey) });
+      ? await serverHandshake(io, { identityKeyPair: owner, protocolVersion: PROFILE_CHANNEL_VERSION, isTrusted: offered => offered === toBase64(client.publicKey) })
+      : await clientHandshake(io, { identityKeyPair: client, protocolVersion: PROFILE_CHANNEL_VERSION, expectedServerIdPublicKeyB64: toBase64(owner.publicKey) });
     decoder.limit = 2 * PROFILE_CONTROL_LIMIT;
     socket.once("close", () => channel.close());
     return {

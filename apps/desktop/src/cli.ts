@@ -237,12 +237,14 @@ if (command === "serve" || command === "engine") {
         allowUserFile: args.includes("--allow-user-file"),
       }))
     : runServe(process.cwd(), port, portStart, portSpan, root);
-  void start.catch(() => {
-    const error = command !== "engine"
-      ? "Could not start the engine. Check whether the profile already has an owner."
-      : args[1] === "stop"
-        ? "Engine shutdown unconfirmed. Reconnect the matching Local desktop, finish pending saves and retry."
-        : "Local engine unavailable. Check the checkout, profile owner, version and secure storage.";
+  void start.catch((reason: unknown) => {
+    const error = reason instanceof Error && reason.name === "ProfileUpgradeError"
+      ? reason.message
+      : command !== "engine"
+        ? "Could not start the engine. Check whether the profile already has an owner."
+        : args[1] === "stop"
+          ? "Engine shutdown unconfirmed. Reconnect the matching Local desktop, finish pending saves and retry."
+          : "Local engine unavailable. Check the checkout, profile owner, version and secure storage.";
     console.error(error);
     process.exit(1);
   });

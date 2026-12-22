@@ -92,6 +92,8 @@ export interface ServerHandshakeOptions {
   isTrusted?: (clientIdPublicKeyB64: string, pairingNonce?: string) => boolean;
   ratchetInterval?: number;
   handshakeTimeoutMs?: number;
+  /** Require exactly this version instead of the workspace protocol's range. */
+  protocolVersion?: number;
 }
 
 /** An identity that can sign WITHOUT exposing its private key bytes — the shape
@@ -121,6 +123,8 @@ export interface ClientHandshakeOptions {
   pairingNonce?: string;
   ratchetInterval?: number;
   handshakeTimeoutMs?: number;
+  /** Require exactly this version instead of the workspace protocol's range. */
+  protocolVersion?: number;
 }
 
 // ── Handshake frame shapes (the only plaintext the relay ever sees) ──
@@ -421,7 +425,8 @@ export async function serverHandshake(
   const hello = await receiveFrame<HelloFrame>(io, timeout);
   if (hello.t !== "hello")
     throw new HandshakeError("protocol", `expected hello, got ${hello.t}`);
-  if (hello.h !== HANDSHAKE_VERSION || !isCompatible(hello.v) || "pn" in hello) {
+  const supported = opts.protocolVersion === undefined ? isCompatible(hello.v) : hello.v === opts.protocolVersion;
+  if (hello.h !== HANDSHAKE_VERSION || !supported || "pn" in hello) {
     throw new HandshakeError(
       "version",
       `unsupported protocol version ${hello.v}`,
@@ -523,12 +528,13 @@ export async function clientHandshake(
     );
   }
 
+  const version = opts.protocolVersion ?? PROTOCOL_VERSION;
   const clientEph = generateEphemeralKeyPair();
   const clientNonce = randomBytes(32);
   const helloFrame: HelloFrame = {
     t: "hello",
     h: HANDSHAKE_VERSION,
-    v: PROTOCOL_VERSION,
+    v: version,
     ce: toBase64(clientEph.publicKey),
     cn: toBase64(clientNonce),
     ci: toBase64(clientIdPub),
@@ -542,10 +548,10 @@ export async function clientHandshake(
   const serverNonce = keyBytes(auth.sn);
   const expectedServerIdPub = keyBytes(opts.expectedServerIdPublicKeyB64);
   // Both versions must be explicit. Never downgrade to plaintext enrollment.
-  if (auth.h !== HANDSHAKE_VERSION || auth.v !== PROTOCOL_VERSION) {
+  if (auth.h !== HANDSHAKE_VERSION || auth.v !== version) {
     throw new HandshakeError(
       "version",
-      `server agreed to protocol ${auth.v}, expected ${PROTOCOL_VERSION}`,
+      `server agreed to protocol ${auth.v}, expected ${version}`,
     );
   }
   const agreedVersion = auth.v;

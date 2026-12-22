@@ -2652,6 +2652,7 @@ export class ZerosEngine {
       port: this.actualPort,
       instance: this.local.instanceNonce,
       prepareShutdown: () => this.checkpointProfile(),
+      isIdle: () => this.isProfileIdle(),
       attach: (write: (line: string) => void, access: DesktopAccess): DesktopController => {
         if (!this.running || this.desktopWrite) throw new Error("Desktop already attached.");
         const port = access.vitePort ?? 5193;
@@ -2692,6 +2693,13 @@ export class ZerosEngine {
         };
       },
     };
+  }
+
+  /** No turn, request, terminal, setup or build would be lost by stopping now. */
+  private isProfileIdle(): boolean {
+    return this.running && this.activeAgentExecutionCount() === 0 && this.activityHeartbeat.idle &&
+      this.pty.list().length === 0 && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
+      !designBuildsInUse(() => true);
   }
 
   private writeHostControl(line: string): void {

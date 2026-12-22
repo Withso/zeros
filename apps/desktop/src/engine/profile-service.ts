@@ -10,15 +10,21 @@ const identity = z.strictObject({
   version: z.literal(1), bootId: z.uuid(), profile: hash, root: hash,
   protocol: z.int().positive(), schema: z.int().positive(),
 });
-const method = z.enum(["attach", "status", "stop"]);
 const value = z.string().max(1024).optional();
 const desktop = z.strictObject({
   browserUrl: value, browserToken: value, controlUrl: value, controlToken: value,
   captureUrl: value, captureToken: value, renderer: value, recorder: value,
   vitePort: z.int().min(1).max(65535).optional(),
 });
-const hello = identity.extend({ method, deployment: hash.optional(), desktop: desktop.optional() });
+const attachment = identity.extend({ method: z.literal("attach"), deployment: hash.optional(), desktop: desktop.optional() });
+// Compatibility contract: an owner outlives the app that started it, so every
+// later release must be able to inspect and stop it. These requests bind the
+// profile and boot, never the protocol or schema, and tolerate unknown fields.
+const lifecycle = identity.strip().extend({ method: z.enum(["status", "stop", "retire"]) });
+const hello = z.union([attachment, lifecycle]);
 const ready = identity.extend({ port: z.int().min(1).max(65535), instance: z.string().min(1).max(128) });
+const boundFields = ["version", "bootId", "profile", "root"] as const;
+type Action = z.infer<typeof hello>["method"];
 type Identity = z.infer<typeof identity>;
 export type DesktopAccess = z.infer<typeof desktop>;
 export type ServiceEndpoint = Omit<Identity, "version"> & { path: string; key: Buffer; deployment?: string; cleanup?: () => void };
@@ -31,6 +37,8 @@ interface ProfileRuntime {
   instance: string;
   attach(write: (line: string) => void, access: DesktopAccess): DesktopController;
   prepareShutdown?(): Promise<void>;
+  /** Without it the owner is treated as busy. */
+  isIdle?(): boolean;
   shutdown(): void | Promise<void>;
   finished?(clean: boolean): void;
 }
@@ -39,9 +47,9 @@ function address({ bootId, profile, root, protocol, schema }: ServiceEndpoint): 
   return { version: 1, bootId, profile, root, protocol, schema };
 }
 
-function verify(endpoint: ServiceEndpoint, actual: Identity) {
+function verify(endpoint: ServiceEndpoint, actual: Identity, action: Action) {
   const expected = address(endpoint);
-  for (const field of Object.keys(expected) as (keyof Identity)[])
+  for (const field of action === "attach" ? Object.keys(expected) as (keyof Identity)[] : boundFields)
     if (expected[field] !== actual[field]) throw new Error("Incompatible profile service");
 }
 
@@ -57,11 +65,12 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
   let retire: (() => void) | undefined;
   let stopping = false;
   let draining = false;
+  const idle = () => !controller && runtime.isIdle?.() === true;
   const serve = async (socket: Socket) => {
     const admitted = deadline(socket);
     const channel = await openProfileChannel(socket, endpoint.key, "owner");
     const request = hello.parse(JSON.parse(await channel.receive()));
-    verify(endpoint, request);
+    verify(endpoint, request, request.method);
     ownership.verify();
     if (stopping || draining || socket.destroyed || ownership.bootId !== endpoint.bootId) return;
     // A replacement desktop may stop a previous owner, but it must never attach
@@ -69,13 +78,14 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     if (request.method === "attach" && (controller || request.deployment !== endpoint.deployment)) return;
     admitted();
     const ready = () => channel.send(JSON.stringify({ ...address(endpoint), port: runtime.port, instance: runtime.instance }));
-    if (request.method === "stop") {
-      await shutdown(socket, ready);
-      return;
-    }
-    if (request.method === "status") {
-      ready();
-      socket.end();
+    if (request.method !== "attach") {
+      if (request.method === "stop") await shutdown(socket, ready);
+      else if (request.method === "retire") {
+        if (idle()) await shutdown(socket, ready, idle);
+      } else {
+        ready();
+        socket.end();
+      }
       return;
     }
     controller = socket;
@@ -142,11 +152,12 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
     return closed;
   }
 
-  async function shutdown(caller?: Socket, confirm?: () => void) {
+  async function shutdown(caller?: Socket, confirm?: () => void, allowed?: () => boolean) {
     if (stopping || draining) return;
     draining = true;
     try {
       await runtime.prepareShutdown?.();
+      if (allowed?.() === false) throw new Error("Work arrived");
     } catch {
       // Keep the writer and its private channel available for a retry.
       draining = false;
@@ -179,18 +190,18 @@ export async function listenForDesktop(endpoint: ServiceEndpoint, ownership: Pro
   return { close: () => close(), shutdown: () => shutdown() };
 }
 
-export async function connectProfile(endpoint: ServiceEndpoint, action: z.infer<typeof method>, access?: DesktopAccess) {
+export async function connectProfile(endpoint: ServiceEndpoint, action: Action, access?: DesktopAccess) {
   const socket = connect(endpoint.path);
-  const admitted = deadline(socket, action === "stop" ? 25_000 : 10_000);
+  const admitted = deadline(socket, action === "stop" || action === "retire" ? 25_000 : 10_000);
   try {
     await once(socket, "connect");
     const channel = await openProfileChannel(socket, endpoint.key, "client");
     channel.send(JSON.stringify({
-      ...address(endpoint), method: action, desktop: access,
-      deployment: action === "attach" ? endpoint.deployment : undefined,
+      ...address(endpoint), method: action,
+      ...(action === "attach" ? { desktop: access, deployment: endpoint.deployment } : {}),
     }));
-    const response = ready.parse(JSON.parse(await channel.receive()));
-    verify(endpoint, response);
+    const response = (action === "attach" ? ready : ready.strip()).parse(JSON.parse(await channel.receive()));
+    verify(endpoint, response, action);
     admitted();
     return { ...channel, ready: response, close: () => { socket.destroy(); } };
   } catch (error) {
