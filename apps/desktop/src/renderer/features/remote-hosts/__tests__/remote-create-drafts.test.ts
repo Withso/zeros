@@ -22,13 +22,11 @@ describe("remote Create drafts", () => {
     expect(drafts.get(scope("a", "mac1", "web"))).toEqual({ text: "one" });
     expect(drafts.get(scope("b", "mac1", "web"))).toEqual({ text: "four" });
     expect(drafts.get(scope("a", "mac1", null))).toBeUndefined();
-    drafts.retainAccount("a");
-    expect(drafts.get(scope("b", "mac1", "web"))).toBeUndefined();
-    expect(drafts.size()).toBe(3);
-    drafts.forgetHost("mac1");
-    expect(drafts.size()).toBe(1);
+    drafts.forget("a", "mac1");
+    expect(drafts.get(scope("b", "mac1", "web"))).toEqual({ text: "four" });
+    expect(drafts.size()).toBe(2);
     drafts.set(scope("a", "mac2", "web"), { text: "" });
-    expect(drafts.size()).toBe(0);
+    expect(drafts.size()).toBe(1);
   });
 
   it("has the text again after a restart, until its Mac is forgotten", () => {
@@ -45,7 +43,7 @@ describe("remote Create drafts", () => {
     drafts.flush();
     const next = new RemoteCreateDrafts(storage);
     expect([next.get(scope("a", "mac1", "web")), next.get(scope("b", "mac2", "web"))]).toEqual([{ text: "Fix the menu" }, { text: "other" }]);
-    next.retainHosts(new Set(["mac2"]));
+    next.forget("a", "mac1");
     expect(disk.get(REMOTE_CREATE_DRAFTS_KEY)).not.toContain("Fix the menu");
     expect(new RemoteCreateDrafts(storage).size()).toBe(1);
     for (const broken of ["{", "null", '[["x","y"],3]']) {
@@ -67,7 +65,7 @@ describe("remote Create drafts", () => {
     const carry = vi.spyOn(createComposerDrafts, "carry");
     const drafts = new RemoteCreateDrafts();
     drafts.set(scope("a", "mac1", "web"), { text: "secret plan" });
-    drafts.forgetHost("mac1");
+    drafts.forget("a", "mac1");
     expect(set).not.toHaveBeenCalled();
     expect(carry).not.toHaveBeenCalled();
   });
