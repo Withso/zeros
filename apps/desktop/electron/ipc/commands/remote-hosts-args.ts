@@ -11,7 +11,7 @@ import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carr
 import { SSH_HOST_PATTERN } from "../../remote-hosts/ssh-enrollment";
 import { SAVED_WORKSPACE_LIMIT, SavedNamesSchema, SavedPageSchema, SavedWorkspaceSchema } from "../../remote-hosts/workspace-storage";
 
-export const uuid = z.uuid().refine(value => value === value.toLowerCase());
+const uuid = z.uuid().refine(value => value === value.toLowerCase());
 const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
 const readNames = Object.keys(HOST_READ_PARAMS) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
 
@@ -92,6 +92,15 @@ export const AbandonArgs = z.object({ alias: pairingAlias }).strict();
 export const ScanArgs = z.object({ host: sshHost, port: sshPort }).strict();
 export const IdentityArgs = z.object({ identityFile: publicKeyFile }).strict();
 
+// This Mac's own remote access, and what its person allows other devices.
+export const MacArgs = z.union([
+  z.strictObject({ action: z.enum(["read", "enable", "disable", "outcome"]) }),
+  z.strictObject({ action: z.literal("select"), selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]) }),
+]);
+const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), consent: z.enum(["full-terminal", "untracked-files"]), allowed: z.boolean() });
+export const LocalDevicesArgs = z.union([deviceChange, z.strictObject({}).transform(() => undefined)]);
+export const ConsentAnswerArgs = z.strictObject({ id: uuid, allowed: z.boolean() });
+
 /** Each command's own, for whoever stands in for main. */
 export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_feature: FeatureArgs, remote_hosts_list: NoArgs, remote_hosts_connect: HostArgs, remote_hosts_disconnect: HostArgs,
@@ -99,5 +108,7 @@ export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
   remote_hosts_prompts: PromptsArgs, remote_hosts_history: HistoryArgs, remote_hosts_answer: AnswerArgs, remote_hosts_pending: HostArgs,
   remote_hosts_pair: PairArgs, remote_hosts_pair_answer: PairingAnswerArgs, remote_hosts_pair_cancel: PairingArgs, remote_hosts_pairings: NoArgs,
   remote_hosts_pair_abandon: AbandonArgs, remote_hosts_forget: ForgetArgs, remote_hosts_resync: HostArgs, remote_hosts_uncertain: HostArgs,
-  remote_hosts_uncertain_status: UncertainArgs,
+  remote_hosts_uncertain_status: UncertainArgs, remote_hosts_uncertain_retry: UncertainArgs, remote_hosts_uncertain_dismiss: UncertainArgs,
+  remote_hosts_ssh_identity: IdentityArgs, remote_hosts_ssh_scan: ScanArgs, remote_hosts_pair_recover: RecoverArgs,
+  remote_hosts_mac_access: MacArgs, remote_hosts_local_devices: LocalDevicesArgs, remote_hosts_consent_answer: ConsentAnswerArgs,
 };

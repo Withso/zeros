@@ -9,9 +9,9 @@ import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
 import { createServer } from "vite";
 import { onTestFinished } from "vitest";
-import { REMOTE_HOSTS_ARGS } from "../../../ipc/commands/remote-hosts-args";
 import type { peer } from "../live-shared-peer";
 import type { livePreview } from "./live-preview";
+import { checkArguments } from "./main-arguments";
 
 const src = "/apps/desktop/src/renderer";
 
@@ -74,8 +74,7 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
     if (!commands[op]) return { failed: `${op} is unavailable` };
     try {
       // As main does before anything else. A call that fails here fails for everyone in the installed app.
-      const allowed = REMOTE_HOSTS_ARGS[op]?.safeParse(args);
-      if (allowed && !allowed.success) throw new Error("Invalid remote host request");
+      if (op.startsWith("remote_hosts_")) checkArguments(op, args);
       const value = await commands[op](args) ?? null, reply = value as { ok?: boolean; reason?: string; error?: { code: string } } | null;
       if (reply?.ok === false) console.log(`[refused] ${args.operation ?? op}${args.operation === "checkout.read" ? ` ${JSON.stringify(args.params).slice(0, 120)}` : ""}: ${reply.error?.code ?? reply.reason}`);
       return { value };

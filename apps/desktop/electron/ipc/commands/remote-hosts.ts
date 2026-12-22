@@ -17,7 +17,7 @@ import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, ScanArgs, UncertainArgs, WorkspaceArgs, uuid,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, ScanArgs, UncertainArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -346,13 +346,8 @@ function forMac(owner: RemoteHostsIdentity) {
   return ownMac.access;
 }
 
-const macArgs = z.union([
-  z.strictObject({ action: z.enum(["read", "enable", "disable", "outcome"]) }),
-  z.strictObject({ action: z.literal("select"), selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]) }),
-]);
-
 export const remoteHostsMacAccess: CommandHandler = (args, event) => {
-  const request = parsed(macArgs, args), caller = callerOf(event);
+  const request = parsed(MacArgs, args), caller = callerOf(event);
   const owner = signedInIdentity(), window = getMainWindow();
   if (!macOrigin() || !owner || !window) return null;
   const current = () => {
@@ -450,13 +445,12 @@ export const remoteHostsPair: CommandHandler = (args, event) => {
   const request = parsed(PairArgs, args);
   return service.startPairing(callerOf(event), request);
 };
-const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), consent: z.enum(["full-terminal", "untracked-files"]), allowed: z.boolean() });
 export const remoteHostsLocalDevices: CommandHandler = (args, event) => {
-  const request = parsed(z.union([deviceChange, z.strictObject({}).transform(() => undefined)]), args);
+  const request = parsed(LocalDevicesArgs, args);
   return service.localDevices(callerOf(event), request);
 };
 export const remoteHostsConsentAnswer: CommandHandler = (args, event) => {
-  const { id, allowed } = parsed(z.strictObject({ id: uuid, allowed: z.boolean() }), args);
+  const { id, allowed } = parsed(ConsentAnswerArgs, args);
   return service.answerConsent(callerOf(event), id, allowed);
 };
 export const remoteHostsPairAnswer: CommandHandler = (args, event) => {

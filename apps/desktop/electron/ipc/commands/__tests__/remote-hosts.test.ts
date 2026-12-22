@@ -31,6 +31,7 @@ import {
   remoteHostsLocalDevices, remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
+import { REMOTE_HOSTS_ARGS } from "../remote-hosts-args";
 import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import { RemoteHostsService } from "../../../remote-hosts/service";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
@@ -227,6 +228,15 @@ describe("remote_hosts_* arguments", () => {
     // Nothing reached admission: no owner was set, no controller built, nothing connected.
     expect(state).toEqual({ connects: 0, built: 0 });
     expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+  });
+
+  it("has the rule for every command where the rehearsals find it", async () => {
+    const { listCommandNames } = await import("../../router");
+    const { checkArguments } = await import("../../../remote-hosts/__tests__/fixtures/main-arguments");
+    expect(Object.keys(REMOTE_HOSTS_ARGS).sort()).toEqual(listCommandNames().filter(name => name.startsWith("remote_hosts_")).sort());
+    expect(() => checkArguments("remote_hosts_consent_answer", { id: HOST, allowed: true })).not.toThrow();
+    expect(() => checkArguments("remote_hosts_consent_answer", { id: HOST })).toThrow("Invalid remote host request");
+    expect(() => checkArguments("remote_hosts_new", {})).toThrow("no entry");
   });
 
   it("lets a window name the project of a fetch or push, and never the intent only main may sign", async () => {
