@@ -678,6 +678,40 @@ d("ready copies: a safe switch-on", () => {
     });
   });
 
+  describe("a project only machines use, which holds no repository", () => {
+    it("starts no base for its organization, and a Cloud project beside it still does", async () => {
+      await project([]);
+      configureCloudPersonal(pool, true);
+      const personal = await organization({ personal: true });
+      await project([], { at: personal });
+      const computers = computersWith();
+      expect(await computers.sweepCandidates(25)).toEqual([]);
+      await builder(computers).tick();
+      expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds")).rows[0].n).toBe(0);
+      expect(boat.calls).toEqual([]);
+      await project();
+      expect((await computers.sweepCandidates(25)).map(row => row.organizationId)).toEqual([org]);
+    });
+
+    it("gets no copy when a base goes live, and none when one is asked for", async () => {
+      const machines = await project([]), cloud = await project();
+      const computers = computersWith();
+      await computers.ensureBase(org);
+      await copyBuilder().reconcile(org, machines, "project_created");
+      await builder(computers).tick();
+      for (let index = 0; index < 4; index++) await copyBuilder().tick();
+      await copyBuilder().reconcile(org, machines, "project_created");
+      expect((await pool.query("SELECT project_id FROM cloud_v2_ready_copies WHERE org_id=$1", [org])).rows).toEqual([{ project_id: cloud }]);
+    });
+
+    it("is not offered where Cloud projects are listed", async () => {
+      const machines = await project([]), cloud = await project();
+      const projects = new CloudProjects(pool);
+      expect((await projects.list(org, admin)).map(row => row.id)).toEqual([cloud]);
+      await expect(projects.get(org, admin, machines)).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
   describe("the sweep and organizations in backoff", () => {
     it("skips organizations whose base is in its failure backoff, so they never fill its page", async () => {
       // 30 organizations, each used recently, each with a base that just failed; one more with only a project.

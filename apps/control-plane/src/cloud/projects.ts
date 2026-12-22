@@ -67,6 +67,8 @@ export const personalProjectLimit = () =>
 export const projectRepositoryLimit = () =>
   new HttpError(422, "project_repository_limit", `A project holds up to ${PROJECT_REPOSITORY_LIMIT} repositories.`);
 export const projectNameTaken = () => new HttpError(409, "project_name_taken", "A project with this name already exists.");
+/** One without a repository only places an organization's own machines, so Cloud neither lists nor opens it. */
+const IN_CLOUD = "EXISTS (SELECT 1 FROM cloud_project_repositories r WHERE r.project_id=cloud_projects.id)";
 const projectNotFound = () => new HttpError(404, "not_found", "Project not found");
 const repositoryUnreachable = (repository: string) =>
   new HttpError(409, "organization_connection_required", `Connect ${owner(repository)} on GitHub for projects to use ${repository}.`);
@@ -128,7 +130,7 @@ export class CloudProjects {
   async list(organizationId: string, userId: string): Promise<CloudProjectView[]> {
     return this.tx(async tx => {
       const { role } = await this.member(tx, organizationId, userId);
-      const { rows } = await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE org_id=$1 AND (level='organization' OR owner_user_id=$2)
+      const { rows } = await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE org_id=$1 AND (level='organization' OR owner_user_id=$2) AND ${IN_CLOUD}
         ORDER BY (level='personal'), lower(name), id`, [organizationId, userId]);
       return this.read(tx, rows, userId, role);
     });
@@ -138,7 +140,7 @@ export class CloudProjects {
   async get(organizationId: string, userId: string, projectId: string): Promise<CloudProjectView> {
     return this.tx(async tx => {
       const { role } = await this.member(tx, organizationId, userId);
-      const rows = (await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE id=$1 AND org_id=$2 AND (level='organization' OR owner_user_id=$3)`,
+      const rows = (await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE id=$1 AND org_id=$2 AND (level='organization' OR owner_user_id=$3) AND ${IN_CLOUD}`,
         [projectId, organizationId, userId])).rows;
       const [project] = await this.read(tx, rows, userId, role);
       if (!project) throw projectNotFound();
