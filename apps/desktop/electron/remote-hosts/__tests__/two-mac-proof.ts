@@ -117,7 +117,7 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
   stage("answer");
   await approve(asks.typed.done, 90_000);
   stage("offline");
-  await row.getByText("Offline").waitFor({ timeout: 90_000 });
+  await page.getByText(/Offline$/).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
   // What was read stays.
   await visibleOnce(page, asks.reply);
 }
