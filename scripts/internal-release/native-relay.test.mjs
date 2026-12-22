@@ -10,13 +10,14 @@ import { relayIssuer } from "../../apps/control-plane/src/remote-hosts/relay-iss
 import { mf, start } from "../../apps/relay/test/harness";
 import { accountVault } from "../../apps/desktop/src/cli-vault";
 import { runRelayHost } from "../../apps/desktop/src/engine/host/relay-host";
+import { installedServices } from "../../apps/desktop/src/engine/host/service-inventory";
 import { runInternalHost } from "../../apps/desktop/src/engine/host/internal-launch";
 import { generateDeviceKey } from "../../apps/desktop/src/engine/host/device-keys";
 import { createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
 import * as identity from "../../apps/desktop/electron/remote-hosts/controller-identity";
 import { internalController } from "../../apps/desktop/electron/remote-hosts/internal-controller";
 import { fixtureSealing } from "../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
-import { cleanup, mark, prepare, requireSuccess, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
+import { cleanup, connect, mark, prepare, requireSuccess, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
 
 const windows = process.platform === "win32";
 const lease = "zd-1/0123456789ab";
@@ -64,6 +65,21 @@ function peer(root, origin, fixture) {
     });
   }
   return internalController(root, "peer", fixtureSealing(), { account: { origin } });
+}
+
+function relayCheck(client, paired, workspaceId) {
+  return async current => {
+    try {
+      const session = await connect(client, paired.hostId);
+      expect(session.bootId).toBe(current.bootId);
+      expect(session.principal.profileId).toBe(paired.profileId);
+      expect(session.principal.controllerId).toBe(paired.controllerId);
+      expect(session.host.carrier).toBe("relay");
+      expect(session.host.carriers.relay.roomId).toBe(paired.carriers.relay.roomId);
+      const list = requireSuccess(await session.read("workspace.list"));
+      expect(list.result.workspaces.map(row => row.workspaceId)).toEqual([workspaceId]);
+    } finally { client.shutdown(); }
+  };
 }
 
 async function provision({ work, repo, profile, script, secret, enable, serving, terminal, fixture = windows }) {
@@ -154,7 +170,11 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
       mark("relay service");
       const active = await serving();
       expect(active.hostId).toBe(paired.host.hostId);
-      await terminal(client, active.hostId, repo);
+      const task = installedServices("build.zeros.host.").find(item => item.label === "build.zeros.host." + active.profileId);
+      expect(task?.argv).toEqual([join(dirname(script), "node.exe"), "--no-global-search-paths", script, "host", "service", "run", "--profile", profile]);
+      const opened = await terminal(client, active.hostId, repo);
+      expect(opened.bootId).toBe(active.bootId);
+      return relayCheck(client, paired.host, opened.workspaceId);
     } else {
       const resumed = new AbortController();
       let connected = false;
@@ -166,7 +186,9 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
       });
       try {
         await expect.poll(() => connected, limit).toBe(true);
-        await exerciseTerminal(client, paired.host.hostId, repo);
+        const opened = await exerciseTerminal(client, paired.host.hostId, repo);
+        expect(opened.workspaceId).toBeTruthy();
+        await relayCheck(client, paired.host, opened.workspaceId)(opened);
       } finally { resumed.abort(); await second; }
     }
   } finally { client.shutdown(); }
@@ -185,12 +207,14 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
   expect(id).toMatch(/^[0-9a-f-]{36}$/);
   const signal = join(homedir(), ".session-" + id);
   try {
-    await prepare(provision);
+    const reconnect = await prepare(provision);
     mark("ready signal");
     writeFileSync(signal + ".ready", summary.label, { flag: "wx" });
     mark("login cycle");
     await expect.poll(() => existsSync(signal + ".returned"), { timeout: 600000, interval: 1000 }).toBe(true);
-    await verify();
+    expect(readFileSync(signal + ".returned", "utf8")).toBe("yes");
+    await verify(undefined, reconnect);
+    expect(summary.updated && summary.rolledBack).toBe(true);
     expect(summary.relay && summary.terminal && summary.service && summary.storage === "dpapi").toBe(true);
     mark("cleanup");
   } finally {
