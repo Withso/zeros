@@ -313,7 +313,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       await expect.poll(() => bridge.terminal(key, { terminalId }), { timeout: 10_000 })
         .toMatchObject({ output: expect.stringContaining("Waiting in test terminal") });
       // The CLI runs without --terminal. Only the initiating controller can use the login terminal by ID.
-      await expect(bridge.terminal(key, {})).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
+      expect(await bridge.terminal(key, {})).toEqual({ terminals: [] });
+      expect(await bridge.operate(target, "PTY_CREATE", { cols: 80, rows: 24 })).toMatchObject({ ok: false });
       await expect(scoped.bridge.terminal(other.key, { terminalId })).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
       await expect(peer.bridge.terminal(key, { terminalId })).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
       expect(await peer.bridge.operate(target, "PTY_KILL", { terminalId })).toMatchObject({ ok: false });

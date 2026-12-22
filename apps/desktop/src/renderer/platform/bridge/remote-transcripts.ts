@@ -1,6 +1,7 @@
+import type { z } from "zod";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
-import { remoteTranscriptPrefix, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
+import { remoteTranscriptPrefix, type RemoteAgentUpdate, type RemoteToolContentSchema } from "@zeros/protocol/remote-agents";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { PanelHost } from "./remote-panel-requests";
 import { RemoteTranscriptEntrySchema, type RemoteTranscriptEntry } from "./remote-host-stream";
@@ -83,7 +84,7 @@ export class RemoteTranscripts {
 
   /** What the window holds of this host may no longer be all of it. */
   forget(hostId?: string, workspaceId?: string): void {
-    const prefix = hostId === undefined ? "" : `remote:${hostId}:${workspaceId === undefined ? "" : `${workspaceId}:`}`;
+    const prefix = chatPrefix(hostId, workspaceId);
     for (const key of this.chats.keys()) if (key.startsWith(prefix)) this.chats.delete(key);
   }
 
@@ -116,6 +117,10 @@ export class RemoteTranscripts {
     chat.turn = entry.kind === "done" ? null : entry.turnId;
   }
 }
+
+/** What the keys of a host's, a workspace's or all chats begin with. */
+export const chatPrefix = (hostId?: string, workspaceId?: string) =>
+  hostId === undefined ? "" : `remote:${hostId}:${workspaceId === undefined ? "" : `${workspaceId}:`}`;
 
 /** The event as the host recorded it, or undefined for one it keeps no entry for. */
 function recordedEvent(event: RemoteChatEvent): TurnEvent | undefined {
@@ -213,6 +218,9 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   });
 }
 
+export const toolContent = (content: readonly z.infer<typeof RemoteToolContentSchema>[]) =>
+  content.map(item => item.type === "text" ? { type: "content" as const, content: item } : item);
+
 function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
   switch (update.sessionUpdate) {
     case "agent_message_chunk":
@@ -225,7 +233,7 @@ function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
       const { todos, content, ...rest } = update;
       return {
         ...rest, at, ...(todos && { rawInput: { todos } }),
-        ...(content && { content: content.map(item => item.type === "text" ? { type: "content", content: item } : item) }),
+        ...(content && { content: toolContent(content) }),
       };
     }
     default: return update;

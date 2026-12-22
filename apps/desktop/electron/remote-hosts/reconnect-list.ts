@@ -3,36 +3,75 @@ import { readPrivateFile, writePrivateFile } from "../../src/engine/host/private
 import { PAIRING_ALIAS } from "./controller-identity";
 import { PAIRED_HOSTS_LIMIT } from "./paired-hosts";
 
-const FILE = "reconnect.json";
 const Aliases = z.array(z.string().regex(PAIRING_ALIAS)).max(PAIRED_HOSTS_LIMIT);
 
-/**
- * The pairings one account connects by itself at the next start: the person
- * pressed Connect and has not pressed Disconnect since. Kept by alias, so a
- * computer paired again waits for a Connect of its own.
- */
-export class ReconnectList {
-  constructor(private readonly root: string) {}
+/** Pairings by alias, so a computer paired again starts anew. */
+class PairingFile {
+  constructor(private readonly root: string, private readonly file: string) {}
 
-  /** Nothing is connected on a list that can't be read. */
-  aliases(): readonly string[] {
-    return this.read() ?? [];
-  }
-
-  /** `paired`: every alias still in use. Any other is dropped. */
-  set(alias: string, on: boolean, paired: readonly string[]): void {
-    const current = this.read();
-    if (current?.includes(alias) === on) return;
-    const others = (current ?? []).filter(entry => entry !== alias && paired.includes(entry));
-    writePrivateFile(this.root, FILE, JSON.stringify(on ? [...others, alias] : others), { exclusive: false });
-  }
-
-  private read(): string[] | null {
+  /** Null: it can't be read. */
+  read(): string[] | null {
     try {
-      const text = readPrivateFile(this.root, FILE, 16 * 1024);
+      const text = readPrivateFile(this.root, this.file, 16 * 1024);
       return text === null ? [] : Aliases.parse(JSON.parse(text));
     } catch {
       return null;
     }
+  }
+
+  write(aliases: readonly string[]): void {
+    writePrivateFile(this.root, this.file, JSON.stringify(aliases), { exclusive: false });
+  }
+}
+
+/** `paired`: every alias still in use. Any other is dropped. */
+const changed = (current: readonly string[], alias: string, on: boolean, paired: readonly string[]) => {
+  const others = current.filter(entry => entry !== alias && paired.includes(entry));
+  return on ? [...others, alias] : others;
+};
+
+/**
+ * The pairings one account connects by itself at the next start: the person
+ * pressed Connect and has not pressed Disconnect since.
+ */
+export class ReconnectList {
+  private readonly file: PairingFile;
+  constructor(root: string) { this.file = new PairingFile(root, "reconnect.json"); }
+
+  /** Nothing is connected on a list that can't be read. */
+  aliases(): readonly string[] {
+    return this.file.read() ?? [];
+  }
+
+  set(alias: string, on: boolean, paired: readonly string[]): void {
+    const current = this.file.read();
+    if (current?.includes(alias) !== on) this.file.write(changed(current ?? [], alias, on, paired));
+  }
+}
+
+/**
+ * The computers that last answered that they can't tell who may use them.
+ * What this device keeps of one stays closed until it answers, also after a
+ * restart.
+ */
+export class OverdueList {
+  private readonly file: PairingFile;
+  /** Holds also when it could not be written. */
+  private held: readonly string[] | null | undefined;
+  constructor(root: string) { this.file = new PairingFile(root, "overdue.json"); }
+
+  /** On a list that can't be read, every computer has to answer first. */
+  has(alias: string): boolean {
+    return this.list()?.includes(alias) ?? true;
+  }
+
+  set(alias: string, on: boolean, paired: readonly string[]): void {
+    if (this.has(alias) === on && this.held) return;
+    this.held = changed(this.held ?? paired, alias, on, paired);
+    this.file.write(this.held);
+  }
+
+  private list() {
+    return this.held === undefined ? this.held = this.file.read() : this.held;
   }
 }

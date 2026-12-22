@@ -333,6 +333,51 @@ describe("chats kept on this device", () => {
     expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: true, expired: true });
   });
 
+  it("keeps a computer's chats closed after it said it can't tell who may use it, until it answers", async () => {
+    const world = await kept(), { service } = world;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    const refusal = vi.spyOn(HostDirectory.prototype, "refusal").mockReturnValue("directory-expired");
+    onTestFinished(() => refusal.mockRestore());
+    await disconnect(world);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: false, reason: "directory-expired" });
+    expect(await world.read()).toEqual({ ok: false, reason: "not-available" });
+
+    const { restarted } = await restart(world, uuid(34));
+    const closed = async () => {
+      expect(restarted.hosts(OWNER).hosts[0]).toMatchObject({ expired: true });
+      expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+      expect(await restarted.savedHistory(OWNER, world.chat)).toEqual({ ok: false, reason: "not-available" });
+    };
+    await closed();
+    // Not reaching it is no answer.
+    world.gate.dropNext = true;
+    expect(await restarted.connect(OWNER, HOST)).toMatchObject({ ok: false });
+    await closed();
+    refusal.mockRestore();
+    expect(await restarted.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(restarted.hosts(OWNER).hosts[0]).not.toHaveProperty("expired");
+    restarted.disconnect(OWNER, HOST);
+    expect(await restarted.savedHistory(OWNER, world.chat)).toMatchObject({ ok: true });
+  });
+
+  it("drops nothing of a workspace named again under the access it already had", async () => {
+    const world = await kept(), { service, chat, emitted, tell } = world, unknown = uuid(95);
+    service.keepHistory(OWNER, true);
+    await world.save();
+    const frame = HostDirectory.prototype.frame;
+    const named = vi.spyOn(HostDirectory.prototype, "frame").mockImplementationOnce(function (this: HostDirectory, controllerId, moved) {
+      return frame.call(this, controllerId, { removed: [], ...moved, changed: [{ workspaceId: chat.workspaceId, accessRevision: world.seen.accessRevision }, { workspaceId: unknown, accessRevision: "f".repeat(64) }] });
+    });
+    onTestFinished(() => named.mockRestore());
+    tell();
+    await until(() => emitted.some(event => event.kind === "access"), "the news");
+    expect(emitted.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [unknown], removed: [], listed: [chat.workspaceId] }]);
+    expect(files(world)).toHaveLength(1);
+    expect(await world.save()).toEqual({ ok: true });
+    expect(await world.read()).toMatchObject({ ok: true });
+  });
+
   it("removes a chat whose access moved, and refuses to save what was read before", async () => {
     const world = await kept(), { service, update, tell } = world;
     service.keepHistory(OWNER, true);
