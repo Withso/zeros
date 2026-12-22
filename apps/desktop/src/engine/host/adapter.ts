@@ -685,6 +685,10 @@ export class HostAdapter {
         if (!authority) return refuse("unknown-operation");
         const current = this.standing(session, authority, receipt.target, workspaceId);
         if (!current.ok) return refuse(current.reason);
+        if (receipt.target.kind === "workspace" && this.deps.promptStore) {
+          const saved = this.deps.promptStore.status(receipt.operationId);
+          if (saved && !this.accountCurrent(saved.sender, receipt.target.repositoryId)) return refuse("identity-changed");
+        }
         if (receipt.state !== "succeeded")
           return { ok: false, reason: "failed", error: receipt.outcome?.error ?? fixedError("host-operation-failed") };
         return { ok: true, result: receipt.outcome?.result ?? null, replayed: true };
@@ -1852,11 +1856,11 @@ export class HostAdapter {
         if (operation === "AGENT_STEER") {
           const { turnId } = params as { turnId: string };
           const turn = this.turns.get(turnId);
-          if (!turn || !this.matchesTurn(turn, workspaceId, chatId, target)) return { state: "turn-ended" };
+          if (!turn || this.prompts.stopped(turnId) || !this.matchesTurn(turn, workspaceId, chatId, target)) return { state: "turn-ended" };
           if (sameSender(turn.sender, sender)) {
-            const current = () => this.turns.get(turnId) === turn && this.turnAuthorized(turn) && this.promptAllowed(message);
+            const current = () => this.turns.get(turnId) === turn && !this.prompts?.stopped(turnId) && this.turnAuthorized(turn) && this.promptAllowed(message);
             if (!current()) return { state: "turn-ended" };
-            const outcome = await this.deps.port.steerTurn?.(chatId, turnId, prompt, current) ?? "queued";
+            const outcome = await this.deps.port.steerTurn?.(chatId, turnId, prompt, current).catch(() => "interrupted" as const) ?? "queued";
             if (outcome === "steered" || outcome === "interrupted") {
               this.recordTranscript(turn, { kind: "user", text: prompt, sender });
               this.publishMessage(message, "running", turnId);
@@ -1869,7 +1873,7 @@ export class HostAdapter {
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
       }
-      if (operation === "AGENT_STEER" || this.queueClosed) throw new HostFailure("host-operation-failed");
+      if (operation === "AGENT_STEER" || this.queueClosed || (admitted && this.prompts?.stopped(admitted.turnId))) throw new HostFailure("host-operation-failed");
       const turnId = admitted?.turnId ?? this.newId();
       // Durable before the provider starts: if the host stops before the
       // turn's last entry is recorded, the next start shows the gap.
@@ -1917,7 +1921,7 @@ export class HostAdapter {
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;
-            return last.check.ok && this.accountCurrent(sender, target.repositoryId);
+            return last.check.ok && !this.prompts?.stopped(turnId) && this.accountCurrent(sender, target.repositoryId);
           },
         });
       } catch (error) {
@@ -1991,14 +1995,19 @@ export class HostAdapter {
     await this.requireChatIn(chatId, native);
     this.assertAccess(session, capability, target, workspaceId);
     const turn = this.turns.get(turnId);
-    // A turn that already ended: a late Stop never reaches whatever runs now.
-    if (!turn) return { cancelled: false };
-    if (!this.matchesTurn(turn, workspaceId, chatId, target) || (!this.deps.access &&
-        (turn.sender.controllerId !== session.controllerId || turn.grantEpoch !== session.grantEpoch)))
+    const active = this.prompts?.active({ workspaceId, chatId, target });
+    if (this.prompts?.stopped(turnId)) return { cancelled: false };
+    // A saved turn can be stopped while its provider is still opening.
+    if (!turn && active?.turnId !== turnId) return { cancelled: false };
+    const origin = turn ?? active!;
+    if ((turn && !this.matchesTurn(turn, workspaceId, chatId, target)) || (!this.deps.access &&
+        (origin.sender.controllerId !== session.controllerId || origin.grantEpoch !== session.grantEpoch)))
       throw new HostFailure("turn-not-owned");
-    if (turn.queued) this.prompts?.pause(turn.queued, this.sender(session, target.repositoryId, operationId));
+    if (active?.turnId === turnId) this.prompts?.pause(active, this.sender(session, target.repositoryId, operationId));
+    if (!turn) return { cancelled: true };
+    const starting = !!turn.queued && this.starting.has(turnId);
     const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId });
-    return { cancelled: result.cancelled === true };
+    return { cancelled: starting || result.cancelled === true };
   }
 
   /**

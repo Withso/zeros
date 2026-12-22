@@ -83,6 +83,35 @@ describe("host prompt queue", () => {
     expect(boot(store).starts).toEqual([]);
   });
 
+  it("lets a sender's second device or the owner remove one waiting operation, exactly once", () => {
+    for (const owner of [false, true]) {
+      const { queue, store, starts } = boot();
+      const first = prompt("first"), next = prompt("next");
+      queue.send(first);
+      queue.send(next);
+      const id = next.sender.operationId;
+      expect(queue.remove(first, id, sender("other"), false)).toBe(false);
+      const actor = sender(owner ? "owner" : "a", "another");
+      expect(queue.remove(first, id, actor, owner)).toBe(true);
+      expect(queue.remove(first, id, actor, owner)).toBe(false);
+      queue.finish(first);
+      expect(store.status(id)?.state).toBe("dropped");
+      expect(starts).toEqual(["first"]);
+    }
+  });
+
+  it("drops revoked work on restart even while a queue is paused", () => {
+    const { queue, store } = boot();
+    const first = prompt("first"), next = prompt("next");
+    queue.send(first);
+    queue.send(next);
+    queue.pause(first, first.sender);
+    queue.finish(first);
+    const again = boot(store, () => false);
+    expect(store.status(next.sender.operationId)?.state).toBe("dropped");
+    expect(again.starts).toEqual([]);
+  });
+
   it("never launches an unsaved message or removes one that already started", () => {
     const { store, starts, queue } = boot();
     vi.spyOn(store, "save").mockImplementationOnce(() => { throw new Error("write failed"); });

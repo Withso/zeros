@@ -44,6 +44,7 @@ type QueueHooks = {
 export class HostPromptQueue {
   private readonly chats = new Map<string, QueueState>();
   private closed = false;
+  private readonly stopping = new Set<string>();
 
   constructor(private readonly store: HostPromptStore, private readonly hooks: QueueHooks) {}
 
@@ -52,7 +53,9 @@ export class HostPromptQueue {
       const key = keyOf(chat);
       if (this.chats.has(key)) continue;
       if (chat.active) this.hooks.interrupted(chat.active);
-      this.advance({ ...chat, active: undefined });
+      const lost = chat.waiting.filter(message => !this.hooks.allowed(message));
+      this.advance({ ...chat, active: undefined, waiting: chat.waiting.filter(message => !lost.includes(message)) },
+        lost.map(message => ({ message, state: "dropped", turnId: null })));
     }
   }
 
@@ -71,10 +74,17 @@ export class HostPromptQueue {
     return { state: "queued" as const, ahead: result.waiting.indexOf(message) };
   }
 
+  active(input: PromptChat) {
+    return this.chats.get(keyOf(input))?.active;
+  }
+
+  stopped(turnId: string) { return this.stopping.has(turnId); }
+
   pause(message: HostPrompt, sender: HostSender): void {
     const chat = this.chats.get(keyOf(message));
-    if (chat?.active?.sender.operationId === message.sender.operationId)
-      this.save({ ...chat, pausedBy: sender }, []);
+    if (chat?.active?.sender.operationId !== message.sender.operationId || this.stopped(chat.active.turnId)) return;
+    this.save({ ...chat, pausedBy: sender }, []);
+    this.stopping.add(chat.active.turnId);
   }
 
   resume(input: PromptChat): boolean {
@@ -104,6 +114,7 @@ export class HostPromptQueue {
   finish(message: HostPrompt, dropped = false): void {
     const chat = this.chats.get(keyOf(message));
     if (chat?.active?.sender.operationId !== message.sender.operationId) return;
+    this.stopping.delete(chat.active.turnId);
     this.advance({ ...chat, active: undefined }, dropped ? [{ message, state: "dropped", turnId: null }] : []);
   }
 

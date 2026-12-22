@@ -2542,6 +2542,41 @@ describe("shared host turns", () => {
     expect(host.start.mock.calls[1]![0]).toMatchObject({ choice: { modeId: "plan", modelId: "model-a" } });
   });
 
+  it("honors Stop between the saved acknowledgement and provider launch", async () => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    const gate = deferred();
+    host.port.beforeStart = () => gate.promise;
+    const send = host.send(me, "cancel before launch");
+    const result = await host.run(send);
+    if (!result.ok) throw new Error(result.reason);
+    const { turnId } = result.result as { turnId: string };
+    await flush();
+    expect(host.port.provider.invocations).toBe(1);
+    expect(host.prompts()).toEqual(["first", "cancel before launch"]);
+    const stopped = await host.stop(other, turnId);
+    gate.release();
+    await flush();
+    expect.soft(stopped).toMatchObject({ ok: true, result: { cancelled: true } });
+    expect(host.port.provider.invocations).toBe(1);
+  });
+
+  it("refuses receipt replay after the device changes account", async () => {
+    const host = await sharedChat();
+    host.accounts.set(ME, uuid(12));
+    expect(await host.run(host.first)).toMatchObject({ ok: false, reason: "identity-changed" });
+  });
+
+  it("never reports a lost steer acknowledgement as safe to queue again", async () => {
+    const host = await sharedChat();
+    host.port.steerTurn.mockRejectedValueOnce(new Error("lost"));
+    expect(await host.steer(me, host.turnId)).toMatchObject({ ok: true, result: { state: "interrupted" } });
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
   it("records and publishes the authenticated sender for a started prompt", async () => {
     const host = await sharedChat();
     const { workspaceId, chatId, turnId } = host;
