@@ -115,6 +115,7 @@ describe("remote host transport: admission", () => {
   it("never lets a controller reach administration: admin frames close the connection and change nothing", async () => {
     const h = await host();
     const admin = createHostAdmin({ controllers: h.controllers, repositories: {
+      confirmGithub: () => { throw new Error("Controller reached host administration"); }, suggestedGithub: () => null,
       approve: () => "", retire: () => false, list: () => [], preparations: { chosen: () => ({ folder: null, usable: false }), setFolder: () => null },
     } });
     const a = admin.issueController({ repositories: { web: FULL } });
@@ -125,6 +126,7 @@ describe("remote host transport: admission", () => {
       { type: "issue", id: "1", repositories: { web: FULL } },
       { type: "grant", id: "1", controllerId: a.controllerId, repositories: { api: FULL } },
       { type: "approve", id: "1", repositoryId: "secret", root: "/" },
+      { type: "repositories.github", id: "1", repositoryId: "web", project: "other/repo" },
       { type: "preparation.allow", id: "1", controllerId: a.controllerId, preparation: { sources: ["https://git.example"], capabilities: FULL } },
       { type: "operate", id: "1", request: {}, admin: true },
     ]) {
