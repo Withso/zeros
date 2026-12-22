@@ -22,6 +22,13 @@ function within(ms) {
   return { passed, clear: () => clearTimeout(timer) };
 }
 
+/** What failed, in words this test wrote itself. Anything else an app or a tool said stays out of the report. */
+export function known(error) {
+  const line = String(error?.message).split("\n")[0];
+  return /^(?:[a-zA-Z.]+: )?Timeout \d+ms exceeded/.exec(line)?.[0] ??
+    (/^(?:Trial took too long|Timeout|Subprocess failed|Profile mismatch|Interrupted sample|Other applications are open|Other Zeros process|Background activity|Use AC and normal power|Expected one Local engine|Missing engine|Wrong engine mode|Process exited|Cleanup failed|Engine still running|Power assertion ended)$/.test(line) ? line : "unnamed");
+}
+
 export async function runTrials(report, controller, create, ms = hardStopMs - cleanupReserveMs) {
   const { signal } = controller;
   const abort = () => controller.abort("deadline");
@@ -54,7 +61,8 @@ export async function runTrials(report, controller, create, ms = hardStopMs - cl
     delete report.current;
     report.stage = "complete";
     report.ok = true;
-  } catch {
+  } catch (error) {
     if (signal.aborted) report.stage = signal.reason === "deadline" ? "deadline" : "interrupted";
+    else report.problem = known(error);
   } finally { clearTimeout(timer); }
 }

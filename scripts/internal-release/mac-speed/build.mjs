@@ -114,8 +114,7 @@ export async function prepared(label, session, { info, binPath }) {
   const ports = await pickLocalPorts(identity.slug);
   const local = from => localEnvironment({ identity, ...ports, environment: from });
   // Playwright must be loaded from just one checkout per process.
-  const driver = label === "C" ? { measureSwitch: (await load("benchmark-local-transcript-paint.mjs")).measureSwitch,
-    electron: require("@playwright/test")._electron } : null;
+  const driver = label === "C" ? { electron: require("@playwright/test")._electron } : null;
   return { cwd, local, binPath, info, driver, template };
 }
 
