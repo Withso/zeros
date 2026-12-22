@@ -1,3 +1,6 @@
+import { REMOTE_SCRIPT_FAILURES } from "@zeros/protocol/remote-scripts";
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
+
 export const REMOTE_UNAVAILABLE_MESSAGE = "Remote workspaces aren't available yet";
 
 export function remoteUnavailableError(): Error {
@@ -31,5 +34,20 @@ export class RemoteRefusedError extends Error {
   readonly code = "REMOTE_REFUSED";
   constructor(readonly reason: string) {
     super(`The remote host refused this request (${reason}).`);
+  }
+}
+
+export function panelFailure(reason: string) {
+  if (Object.hasOwn(REMOTE_SCRIPT_FAILURES, reason)) return new Error(REMOTE_SCRIPT_FAILURES[reason as keyof typeof REMOTE_SCRIPT_FAILURES]);
+  if (Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason))
+    return new Error(REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]);
+  if (reason === "capability-not-granted" || reason === "denied") return new Error("This device doesn’t have permission to do that on this computer.");
+  if (reason === "uncertain" || reason === "outcome-unknown") return new Error("No answer came back. This may have already happened. Check its status before trying again.");
+  return new Error(`The other computer refused this action (${reason}).`);
+}
+
+export class PendingPanelChange extends Error {
+  constructor(readonly operationId: string, readonly check: () => Promise<string>, readonly dismiss: () => Promise<void>) {
+    super("No answer came back. This may have already happened.");
   }
 }

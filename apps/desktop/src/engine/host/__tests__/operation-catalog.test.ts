@@ -55,3 +55,12 @@ it("still offers a sign-in's own terminal on a host that opens no other", () => 
   const neither = catalog({ terminal, signIn, terminalsEnabled: false, signInEnabled: false });
   expect(["PTY_CREATE", "PTY_WRITE", "PTY_LIST", "AGENT_SIGN_IN"].map(name => neither.get(name))).toEqual(Array(4).fill("unavailable"));
 });
+
+it("offers enrolled GitHub transfers without a legacy publishing binding", () => {
+  const state = (deps: object) => HostAdapter.prototype.operationCatalog.call({
+    deps: { port: { changeCheckout: async () => null }, ...deps }, offersPreparation: () => false,
+  } as unknown as HostAdapter).operations.find(row => row.operation === "git.push")?.state;
+  expect(state({ access: {} })).toBe("unavailable");
+  expect(state({ github: {} })).toBe("unavailable");
+  expect(state({ access: {}, github: {} })).toBe("available");
+});
