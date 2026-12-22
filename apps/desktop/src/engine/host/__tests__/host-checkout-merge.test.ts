@@ -4,6 +4,7 @@ import { join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { workspaceOwnsManagedCheckout } from "../../git/worktree";
 import { getWorkspaceById } from "../../git/state";
+import { RealHostEnginePort } from "../engine-port";
 import { checkout } from "./host-checkout-fixture";
 import { windowsTimeout } from "./profile-fixtures";
 
@@ -669,3 +670,16 @@ it("keeps detached files editable and can switch back without committing on a st
   expect(await c.change("git.checkoutBranch", { name: branch, expectedHead: c.base, expectedTarget: c.base })).toEqual({ name: branch, sha: c.base });
   expect(c.git(c.path, "branch", "--show-current")).toBe(branch);
 }, windowsTimeout(60_000));
+
+it("joins only the enrolled workspace's own fetched ref without a launch publisher", async () => {
+  const c = await checkout();
+  const port = new RealHostEnginePort(c.repositories, () => {});
+  const target = c.publish({ "downloaded.txt": "incoming" });
+  const change = { operation: "git.merge" as const, params: { mode: "ff-only" as const, expectedHead: c.base, expectedTarget: target } };
+  const merge = (workspaceId: string, enrolled: boolean) =>
+    port.changeCheckout(c.nativeWorkspaceId, "web", change, () => true, { ...c.scope, workspaceId, enrolled });
+  expect(await merge(c.workspaceId, false)).toBeNull();
+  expect(await merge(randomUUID(), true)).toBeNull();
+  expect(await merge(c.workspaceId, true)).toEqual({ state: "merged", sha: target });
+  expect(c.head()).toBe(target);
+});

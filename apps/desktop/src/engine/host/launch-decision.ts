@@ -35,8 +35,8 @@ export type LaunchDecision =
   | { ok: false; reason: "capability-not-granted" | "full-terminal-required" | Extract<RemoteAuthorityRefusal, "not-a-member" | "isolation-unavailable"> };
 
 const NEEDS: Record<HostLaunch, readonly RemoteCapability[]> = {
-  agent: ["read", "run-agent"],
-  mcp: ["read", "run-agent"],
+  agent: ["read", "edit", "terminal", "run-agent"],
+  mcp: ["read", "edit", "terminal", "run-agent"],
   terminal: ["read", "edit", "terminal"],
   setup: ["read", "edit", "terminal"],
   run: ["read", "edit", "terminal"],
@@ -54,7 +54,8 @@ const refuse = (reason: Extract<LaunchDecision, { ok: false }>["reason"]): Launc
  * trusted can edit.
  */
 export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDecision {
-  const needed = NEEDS[launch];
+  const needed: readonly RemoteCapability[] = facts.machine === null && (launch === "agent" || launch === "mcp")
+    ? ["read", "run-agent"] : NEEDS[launch];
   if (!needed?.every(name => facts.capabilities.includes(name))) return refuse("capability-not-granted");
   if (facts.machine !== null && !facts.person) return refuse("not-a-member");
   const organization = facts.machine === "organization";
@@ -88,6 +89,11 @@ export function untrustedCanEdit(directory: { machine: Pick<RemoteDirectory["mac
   if (directory.machine.kind === "personal") return false;
   return !workspace || directory.members.some(person => !person.trusted && canEdit(person, workspace));
 }
+
+/** Someone who would see a workspace of this project if it were theirs or shared with them. */
+export const mayReceive = (members: RemoteDirectory["members"], accountId: string, projectId: string): boolean =>
+  members.some(member => member.accountId === accountId && member.projects.some(project =>
+    project.projectId === projectId && project.otherWorkspaces && project.capabilities.includes("read")));
 
 export const canEdit = (person: RemoteDirectory["members"][number], workspace: WorkspaceSharing): boolean =>
   person.projects.some(project => project.projectId === workspace.projectId && project.capabilities.includes("edit") &&

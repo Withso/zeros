@@ -115,6 +115,7 @@ describe("remote host transport: admission", () => {
   it("never lets a controller reach administration: admin frames close the connection and change nothing", async () => {
     const h = await host();
     const admin = createHostAdmin({ controllers: h.controllers, repositories: {
+      confirmGithub: () => { throw new Error("Controller reached host administration"); }, suggestedGithub: () => null,
       approve: () => "", retire: () => false, list: () => [], preparations: { chosen: () => ({ folder: null, usable: false }), setFolder: () => null },
     } });
     const a = admin.issueController({ repositories: { web: FULL } });
@@ -125,6 +126,7 @@ describe("remote host transport: admission", () => {
       { type: "issue", id: "1", repositories: { web: FULL } },
       { type: "grant", id: "1", controllerId: a.controllerId, repositories: { api: FULL } },
       { type: "approve", id: "1", repositoryId: "secret", root: "/" },
+      { type: "repositories.github", id: "1", repositoryId: "web", project: "other/repo" },
       { type: "preparation.allow", id: "1", controllerId: a.controllerId, preparation: { sources: ["https://git.example"], capabilities: FULL } },
       { type: "operate", id: "1", request: {}, admin: true },
     ]) {
@@ -489,19 +491,20 @@ describe("remote host transport: events", () => {
   });
 
   it("offers a live permission to another device of the sender and rechecks its account on replay", async () => {
+    const command: typeof FULL = [...FULL, "edit", "terminal"];
     const accounts = new Map<string, string>();
     const h = await host({ access: {
       machine: { kind: "organization", id: "org" },
       member: id => ({ accountId: accounts.get(id)!, projectId: "project", epoch: h.controllers.grant(id)!.epoch,
-        trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
+        trustedMachine: true, otherWorkspaces: true, capabilities: command }),
       refusal: () => null,
       launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
       sharing: () => ({ owner: uuid(41), projectId: "project", visibility: "project", sharedWith: [],
         creator: { accountId: uuid(41), device: null } }),
     } });
-    const a = h.controllers.issue({ repositories: { web: FULL } });
-    const b = h.controllers.issue({ repositories: { web: FULL } });
-    h.controllers.regrant(b.controllerId, { repositories: { web: FULL } });
+    const a = h.controllers.issue({ repositories: { web: command } });
+    const b = h.controllers.issue({ repositories: { web: command } });
+    h.controllers.regrant(b.controllerId, { repositories: { web: command } });
     accounts.set(a.controllerId, uuid(41));
     accounts.set(b.controllerId, uuid(41));
     const A = await admit(h, a.controllerId, a.secret);
@@ -527,13 +530,13 @@ describe("remote host transport: events", () => {
     const h = await host({ access: {
       machine: { kind: "organization", id: "org" },
       refusal: () => null,
-      member: id => ({ accountId: id, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
+      member: id => ({ accountId: id, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: [...FULL, "edit", "terminal"] }),
       sharing: () => ({ owner, projectId: "project", visibility, sharedWith: [], creator: { accountId: owner, device: owner } }),
       launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     } });
-    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const a = h.controllers.issue({ repositories: { web: [...FULL, "edit", "terminal"] } });
     owner = a.controllerId;
-    const b = h.controllers.issue({ repositories: { web: FULL } });
+    const b = h.controllers.issue({ repositories: { web: [...FULL, "edit", "terminal"] } });
     const A = await admit(h, a.controllerId, a.secret);
     const B = await admit(h, b.controllerId, b.secret);
     await B.client.call("resume", {});

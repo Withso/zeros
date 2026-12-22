@@ -1925,7 +1925,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     });
     // A restarted host keeps the approval it had.
     if (!running.services.admin.listRepositories().some(row => row.repositoryId === "repo-1")) running.services.admin.approveRepository("repo-1", w.repo);
-    return { running, fake, runtime };
+    return { running, fake, runtime, inventory };
   }
 
   it.each([42, null])("keeps host summaries in creation order across a rename with created_at = %s", async createdAt => {
@@ -2137,6 +2137,24 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
     } finally {
       await running.stop();
     }
+  });
+
+  it("refuses a new prompt when Claude is missing or disallowed before saving it to the host queue", async () => {
+    const { running, inventory } = await served(world());
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), { agentId: "claude" }) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      vi.spyOn(inventory, "runtime").mockReturnValue(undefined);
+      const op = operation(a.principal,"AGENT_PROMPT",destination,{ chatId, prompt: "hello" });
+      expect(await running.services.adapter.operate(a.principal,op.request,op.params))
+        .toMatchObject({ ok: false, reason: "failed", error: { code: "agent-unavailable" } });
+      expect(hostDbOf(running).prepare("SELECT count(*) FROM host_prompt_queue").pluck().get()).toBe(0);
+      await a.client.close();
+    } finally { await running.stop(); }
   });
 
   it("runs a chat's provider in the managed checkout, with prompts answered by the turn's owner", async () => {

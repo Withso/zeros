@@ -1,3 +1,4 @@
+import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { execFile } from "node:child_process";
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,8 +21,8 @@ export const publishBinding = z.strictObject({
     z.strictObject({ kind: z.literal("loopback"), port: z.int().min(1024).max(65535) }),
     z.strictObject({
       kind: z.literal("github"),
-      owner: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/),
-      name: z.string().regex(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/).refine(name => !name.endsWith(".") && !/\.git$/i.test(name)),
+      owner: z.string().refine(owner => RemoteGithubProjectSchema.safeParse(owner + "/repo").success),
+      name: z.string().refine(name => RemoteGithubProjectSchema.safeParse("owner/" + name).success),
       token: z.instanceof(Buffer).refine(key => key.length > 0 && key.length <= 4096),
     }),
   ]),
@@ -109,15 +110,16 @@ export async function exchangeBranch(
     const sha = remote ? remote.split("\t")[0]! : null;
     if (remote && (!sha || !oid.test(sha) || remote !== sha + "\t" + ref)) throw refused();
     const report = { project, branch, sha };
+    if (change.operation === "git.fetch" && !sha) return { ...report, state: "missing" };
+    const old = (await runGitRead(checkout, ["for-each-ref", "--format=%(objectname) %(refname) %(symref)", tracking])).stdout.trim();
+    if (old && (!oid.test(old.slice(0, 40)) || old.slice(40) !== " " + tracking)) return null;
+    const track = (commit: string) => runGit(checkout, ["update-ref", "--no-deref", tracking, commit, old ? old.slice(0, 40) : "0".repeat(40)], {
+      beforeSpawn: () => { check(); beforeMutation(); }, timeoutMs: 10_000,
+    });
     if (change.operation === "git.fetch") {
-      if (!sha) return { ...report, state: "missing" };
-      const old = (await runGitRead(checkout, ["for-each-ref", "--format=%(objectname) %(refname) %(symref)", tracking])).stdout.trim();
-      if (old && (!oid.test(old.slice(0, 40)) || old.slice(40) !== " " + tracking)) return null;
       await git(["fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--", url, ref + ":refs/heads/incoming"], true);
       if (await git(["rev-parse", "--verify", "refs/heads/incoming^{commit}"]) !== sha) return null;
-      await runGit(checkout, ["update-ref", "--no-deref", tracking, sha, old ? old.slice(0, 40) : "0".repeat(40)], {
-        beforeSpawn: () => { check(); beforeMutation(); }, timeoutMs: 10_000,
-      });
+      await track(sha!);
       return { ...report, state: "fetched" };
     }
 
@@ -144,6 +146,7 @@ export async function exchangeBranch(
         throw refused();
       }
     }
+    await track(expectedHead);
     return { project, branch, sha: expectedHead, state: "published" };
   } finally {
     rmSync(home, { recursive: true, force: true });

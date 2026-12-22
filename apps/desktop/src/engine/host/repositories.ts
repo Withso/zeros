@@ -1,3 +1,4 @@
+import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import type Database from "better-sqlite3";
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
@@ -8,6 +9,7 @@ import { withImmediate } from "./host-db";
 import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform, type IdentityPlatform, type PersistentFolderIdentity } from "./persistent-identity";
 import { canonicalHostPath, within } from "./profile";
 import { HostWorkspaceRefs } from "./workspace-refs";
+import { originSource } from "./repository-source";
 import { HostRepositoryPreparations } from "./repository-preparation";
 
 export { HostRepositoryError } from "./stored-path";
@@ -85,7 +87,7 @@ export class HostRepositories {
    * checkout's real path and Git directory identity. `commit` runs inside the
    * same transaction after the insert; if it throws, nothing is approved.
    */
-  approve(repositoryId: string, root: string, commit: () => void = () => undefined): string {
+  approve(repositoryId: string, root: string, commit: () => void = () => undefined, github?: string): string {
     if (typeof repositoryId !== "string" || repositoryId.length < 1 || repositoryId.length > 256)
       throw new HostRepositoryError("A repository id must be 1 to 256 characters.");
     const checkout = this.verifiedCheckout(root);
@@ -98,6 +100,7 @@ export class HostRepositories {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `).run(repositoryId, storedPath(checkout.root), storedPath(checkout.gitDir), checkout.gitDev, checkout.gitIno,
           persistent?.volumeUuid ?? null, persistent?.birthtimeNs ?? null, this.now());
+        if (github !== undefined) this.confirmGithub(repositoryId, github);
         commit();
       });
     } catch (error) {
@@ -257,9 +260,31 @@ export class HostRepositories {
     }
   }
 
-  list(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> {
+  suggestedGithub(repositoryId: string) {
+    const origin = this.origin(repositoryId);
+    const source = origin && originSource(origin);
+    if (!source || source.kind !== "web" || source.host !== "github.com" || source.segments.length !== 2) return null;
+    return RemoteGithubProjectSchema.safeParse(source.segments.join("/").replace(/\.git$/i, "")).data ?? null;
+  }
+
+  github(repositoryId: string) {
+    const name = this.db.prepare("SELECT project FROM host_repository_github WHERE repository_id = ?").pluck().get(repositoryId);
+    return RemoteGithubProjectSchema.safeParse(name).data ?? null;
+  }
+
+  confirmGithub(repositoryId: string, project: string) {
+    if (!RemoteGithubProjectSchema.safeParse(project).success) throw new HostRepositoryError("Use a GitHub repository name like owner/name.");
+    const saved = this.db.prepare(`INSERT INTO host_repository_github(repository_id, project, confirmed_at)
+      SELECT repository_id, ?, ? FROM host_repositories WHERE repository_id = ? AND retired_at IS NULL
+      ON CONFLICT(repository_id) DO UPDATE SET project=excluded.project, confirmed_at=excluded.confirmed_at`).run(project, this.now(), repositoryId);
+    if (!saved.changes) throw new HostRepositoryError("No such approved repository.");
+    if (!this.db.inTransaction) this.onChange?.();
+  }
+
+  list(): Array<{ repositoryId: string; github?: string; root: string; retired: boolean; state: RepositoryState }> {
     return (this.db.prepare("SELECT * FROM host_repositories ORDER BY repository_id").all() as RepositoryRow[])
       .map(row => ({
+        github: this.github(row.repository_id) ?? undefined,
         repositoryId: row.repository_id, root: nativePath(row.root), retired: row.retired_at !== null,
         state: row.retired_at !== null ? "retired" : this.state(row.repository_id) ?? "unavailable",
       }));

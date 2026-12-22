@@ -91,5 +91,5 @@ export async function checkout(options = { publishing: true }) {
     indexFingerprint: string; files: { path: string; index: string; worktree: string }[];
     operation: { kind: string; target: string | null } | null;
   }>;
-  return { folder, repo, path, git, base, workspaceId, reopen, get host() { return host; }, get port() { return port; }, nativeWorkspaceId, scope, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
+  return { folder, repo, path, git, base, workspaceId, repositories, reopen, get host() { return host; }, get port() { return port; }, nativeWorkspaceId, scope, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
 }

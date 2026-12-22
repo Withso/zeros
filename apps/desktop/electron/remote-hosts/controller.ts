@@ -1,9 +1,11 @@
+import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
   RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
+import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
@@ -140,6 +142,7 @@ export interface ControllerRelay {
 export type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
 
 export interface RemoteControllerDeps {
+  confirmGithub?: GithubConfirmation;
   account?: string;
   relay?: ControllerRelay;
   profile: ControllerProfile;
@@ -723,7 +726,10 @@ export class RemoteHostController {
   /** Ended pairings whose pin or key could not be removed yet: retried on the next pairing change. */
   private readonly leftovers = new Set<string>();
 
+  readonly github: GithubAgreements;
+
   constructor(private readonly deps: RemoteControllerDeps) {
+    this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
@@ -1558,6 +1564,15 @@ export class RemoteHostController {
     const paired = this.deps.store.get(hostId);
     return !!paired && paired.pairingAlias === alias && paired.controllerId === controllerId &&
       (carrier === undefined || paired.carrier === carrier);
+  }
+
+  /** Proves this pairing's key to Zeros, for one account and enrolled computer (`remoteMachineDeviceProof`). Null once it can't. */
+  async machineProof(hostId: string, input: Parameters<typeof remoteMachineDeviceProof>[0]): Promise<string | null> {
+    const host = this.deps.store.get(hostId);
+    if (!host || !this.ownsAccount(input.accountId)) return null;
+    const signer = await this.deps.keys.load(host.pairingAlias).catch(() => null);
+    return signer && signer.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId)
+      ? signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input))) : null;
   }
 
   /** @internal The host's current grant as its session last confirmed it. A record that can't be kept is confirmed again at the next Connect. */
@@ -2487,11 +2502,17 @@ export class RemoteHostSession {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
     if (!isOperationName(operation)) return refuse("not-available");
-    const frozen = frozenJson(params);
+    let frozen = frozenJson(params);
     const transfer = operation === "git.fetch" || operation === "git.push";
     if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
     if (transfer && this.access?.machine && operation === "git.fetch") {
-      if (!z.strictObject({ project: RemoteGithubProjectSchema }).safeParse(frozen).success) return refuse("invalid-params");
+      if (!z.strictObject({ project: RemoteGithubProjectSchema.optional() }).safeParse(frozen).success) return refuse("invalid-params");
+      const access = await this.read("workspace.access", destination);
+      if (!access.ok) return access;
+      const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
+      if (!github) return refuse("github-not-set");
+      if ((frozen as { project?: string }).project && (frozen as { project: string }).project !== github) return refuse("fetch-refused");
+      frozen = Object.freeze({ project: github });
     } else if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
     const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
@@ -2530,6 +2551,24 @@ export class RemoteHostSession {
         return { ok: false, reason: "invalid-params", operationId };
       }
       const { hostId, profileId } = request.principal;
+      const { destination } = request;
+      const repositoryId = destination.kind === "workspace" && this.controller.repositoryOf(hostId, destination.workspaceId);
+      const denied = (reason: string) => {
+        this.controller.settleSend(operationId);
+        return { ok: false as const, reason, operationId };
+      };
+      if (!repositoryId || destination.kind !== "workspace") return denied("unknown-workspace");
+      const access = await this.read("workspace.access", destination);
+      if (!access.ok) return denied(access.reason ?? "not-available");
+      const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
+      const agreement = { hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId };
+      const refusal = operation === "git.push" ? "publish-refused" : "fetch-refused";
+      if (github !== project.data) return denied(github ? refusal : "github-not-set");
+      if (!await this.controller.github.allows({ ...agreement, project: github })) return denied(refusal);
+      const latest = await this.read("workspace.access", destination);
+      if (!latest.ok || RemoteWorkspaceAccessSchema.parse(latest.result).github !== github || !this.access?.account ||
+          !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
+          this.refusal() || this.authorizeLocally(operation, destination)) return denied("access-changed");
       const payload = canonicalRemoteJson({ format: 1, hostId, profileId, operationId, at: this.controller.clock(),
         project: project.data, use: operation === "git.push" ? "push" : "fetch" } satisfies RemoteGithubIntent);
       delivery = { ...params as object, intent: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) } };

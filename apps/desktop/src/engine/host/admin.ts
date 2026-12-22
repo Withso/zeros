@@ -21,7 +21,9 @@ export interface HostAdmin {
   /** Takes effect at once: the epoch moves on and the controller's connections close. */
   revokeController(controllerId: string): RemoteGrant | undefined;
   listControllers(): ListedController[];
-  approveRepository(repositoryId: string, root: string): string;
+  approveRepository(repositoryId: string, root: string, github?: string): string;
+  confirmGithub(repositoryId: string, project: string): void;
+  suggestedGithub(repositoryId: string): string | null;
   retireRepository(repositoryId: string): boolean;
   listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }>;
   /** Where repositories a controller brings go. No controller may bring one while `folder` is null or not usable. */
@@ -36,7 +38,7 @@ export interface HostAdmin {
   approvePairing(pairingId: string, input: DeviceApproval): PairingApproval;
   refusePairing(pairingId: string): boolean;
   /** What this host records of its enrollment. Who its people are comes from the control plane. */
-  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable">;
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
   /** Absent when device admission is off. */
   desktop?: { standing(account: string): DesktopStanding; attach(input: AttachDesktopInput): AttachDesktopResult };
   /** Absent when the host's engine cannot remove checkouts. */
@@ -62,11 +64,11 @@ export interface RelayPairingAdmin {
 
 export function createHostAdmin(stores: {
   controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation">;
-  repositories: Pick<HostRepositories, "approve" | "retire" | "list"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> };
+  repositories: Pick<HostRepositories, "approve" | "retire" | "list" | "confirmGithub" | "suggestedGithub"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> };
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
   attachment?: Pick<DesktopAttachment, "standing" | "attach"> | null;
-  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable">;
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
 }): HostAdmin {
   const { controllers, repositories, pairings, workspaces, attachment, enrollment } = stores;
   const { preparations } = repositories;
@@ -75,7 +77,9 @@ export function createHostAdmin(stores: {
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
     revokeController: controllerId => controllers.revoke(controllerId),
     listControllers: () => controllers.list(),
-    approveRepository: (repositoryId, root) => repositories.approve(repositoryId, root),
+    approveRepository: (repositoryId, root, github) => repositories.approve(repositoryId, root, undefined, github),
+    confirmGithub: (repositoryId, project) => repositories.confirmGithub(repositoryId, project),
+    suggestedGithub: repositoryId => repositories.suggestedGithub(repositoryId),
     retireRepository: repositoryId => repositories.retire(repositoryId),
     listRepositories: () => repositories.list(),
     preparationFolder: () => preparations.chosen(),

@@ -710,6 +710,14 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  async agentAvailable(chatId: string): Promise<boolean> {
+    const provider = this.chatProvider(chatId);
+    if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);
+    if (!this.agents || !isHostSessionProvider(provider)) return false;
+    await this.agents.list({ forLaunch: true });
+    return !!this.agents.runtime(provider);
+  }
+
   chatProvider(chatId: string) {
     return getChat(chatId)?.agentId ?? null;
   }
@@ -895,7 +903,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
@@ -1013,7 +1021,7 @@ export class RealHostEnginePort implements HostEnginePort {
           const publisher = this.publishing?.scope.repositoryId === repositoryId;
           let result;
           if (request.operation === "git.merge") {
-            if (!scope || !this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })) return null;
+            if (!scope || (!scope.enrolled && (!this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })))) return null;
             const branch = "zeros/" + scope.workspaceId;
             result = await mergeIncoming(proof.path, "refs/remotes/" + branch, request.params,
               `Merge remote-tracking branch '${branch}'`, beforeSpawn);
