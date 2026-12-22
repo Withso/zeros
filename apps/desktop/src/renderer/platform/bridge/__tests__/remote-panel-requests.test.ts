@@ -21,6 +21,7 @@ import { setRemoteRouter } from "../remote-router";
 import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
 import type { gitDiff, StatusResult, Workspace } from "../../git";
 import type { ReadFileResult } from "../../files";
+import { gated } from "./main-gate";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PROFILE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -58,7 +59,7 @@ function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true
     read: reads, operations: catalog, operate: refused, answer: refused, pending: refused,
     resync: refused, uncertain: async () => ok({ sends: [], pairing: view().pairing, unreadable: 0 }), checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
-  const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000 });
+  const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000 });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
   setRemoteRouter(bridge);
 
@@ -612,7 +613,11 @@ describe("changes through a paired workspace", () => {
     expect(commands.checkStatus).toHaveBeenCalledExactlyOnceWith(HOST, TURN(1));
   });
 
-  it.each(["git.push", "git.discard", "git.clean"])("keeps %s unresolved until checked, without sending another change", async operation => {
+  it.each([
+    ["git.push", { project, expectedHead: head, expectedRemote: null }],
+    ["git.discard", { paths: ["a.ts"], expectedDigests: [null], expectedIndexFingerprint: "f".repeat(64) }],
+    ["git.clean", { paths: ["a.ts"], expectedDigests: ["d".repeat(64)], expectedIndexFingerprint: "f".repeat(64) }],
+  ])("keeps %s unresolved until checked, without sending another change", async (operation, params) => {
     const { bridge, commands } = setup(read, undefined, revisions);
     const pending = { operation, operationId: TURN(1), destination: { kind: "workspace", ...target }, status: "accepted", sentAt: 1 };
     const sends: typeof pending[] = [];
@@ -623,8 +628,8 @@ describe("changes through a paired workspace", () => {
     });
     commands.checkStatus = vi.fn(async () => ok({ state: "accepted" }));
     const panel = bridge.panelHost(key);
-    await expect(panel.change(operation, {})).rejects.toMatchObject({ operationId: pending.operationId });
-    const error = await panel.change(operation, {}).catch(error => error);
+    await expect(panel.change(operation, params)).rejects.toMatchObject({ operationId: pending.operationId });
+    const error = await panel.change(operation, params).catch(error => error);
     if (!(error instanceof PendingPanelChange)) throw error;
     expect(error.operationId).toBe(pending.operationId);
     commands.checkStatus = vi.fn(async () => ok({ state: "succeeded" }));

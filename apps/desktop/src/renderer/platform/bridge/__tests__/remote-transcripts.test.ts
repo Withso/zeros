@@ -7,6 +7,7 @@ import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { setRemoteRouter } from "../remote-router";
 import { bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
+import { gated } from "./main-gate";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const WS = "22222222-2222-4222-8222-222222222222";
@@ -63,7 +64,7 @@ function setup() {
     open: async () => ({ ok: true, result: { scope: { ...scope } } }), operations: refused, read, resync, list: async () => ({ enabled: true, hosts: [view()] }), connect: refused,
     operate: refused, answer: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
-  const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000_000 });
+  const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000_000 });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
   setRemoteRouter(bridge);
   const client = runtime = new WorkspaceRuntimeClient({ open: (async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>, workspaces: () => [] });

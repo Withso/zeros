@@ -22,6 +22,7 @@ import { findProjectForFolder } from "../../../state/workspace-resolution";
 import { BLANK, useSessionsStore } from "../../agent/sessions-store";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, openRemoteWorkspace } from "../open-remote-workspace";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../remote-workspaces-sync";
+import { gated } from "../../../platform/bridge/__tests__/main-gate";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const WS = "22222222-2222-4222-8222-222222222222";
@@ -52,7 +53,7 @@ beforeEach(() => {
   vi.stubGlobal("window", globalThis);
   gate.active = true;
   vi.clearAllMocks();
-  bridge = new RemoteHostBridge({ commands, active: () => gate.active });
+  bridge = new RemoteHostBridge({ commands: gated(commands), active: () => gate.active });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [host()] });
   setRemoteRouter(bridge);
   registerShellTabsActions({ openWorkspace: (workspace: { path: string; repoRoot: string }) => {

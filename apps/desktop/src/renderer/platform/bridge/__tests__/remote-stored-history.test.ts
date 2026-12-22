@@ -16,6 +16,7 @@ import { remoteRouter, setRemoteRouter, onRemoteRouterChange } from "../remote-r
 import { bridgeMessageSearch, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
 import type { PersistedMessageWire } from "../../../features/agent/agent-history-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
+import { gated } from "./main-gate";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const target = { hostId: HOST, workspaceId: randomUUID() };
@@ -84,7 +85,7 @@ function setup(change: Partial<RemoteHostView> = {}) {
     list: async () => ({ enabled: true, hosts: [view(change)] }), connect: refused,
     operate: refused, answer: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
-  const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000_000 });
+  const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000_000 });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view(change)] });
   setRemoteRouter(bridge);
   const client = new WorkspaceRuntimeClient({ open: (async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>, workspaces: () => [] });
