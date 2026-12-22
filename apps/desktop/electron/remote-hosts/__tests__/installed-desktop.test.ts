@@ -22,7 +22,7 @@ import type { RemoteCallResult } from "../controller";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
-import { createPersonalChat, localChatStored, packagedWriter, showMachines } from "./installed-own-mac";
+import { assignedLaunch, createPersonalChat, localChatStored, packagedWriter, showMachines } from "./installed-own-mac";
 import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
@@ -69,13 +69,9 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
     events, invoke, hosts,
     get window() { return win!; },
     get application() { return app!; },
-    async launch() {
-      app = await _electron.launch({ executablePath, env, cwd, timeout: 80_000 });
-      // The first quit asks about the app's own engine. The person keeps it.
-      await app.evaluate(({ dialog, shell }) => {
-        dialog.showMessageBox = (async (...args: unknown[]) => ({
-          response: Math.max(0, (args.at(-1) as { buttons: string[] }).buttons.indexOf("Keep in Background")), checkboxChecked: false,
-        })) as typeof dialog.showMessageBox;
+    async launch(assigned = false) {
+      app = await _electron.launch({ executablePath, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
+      if (!assigned) await app.evaluate(({ shell }) => {
         shell.openExternal = async url => { (globalThis as { openedUrl?: string }).openedUrl = url; };
       });
       win = await app.firstWindow({ timeout: 60_000 });
@@ -84,6 +80,15 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       await listen();
     },
     async quit() {
+      await app!.evaluate(({ dialog }) => {
+        const show = dialog.showMessageBox.bind(dialog);
+        dialog.showMessageBox = (async (...args: Parameters<typeof show>) => {
+          const buttons = args.at(-1) as { buttons?: string[] };
+          const index = buttons.buttons?.indexOf("Keep in Background") ?? -1;
+          if (index < 0 || !buttons.buttons?.includes("Quit Completely")) return show(...args);
+          return { response: index, checkboxChecked: false };
+        }) as typeof dialog.showMessageBox;
+      });
       const child = app!.process();
       const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
       await app!.close();
@@ -310,6 +315,12 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
       owned: [fixture.data, dirname(fixture.project), workspaces, join(homedir(), "Library", "Logs", basename(fixture.data))],
       async open() {
         step("install, launch and sign in");
+        if (ownMac) {
+          await app.launch(true);
+          await app.window.locator("[data-app-rail]").waitFor({ timeout: 15 * 60_000 });
+          await app.turnOnRemote();
+          return;
+        }
         await app.launch();
         await app.signIn(await handedOver("account.json", 15 * 60_000));
         step("waiting for the staff role");
@@ -348,7 +359,8 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
 }
 
 it.runIf(ownMac)("prepares an existing personal chat through the installed Mac window", async context => {
-  if (!bundle || process.platform !== "darwin") return context.skip("not available without the packaged Dev app on macOS");
+  if (!bundle || process.platform !== "darwin" || !process.env.ZEROS_DEV_SESSION_ASSIGNMENT)
+    return context.skip("not available without the packaged Dev app on macOS and a Dev fixture assignment");
   await installedApp(async ({ app, root, data, open }) => {
     await open();
     const owner = packagedWriter(data, bundle);

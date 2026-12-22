@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, it } from "vitest";
-import { createPersonalChat, showMachines, soleWriter } from "./installed-own-mac";
+import { assignedLaunch, createPersonalChat, showMachines, soleWriter } from "./installed-own-mac";
 
 function windowActions(options: { staff?: boolean; remote?: boolean; publishing?: boolean } = {}) {
   const actions: string[] = [];
@@ -59,4 +59,14 @@ it("needs one matching writer even when Local opens the same database twice", ()
   expect(soleWriter(one + "p345\nf9\naw\n", 123)).toBe(false);
   expect(soleWriter(one + "p345\nf9\na \n", 123)).toBe(false);
   expect(soleWriter("", 123)).toBe(false);
+});
+
+it("passes the one-use Dev assignment only to the app launch and leaves the engine environment alone", () => {
+  const base = { HOME: "/disposable" };
+  const input = { ZEROS_DEV_SESSION_ASSIGNMENT: "/tests/assigned", unrelated: "ignored" };
+  expect(assignedLaunch(base, input)).toEqual({ ...base, ZEROS_DEV_SESSION_ASSIGNMENT: "/tests/assigned" });
+  expect(input).toEqual({ unrelated: "ignored" });
+  expect(base).toEqual({ HOME: "/disposable" });
+  expect(() => assignedLaunch(base, input)).toThrow();
+  expect(() => assignedLaunch(base, { ZEROS_DEV_SESSION_ASSIGNMENT: "relative" })).toThrow();
 });

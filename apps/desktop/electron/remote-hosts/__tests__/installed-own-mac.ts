@@ -3,6 +3,13 @@ import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import type { Page } from "@playwright/test";
+import { DEV_SESSION_ASSIGNMENT_ENV, takeDevSessionAssignmentPath } from "../../dev-workos-desktop-session";
+
+export function assignedLaunch(base: Record<string, string>, input: NodeJS.ProcessEnv = process.env) {
+  const path = takeDevSessionAssignmentPath(input);
+  if (!path) throw new Error("The installed Mac check requires a Dev fixture assignment");
+  return { ...base, [DEV_SESSION_ASSIGNMENT_ENV]: path };
+}
 
 const exact = (name: string) => ({ name, exact: true });
 const rail = (page: Page) => page.locator("[data-app-rail]");
