@@ -6,36 +6,44 @@ import {
   installQuitConfirmHost,
   isAskingBeforeQuit,
   quitConfirmDetail,
+  quitEngineDetail,
   reportWorkingAgents,
   setAskingBeforeQuit,
 } from "./quit-confirm";
 
 const PREFERENCE_KEY = "askBeforeQuitWhileAgentsWork";
+const ENGINE_KEY = "engineAfterQuit";
 
 /** Install after app readiness. Only the app window's main frame reports a
  * count; no prompt text, paths or chat IDs cross IPC. */
-export function installQuitConfirm(): void {
+export function installQuitConfirm(stopEngine?: () => Promise<void>): void {
   installQuitConfirmHost({
-    async ask(working) {
+    ...(stopEngine ? { engine: {
+      remembered: getAppSetting(ENGINE_KEY) === "stop" ? "stop" as const : "keep" as const,
+      remember: choice => setAppSetting(ENGINE_KEY, choice),
+      stop: stopEngine,
+    } } : {}),
+    async ask(working, stopFailed = false) {
       const win = getMainWindow();
+      const buttons = stopEngine ? ["Keep Running", "Stop and Quit", "Cancel"] : ["Quit", "Cancel"];
       const options = {
         type: "warning" as const,
         message: "Quit Zeros?",
-        detail: quitConfirmDetail(working),
-        buttons: ["Quit", "Cancel"],
+        detail: stopEngine ? quitEngineDetail(working, stopFailed) : quitConfirmDetail(working),
+        buttons,
         defaultId: 0,
-        cancelId: 1,
+        cancelId: buttons.length - 1,
         checkboxLabel: "Don't ask again",
       };
-      if (!win) {
-        const result = await dialog.showMessageBox(options);
-        return { quit: result.response === 0, dontAskAgain: result.checkboxChecked };
-      }
+      const answer = (result: Electron.MessageBoxReturnValue) => ({
+        quit: result.response !== options.cancelId, dontAskAgain: result.checkboxChecked,
+        ...(stopEngine ? { stopEngine: result.response === 1 } : {}),
+      });
+      if (!win) return answer(await dialog.showMessageBox(options));
       if (win.isMinimized()) win.restore();
       win.show();
       // A sheet keeps the app menu live, so a second Cmd-Q still reaches before-quit.
-      const result = await dialog.showMessageBox(win, options);
-      return { quit: result.response === 0, dontAskAgain: result.checkboxChecked };
+      return answer(await dialog.showMessageBox(win, options));
     },
     quit: () => app.quit(),
     saveAsking: (enabled) => setAppSetting(PREFERENCE_KEY, enabled ? "" : "false"),

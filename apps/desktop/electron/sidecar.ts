@@ -1703,6 +1703,18 @@ export function shutdown(): void {
   state.root = null;
 }
 
+/** Stops the engine that would otherwise outlive this app, or undefined when it ends with the app. */
+export function profileOwnerStop(): (() => Promise<void>) | undefined {
+  if (!independentEngine) return undefined;
+  return () => new Promise((resolve, reject) => {
+    const root = state.root ?? defaultProjectRoot();
+    const { cmd, args } = resolveEngineSpawn();
+    // The attachment stays open: the engine confirms its last encrypted saves through it.
+    execFile(cmd, [...args, "engine", "stop", "--root", root], { cwd: root, timeout: 30_000, env: stripWorkOSApiKeys({ ...process.env }) },
+      error => error ? reject(new Error("The engine did not confirm that it stopped.")) : resolve());
+  });
+}
+
 export function currentLocalToken(): string {
   if (!state.localToken) {
     throw new Error("engine launch authority is not ready");

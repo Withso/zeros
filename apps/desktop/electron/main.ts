@@ -103,6 +103,7 @@ import { prepareAttachmentsForQuit } from "./ipc/attachment-source";
 import {
   defaultProjectRoot,
   currentRoot,
+  profileOwnerStop,
   shutdown as shutdownSidecar,
   setEngineSpawnBarrier,
   setAgentControlServiceEnvironment,
@@ -1233,7 +1234,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   registerAllCommands();
   const keepAwake = installKeepAwake();
-  installQuitConfirm();
+  installQuitConfirm(profileOwnerStop());
   const notifyUser = installNotifyUser();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.

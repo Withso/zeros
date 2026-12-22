@@ -1,16 +1,31 @@
-/** Asks before a quit that would stop Local agents. The app window reports how
+/** Asks before a quit while Local agents are working. The app window reports how
  * many Local chats are working; cloud work runs on its VM and never counts.
+ * Quitting stops those agents unless the engine outlives the app. Then the
+ * person chooses to keep it running or to stop it with the app.
  * Electron-free, so the updater can mark its own restart without importing the
  * app, and the decision can be tested without a window. */
 
 export interface QuitConfirmAnswer {
   quit: boolean;
   dontAskAgain: boolean;
+  /** Only with an engine that outlives the app: stop it too. */
+  stopEngine?: boolean;
+}
+
+export type EngineOnQuit = "keep" | "stop";
+
+/** Present when the engine keeps running after the app quits. */
+export interface QuitEngineHost {
+  remembered: EngineOnQuit;
+  remember(choice: EngineOnQuit): void;
+  /** Resolves once the engine saved its work and exited; rejects while it still runs. */
+  stop(): Promise<void>;
 }
 
 export interface QuitConfirmHost {
-  /** Shows the confirm for this many working agents. */
-  ask(working: number): Promise<QuitConfirmAnswer>;
+  engine?: QuitEngineHost;
+  /** Shows the confirm for this many working agents; stopFailed after the engine refused to stop. */
+  ask(working: number, stopFailed?: boolean): Promise<QuitConfirmAnswer>;
   /** Starts the quit again once the person chose Quit. */
   quit(): void;
   /** Persists the Ask before quitting preference. */
@@ -23,11 +38,18 @@ let working = 0;
 let skipping = false;
 let proceeding = false;
 let dialogOpen = false;
+let stopping = false;
 
 export function quitConfirmDetail(count: number): string {
   return count === 1
     ? "1 agent is still working. Quitting stops it."
     : `${count} agents are still working. Quitting stops them.`;
+}
+
+export function quitEngineDetail(count: number, stopFailed: boolean): string {
+  const agents = count === 1 ? "1 agent is still working." : `${count} agents are still working.`;
+  if (stopFailed) return `The engine couldn't finish saving, so it is still running.${count ? " " + agents : ""}`;
+  return `${agents} The engine can keep running after Zeros quits.`;
 }
 
 export function installQuitConfirmHost(next: QuitConfirmHost, initiallyAsking: boolean): void {
@@ -62,8 +84,24 @@ export function resumeQuitConfirm(): void {
 /** Call first in before-quit. True when it held this quit for the confirm. */
 export function holdQuitForConfirm(event: { preventDefault(): void }): boolean {
   if (proceeding) return false;
+  // The engine is finishing its saves; the quit continues once it confirms.
+  if (stopping) {
+    event.preventDefault();
+    return true;
+  }
   // A second Cmd-Q while the confirm is open is the answer.
-  if (dialogOpen || skipping || !asking || working === 0 || !host) {
+  const unasked = dialogOpen || skipping || !asking || working === 0 || !host;
+  if (host?.engine && !dialogOpen && !skipping) {
+    if (unasked && host.engine.remembered === "keep") {
+      proceeding = true;
+      return false;
+    }
+    event.preventDefault();
+    if (unasked) void stopEngine(host, host.engine);
+    else void askEngine(host, host.engine, false);
+    return true;
+  }
+  if (unasked || !host) {
     proceeding = true;
     return false;
   }
@@ -82,7 +120,42 @@ export function holdQuitForConfirm(event: { preventDefault(): void }): boolean {
   return true;
 }
 
+async function askEngine(current: QuitConfirmHost, engine: QuitEngineHost, stopFailed: boolean): Promise<void> {
+  dialogOpen = true;
+  let answer: QuitConfirmAnswer;
+  try {
+    answer = await current.ask(working, stopFailed);
+  } catch {
+    return;
+  } finally {
+    dialogOpen = false;
+  }
+  if (!answer.quit || proceeding) return;
+  if (answer.dontAskAgain) {
+    engine.remembered = answer.stopEngine ? "stop" : "keep";
+    engine.remember(engine.remembered);
+    setAskingBeforeQuit(false);
+  }
+  if (answer.stopEngine) return stopEngine(current, engine);
+  proceeding = true;
+  current.quit();
+}
+
+async function stopEngine(current: QuitConfirmHost, engine: QuitEngineHost): Promise<void> {
+  stopping = true;
+  try {
+    await engine.stop();
+  } catch {
+    stopping = false;
+    return askEngine(current, engine, true);
+  }
+  stopping = false;
+  proceeding = true;
+  current.quit();
+}
+
 export function resetQuitConfirmForTests(): void {
+  stopping = false;
   host = null;
   asking = true;
   working = 0;
