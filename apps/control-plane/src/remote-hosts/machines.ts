@@ -290,6 +290,8 @@ export class RemoteMachines {
         [machineId, input.deviceKey])).rows[0];
       if (held?.user_id === userId) return;
       if (held) throw new HttpError(409, "machine_device_taken", "Another account uses this device here. Pair it again.");
+      if ((await tx.query("SELECT 1 FROM remote_machine_removed_devices WHERE machine_id = $1 AND device_key = $2", [machineId, input.deviceKey])).rowCount)
+        throw new HttpError(409, "machine_device_removed", "This device was removed from this computer. Pair it again.");
       const count = Number((await tx.query<{ n: string }>("SELECT count(*) AS n FROM remote_machine_devices WHERE machine_id = $1 AND user_id = $2",
         [machineId, userId])).rows[0]!.n);
       if (count >= REMOTE_MACHINE_LIMITS.devices) throw limited("devices for one person");

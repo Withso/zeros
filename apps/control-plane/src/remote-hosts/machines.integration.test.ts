@@ -191,6 +191,47 @@ suite("computers people control from another device", () => {
     expect((await directory(w)).members.find(row => row.accountId === w.priya)!.devices).not.toContain(phone.key);
   });
 
+  it("never takes back a device that was removed, however it went: it pairs again with a new key", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = `/${machineId}/people/${w.priya}`;
+    const devices = async () => (await directory(w)).members.find(row => row.accountId === w.priya)?.devices ?? [];
+    const again = async (key: ReturnType<typeof pair>, who = w.priya) => (await w.device(who, machineId, key)).reply;
+    const gone = { status: 409, body: { error: { code: "machine_device_removed" } } };
+    await w.as(w.admin, "PUT", path, plain());
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.owner}`, plain());
+
+    const stolen = pair(), own = pair();
+    for (const key of [stolen, own]) expect((await again(key)).status).toBe(204);
+    expect((await w.as(w.admin, "DELETE", `/${machineId}/devices/${stolen.key}`)).status).toBe(204);
+    expect(await again(stolen)).toMatchObject(gone);
+    expect(await again(stolen, w.owner)).toMatchObject(gone);
+    expect((await w.as(w.priya, "DELETE", `/${machineId}/devices/${own.key}`)).status).toBe(204);
+    expect(await again(own)).toMatchObject(gone);
+    expect(await devices()).toEqual([]);
+
+    const before = pair();
+    expect((await again(before)).status).toBe(204);
+    await w.as(w.admin, "DELETE", path);
+    await w.as(w.admin, "PUT", path, plain());
+    expect(await again(before)).toMatchObject(gone);
+    expect(await again(stolen)).toMatchObject(gone);
+
+    const staying = pair();
+    expect((await again(staying)).status).toBe(204);
+    await pool.query("DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2", [w.org, w.priya]);
+    await pool.query("INSERT INTO organization_members(org_id, user_id, role) VALUES ($1, $2, 'member')", [w.org, w.priya]);
+    await w.as(w.admin, "PUT", path, plain());
+    expect(await again(staying)).toMatchObject(gone);
+    expect(await devices()).toEqual([]);
+    const fresh = pair();
+    expect((await again(fresh)).status).toBe(204);
+    expect(await devices()).toEqual([fresh.key]);
+    // Kept without whose it was, and gone with the machine.
+    expect((await pool.query("SELECT * FROM remote_machine_removed_devices LIMIT 1")).fields.map(field => field.name).sort()).toEqual(["device_key", "machine_id", "removed_at"]);
+    await pool.query("DELETE FROM remote_machines WHERE id = $1", [machineId]);
+    expect((await pool.query("SELECT 1 FROM remote_machine_removed_devices")).rowCount).toBe(0);
+  });
+
   it("gives one revision to one list, and a higher one to every change", async () => {
     const w = await setup();
     const machineId = await w.enrolled(), path = `/${machineId}/people/${w.priya}`;
