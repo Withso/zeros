@@ -64,6 +64,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.diff': 2,
   /** `offset` and `limit`. */
   'git.status': 2,
+  /** `includeChoice`: the chat's mode and model, which an earlier app can't parse. */
+  'chats.queue': 2,
 });
 
 /** What every host offers from before the catalogue. Closed: a later operation is only ever announced. */

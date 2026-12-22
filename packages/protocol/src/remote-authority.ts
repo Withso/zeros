@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RemoteTranscriptTextSchema } from './remote-agents';
+import { RemoteAgentChoiceSchema, RemoteTranscriptTextSchema } from './remote-agents';
 import { RemoteGithubProjectSchema } from './remote-github';
 import { RemoteCapabilitySchema } from './remote-host';
 import { RemotePersonSchema, RemoteSenderSchema, type RemotePerson, type RemoteSender } from './remote-people';
@@ -91,9 +91,11 @@ export const RemoteChatQueueSchema = z.strictObject({
   chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
   /** In order. `cut`: the text is longer than what is shown here. */
   waiting: z.array(z.strictObject({ sender: RemoteSenderSchema, text: z.string().max(REMOTE_QUEUE_TEXT_LENGTH), cut: z.boolean() })).max(32),
+  /** What the chat's next turn runs with, only when asked for (`includeChoice`). Left out where its agent offers no choice. */
+  choice: RemoteAgentChoiceSchema.optional(),
 });
 export type RemoteChatQueue = z.infer<typeof RemoteChatQueueSchema>;
-/** The queue was paused, or goes on (`null`). */
+/** The queue was paused, or goes on (`null`). Also sent, with the pause as it is, when the chat's choice changed. */
 export const RemoteQueueEventSchema = z.strictObject({
   kind: z.literal('queue'), workspaceId: uuid, chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
 });
