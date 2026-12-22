@@ -10,6 +10,9 @@ vi.mock("../../../platform/team-sharing-state", () => ({ useMyUserId: () => "me"
 let generation = 0;
 vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => generation }));
 
+const said = vi.hoisted(() => vi.fn());
+vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: said } }));
+
 import { ControlPlaneError } from "../../team/control-plane";
 import { MachinePeoplePage } from "../machine-people-page";
 
@@ -107,7 +110,8 @@ it("shows what another administrator made of it when a change comes too late", a
     throw new ControlPlaneError(409, "machine_changed", "changed");
   });
   await menu("Access for Priya Nair", "Trusted");
-  expect(page.querySelector("[role=alert]")?.textContent).toContain(CHANGED);
+  expect(said).toHaveBeenLastCalledWith(CHANGED);
+  expect(page.querySelector("[role=alert]")).toBeNull();
   expect(page.textContent).toContain("Priya Nair0colorsLimited");
 });
 
@@ -118,7 +122,8 @@ it("changes a rule from the value shown, and keeps the switch where Zeros has it
   await click(page.querySelector<HTMLElement>("[role=switch]"));
   expect(api.setMachineRules).toHaveBeenCalledWith("m", { offlineHistory: "allowed", expected: { offlineHistory: "prohibited" } });
   expect(page.querySelector("[role=switch]")!.getAttribute("aria-checked")).toBe("false");
-  expect(page.querySelector("[role=alert]")?.textContent).toContain(CHANGED);
+  expect(said).toHaveBeenLastCalledWith(CHANGED);
+  expect(page.querySelector("[role=alert]")).toBeNull();
   await press([...page.querySelectorAll<HTMLElement>("button")].find(button => button.textContent === "24 hours"));
   await click(byText("3 days"));
   expect(api.setMachineRules).toHaveBeenLastCalledWith("m", { maxAgeMs: 259_200_000, expected: { maxAgeMs: 86_400_000 } });
@@ -137,7 +142,8 @@ it("adds someone with at least one project, as Limited, and keeps the choices wh
   api.setMachinePerson.mockRejectedValueOnce(new ControlPlaneError(409, "machine_changed", "changed"));
   await click(add());
   const dialog = document.querySelector("[role=dialog]")!;
-  expect(dialog.textContent).toContain(CHANGED);
+  expect(said).toHaveBeenLastCalledWith(CHANGED);
+  expect(dialog.querySelector("[role=alert]")).toBeNull();
   expect(dialog.textContent).toContain("Sam Lee");
   expect(dialog.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
   await click(add());
@@ -154,21 +160,25 @@ it("lets nobody choose between two who look the same while their emails are unkn
   expect([...document.querySelectorAll("[role=option]")].map(option => option.hasAttribute("data-disabled"))).toEqual([true, true, false]);
 });
 
-it("keeps Projects and Remove hidden until they are approved", async () => {
+it("changes someone's projects from exactly what the page showed", async () => {
   await open();
-  await press(document.querySelector<HTMLElement>('[aria-label^="Access for Priya"]'));
-  expect(byText("Limited", "[role=menuitemradio]")).toBeTruthy();
-  expect([byText("Projects…"), byText("Remove")]).toEqual([undefined, undefined]);
+  await menu("Access for Priya Nair", "Projects…");
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")];
+  expect(boxes().map(box => box.checked)).toEqual([true, true]);
+  await click(boxes()[1]);
+  await click(byText("Save", "[role=dialog] button"));
+  expect(api.setMachinePerson).toHaveBeenCalledExactlyOnceWith("m", "priya", { trusted: false, fullTerminal: false, projects: [project("web")],
+    expected: { trusted: false, fullTerminal: false, projects: [project("web"), project("api")] } });
 });
 
 it("asks before removing someone, and says why it can't", async () => {
-  await open({ manage: true });
+  await open();
   await menu("Access for Priya Nair", "Remove");
   expect(document.querySelector("[role=dialog]")!.textContent).toContain("They lose access to this computer now. Their workspaces stay, for you to give to someone else.");
   expect(api.removeMachinePerson).not.toHaveBeenCalled();
   api.removeMachinePerson.mockRejectedValueOnce(new ControlPlaneError(409, "machine_last_administrator", "Add another first."));
   await click(byText("Remove", "[role=dialog] button"));
-  expect(document.querySelector("[role=dialog]")!.textContent).toContain("Add another first.");
+  expect(said).toHaveBeenLastCalledWith("Add another first.");
   await click(byText("Remove", "[role=dialog] button"));
   expect(api.removeMachinePerson).toHaveBeenLastCalledWith("m", "priya");
   await vi.waitFor(async () => { await settle(); expect(document.querySelector("[role=dialog]")).toBeNull(); });
