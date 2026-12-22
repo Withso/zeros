@@ -1,0 +1,268 @@
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Page } from "@playwright/test";
+import Database from "better-sqlite3";
+import { runningMacHosts } from "../../../src/engine/host/direct-registration";
+import { packagedWriter, showMachines } from "./installed-own-mac";
+import { offlineOpenCode } from "./scripted-opencode-model";
+
+export function connectorPid(listing: string, parent: number, engine: string) {
+  const found = listing.split("\n").flatMap(line => {
+    const fields = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+    return fields && Number(fields[2]) === parent && Number(fields[1]) > 1 && fields[3] === engine + " mac-relay"
+      ? [Number(fields[1])] : [];
+  });
+  return found.length === 1 ? found[0]! : null;
+}
+
+function connector(parent: number, engine: string) {
+  let ids: string;
+  try { ids = execFileSync("/usr/bin/pgrep", ["-P", String(parent)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); }
+  catch { return null; }
+  const children = ids.trim().split("\n").filter(id => /^\d+$/.test(id));
+  if (!children.length) return null;
+  const listing = execFileSync("/bin/ps", ["-ww", "-o", "pid=,ppid=,command=", "-p", children.join(",")],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return connectorPid(listing, parent, engine);
+}
+
+export function waitForInvitation(output: Readable): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let partial = "";
+    const fail = () => { clear(); reject(new Error("Invitation unavailable")); };
+    const timeout = setTimeout(fail, 20_000);
+    const clear = () => {
+      clearTimeout(timeout);
+      output.off("data", read);
+      output.off("end", fail);
+      output.off("error", fail);
+      partial = "";
+    };
+    const read = (chunk: Buffer) => {
+      partial += chunk.toString("utf8");
+      if (partial.length > 32768) return fail();
+      const lines = partial.split(/\r?\n/);
+      partial = lines.pop()!;
+      const invitation = lines.find(line => line.startsWith("{") && line.endsWith("}"));
+      if (invitation) { clear(); resolve(invitation); }
+    };
+    output.once("end", fail);
+    output.once("error", fail);
+    output.on("data", read);
+  });
+}
+
+export async function localModel() {
+  const prompt = "Remote check " + randomUUID(), reply = "Reply " + randomUUID();
+  const local = "Local check " + randomUUID(), again = "Still here " + randomUUID();
+  let seen = 0;
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.url !== "/v1/chat/completions") return void res.writeHead(404).end();
+      let body = "";
+      for await (const part of req) {
+        body += part;
+        if (body.length > 2_000_000) return void res.writeHead(413).end();
+      }
+      const { messages, model, tools } = JSON.parse(body);
+      if (model !== "qwenlocal") return void res.writeHead(400).end();
+      const last = JSON.stringify(messages.filter((m: { role: string }) => m.role === "user").at(-1)) ?? "";
+      const remote = tools?.length && last.includes(prompt);
+      if (remote) seen++;
+      const content = remote ? reply : tools?.length && last.includes(local) ? again : "Local proof";
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const [delta, finish_reason] of [[{ role: "assistant", content }, null], [{}, "stop"]])
+        res.write("data: " + JSON.stringify({ id: "chat", object: "chat.completion.chunk", created: 1, model,
+          choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
+      res.end("data: [DONE]\n\n");
+    } catch { res.destroy(); }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No model port");
+  const config = {
+    enabled_providers: ["localtest"], model: "localtest/qwenlocal", small_model: "localtest/qwenlocal",
+    share: "disabled", autoupdate: false,
+    provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
+      options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
+  };
+  return { prompt, reply, local, again, count: () => seen,
+    env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
+    close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
+}
+
+export type Model = Awaited<ReturnType<typeof localModel>>;
+const exact = (name: string) => ({ name, exact: true });
+const timeout = 20_000;
+const back = (page: Page) => page.getByRole("button", exact("Back")).click({ timeout });
+async function until(available: () => boolean | Promise<boolean>, ms = timeout) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await available()) return;
+    await sleep(200);
+  }
+  throw new Error("Step unavailable");
+}
+
+export async function chooseModel(page: Page) {
+  const nav = page.locator('nav[aria-label="Settings sections"]');
+  await nav.getByRole("tab", exact("Agents")).click({ timeout });
+  await page.getByRole("tab", exact("OpenCode")).click({ timeout });
+  await page.getByRole("button", exact("Configure")).click({ timeout });
+  const dialog = page.getByRole("dialog", exact("Configure models"));
+  const local = dialog.getByRole("checkbox", { name: /Local Qwen|qwenlocal/i });
+  await local.waitFor({ timeout: 180_000 });
+  if (!await local.isChecked()) {
+    await local.locator("xpath=ancestor::label").click({ timeout });
+    await dialog.getByRole("button", exact("Save models")).click({ timeout });
+  } else await dialog.getByRole("button", exact("Cancel")).click({ timeout });
+  await dialog.waitFor({ state: "hidden", timeout });
+  await back(page);
+}
+
+function readLocal(data: string, chatId: string) {
+  const db = new Database(join(data, "zeros.db"), { readonly: true, fileMustExist: true });
+  try {
+    return db.prepare(`SELECT w.id AS workspace, c.agent_id AS agent, c.model AS model FROM workspaces w
+      JOIN chats c ON c.folder = w.path WHERE c.id = ? AND w.organization_id IS NULL AND w.placement = 'local'`)
+      .get(chatId) as { workspace: string; agent: string; model: string } | undefined;
+  } finally { db.close(); }
+}
+
+export async function selectModel(page: Page, data: string, chatId: string) {
+  await page.locator("[data-composer-ask] [data-model-pill-label]:visible").click({ timeout });
+  const picker = page.locator("[data-model-picker-panel]");
+  await picker.getByPlaceholder("Search models").fill("Local Qwen", { timeout });
+  await picker.locator('[data-value="opencode:localtest/qwenlocal"]').click({ timeout });
+  await until(() => {
+    const row = readLocal(data, chatId);
+    return row?.agent === "opencode" && row.model === "localtest/qwenlocal";
+  });
+  return readLocal(data, chatId)!.workspace;
+}
+
+async function invite(page: Page, engine: string) {
+  // script supplies the real terminal required by host invite. /dev/null
+  // discards its transcript. The invitation is never a command argument.
+  const term = spawn("/usr/bin/script", ["-q", "/dev/null", engine, "host", "invite", "--app"], {
+    cwd: "/", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TERM: "dumb", ZEROS_CHANNEL: "dev" },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  term.stdin.on("error", () => {});
+  const done = once(term, "close").then(([code]) => code === 0, () => false);
+  try {
+    const received = waitForInvitation(term.stdout).catch(() => null);
+    await page.getByRole("button", exact("Add machine")).click({ timeout });
+    const dialog = page.getByRole("dialog");
+    const field = dialog.getByRole("textbox", exact("Invitation"));
+    const fill = async () => {
+      const line = await received;
+      if (!line) throw new Error("Invitation unavailable");
+      await field.fill(line, { timeout });
+    };
+    await fill();
+    let asking = false, tail = "";
+    term.stdout.on("data", (chunk: Buffer) => {
+      if (asking) return;
+      tail = (tail + chunk.toString()).slice(-256);
+      asking = tail.includes("Type the code");
+    });
+    await dialog.getByRole("button", exact("Continue")).click({ timeout });
+    await dialog.getByText("It asks for the code before this Mac gets access.", { exact: true }).waitFor({ timeout });
+    const code = (await dialog.locator(".font-mono").innerText({ timeout })).replace(/\s/g, "");
+    if (!/^[A-Z0-9]{6}$/.test(code)) throw new Error("Missing confirmation");
+    await until(() => asking);
+    term.stdin.write(code + "\n");
+    await dialog.waitFor({ state: "hidden", timeout });
+    await until(() => term.exitCode !== null);
+    if (!await done) throw new Error("Pairing refused");
+  } finally {
+    term.stdin.end();
+    if (term.exitCode === null) term.kill("SIGTERM");
+    term.stdout.destroy();
+  }
+}
+
+const sameWriter = (data: string, app: string, expected: ReturnType<typeof packagedWriter>) => {
+  const owner = packagedWriter(data, app);
+  return owner.pid === expected.pid && owner.bootId === expected.bootId;
+};
+
+async function visibleOnce(page: Page, text: string) {
+  const match = page.getByText(text, { exact: true }).filter({ visible: true });
+  await match.first().waitFor({ timeout: 40_000 });
+  if (await match.count() !== 1) throw new Error("Duplicate message");
+}
+
+export async function runOwnMacProof(input: {
+  page: Page; data: string; app: string; owner: ReturnType<typeof packagedWriter>;
+  localWorkspace: string; chatId: string; model: Model; login(): Promise<boolean>;
+  stage(step: string): void;
+}) {
+  const { page, data, app, owner, localWorkspace, chatId, model, login, stage } = input;
+  const engine = realpathSync(join(app, "Contents", "Resources", "zeros-engine"));
+  const local = page.locator(`[data-workspace-tab][data-workspace-id="${localWorkspace}"]`);
+  const toggle = page.getByRole("switch", exact("Remote access"));
+  await showMachines(page);
+  await toggle.waitFor({ timeout });
+  if (await toggle.isChecked() || await login() || connector(owner.pid, engine)) throw new Error("Expected a fresh profile");
+  try {
+    stage("confirm");
+    await toggle.click({ timeout });
+    await until(() => toggle.isChecked(), 150_000);
+    await until(login);
+    const pid = connector(owner.pid, engine);
+    if (!pid || !sameWriter(data, app, owner)) throw new Error("No packaged connector");
+    stage("waiting");
+    await until(() => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId), 15 * 60_000);
+    stage("pair");
+    await invite(page, engine);
+    const online = page.getByText("Online", { exact: true });
+    if (!await online.waitFor({ timeout: 6000 }).then(() => true, () => false)) {
+      await page.getByRole("button", { name: /^More actions for/ }).click({ timeout });
+      await page.getByRole("menuitem", exact("Connect")).click({ timeout });
+      await online.waitFor({ timeout });
+    }
+    await back(page);
+    stage("open");
+    await page.getByRole("button", { name: /^Open workspace .*, / }).click({ timeout });
+    const dock = page.locator("[data-remote-chat-dock]:visible");
+    await dock.waitFor({ timeout });
+    stage("remote");
+    await dock.getByRole("textbox", exact("Message")).fill(model.prompt, { timeout });
+    await dock.getByRole("button", exact("Send message")).click({ timeout });
+    await visibleOnce(page, model.reply);
+    await visibleOnce(page, model.prompt);
+    stage("local");
+    await local.click({ timeout });
+    await dock.waitFor({ state: "hidden", timeout });
+    await page.locator(`[data-chat-id="${chatId}"]:visible`).first().waitFor({ timeout });
+    await visibleOnce(page, model.reply);
+    await visibleOnce(page, model.prompt);
+    if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Unexpected delivery");
+    stage("kill");
+    if (connector(owner.pid, engine) !== pid) throw new Error("Connector replaced");
+    process.kill(pid, "SIGKILL");
+    await until(() => connector(owner.pid, engine) !== pid);
+    stage("survival");
+    const editor = page.locator('[data-composer-ask] [contenteditable="true"]:visible');
+    await editor.click({ timeout });
+    await page.keyboard.insertText(model.local);
+    await page.keyboard.press("Enter");
+    await visibleOnce(page, model.again);
+    if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Writer changed");
+  } finally {
+    const cancel = page.getByRole("dialog").getByRole("button", exact("Cancel"));
+    if (await cancel.isVisible()) await cancel.click({ timeout });
+    await showMachines(page);
+    if (await toggle.isChecked()) await toggle.click({ timeout });
+    await until(async () => !await toggle.isChecked() && !await login());
+  }
+}

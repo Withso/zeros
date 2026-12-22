@@ -25,6 +25,7 @@ import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } fro
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { assignedLaunch, createPersonalChat, localChatStored, packagedWriter, showMachines } from "./installed-own-mac";
+import { chooseModel, localModel, runOwnMacProof, selectModel, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
@@ -307,7 +308,7 @@ it.runIf(!bundle && !!archive)("opens a headless host's earlier work over the ap
 
 type InstalledApp = ReturnType<typeof desktop>;
 /** The signed-in installed app under a profile of its own, both gone again afterwards. */
-async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<void> }) => Promise<void>) {
+async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<void> }) => Promise<void>, model?: Model) {
   expect(process.platform).toBe("darwin");
   const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
@@ -320,6 +321,10 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   const fixture = isolatedEnvironment(root, engineBase);
   const release = reserveMacProfile(fixture);
   const { ZEROS_CHANNEL: _, ...env } = fixture.env;
+  if (model) Object.assign(env, model.env, {
+    XDG_DATA_HOME: join(root, "data"), XDG_CONFIG_HOME: join(root, "config"),
+    XDG_CACHE_HOME: join(root, "cache"), XDG_STATE_HOME: join(root, "state"),
+  });
   const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
   const workspaces = join(homedir(), `zeros-dev-_installed.${basename(root).toLowerCase()}`);
   try {
@@ -371,22 +376,31 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   }
 }
 
-it.runIf(ownMac)("prepares an existing personal chat through the installed Mac window", async context => {
+it.runIf(ownMac)("sends once through the installed Mac window and keeps Local after the connector exits", async context => {
   if (!bundle || process.platform !== "darwin" || !process.env.ZEROS_DEV_SESSION_ASSIGNMENT)
     return context.skip("not available without the packaged Dev app on macOS and a Dev fixture assignment");
-  await installedApp(async ({ app, root, data, open }) => {
-    await open();
-    const owner = packagedWriter(data, bundle);
-    const login = () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin);
-    expect(await login()).toBe(false);
-    const chatId = await createPersonalChat(app.window, root);
-    await expect.poll(() => localChatStored(data, root, chatId), { timeout: 60_000 }).toBe(true);
-    await showMachines(app.window);
-    expect(packagedWriter(data, bundle)).toEqual(owner);
-    expect(await login()).toBe(false);
-  });
-  step(JSON.stringify({ localChat: true, singleWriter: true, loginItemOff: true, remoteSend: "not available" }));
-}, 35 * 60_000);
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  stage("profile");
+  const model = await localModel();
+  try {
+    await installedApp(async ({ app, root, data, open }) => {
+      stage("sign-in");
+      await open();
+      const owner = packagedWriter(data, bundle);
+      const login = () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin);
+      expect(await login()).toBe(false);
+      stage("model");
+      await chooseModel(app.window);
+      stage("chat");
+      const chatId = await createPersonalChat(app.window, root);
+      await expect.poll(() => localChatStored(data, root, chatId), { timeout: 60_000 }).toBe(true);
+      const localWorkspace = await selectModel(app.window, data, chatId);
+      await runOwnMacProof({ page: app.window, data, app: bundle, owner, login, chatId, localWorkspace, model, stage });
+      stage("cleanup");
+    }, model);
+  } finally { await model.close(); }
+  stage("complete");
+}, 40 * 60_000);
 
 it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });
