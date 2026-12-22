@@ -28,6 +28,7 @@ import {
   assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
+import { holdPower } from "../power-assertion";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { createPrivateWindowsProfile } from "./windows-profile";
 
@@ -213,6 +214,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket, adminSocket: channel.socketPath,
     }),
   });
+  const power = holdPower(line => process.stderr.write(`${line}\n`));
   let active: Promise<void> | undefined;
   function receive(value: unknown) {
     if (!value || typeof value !== "object" || !("channel" in value) || value.channel !== "host-admin") return;
@@ -248,6 +250,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     return 0;
   } finally {
     process.off("message", receive);
+    power.release();
     try { unregister?.(); } catch { process.stderr.write("Could not remove the local desktop registration.\n"); }
     await channel.stop();
     link.close();

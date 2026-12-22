@@ -2,7 +2,7 @@
 // A foreground host requires it (database.ts requireMigrationBackup).
 
 import type Database from "better-sqlite3";
-import { chmodSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 
 const KEEP_PREVIOUS = 1;
@@ -54,6 +54,31 @@ export type MigrationBackup =
   | { outcome: "created"; file: string }
   | { outcome: "failed"; error: Error };
 
+function sync(target: string, flags: string) {
+  const fd = openSync(target, flags);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+/** The copy takes its final name only once it is whole and on disk, so a kill
+ * or power loss never leaves a truncated file that counts as a recovery copy.
+ * The unfinished name is fixed: the next attempt replaces what a kill left. */
+function writeCopy(db: Database.Database, file: string, target: string) {
+  const partial = `${file}.pre-migration.partial`;
+  rmSync(partial, { force: true });
+  try {
+    // SQLite accepts an empty target, so the copy is private from its first byte.
+    closeSync(openSync(partial, "wx", 0o600));
+    // VACUUM INTO writes a consistent single-file copy, WAL contents included, and does not sync it.
+    db.prepare("VACUUM INTO ?").run(partial);
+    sync(partial, "r+");
+    renameSync(partial, target);
+  } catch (error) {
+    rmSync(partial, { force: true });
+    throw error;
+  }
+  if (process.platform !== "win32") sync(path.dirname(target), "r");
+}
+
 /** A pre-migration copy, or why none was made: an empty or current database
  * needs none; a schema this engine cannot identify is never assumed fresh. */
 export function prepareMigrationBackup(db: Database.Database, file: string, latest: number, now = () => new Date()): MigrationBackup {
@@ -65,9 +90,8 @@ export function prepareMigrationBackup(db: Database.Database, file: string, late
     const applied = schema.version;
     const stamp = now().toISOString().replace(/[-:.]/g, "");
     const target = `${file}.pre-migration-v${applied}-${stamp}.bak`;
-    // VACUUM INTO writes a consistent single-file copy, WAL contents included.
-    db.prepare("VACUUM INTO ?").run(target);
-    chmodSync(target, 0o600);
+    if (existsSync(target)) throw new Error(`${target} already exists.`);
+    writeCopy(db, file, target);
     // A clock correction can give this migration's recovery copy the oldest timestamp.
     const previous = migrationBackups(file).filter(copy => path.basename(copy) !== path.basename(target));
     for (const old of previous.slice(0, -KEEP_PREVIOUS)) rmSync(old, { force: true });

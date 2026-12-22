@@ -11,6 +11,7 @@ import { ensureHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
 import { HostRepositories, type RepositoryState } from "./repositories";
+import { holdPower, type PowerAssertion } from "../power-assertion";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { openHostProfile } from "./start";
 import { registerDirectHost } from "./direct-registration";
@@ -241,10 +242,12 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
     profileRoot: running.profile.layout.root, runtimeDir: running.profile.layout.runtimeDir, admin, status: statusNow,
   });
   let unregister: (() => void) | undefined;
+  let power: PowerAssertion | undefined;
   try {
     try {
       await admitting.start();
       channel = admitting;
+      power = holdPower(io.err);
       const ready = statusNow();
       if (typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ && deps.launch?.deviceAdmission) {
         try { unregister = registerDirectHost(ready.profileRoot, ready.profileId); }
@@ -263,6 +266,7 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
         process.off("SIGINT", requestStop);
       }
     } finally {
+      power?.release();
       try { unregister?.(); } catch { io.err("Could not remove the local desktop registration."); }
       // Admin first, then controllers. A failure closing the admin channel
       // must never skip draining controllers and releasing the profile, so

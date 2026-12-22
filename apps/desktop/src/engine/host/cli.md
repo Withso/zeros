@@ -207,6 +207,10 @@ zeros host init --profile <new-absolute-folder>
 zeros host start --profile <absolute-folder>
 ```
 
+While a host serves on external power, it keeps the computer from sleeping; the display may still turn off. On battery the computer sleeps as usual. On Linux this uses a logind inhibitor. In a desktop session, choosing Suspend can then ask for an administrator until the host stops. Outside a login session, such as over SSH, logind allows blocking only idle sleep. If the computer cannot be kept awake, the host prints one line and keeps serving.
+
+A host stops within about two seconds when its profile folder is unmounted, moved or replaced, without changing anything at that path. Restore the folder, then start the host again.
+
 In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap 0.8 or later at /usr/bin/bwrap: its isolation uses `--disable-userns`, which older releases, such as 0.6.1 on Ubuntu 22.04, reject. When the host starts with `--terminal`, it launches Bubblewrap once with that isolation in an empty private folder. If the launch fails, the host's console says why (missing, too old, or unable to create user namespaces) and repeats it each start until fixed; a controller is only told terminals are unavailable. Files, Git and chats keep working meanwhile, and nothing is installed or replaced: install a newer Bubblewrap yourself, then restart the host, or [use a private Bubblewrap](#use-a-private-bubblewrap-on-linux). On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
 
 ### Use a private Bubblewrap on Linux

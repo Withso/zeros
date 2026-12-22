@@ -34,6 +34,8 @@ export interface OpenHostProfile {
   hostDb: Database.Database;
   /** The desktop's roots, captured before the profile replaced the environment. */
   desktopRoots: readonly string[];
+  /** Throws once the folder at the profile's path is no longer the one this process owns. */
+  verify(): void;
   /** Closes both databases, then restores the environment and gives up the
    * profile. A failed close throws and keeps the profile owned. */
   release(): void;
@@ -216,14 +218,18 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     }
     let hostDbOpen = true;
     let released = false;
+    const verify = writer.verify;
     return {
       bootId: ownership.bootId,
       layout,
       db,
       hostDb,
       desktopRoots,
+      verify,
       release() {
         if (released) return;
+        // Closing deletes SQLite's log by its path, which can now be another volume's.
+        verify();
         if (hostDbOpen) {
           closeHostDb(hostDb);
           hostDbOpen = false;

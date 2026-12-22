@@ -30,7 +30,7 @@ function profileIn(dir: string): Profile {
   const bootId = randomUUID();
   const hostDb = openHostStateDb(path.join(dir, "host.db"), { bootId });
   const profile: Profile = {
-    bootId, layout: { root: dir, runtimeDir }, hostDb, db: hostDb, released: 0,
+    bootId, layout: { root: dir, runtimeDir }, hostDb, db: hostDb, released: 0, verify() {},
     release() {
       profile.released += 1;
       hostDb.close();
