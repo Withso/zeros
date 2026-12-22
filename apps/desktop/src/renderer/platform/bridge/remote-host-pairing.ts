@@ -28,6 +28,8 @@ const DirectHostSchema = z.object({
   lastSeen: time.nullable(),
   repositoryLabels: z.record(z.string(), label),
   connected: z.boolean(),
+  savesHistory: z.literal(true).optional(),
+  reconnects: z.literal(true).optional(),
   state: z.string().nullable(),
   retryAt: time.optional(),
   grant: GrantSchema,
@@ -104,7 +106,7 @@ export interface RemotePairingCommands {
   pairings(): Promise<CallResult>;
   recover(alias: string, controllerId: string): Promise<CallResult>;
   abandon(alias: string): Promise<CallResult>;
-  forget(hostId: string): Promise<CallResult>;
+  forget(hostId: string, pairing?: string): Promise<CallResult>;
 }
 
 /** Main refused, or could not do it. */
@@ -298,8 +300,8 @@ export class RemotePairingClient {
     await this.refresh();
   }
 
-  async forget(hostId: string): Promise<void> {
-    await this.call(() => this.deps.commands.forget(hostId));
+  async forget(hostId: string, pairing?: string): Promise<void> {
+    await this.call(() => this.deps.commands.forget(hostId, pairing));
   }
 
   /** Clears an ended pairing from the screens once the owner has seen its outcome. */

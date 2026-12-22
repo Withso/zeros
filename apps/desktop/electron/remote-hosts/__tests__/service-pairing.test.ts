@@ -218,7 +218,10 @@ describe("paired hosts", () => {
     expect(s.files().keys).toHaveLength(1);
     const hostId = s.service.hosts(OWNER).hosts[0]!.hostId;
     expect(s.service.forget(SECOND, hostId)).toEqual({ ok: false, reason: "not-authorized" });
-    expect(s.service.forget(OWNER, hostId)).toEqual({ ok: true });
+    const { pairing } = s.service.hosts(OWNER).hosts[0]!;
+    expect(s.service.forget(OWNER, hostId, "0".repeat(32))).toEqual({ ok: false, reason: "binding-changed" });
+    expect(s.files().keys).toHaveLength(1);
+    expect(s.service.forget(OWNER, hostId, pairing)).toEqual({ ok: true });
     expect(s.files()).toEqual({ pins: [], keys: [] });
     expect(s.service.hosts(OWNER).hosts).toEqual([]);
     expect(s.emitted.at(-1)?.event).toEqual({ kind: "hosts", enabled: true, hosts: [] });

@@ -1730,17 +1730,18 @@ export class RemoteHostsService {
   }
 
   /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
-  forget(caller: RemoteHostsCaller, hostId: string): RemoteCallResult {
+  forget(caller: RemoteHostsCaller, hostId: string, pairing?: string): RemoteCallResult {
     const refused = this.refusal(caller);
     if (refused) return refused;
     const controller = this.current();
     if (!controller) return refuse("not-available");
-    if (!controller.paired().some(host => host.hostId === hostId)) return refuse("not-paired");
+    const forgotten = controller.paired().find(host => host.hostId === hostId);
+    if (!forgotten) return refuse("not-paired");
+    if (pairing !== undefined && pairingRevision(forgotten) !== pairing) return refuse("binding-changed");
     this.sessions.get(hostId)?.close();
     this.sessions.delete(hostId);
     this.draftStreams.delete(hostId);
-    const forgotten = controller.paired().find(host => host.hostId === hostId);
-    if (forgotten && this.owner) this.deps.registrations?.forget(forgotten, { account: this.owner.account, session: this.owner.session });
+    if (this.owner) this.deps.registrations?.forget(forgotten, { account: this.owner.account, session: this.owner.session });
     controller.forget(hostId);
     this.deps.notices?.lost(hostId);
     this.publish();
