@@ -8,7 +8,7 @@ import {
 
 const chatId = "67ec66cc-c784-4f18-b629-5179c6d62004";
 const cursor = "B".repeat(32);
-const first = { msgId: "message-1", createdAt: 1, ord: 0, message: { kind: "text", role: "user", text: "Hello" } };
+const first = { msgId: "message-1", createdAt: 1, ord: 0, message: { kind: "text", role: "user", text: "Hello" } } as const;
 const tool = { msgId: "tool-1", createdAt: 2, ord: 1, message: { kind: "tool", toolCallId: "call-1", title: "Plan",
   status: "completed", updatedAt: 3, turnId: first.msgId, todos: [{ content: "Check", status: "completed" }],
   questionStamp: { outcome: "answered", answers: [{ prompt: "Where?", value: "Here" }] } } };
