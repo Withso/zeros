@@ -22,7 +22,7 @@ export function useWorkspaceDetailsOpen(pageActive: boolean) {
 }
 
 /** The -6px margin hangs the control's 6px padding in the header's gutter. */
-const IDENTITY_CLS = "text-fg1 -ml-1.5 min-w-0 max-w-full gap-1.5";
+const IDENTITY_CLS = "text-fg1 -ml-1.5 min-w-0 gap-1.5";
 
 /** The title, which is the first chat's name, stays out of sight: the session
  * crumbs beside the identity already show it. */
