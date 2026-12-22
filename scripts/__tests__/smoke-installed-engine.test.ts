@@ -100,6 +100,8 @@ describe("installed Mac engine rehearsal", () => {
   });
 
   it("starts only without an earlier build's Keychain item, and removes the one it made", () => {
+    const home = profile().env.HOME;
+    const callbacks = join(home, ".zeros-dev", "callbacks");
     let present = true;
     const calls: string[] = [];
     const security = ([command, , name]: string[]) => {
@@ -109,19 +111,22 @@ describe("installed Mac engine rehearsal", () => {
       if (command === "delete-generic-password") present = false;
       return 0;
     };
-    expect(() => reserveSafeStorage(security)).toThrow("Keychain item of an earlier build");
+    expect(() => reserveSafeStorage(home, security)).toThrow("Keychain item of an earlier build");
     // A locked Keychain or a missing tool is not proof that it is absent.
-    expect(() => reserveSafeStorage(() => null)).toThrow();
+    expect(() => reserveSafeStorage(home, () => null)).toThrow();
     expect(calls).toEqual(["find-generic-password"]);
     present = false;
-    const release = reserveSafeStorage(security);
+    const release = reserveSafeStorage(home, security);
     release();
     expect(calls).not.toContain("delete-generic-password");
     present = true;
+    mkdirSync(callbacks, { recursive: true });
+    writeFileSync(join(callbacks, "secrets.json"), "encrypted with that item");
     release();
     expect(present).toBe(false);
-    present = true;
-    expect(() => reserveSafeStorage((args: string[]) => args[0] === "find-generic-password" ? 44 : 1)).not.toThrow();
+    expect(existsSync(join(callbacks, "secrets.json"))).toBe(false);
+    writeFileSync(join(callbacks, "secrets.json"), "from an item removed since");
+    expect(() => reserveSafeStorage(home, security)).toThrow("sign-in routing data");
   });
 
   it("requires matching service lock, discovery, health and renderer identity", () => {

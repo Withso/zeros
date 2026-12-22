@@ -75,14 +75,20 @@ const MISSING_ITEM = 44;
 /**
  * Chromium keeps one Keychain item for the app's name. Each ad hoc build has
  * its own signature, so an item an earlier build left makes macOS ask for a
- * password before any window opens. Refuses to start with one there, and
- * removes the one this run creates.
+ * password before any window opens. The sign-in routing file is encrypted
+ * with it, so one is unreadable without the other. Refuses to start with
+ * either there, and removes what this run creates.
  */
-export function reserveSafeStorage(security = args => spawnSync("/usr/bin/security", args, { stdio: "ignore", timeout: 10_000 }).status) {
+export function reserveSafeStorage(home = userInfo().homedir,
+  security = args => spawnSync("/usr/bin/security", args, { stdio: "ignore", timeout: 10_000 }).status) {
   const find = () => security(["find-generic-password", "-s", SAFE_STORAGE]);
+  const routing = join(home, ".zeros-dev", "callbacks", "secrets.json");
   if (find() !== MISSING_ITEM)
     throw new Error(`This Mac still has the "${SAFE_STORAGE}" Keychain item of an earlier build. Check that a test created it, remove it, then run this again.`);
+  if (existsSync(routing))
+    throw new Error(`This Mac still has sign-in routing data from the "${SAFE_STORAGE}" item of an earlier build. Check that a test created it, remove it, then run this again.`);
   return () => {
+    rmSync(routing, { force: true });
     if (find() === MISSING_ITEM) return;
     assert.equal(security(["delete-generic-password", "-s", SAFE_STORAGE]), 0);
     assert.equal(find(), MISSING_ITEM);
