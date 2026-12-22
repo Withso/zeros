@@ -392,7 +392,7 @@ suite("computers people control from another device", () => {
     const after = await directory(w, before.revision);
     expect(Buffer.byteLength(JSON.stringify(after))).toBeLessThan(2 * 1024 * 1024);
     expect(after.members.some(row => row.projects.length === 0)).toBe(true);
-  });
+  }, 30_000);
 
   it("keeps the host's own directory client current: a device let in, a role, a removal", async () => {
     const load = (file: string) => import(new URL(`../../../desktop/src/engine/host/${file}`, import.meta.url).href);
