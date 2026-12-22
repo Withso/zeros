@@ -253,6 +253,17 @@ describe("Git", () => {
         }
       });
 
+      it("shows 20,000 and refuses one more, also in the last pages it asks for together", async () => {
+        for (const [tracked, untracked] of [[0, 20_000], [19_000, 1_001], [20_001, 0]] as const) {
+          setup(listed(() => many(tracked), () => names(untracked)), undefined, { ...REVISIONS, "git.status": 3 });
+          const status = bridgeGitStatus(runtime, key);
+          if (tracked + untracked > 20_000) await expect(status).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+          else expect((await status).untracked).toHaveLength(untracked);
+          runtime.dispose();
+          setRemoteRouter(null);
+        }
+      });
+
       it("starts again when one is gone between two pages", async () => {
         let left = names(450), asked = 0;
         const { reads } = setup(listed(() => many(10), () => left), undefined, { ...REVISIONS, "git.status": 3 });

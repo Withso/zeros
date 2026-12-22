@@ -344,6 +344,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   }) as typeof read;
   // The chat before this one stays in the page, hidden.
   const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  const first = () => page.getByRole("button", { name: /^Open workspace zeros\/w-1, / }).first();
   const answered = async () => {
     await inView("Finished").waitFor({ timeout: 40_000 });
     const [question, answer] = [await inView(promptFor("allow")).boundingBox(), await inView("Finished").boundingBox()];
@@ -352,7 +353,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   await step("open its workspace again, and read the question above its answer", async () => {
     const back = page.getByRole("button", { name: "Back", exact: true });
     if (await back.isVisible()) await back.click();
-    await row().click();
+    await first().click();
     await answered();
   });
   await step("see its name and its computer in the tab and the header", async () => {
@@ -393,7 +394,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByRole("switch", { name: "Offline chats" }).click();
     await page.getByRole("switch", { name: "Offline chats", checked: true }).waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: "Back", exact: true }).click();
-    await row().click();
+    await first().click();
     await answered();
     await settings();
     await page.getByText("Machines", { exact: true }).first().click();
@@ -403,7 +404,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await inView("Offline").waitFor({ timeout: 10_000 });
     await page.reload({ timeout: 60_000 });
     await page.getByRole("button", { name: "Back", exact: true }).click({ timeout: 20_000 });
-    await row().click({ timeout: 20_000 });
+    await first().click({ timeout: 20_000 });
     await answered();
   });
 }

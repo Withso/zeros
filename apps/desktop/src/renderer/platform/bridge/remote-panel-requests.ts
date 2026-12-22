@@ -166,13 +166,14 @@ async function pagedStatus(host: PanelHost, params: StatusParams): Promise<Statu
   const last = () => untracked.at(-1) ?? files.at(-1)?.path;
   for (let more = first.truncated; more;) {
     const start = files.length + untracked.length - 1;
-    if (start < 0 || start >= FILE_LIMIT) throw tooManyChanges();
+    if (start < 0) throw tooManyChanges();
     for (const next of await Promise.all(Array.from({ length: PAGES }, (_, n) => page(start + n * (PAGE - 1))))) {
       if (!more) break;
       const names = next.untracked ?? [];
       if (next.indexFingerprint !== first.indexFingerprint || (next.files[0]?.path ?? names[0]) !== last() || (untracked.length && next.files.length)) return null;
       files.push(...next.files.slice(1));
       untracked.push(...names.slice(next.files.length ? 0 : 1));
+      if (files.length + untracked.length > FILE_LIMIT) throw tooManyChanges();
       more = next.truncated;
     }
   }
