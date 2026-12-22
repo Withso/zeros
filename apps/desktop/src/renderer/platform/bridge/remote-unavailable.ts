@@ -41,9 +41,11 @@ export function panelFailure(reason: string) {
   if (Object.hasOwn(REMOTE_SCRIPT_FAILURES, reason)) return new Error(REMOTE_SCRIPT_FAILURES[reason as keyof typeof REMOTE_SCRIPT_FAILURES]);
   if (Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason))
     return new Error(REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]);
+  if (reason === "untracked-files-not-granted") return new Error("The owner of this computer must allow this device to see untracked files.");
   if (reason === "capability-not-granted" || reason === "denied") return new Error("This device doesn’t have permission to do that on this computer.");
   if (reason === "uncertain" || reason === "outcome-unknown") return new Error("No answer came back. This may have already happened. Check its status before trying again.");
-  return new Error(`The other computer refused this action (${reason}).`);
+  console.warn("[paired workspace] Action refused", /^[a-z][a-z0-9-]{0,63}$/.test(reason) ? reason : "unknown");
+  return new Error("The other computer refused this action.");
 }
 
 export class PendingPanelChange extends Error {

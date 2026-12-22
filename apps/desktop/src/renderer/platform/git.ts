@@ -1407,6 +1407,7 @@ export async function dialogPickFolder(
 }
 
 export interface StatusResult {
+  indexFingerprint?: string;
   archiveOnMerge?: boolean;
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;

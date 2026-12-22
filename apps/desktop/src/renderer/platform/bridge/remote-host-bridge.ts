@@ -837,9 +837,7 @@ export class RemoteHostBridge implements RemoteRouter {
       },
       read: async <T>(operation: string, params?: Record<string, unknown>) => {
         current();
-        const value = (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))();
-        if (operation === "git.status" && !params?.offset && "indexFingerprint" in value) panel.index = value.indexFingerprint;
-        return value as T;
+        return (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T;
       },
       terminals: ids => this.terminals.named(target, ids),
       transcripts: { latest: async (host, chatId) => {
@@ -870,7 +868,13 @@ export class RemoteHostBridge implements RemoteRouter {
     const answer = action ?? remotePanelRequest(message);
     if (!answer) throw remoteUnsupportedError(String(message.op ?? message.type));
     const host = this.panelHost(remoteWorkspaceKey(target));
-    if (action) return action(host);
+    if (action) {
+      try { return await action(host); }
+      catch (error) {
+        if (error instanceof RemoteRefusedError) throw panelFailure(error.reason);
+        throw error;
+      }
+    }
     const deliver = await this.prepareReply(async () => ({ ok: true, result: await answer(host) }), target.hostId, "read", target.workspaceId);
     const response = deliver().result as RemoteWireRecord;
     if (message.op === "git.status" && response.result && typeof response.result === "object") reviewedStatus.set(response.result, host);

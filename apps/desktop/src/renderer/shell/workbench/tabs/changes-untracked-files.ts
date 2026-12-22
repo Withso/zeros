@@ -14,6 +14,7 @@ function countLines(content: string): number {
 export async function buildUntrackedFiles(
   folder: string,
   paths: string[],
+  review?: (path: string, text: string) => () => Promise<void>,
 ): Promise<ChangedFile[]> {
   const files = new Map<string, ChangedFile>(
     paths.map((path) => [
@@ -57,6 +58,7 @@ export async function buildUntrackedFiles(
           if (current) {
             files.set(path, {
               ...current,
+              ...(review && { discardRemote: review(path, result.content) }),
               additions: countLines(result.content),
               deletions: 0,
               lineCountsKnown: true,
