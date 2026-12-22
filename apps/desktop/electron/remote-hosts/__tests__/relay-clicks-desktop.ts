@@ -63,6 +63,8 @@ export async function clickJourney(page: Page, names: readonly string[], options
         setTimeout(() => waiting.abort(new Error("No invitation arrived within the window.")), Math.max(0, ends - Date.now())).unref();
         host.machine = (JSON.parse(invited.text) as { name: string }).name;
         platforms.set(host.name, invited.platform);
+        // One that failed before this may have left Settings.
+        await clicks.openMachines();
         files.write(`code-${host.name}.json`, { code: await clicks.startAdding(invited.text) } satisfies Confirmed);
         say(`code-${host.name}.json is ready`);
         await clicks.added(10 * 60_000);
@@ -76,7 +78,7 @@ export async function clickJourney(page: Page, names: readonly string[], options
   if (options.windows === 2 && well().length) {
     say(`paired: ${well().map(host => host.name).join(", ")}. Close this window, then open the second`);
     ends = Date.now() + options.waitMs;
-    await step(well()[0]!, "wait for the first window to close", () => clicks.reads(well()[0]!.machine, "Offline", options.waitMs));
+    await step(well()[0]!, "wait for the first window to close", async () => { await clicks.openMachines(); await clicks.reads(well()[0]!.machine, "Offline", options.waitMs); });
     if (well().length) await Promise.race(well().map(host => clicks.reads(host.machine, "Online", options.waitMs))).catch(() => {});
     began = Date.now();
     ends = began + (options.windowSeconds ?? 315) * 1000 - CLOSING;
