@@ -1,0 +1,264 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
+import { RuntimeClient } from "../ws-client";
+import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
+import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import {
+  bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyTerminals, bridgePtyWrite, subscribeBridgePtyData, subscribeBridgePtyExit, watchRemoteTerminalView,
+} from "../pty-bridge";
+import { setRemoteRouter } from "../remote-router";
+
+const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const WS = "22222222-2222-4222-8222-222222222222";
+const target = { hostId: HOST, workspaceId: WS };
+const key = remoteWorkspaceKey(target);
+const tab = remoteScopedId(target, "pty-1");
+const shellId = (n: number) => `66666666-6666-4666-8666-${String(n).padStart(12, "0")}`;
+const row = { workspaceId: WS, branch: "zeros/fix", title: null, status: "ready", repository: { repositoryId: "web", name: "web" } };
+const scope: WorkspaceScope = {
+  placement: "remote", accountId: "acct_1", owner: "personal", ownerId: "acct_1", projectId: "web", repositoryId: "web", workspaceId: WS, chatId: WS,
+  hostId: HOST, profileId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", deviceId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", grantEpoch: 1, pairingId: "alias",
+  bindingGeneration: 3, accessRevision: "grant-1",
+};
+const view = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
+  hostId: HOST, name: "studio", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: true, state: null,
+  grant: { repositories: { web: ["read", "edit", "terminal"] } }, pairing: "a".repeat(32), ...change,
+});
+type Answer = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
+type Params = { terminalId: string; after?: number; data: string; cols: number; rows: number };
+
+/** Answers as engine/host/terminals.ts does, and echoes what is typed. */
+class Computer {
+  readonly shells = new Map<string, string>();
+  readonly changes: [string, Partial<Params>][] = [];
+  refuse: string | undefined;
+  answer: ((operation: string, run: () => Answer) => Answer | Promise<Answer>) | undefined;
+  private opened = 0;
+  readonly operate = vi.fn(async (_host: string, operation: string, _destination: unknown, params: Params): Promise<Answer> => {
+    this.changes.push([operation, params]);
+    const run = () => ({ operationId: crypto.randomUUID(), ...this.run(operation, params) });
+    return this.answer ? this.answer(operation, run) : run();
+  });
+  readonly read = vi.fn(async (_host: string, operation: string, _destination: unknown, params: Partial<Params>): Promise<Answer> => {
+    expect(operation).toBe("PTY_LIST");
+    if (this.refuse) return { ok: false, reason: this.refuse };
+    if (!params.terminalId) return { ok: true, result: { terminals: [...this.shells.keys()].map(terminalId => ({ terminalId })) } };
+    const output = this.shells.get(params.terminalId);
+    if (output === undefined) return { ok: false, reason: "failed" };
+    const after = params.after ?? 0, page = output.slice(after, after + 32_768);
+    return { ok: true, result: { terminalId: params.terminalId, output: page, next: after + page.length, gap: false } };
+  });
+  private run(operation: string, { terminalId, data }: Params): Answer {
+    if (operation === "PTY_CREATE") {
+      const id = shellId(++this.opened);
+      this.shells.set(id, "$ ");
+      return { ok: true, result: { terminalId: id } };
+    }
+    if (!this.shells.has(terminalId)) return { ok: false, reason: "failed" };
+    if (operation === "PTY_WRITE") this.shells.set(terminalId, this.shells.get(terminalId)! + data);
+    if (operation === "PTY_KILL") this.shells.delete(terminalId);
+    return { ok: true, result: { terminalId } };
+  }
+}
+
+let computer: Computer, bridge: RemoteHostBridge, runtime: WorkspaceRuntimeClient;
+let elsewhere: ReturnType<typeof vi.fn>[];
+let shown: string, ends: string[];
+beforeEach(() => {
+  vi.useFakeTimers();
+  computer = new Computer();
+  const no = vi.fn(async () => ({ ok: false, reason: "not-available" }));
+  bridge = new RemoteHostBridge({
+    active: () => true, now: () => 1_000,
+    commands: {
+      list: no, connect: no, answer: no, pending: no, resync: no, uncertain: no, checkStatus: no, retry: no, dismiss: no,
+      open: vi.fn(async () => ({ ok: true, result: { scope, workspace: row } })), read: computer.read, operate: computer.operate,
+    } as unknown as RemoteHostCommands,
+  });
+  bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+  setRemoteRouter(bridge);
+  const invoke = vi.fn(), openPeer = vi.fn();
+  vi.stubGlobal("window", { __ZEROS_NATIVE__: { invoke, on: () => () => {} } });
+  elsewhere = [invoke, openPeer, ...(["request", "requestConnected", "send"] as const).map(name => vi.spyOn(RuntimeClient.prototype, name) as never)];
+  runtime = new WorkspaceRuntimeClient({ open: openPeer as unknown as () => Promise<CloudPeer>, workspaces: () => [] });
+  shown = ""; ends = [];
+  subscribeBridgePtyData(runtime, event => { if (event.sessionId === tab) shown += event.data; });
+  subscribeBridgePtyExit(runtime, event => ends.push(event.sessionId));
+});
+afterEach(() => {
+  for (const call of elsewhere) expect(call).not.toHaveBeenCalled();
+  setRemoteRouter(null);
+  bridge.close();
+  runtime.dispose();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+const open = (sessionId = tab, size = { cols: 80, rows: 24 }) => bridgePtyCreate(runtime, { sessionId, cwd: key, ...size });
+const soon = () => vi.advanceTimersByTimeAsync(200);
+const writes = () => computer.changes.filter(([operation]) => operation === "PTY_WRITE").map(([, params]) => params.data);
+
+describe("a terminal on a paired computer", () => {
+  it("opens there, shows what it prints, and takes typing, a new size and closing", async () => {
+    const stop = watchRemoteTerminalView(tab, true);
+    expect(await open()).toMatchObject({ sessionId: tab, cwd: key, cols: 80, rows: 24 });
+    await soon();
+    expect(shown).toBe("$ ");
+    bridgePtyWrite(runtime, { sessionId: tab, data: "ls\r", inputSource: "user" });
+    bridgePtyResize(runtime, { sessionId: tab, cols: 900, rows: 1 });
+    await soon();
+    expect(shown).toBe("$ ls\r");
+    bridgePtyKill(runtime, { sessionId: tab });
+    await soon();
+    const terminalId = shellId(1);
+    expect(computer.changes).toEqual([
+      ["PTY_CREATE", { cols: 80, rows: 24 }], ["PTY_WRITE", { terminalId, data: "ls\r" }],
+      ["PTY_RESIZE", { terminalId, cols: 500, rows: 2 }], ["PTY_KILL", { terminalId }],
+    ]);
+    for (const [host, , destination] of computer.operate.mock.calls) expect([host, destination]).toEqual([HOST, { kind: "workspace", ...target }]);
+    expect(ends).toEqual([]);
+    stop();
+  });
+
+  it("sends typing in order, one write at a time, without splitting a character", async () => {
+    await open();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    computer.answer = async (_operation, run) => { await held; return run(); };
+    const long = `${"x".repeat(8191)}😀tail`;
+    for (const data of ["a", "b", long]) bridgePtyWrite(runtime, { sessionId: tab, data });
+    await soon();
+    expect(writes()).toEqual(["a"]);
+    release();
+    await soon();
+    expect(writes().slice(1).join("")).toBe(`b${long}`);
+    for (const data of writes()) {
+      expect(data!.length).toBeLessThanOrEqual(8192);
+      expect(data).not.toMatch(/[\uD800-\uDFFF]/u);
+    }
+  });
+
+  it("never sends a write again when its reply was lost, nor what was typed after it", async () => {
+    await open();
+    computer.answer = (_operation, run) => { run(); return { ok: false, reason: "uncertain", operationId: crypto.randomUUID() }; };
+    bridgePtyWrite(runtime, { sessionId: tab, data: "rm " });
+    bridgePtyWrite(runtime, { sessionId: tab, data: "-r build\r" });
+    await soon();
+    computer.answer = undefined;
+    bridgePtyWrite(runtime, { sessionId: tab, data: "pwd\r" });
+    await soon();
+    expect(writes()).toEqual(["rm ", "pwd\r"]);
+  });
+
+  it("reads output only while it is shown, and then shows what it missed", async () => {
+    await open();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(computer.read).not.toHaveBeenCalled();
+    computer.shells.set(shellId(1), "$ built\n");
+    const stop = watchRemoteTerminalView(tab, true);
+    await soon();
+    expect(shown).toBe("$ built\n");
+    stop();
+    computer.read.mockClear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(computer.read.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it("asks at most once a second while nothing is printed", async () => {
+    watchRemoteTerminalView(tab, true);
+    await open();
+    await vi.advanceTimersByTimeAsync(5_000);
+    computer.read.mockClear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(computer.read.mock.calls.length).toBeLessThanOrEqual(10);
+  });
+
+  it("says when the shell ended, keeps its tab, and opens another only when asked", async () => {
+    watchRemoteTerminalView(tab, true);
+    await open();
+    computer.shells.clear();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(ends).toEqual([tab]);
+    expect(await bridgePtyTerminals(runtime, key)).toMatchObject([{ sessionId: tab, exited: true }]);
+    expect(() => bridgePtyWrite(runtime, { sessionId: tab, data: "x" })).toThrow();
+    expect(computer.shells.size).toBe(0);
+    expect(await open()).not.toHaveProperty("reattached");
+    expect(await bridgePtyTerminals(runtime, key)).toEqual([{ sessionId: tab, workspaceId: key, cwd: key, createdAt: 0 }]);
+  });
+
+  it("shows again a shell this window did not open, all pages of it", async () => {
+    computer.shells.set(shellId(9), "y".repeat(70_000));
+    const [listed] = await bridgePtyTerminals(runtime, key);
+    expect(listed!.sessionId).toBe(remoteScopedId(target, shellId(9)));
+    expect(await open(listed!.sessionId)).toMatchObject({ reattached: true, replay: "y".repeat(70_000) });
+    expect(computer.changes).toEqual([["PTY_RESIZE", { terminalId: shellId(9), cols: 80, rows: 24 }]]);
+  });
+
+  it("lists a shell once while its opening is still on the way", async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    computer.answer = async (_operation, run) => { const answer = run(); await held; return answer; };
+    const opening = open(), listing = bridgePtyTerminals(runtime, key);
+    await soon();
+    release();
+    await opening;
+    expect((await listing).map(row => row.sessionId)).toEqual([tab]);
+  });
+
+  it("closes the shell when its tab was closed before it opened", async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    computer.answer = async (_operation, run) => { const answer = run(); await held; return answer; };
+    const opening = open();
+    await soon();
+    bridgePtyKill(runtime, { sessionId: tab });
+    release();
+    await opening;
+    await soon();
+    expect(computer.shells.size).toBe(0);
+    computer.shells.set(shellId(9), "$ ");
+    const again = remoteScopedId(target, shellId(9)), showing = open(again);
+    bridgePtyKill(runtime, { sessionId: again });
+    await showing;
+    await soon();
+    expect(computer.shells.size).toBe(0);
+  });
+
+  it("opens none, and says why, when the computer refuses", async () => {
+    computer.answer = () => ({ ok: false, reason: "capability-not-granted" });
+    await expect(open()).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "capability-not-granted" });
+    expect(() => bridgePtyWrite(runtime, { sessionId: tab, data: "x" })).toThrow();
+    await expect(bridgePtyCreate(runtime, { sessionId: tab, cwd: `${key}/src`, cols: 80, rows: 24 })).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    await expect(bridgePtyCreate(runtime, { sessionId: tab, cwd: "/Users/me/web", cols: 80, rows: 24 })).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    expect(computer.shells.size).toBe(0);
+  });
+
+  it("ends when access is taken away, and waits through a lost connection", async () => {
+    watchRemoteTerminalView(tab, true);
+    await open();
+    await soon();
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    computer.read.mockClear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(computer.read).not.toHaveBeenCalled();
+    expect(ends).toEqual([]);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    computer.shells.set(shellId(1), "$ still here");
+    await soon();
+    expect(shown).toBe("$ still here");
+    computer.refuse = "capability-not-granted";
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(ends).toEqual([tab]);
+  });
+
+  it("stops everything when the feature goes off", async () => {
+    watchRemoteTerminalView(tab, true);
+    await open();
+    bridge.close();
+    computer.read.mockClear();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(computer.read).not.toHaveBeenCalled();
+    expect(() => bridgePtyWrite(runtime, { sessionId: tab, data: "x" })).toThrow();
+  });
+});

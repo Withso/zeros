@@ -16,6 +16,8 @@ export interface PanelHost {
   /** Rejects with the host's refusal, or once access changed. */
   read<T>(operation: string, params?: Record<string, unknown>): Promise<T>;
   bindingGeneration(): Promise<number>;
+  /** The names this window knows the host's shells by. */
+  terminals(terminalIds: string[]): Promise<{ sessionId: string; exited?: true }[]>;
 }
 
 const PAGE = 200;
@@ -249,7 +251,6 @@ async function terminals(host: PanelHost): Promise<RemoteWireRecord> {
   const listed = await host.read<{ terminals?: { terminalId: string }[] }>("PTY_LIST");
   if (!listed.terminals) throw new RemoteRefusedError("invalid-response");
   const key = remoteWorkspaceKey(host.target);
-  return { type: "PTY_LIST_RESULT", terminals: listed.terminals.map(({ terminalId }) => ({
-    sessionId: remoteScopedId(host.target, terminalId), workspaceId: key, cwd: key, createdAt: 0,
-  })) };
+  return { type: "PTY_LIST_RESULT", terminals: (await host.terminals(listed.terminals.map(row => row.terminalId)))
+    .map(row => ({ ...row, workspaceId: key, cwd: key, createdAt: 0 })) };
 }

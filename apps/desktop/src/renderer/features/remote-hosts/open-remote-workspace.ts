@@ -4,6 +4,7 @@ import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests"
 import { REMOTE_UNAVAILABLE_MESSAGE } from "../../platform/bridge/remote-unavailable";
 import { toast } from "../../shared/ui/primitives/elements";
 import { openShellWorkspace } from "../../shell/shell-tabs-actions";
+import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject } from "../../state/remote-workspace-catalog";
 import { forgetRemoteWorkspaceRow, publishRemoteWorkspaceRow } from "../../state/use-projects";
@@ -67,5 +68,6 @@ export function forgetRemoteWorkspaces(keeps: (hostId: string) => boolean = () =
     forgetRemoteProject(folder);
     forgetRemoteWorkspaceRow(folder);
   }
+  clearTerminalFolders(folders);
   dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders });
 }

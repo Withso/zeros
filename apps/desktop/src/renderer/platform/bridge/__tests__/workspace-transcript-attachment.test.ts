@@ -102,7 +102,7 @@ describe("Local transcript attachment", () => {
   it("keeps a hostile cursor naming Cloud or a remote host on the Local engine as data", async () => {
     const sent: unknown[] = [];
     localEngine(({ op, params }) => { sent.push({ op, params }); return { messages: [] }; });
-    const router = { claims: vi.fn(() => false), request: vi.fn(), connected: () => false, accessKey: () => "" };
+    const router = { claims: vi.fn(() => false), request: vi.fn(), connected: () => false, terminals: {} as never, accessKey: () => "" };
     setRemoteRouter(router);
     const { client, open, readHistory } = desktop();
     const { reader } = await attach(client, () => localPersonal);
@@ -125,7 +125,7 @@ describe("Local transcript attachment", () => {
 
   it("refuses a transcript claimed by another destination", async () => {
     const engine = localEngine(() => latest);
-    const router = { claims: vi.fn(() => true), request: vi.fn(), connected: () => false, accessKey: () => "" };
+    const router = { claims: vi.fn(() => true), request: vi.fn(), connected: () => false, terminals: {} as never, accessKey: () => "" };
     setRemoteRouter(router);
     const { client } = desktop();
     const { reader } = await attach(client, () => localPersonal);

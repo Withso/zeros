@@ -17,6 +17,7 @@ import {
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { remotePanelRequest } from "./remote-panel-requests";
+import { RemoteTerminals } from "./remote-terminals";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
 import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
@@ -281,6 +282,8 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
 
+  readonly terminals = new RemoteTerminals(this);
+
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
   content(hostId: string): RemoteHostContent | null {
@@ -339,13 +342,14 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) this.epoch += 1;
-    const back: string[] = [];
+    const changed: string[] = [], back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
     for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {
       const before = this.hosts.get(hostId);
       const after = next.get(hostId);
       if (sameAccess(before, after)) continue;
       this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+      changed.push(hostId);
       if (after?.connected) back.push(hostId);
       for (const held of this.connections.values()) if (held.hostId === hostId) held.connection.close();
       // Main delivers the initial sync before announcing the connected session.
@@ -356,6 +360,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.enabled = message.enabled;
     this.hosts = next;
     notifyRemoteRouter();
+    for (const hostId of changed) this.terminals.accessChanged(hostId, next.has(hostId));
     for (const hostId of back) this.reread(hostId);
   }
 
@@ -369,6 +374,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.recovering.clear();
     for (const held of this.connections.values()) held.connection.close();
     this.connections.clear();
+    this.terminals.close();
     for (const waiting of this.rereads.values()) clearTimeout(waiting);
     this.rereads.clear();
     notifyRemoteRouter();
@@ -476,6 +482,7 @@ export class RemoteHostBridge implements RemoteRouter {
       target,
       read: async <T>(operation: string, params?: Record<string, unknown>) =>
         (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T,
+      terminals: ids => this.terminals.named(target, ids),
       bindingGeneration: async () => {
         const scope = await this.connection(target).scope();
         if ("reason" in scope) throw new RemoteRefusedError(scope.reason);
@@ -635,7 +642,9 @@ export class RemoteHostBridge implements RemoteRouter {
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
     this.dispatchable(destination.hostId);
-    const deliver = await this.prepareReply(() => this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change");
+    const deliver = await this.prepareReply(() => destination.kind === "workspace"
+      ? this.connection(destination).operate(operation, params)
+      : this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change");
     return deliver();
   }
 

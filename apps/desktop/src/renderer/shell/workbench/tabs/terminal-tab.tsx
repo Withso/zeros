@@ -31,6 +31,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { type RunAction } from "@zeros/protocol/run-actions";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "../../../state/remote-destination";
 import { RunActionDialog, useLocalCopyRoot } from "../../../features/repositories/run-action-dialog";
 import { getActiveBridge, onActiveBridgeConnected } from "../../../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runtime-client";
@@ -174,7 +175,7 @@ function useEngineTerminalSync(
       const request = ++generation;
       const bridge = isCloudWorkspace(folder) ? getActiveBridge() : null;
       const engine = bridge instanceof WorkspaceRuntimeClient ? bridge.cloudEngineInstanceId(folder) : undefined;
-      const terms = await ptyTerminals(isCloudWorkspace(folder) ? folder : undefined);
+      const terms = await ptyTerminals(isCloudWorkspace(folder) || isRemoteDestinationValue(folder) ? folder : undefined);
       if (cancelled || request !== generation) return;
       if (bridge instanceof WorkspaceRuntimeClient && engine !== bridge.cloudEngineInstanceId(folder)) return;
       // null = engine unreachable: don't reconcile (would wrongly prune tabs).

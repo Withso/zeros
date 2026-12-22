@@ -603,7 +603,7 @@ it("does not keep a stale queued row the send queue no longer owns", async () =>
 
 describe("a paired host's chat", () => {
   const chatId = "remote:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:22222222-2222-4222-8222-222222222222:44444444-4444-4444-8444-444444444444";
-  const host = (connected: boolean) => setRemoteRouter({ claims: () => true, request: vi.fn(), accessKey: () => "", connected: () => connected });
+  const host = (connected: boolean) => setRemoteRouter({ claims: () => true, request: vi.fn(), terminals: {} as never, accessKey: () => "", connected: () => connected });
   afterEach(() => setRemoteRouter(null));
 
   it("shows its messages without a Local queue, policy or saved copy, whatever the Local engine is doing", async () => {

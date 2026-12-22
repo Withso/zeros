@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { expect, it, vi } from "vitest";
 import { openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
 import { trustedExecutable } from "../../../src/engine/host/trusted-executable";
 import { RemoteHostBridge } from "../../../src/renderer/platform/bridge/remote-host-bridge";
+import { onRemoteRouterChange } from "../../../src/renderer/platform/bridge/remote-router";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { socketCarrier, SSH, SSH_PIN, testController } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
@@ -390,6 +391,52 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
           if (entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name)) chmodSync(join(plugins, entry.name), 0o700);
         }
       }
+      host.cleanup();
+    }
+  }, 90_000);
+
+it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL === "1")(
+  "opens, types in, shows again and closes a terminal on the installed host", async () => {
+    const host = await installedDirectHost({ terminals: true });
+    const cleanup: (() => void)[] = [];
+    try {
+      const bubblewrap = process.env.ZEROS_TEST_BWRAP;
+      if (bubblewrap) {
+        const executable = join(host.folder, "bwrap");
+        copyFileSync(bubblewrap, executable);
+        chmodSync(executable, 0o755);
+        host.cli("host", "stop");
+        expect(await host.host.exit).toBe(0);
+        host.cli("host", "bubblewrap", "set", "--executable", executable, "--sha256", createHash("sha256").update(readFileSync(executable)).digest("hex"));
+        await host.start();
+      }
+      const { bridge, hostId } = await paired(host, cleanup, "Owner", "read edit create-workspace run-agent terminal");
+      const created = await bridge.operate({ kind: "repository", hostId, repositoryId: "web" }, "workspace.create", {});
+      const target = { hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId };
+      const key = remoteWorkspaceKey(target), tab = remoteScopedId(target, "pty-1");
+      let output = "", ended = 0;
+      cleanup.push(onRemoteRouterChange(frame => {
+        if (frame?.type === "PTY_DATA") output += String(frame.data);
+        if (frame?.type === "PTY_EXIT") ended += 1;
+      }));
+      const hide = bridge.terminals.watch(tab);
+      await bridge.terminals.create(tab, key, { cols: 80, rows: 24 });
+      bridge.terminals.write(tab, "echo first-$((40 + 2))\r");
+      await expect.poll(() => output, { timeout: 10_000 }).toContain("first-42");
+      hide();
+      bridge.terminals.write(tab, "echo second-$((40 + 3))\r");
+      expect(await bridge.terminals.create(tab, key, { cols: 100, rows: 30 })).toMatchObject({ reattached: true, replay: expect.stringContaining("first-42") });
+      bridge.terminals.watch(tab);
+      bridge.terminals.write(tab, "until [ \"$(stty size)\" = '30 100' ]; do :; done; echo wide-$((40 + 4))\r");
+      await expect.poll(() => output, { timeout: 10_000 }).toContain("wide-44");
+      bridge.terminals.write(tab, "exit\r");
+      await expect.poll(() => ended, { timeout: 10_000 }).toBe(1);
+      await bridge.terminals.create(tab, key, { cols: 80, rows: 24 });
+      expect(await bridge.terminal(key, {})).toMatchObject({ terminals: [{ terminalId: expect.any(String) }] });
+      bridge.terminals.kill(tab);
+      await expect.poll(() => bridge.terminal(key, {}), { timeout: 10_000 }).toEqual({ terminals: [] });
+    } finally {
+      for (const close of cleanup) close();
       host.cleanup();
     }
   }, 90_000);

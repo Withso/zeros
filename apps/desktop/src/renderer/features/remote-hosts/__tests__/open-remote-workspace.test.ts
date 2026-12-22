@@ -13,6 +13,7 @@ import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage, typ
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { registerShellTabsActions } from "../../../shell/shell-tabs-actions";
 import { resolveSidebarDestination } from "../../../shell/sidebar-navigation-history";
+import { useTerminalStore } from "../../../shell/terminal/terminal-store";
 import { spawnDefaultChatForWorkspace, spawnNewChatTab } from "../../../state/spawn-default-chat";
 import { useWorkspaceStore } from "../../../state/store";
 import { peekLiveWorkspaceUnion } from "../../../state/use-projects";
@@ -82,8 +83,10 @@ it("opens the chat a link names, and Back and tabs find the workspace again", as
   expect(useWorkspaceStore.getState().activeChatId).toBe(chatKey(0));
   const empty = { projects: [], workspaces: [], pendingCreates: [] };
   expect(resolveSidebarDestination({ kind: "workspace", folder: key }, empty)).toEqual({ kind: "workspace", workspace: { id: key, path: key, repoRoot: key } });
+  useTerminalStore.getState().createSession(key);
   forgetRemoteWorkspaces();
   expect(resolveSidebarDestination({ kind: "workspace", folder: key }, empty)).toBeNull();
+  expect(useTerminalStore.getState().sessions).toEqual([]);
 });
 
 it.each([

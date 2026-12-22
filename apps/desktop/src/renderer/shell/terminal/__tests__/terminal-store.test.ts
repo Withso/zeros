@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { runPreviewCache } from "../run-preview-cache";
 import {
   clearTerminalFolders,
@@ -7,6 +7,7 @@ import {
   runSessionId,
   isRunSessionId,
   isSetupSessionId,
+  terminalSupportsLocalHistory,
 } from "../terminal-store";
 import type { TerminalSession } from "../terminal-store";
 import { useWorkspaceStore } from "../../../state/workspace-store";
@@ -64,6 +65,25 @@ describe("terminal-store workspace activity", () => {
     expect(
       useWorkspaceStore.getState().workspaceActivityByFolder["/run"],
     ).toEqual(expect.any(Number));
+  });
+});
+
+describe("a paired computer's terminals", () => {
+  const folder = "remote://aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/22222222-2222-4222-8222-222222222222";
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("are named for their computer and never saved on this one", () => {
+    const saved = new Map<string, string>();
+    vi.stubGlobal("window", { setTimeout, clearTimeout, localStorage: { setItem: (key: string, value: string) => saved.set(key, value), getItem: () => null } });
+    useTerminalStore.setState({ sessions: [], activeTerminalTabByFolder: {} });
+    const remote = useTerminalStore.getState().createSession(folder);
+    const local = useTerminalStore.getState().createSession("/local");
+    expect(remote.id).toMatch(/^remote:aaaaaaaa-[^:]+:22222222-[^:]+:pty-/);
+    expect(terminalSupportsLocalHistory(remote)).toBe(false);
+    const { sessions, activeTerminalTabByFolder } = JSON.parse(saved.get("zeros:terminal-panel:sessions")!);
+    expect(sessions.map((session: TerminalSession) => session.id)).toEqual([local.id]);
+    expect(activeTerminalTabByFolder).toEqual({ "/local": local.id });
+    expect(ids(folder)).toEqual([remote.id]);
   });
 });
 

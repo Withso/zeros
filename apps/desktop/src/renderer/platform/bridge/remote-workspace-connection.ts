@@ -3,7 +3,7 @@ import { openWorkspaceOperations, type WorkspaceOperations, type WorkspaceOperat
 import type { RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import type { RemoteHostCommands } from "./remote-host-bridge";
 
-type CallResult = { ok: boolean; reason?: string; result?: unknown };
+type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string; error?: { code: string; message: string } };
 type Code = Extract<WorkspaceReply["result"], { method: "error" }>["code"];
 export type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
 
@@ -13,6 +13,9 @@ const CODES: Readonly<Record<string, Code>> = {
   "host-changed": "scope-changed", "binding-changed": "scope-changed", "feature-off": "scope-changed",
 };
 
+/** With these, the host kept no receipt: nothing ran. */
+const NOT_STARTED = new Set(["invalid-request", "unknown-operation", "not-available", "invalid-params"]);
+
 /** One workspace on one host, over the connection main holds to it. The scope comes from main, so nothing in the window can widen it. */
 export class RemoteWorkspaceConnection {
   private opening: Promise<{ client: WorkspaceOperations; scope: RemoteScope } | { reason: string }> | undefined;
@@ -20,9 +23,10 @@ export class RemoteWorkspaceConnection {
   private closed = false;
   /** Why the host refused the request being sent. The client reports only the kind of refusal. */
   private refusal: { reason?: string } | undefined;
+  private sent: Promise<CallResult> | undefined;
 
   constructor(
-    private readonly commands: Pick<RemoteHostCommands, "open" | "read">,
+    private readonly commands: Pick<RemoteHostCommands, "open" | "read" | "operate">,
     private readonly target: RemoteWorkspaceTarget,
     /** Checked again before each read leaves: opening takes a while. */
     private readonly current: () => boolean,
@@ -44,6 +48,19 @@ export class RemoteWorkspaceConnection {
     const result = await answer;
     if (result.ok) return { ok: true, result: result.value };
     return { ok: false, reason: refusal.reason ?? (result.code === "stale-connection" ? "host-changed" : result.code) };
+  }
+
+  /** What main answers, also once access changed meanwhile: it happened, and main follows a send whose end nobody saw. */
+  async operate(operation: string, params: Record<string, unknown>): Promise<CallResult> {
+    const opened = await this.connect();
+    if ("reason" in opened) return { ok: false, reason: opened.reason };
+    const answer = opened.client.operate(operation, params);
+    const { sent } = this;
+    this.sent = undefined;
+    const result = await answer;
+    if ("operationId" in result) opened.client.dismiss(result.operationId);
+    if (sent) return sent;
+    return { ok: false, reason: result.ok ? "invalid-response" : result.code === "stale-connection" ? "host-changed" : result.code };
   }
 
   /** Changes whose end nobody saw, for the connection that follows this one. */
@@ -91,13 +108,25 @@ export class RemoteWorkspaceConnection {
     const { scope, connectionId, requestId } = input;
     const refusal = this.refusal;
     const reply = (result: unknown) => ({ scope, connectionId, requestId, result });
-    if (input.method !== "read") return reply({ method: "error", code: "unsupported" });
+    if (input.method !== "read" && input.method !== "operate") return reply({ method: "error", code: "unsupported" });
     const { hostId, workspaceId } = this.target;
-    const answer = this.current() ? await this.commands.read(hostId, input.operation, { kind: "workspace", hostId, workspaceId }, input.params)
+    const destination = { kind: "workspace" as const, hostId, workspaceId };
+    const error = (reason: string) => reply({ method: "error", code: Object.hasOwn(CODES, reason) ? CODES[reason] : "unavailable" });
+    if (input.method === "operate") {
+      const { operationId, operation, params } = input;
+      this.sent = this.current() ? this.commands.operate(hostId, operation, destination, params) : Promise.resolve({ ok: false, reason: "feature-off" });
+      const sent = await this.sent;
+      const ended = (state: string, outcome?: unknown) => reply({ method: "operate", operationId, state, ...(outcome ? { outcome } : {}) });
+      if (sent.ok) return ended("succeeded", { result: sent.result });
+      const reason = sent.reason ?? "refused";
+      if (sent.operationId === undefined || NOT_STARTED.has(reason)) return error(reason);
+      return reason === "failed" && sent.error ? ended("failed", { error: sent.error }) : ended("unknown");
+    }
+    const answer = this.current() ? await this.commands.read(hostId, input.operation, destination, input.params)
       : { ok: false, reason: "feature-off" };
     if (answer.ok) return reply({ method: "read", operation: input.operation, value: answer.result });
     const reason = answer.reason ?? "refused";
     if (refusal) refusal.reason = reason;
-    return reply({ method: "error", code: Object.hasOwn(CODES, reason) ? CODES[reason] : "unavailable" });
+    return error(reason);
   }
 }

@@ -8,7 +8,18 @@
  */
 export type RemoteWireRecord = Record<string, unknown>;
 
+export interface RemoteTerminalPort {
+  /** Answers as `PTY_CREATED`; output and the end come as `PTY_DATA` and `PTY_EXIT` frames. */
+  create(sessionId: string, cwd: string, size: { cols: number; rows: number }): Promise<RemoteWireRecord>;
+  write(sessionId: string, data: string): void;
+  resize(sessionId: string, size: { cols: number; rows: number }): void;
+  kill(sessionId: string): void;
+  /** A view of it is shown, until the returned function is called. */
+  watch(sessionId: string): () => void;
+}
+
 export interface RemoteRouter {
+  readonly terminals: RemoteTerminalPort;
   /** Whether the request names a remote host anywhere in its envelope. */
   claims(message: RemoteWireRecord): boolean;
   request(message: RemoteWireRecord): Promise<RemoteWireRecord>;
