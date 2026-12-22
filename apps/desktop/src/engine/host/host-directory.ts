@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import { withImmediate } from "./host-db";
 import type { z } from "zod";
 import type {
-  RemoteAccessFrame, RemoteAuthorityRefusal, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+  RemoteAccessFrame, RemoteAuthorityRefusal, RemoteShareCandidates, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from "@zeros/protocol/remote-authority";
 import {
   REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_FORMATS, RemoteDirectoryReplySchema,
@@ -172,6 +172,16 @@ export class HostDirectory implements HostAccessDirectory {
         visibility: sharing.visibility, sharedWith: sharing.sharedWith.map(id => this.named(id)), revision: row.revision,
       },
     };
+  }
+
+  /** Never cut: a directory names 200 people at most, its owner among them. */
+  candidates(controllerId: string, binding: RemoteWorkspaceBinding): RemoteShareCandidates | null {
+    const sharing = this.sharing(binding), members = this.held?.members ?? [];
+    if (!sharing?.projectId || this.refusal(controllerId) || this.person(controllerId)?.accountId !== sharing.owner) return null;
+    const { projectId, owner } = sharing;
+    const people = members.filter(({ accountId }) => accountId !== owner && mayReceive(members, accountId, projectId))
+      .map(({ accountId, name }) => ({ accountId, name })).sort((a, b) => a.name.localeCompare(b.name));
+    return { project: this.held!.projects.find(row => row.projectId === projectId)?.name ?? "", people, cut: false };
   }
 
   /** By its owner alone. Whoever loses sight of it is told, and what they run there ends. */

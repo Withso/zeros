@@ -76,8 +76,8 @@ export interface DeviceRegistration extends DeviceApproval {
 }
 
 export type WorkspaceScope = "repository" | "created";
-/** `prepared`: the repositories it may use only because it brought them. */
-export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; allPersonalProjects?: RemoteGrant["repositories"][string] };
+/** `prepared`: the repositories it may use only because it brought them. `fullTerminal`: this host's owner allowed it one. */
+export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[]; allPersonalProjects?: RemoteGrant["repositories"][string]; fullTerminal?: true };
 
 export interface IssuedController {
   controllerId: string;
