@@ -335,6 +335,20 @@ describe("what a device is told", () => {
       .toMatchObject({ ok: false, error: { code: "access-changed" } }));
   });
 
+  it("hears of the GitHub repository its workspaces' owner names while it is connected, and keeps what it had", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const mine = await workspaceOf(host, host.people.arun), { repositories } = host.services;
+    const arun = await connect(host, "arun"), priya = await connect(host, "priya");
+    const { accessRevision, github } = await arun.access(mine);
+    expect(github).toBeNull();
+    repositories.confirmGithub(repositories.list()[0]!.repositoryId, "acme/web");
+    await vi.waitFor(() => expect(arun.frames().flatMap(frame => frame.changed)).toEqual([{ workspaceId: mine, accessRevision }]));
+    expect(await arun.access(mine)).toMatchObject({ github: "acme/web", accessRevision });
+    await priya.listed();
+    expect(priya.moved()).toEqual([]);
+  });
+
   it("is told nothing moved while the host only can't tell who has access", async () => {
     const host = await enrolledHost();
     await answered(host);
