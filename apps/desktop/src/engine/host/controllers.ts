@@ -339,7 +339,7 @@ export class HostControllers implements ControllerAuthority {
   }
 
   /** Access worked out from what the grant permits, never stored in it. */
-  private derived(row: Row, preparation: RemotePreparation): RemoteGrant["repositories"] {
+  private preparedAccess(row: Row, preparation: RemotePreparation): RemoteGrant["repositories"] {
     return Object.fromEntries(this.preparedBy(row).map(id => [id, preparation.capabilities]));
   }
 
@@ -352,7 +352,7 @@ export class HostControllers implements ControllerAuthority {
     } catch {
       return undefined;
     }
-    if (preparation && derived) repositories = { ...repositories, ...this.derived(row, preparation) };
+    if (preparation && derived) repositories = { ...repositories, ...this.preparedAccess(row, preparation) };
     const parsed = RemoteGrantSchema.safeParse({
       hostId: row.host_id, profileId: row.profile_id, controllerId: row.controller_id, epoch: row.grant_epoch,
       repositories, ...(preparation ? { preparation } : {}), issuedAt: row.issued_at,
