@@ -38,27 +38,23 @@ export class HostDirectoryStore {
     withImmediate(this.db, () => {
       this.db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, ?, ?, ?, ?)")
         .run(machineId, origin, trust.sequence, trust.key, at);
-      if (!personalOwner) return;
-      this.db.prepare(`INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account)
+      if (personalOwner) this.db.prepare(`INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account)
         SELECT workspace_id, ?, ? FROM (SELECT workspace_id FROM remote_workspace_bindings
-          UNION SELECT workspace_id FROM remote_workspace_reservations WHERE abandoned_at IS NULL)
-        WHERE workspace_id NOT IN (SELECT workspace_id FROM remote_workspace_access)`).run(personalOwner, personalOwner);
-      // Left from an earlier enrollment, for someone else or shared.
-      this.db.prepare(`UPDATE remote_workspace_access SET owner_account = @owner, owner_revision = owner_revision + (owner_account <> @owner),
-        visibility = 'private', revision = revision + 1 WHERE owner_account <> @owner OR visibility <> 'private'`).run({ owner: personalOwner });
+          UNION SELECT workspace_id FROM remote_workspace_reservations WHERE abandoned_at IS NULL)`).run(personalOwner, personalOwner);
     });
   }
 
   /**
    * This host belongs to nobody again. Every paired device's access ends with
-   * it: without a directory each grant would reach every workspace in its
-   * repositories. Who owned each workspace stays recorded.
+   * it, first: without a directory each grant would reach every workspace in
+   * its repositories. Whose each workspace was goes too, so the next owner
+   * starts as the first did.
    */
   release(at: number): number {
     return withImmediate(this.db, () => {
       const ended = this.db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = ? WHERE revoked_at IS NULL").run(at).changes;
-      this.db.prepare("DELETE FROM host_repository_projects").run();
-      this.db.prepare("DELETE FROM host_directory").run();
+      for (const table of ["host_directory", "remote_workspace_shares", "remote_workspace_access", "host_repository_projects", "host_directory_devices"])
+        this.db.prepare(`DELETE FROM ${table}`).run();
       return ended;
     });
   }
@@ -83,8 +79,17 @@ export class HostDirectoryStore {
         .run(trust.sequence, trust.key, directory.revision, JSON.stringify(directory), age.ageMs, age.at);
       const name = this.db.prepare(`INSERT INTO host_people (account_id, name) VALUES (?, ?)
         ON CONFLICT (account_id) DO UPDATE SET name = excluded.name WHERE name IS NOT excluded.name`);
-      for (const person of directory.members) name.run(person.accountId, person.name);
+      const listed = this.db.prepare("INSERT INTO host_directory_devices (device_key, listed_at) VALUES (?, ?) ON CONFLICT DO NOTHING");
+      for (const person of directory.members) {
+        name.run(person.accountId, person.name);
+        for (const key of person.devices) listed.run(key, age.at ?? 0);
+      }
     });
+  }
+
+  /** Every device key a directory here ever named. */
+  listedDevices(): string[] {
+    return this.db.prepare("SELECT device_key FROM host_directory_devices").pluck().all() as string[];
   }
 
   saveAge(age: SavedAge): void {

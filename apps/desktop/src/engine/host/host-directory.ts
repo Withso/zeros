@@ -31,7 +31,7 @@ export interface HostDirectoryDeps {
   identity: { hostId: string; profileId: string };
   signer: RemoteDeviceSigner;
   /** Paired devices that may still connect, and the key each one proves. */
-  devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined; pairedAt(controllerId: string): number | undefined };
+  devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined };
   clock?: DirectoryClock;
   /** Read when a terminal is asked for, since the host's shell is found after this. */
   isolatedTerminal?: () => TerminalIsolation;
@@ -44,8 +44,6 @@ export type DirectoryTaken = { ok: true; changed: boolean; fresh: boolean } | { 
 
 /** A fresh copy is asked for this often, and at least four times within the age limit. */
 const FRESH_MS = 60 * 60_000;
-/** How long a device's own app has to be named by the directory after it was paired. */
-const LISTING_MS = 10 * 60_000;
 /** On a personal machine only its owner is a person, and each device's own grant decides. */
 const EVERYTHING = RemoteCapabilitySchema.options;
 
@@ -63,7 +61,8 @@ export class HostDirectory implements HostAccessDirectory {
   /** This host may work longer again without another answer. */
   onRenewed: () => void = () => undefined;
   private people = new Map<string, Person>();
-  private readonly listed = new Set<string>();
+  /** Every device a directory here ever named. Kept here too, for when it can't be saved. */
+  private readonly listed: Set<string>;
   private seen = new Map<string, string>();
   /** The control plane knew less than this host, as after a restored backup. Told so, it answers with a higher revision. */
   private behind = false;
@@ -81,6 +80,7 @@ export class HostDirectory implements HostAccessDirectory {
     private readonly deps: HostDirectoryDeps, private readonly store: HostDirectoryStore, private readonly machineId: string,
     readonly origin: string, private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge,
   ) {
+    this.listed = new Set(store.listedDevices());
     this.index();
     this.changed();
   }
@@ -94,9 +94,8 @@ export class HostDirectory implements HostAccessDirectory {
     if (!this.held) return "directory-required";
     if (!this.age.within(this.held.maxAgeMs)) return "directory-expired";
     if (this.person(controllerId)) return null;
-    const key = this.deps.devices.deviceKey(controllerId), pairedAt = this.deps.devices.pairedAt(controllerId);
-    const since = pairedAt === undefined ? Infinity : this.clock.wall() - pairedAt;
-    return key && !this.listed.has(key) && since >= 0 && since < LISTING_MS ? "device-not-listed" : "not-a-member";
+    // An app deletes what it saved at `not-a-member`, so only a device that was listed and no longer is hears it.
+    return this.listed.has(this.deps.devices.deviceKey(controllerId) ?? "") ? "not-a-member" : "device-not-listed";
   }
 
   member(controllerId: string, repositoryId: string): HostMember | undefined {
@@ -163,6 +162,7 @@ export class HostDirectory implements HostAccessDirectory {
     const terminal = decideLaunch("terminal", facts);
     return {
       workspaceId, accessRevision: this.accessRevision(controllerId, binding),
+      github: this.deps.db.prepare("SELECT project FROM host_repository_github WHERE repository_id = ?").pluck().get(binding.repositoryId) as string | undefined ?? null,
       may: {
         capabilities, share: sharing.owner === actor.accountId && sharing.projectId !== null, agents: decideLaunch("agent", facts).ok,
         terminal: terminal.ok ? terminal.shell : "none", untrackedFiles: capabilities.includes("read") && this.accepted(controllerId, "untracked-files"),
@@ -373,8 +373,8 @@ export class HostDirectory implements HostAccessDirectory {
   private get clock(): DirectoryClock { return this.deps.clock ?? ownClock; }
 
   private index(): void {
-    for (const key of this.people.keys()) this.listed.add(key);
     this.people = new Map(this.held?.members.flatMap(person => person.devices.map(key => [key, person] as const)));
+    for (const key of this.people.keys()) this.listed.add(key);
   }
 
   private person(controllerId: string): Person | undefined {

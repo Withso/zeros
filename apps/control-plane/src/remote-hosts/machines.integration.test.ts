@@ -403,7 +403,7 @@ suite("computers people control from another device", () => {
     const directory = HostDirectory.open({
       db, identity: { hostId: w.host.hostId, profileId: w.host.profileId },
       signer: { publicKey: w.host.key, sign: (message: Uint8Array) => sign(null, message, w.host.privateKey).toString("base64url") },
-      devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone.key, pairedAt: () => Date.now() },
+      devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone.key },
     })!;
     const problems: string[] = [], requests = new DirectoryRequests(directory, askDirectoryAt("http://127.0.0.1", {
       fetcher: ((url: URL, init: RequestInit) => w.app.request(url.pathname, init)) as typeof fetch }), { problem: (reason: string) => problems.push(reason) });

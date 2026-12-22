@@ -310,8 +310,8 @@ interface ControlEndpoint {
 type Endpoint = Socket | ControlEndpoint;
 type SignedEnd = (reason: RemoteAccessEndedReason) => RemoteAccessEnded | { body: object; signature: string };
 
-const destinationOf = (request: { request?: unknown }): unknown =>
-  (request.request as { destination?: { workspaceId?: unknown } | null } | null | undefined)?.destination?.workspaceId;
+const destinationOf = (request: ControllerFrame): unknown =>
+  "request" in request ? (request.request as { destination?: { workspaceId?: unknown } | null } | null | undefined)?.destination?.workspaceId : undefined;
 
 /** The direct host owns sessions and replay. An optional private listener
  * authenticates devices and supplies the channel-bound termination proof. */

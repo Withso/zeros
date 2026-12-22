@@ -212,7 +212,7 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
           }
           ended = new HostDirectoryStore(profile.hostDb).release(Date.now());
         } finally { profile.release(); }
-        out(`Released this host. ${ended ? `${plural(ended, "paired device")} lost access and must pair again.` : "No device was paired."} Repositories and workspaces are untouched.`);
+        out(`Released this host. ${ended ? `${plural(ended, "paired device")} lost access and must pair again.` : "No device was paired."} Repositories, workspaces and chats are untouched, but it no longer knows whose each workspace was.`);
         if (!command.lease) out(`Zeros still lists it as computer ${machineId}. Release it there too when you can sign in: nothing can use it until then.`);
         return 0;
       }

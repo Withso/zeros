@@ -211,7 +211,6 @@ describe("an enrolled host", () => {
     await answered(host);
     expect(host.profile.hostDb.prepare("SELECT key_sequence FROM host_directory").pluck().get()).toBe(2);
     await host.running.stop();
-    host.at.sleep(11 * 60_000);
     const again = await host.serve();
     expect(await list(again, host.people.priya)).toEqual({ ok: false, reason: "not-a-member" });
     await vi.waitFor(() => expect(host.plane.asked.at(-1)?.keySequence).toBe(2));
@@ -239,8 +238,14 @@ describe("an enrolled host", () => {
     await vi.waitFor(async () => expect(await list(host, principal)).toMatchObject({ ok: true }));
     host.plane.publish({ members: [host.arun, host.priya] });
     await vi.waitFor(async () => expect(await list(host, principal)).toEqual({ ok: false, reason: "not-a-member" }));
-    host.at.sleep(11 * 60_000);
-    expect(await list(host, host.pair(generateDeviceKey().signer.publicKey))).toMatchObject({ reason: "device-not-listed" });
+    // Paired long ago, before the host was enrolled or while Zeros was out of reach: it lost nothing, so its app must delete nothing.
+    const waiting = host.pair(generateDeviceKey().signer.publicKey);
+    host.at.sleep(12 * HOUR);
+    expect(await list(host, waiting)).toEqual({ ok: false, reason: "device-not-listed" });
+    await host.running.stop();
+    const again = await host.serve();
+    expect(await list(again, principal)).toEqual({ ok: false, reason: "not-a-member" });
+    expect(await list(again, waiting)).toEqual({ ok: false, reason: "device-not-listed" });
   });
 });
 
@@ -315,7 +320,7 @@ describe("an answer", () => {
     new HostDirectoryStore(db).enroll({ machineId, origin: "https://zeros.example", trust: { sequence: 1, key: issuer.publicKey }, personalOwner: null }, 0);
     const directory = HostDirectory.open({
       db, signer, identity: { hostId: HOST, profileId: PROFILE }, clock: at.clock,
-      devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone, pairedAt: () => 0 },
+      devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone },
     })!;
     const answer = (nonce: string, revision = 1) => ({ state: "directory", keys: [], directory: issuer.sign({
       format: 1, audience: { hostId: HOST, profileId: PROFILE, hostKey: signer.publicKey }, revision, nonce, issuedAt: 0, maxAgeMs: DAY,
@@ -396,7 +401,7 @@ describe("a personal machine", () => {
     const made = await workspaceOf(host, host.people.arun);
     const seen = async () => ((await list(host, host.people.arun)) as { result: { workspaces: { workspaceId: string }[] } }).result.workspaces.map(row => row.workspaceId).sort();
     expect(await seen()).toEqual([earlier, made].sort());
-    expect(await list(host, host.people.priya)).toMatchObject({ ok: false });
+    expect(await list(host, host.people.priya)).toEqual({ ok: false, reason: "device-not-listed" });
     const { turnId } = await turnOf(host, host.people.arun, made);
     host.plane.reach(false);
     host.at.sleep(400 * DAY);

@@ -215,14 +215,18 @@ describe("releasing", () => {
     const { controllerId } = host.records(db => {
       new HostWorkspaceBindings(db).create({ ...readHostIdentity(db)!, workspaceId, repositoryId: "web", nativeWorkspaceId: "ws_abc123-old" });
       db.prepare("INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account, visibility) VALUES (?, ?, ?, 'project')").run(workspaceId, PRIYA, PRIYA);
+      db.prepare("INSERT INTO remote_workspace_shares VALUES (?, ?, 1)").run(workspaceId, ARUN);
+      db.prepare("INSERT INTO host_directory_devices VALUES (?, 0)").run("A".repeat(43));
       return new HostControllers(db, readHostIdentity(db)!).register({ deviceKey: generateDeviceKey().signer.publicKey, displayName: "A Mac", repositories: { web: ["read"] } });
     });
     const released = await host.run("release", "--preview", LEASE);
     expect(released).toMatchObject({ code: 0, said: [expect.stringContaining("1 paired device lost access")] });
     expect(host.records(db => [new HostDirectoryStore(db).read(), new HostControllers(db, readHostIdentity(db)!).record(controllerId)?.revokedAt !== undefined])).toEqual([null, true]);
+    expect(host.records(db => ["remote_workspace_access", "remote_workspace_shares", "host_repository_projects", "host_directory_devices"]
+      .map(table => db.prepare(`SELECT count(*) FROM ${table}`).pluck().get()))).toEqual([0, 0, 0, 0]);
     expect((await host.run("enroll", "--personal", "--preview", LEASE)).code).toBe(0);
-    expect(host.records(db => db.prepare("SELECT creator_account, owner_account, owner_revision, visibility, revision FROM remote_workspace_access").all()))
-      .toEqual([{ creator_account: PRIYA, owner_account: ARUN, owner_revision: 2, visibility: "private", revision: 2 }]);
+    expect(host.records(db => db.prepare("SELECT creator_account, owner_account, visibility FROM remote_workspace_access").all()))
+      .toEqual([{ creator_account: ARUN, owner_account: ARUN, visibility: "private" }]);
   });
 
   itDirectHost("changes nothing here when Zeros refuses, and still works when Zeros is gone", async () => {
