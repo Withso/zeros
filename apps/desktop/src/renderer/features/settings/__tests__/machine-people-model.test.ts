@@ -26,8 +26,8 @@ it("offers six times, and shows one set by command", () => {
 });
 
 it("finds people a list can't tell apart, the nameless included", () => {
-  const people = [["1", "Alex"], ["2", "alex "], ["3", null], ["4", "Member"], ["5", "Priya"]].map(([accountId, name]) => ({ accountId: accountId!, name: name! }));
-  expect([...sameNames(people)].sort()).toEqual(["1", "2", "3", "4"]);
+  const people = [["1", "Alex"], ["2", "alex "], ["3", null], ["4", "Member"], ["5", "Priya"], ["6", "Sam Lee"], ["7", "Sam\u200b  Lee"]].map(([accountId, name]) => ({ accountId: accountId!, name: name! }));
+  expect([...sameNames(people)].sort()).toEqual(["1", "2", "3", "4", "6", "7"]);
   expect([initials("Priya Nair"), initials("  "), initials("arun")]).toEqual(["PN", "?", "A"]);
 });
 

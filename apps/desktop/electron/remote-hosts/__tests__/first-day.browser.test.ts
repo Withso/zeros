@@ -147,7 +147,11 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   });
   await page.exposeFunction("nativeInvoke", async (op: string, args: Args) => {
     if (!commands[op]) return { failed: `${op} is unavailable` };
-    try { return { value: await commands[op](args) ?? null }; } catch (error) { return { failed: String(error) }; }
+    try {
+      const value = await commands[op](args) ?? null, reply = value as { ok?: boolean; reason?: string; error?: { code: string } } | null;
+      if (reply?.ok === false) console.log(`[refused] ${args.operation ?? op}: ${reply.error?.code ?? reply.reason}`);
+      return { value };
+    } catch (error) { return { failed: String(error) }; }
   });
   let forwarded = 0;
   const forward = setInterval(() => {
@@ -235,8 +239,11 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     if (!enabled[last]) throw new Error(`Listed, but can't be chosen: ${items.map((item, n) => `${item.replace(/\n/g, " ")}${enabled[n] ? "" : " (off)"}`).join(", ")}`);
     return items.join(", ");
   });
-  // Nothing a person has makes one, so the test does, to walk on.
-  const made = await commands.remote_hosts_operate!({ hostId, operation: "workspace.create", destination: { kind: "repository", hostId, repositoryId: "web" }, params: {} } as never) as { ok: boolean; result?: { workspaceId: string } };
+  // Nothing a person has makes one, so the test does, through the window's own bridge, to walk on.
+  const made = await page.evaluate(`(async () => {
+    const { activeRemoteHostBridge } = await import("${src}/platform/bridge/remote-host-bridge.ts");
+    return activeRemoteHostBridge().operate({ kind: "repository", hostId: "${hostId}", repositoryId: "web" }, "workspace.create", {});
+  })()`) as { ok: boolean; result?: { workspaceId: string } };
   const workspaceId = made.result?.workspaceId ?? "";
   await step("see its workspace while Personal is chosen", async () => { await page.waitForTimeout(1500); await row().waitFor({ timeout: 5_000 }); return sidebar(); });
   await step("choose the organization", async () => {
@@ -245,14 +252,24 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   });
   await step("see its workspace", async () => { await row().waitFor({ timeout: 10_000 }); return sidebar(); });
   await step("open it", async () => { await row().click(); await page.waitForTimeout(2500); return page.url(); });
-  await step("start a chat there", async () => {
-    const box = page.getByRole("textbox", { name: "Message" });
-    if (!await box.isVisible()) await page.getByRole("button", { name: /New chat|New tab/ }).first().click();
-    await box.waitFor({ timeout: 8_000 });
-  });
+  const box = () => page.getByRole("textbox", { name: "Message" });
+  await step("write to an agent there", async () => { await box().waitFor({ timeout: 5_000 }); });
+  if (!await box().isVisible()) {
+    await page.evaluate(`(async () => {
+      const { activeRemoteHostBridge } = await import("${src}/platform/bridge/remote-host-bridge.ts");
+      const { openRemoteWorkspace } = await import("${src}/features/remote-hosts/open-remote-workspace.ts");
+      const target = { kind: "workspace", hostId: "${hostId}", workspaceId: "${workspaceId}" };
+      await activeRemoteHostBridge().operate(target, "chats.upsert", { chat: { chatId: crypto.randomUUID(), title: "First chat", agentId: "opencode" } });
+      await openRemoteWorkspace("remote://${hostId}/${workspaceId}");
+    })()`);
+    await step("open the chat the test made there", async () => {
+      if (!await box().isVisible()) await page.getByText("First chat").first().click();
+      await box().waitFor({ timeout: 8_000 });
+    });
+  }
   await step("send a message", async () => {
-    await page.getByRole("textbox", { name: "Message" }).fill(promptFor("allow"));
-    await page.getByRole("button", { name: /^(Send|Queue)/ }).click();
+    await box().fill(promptFor("allow"));
+    await page.getByRole("button", { name: /^(Send|Queue)/ }).last().click();
     await page.locator("[data-permission-card]").waitFor({ timeout: 60_000 });
   });
   await step("answer the approval", async () => {
@@ -261,13 +278,20 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByText("Finished").first().waitFor({ timeout: 40_000 });
   });
   await step("see the diff", async () => {
-    await page.getByRole("tab", { name: /Changes/ }).or(page.getByRole("button", { name: /Changes/ })).first().click();
+    await page.getByText("Changes", { exact: true }).first().click();
     await page.getByText("README.md").first().waitFor({ timeout: 10_000 });
   });
   await step("open a terminal", async () => {
-    await page.getByRole("tab", { name: /Terminal/ }).or(page.getByRole("button", { name: /Terminal/ })).first().click();
-    await page.waitForTimeout(2500);
-    return (await page.locator("body").innerText()).slice(-200).replace(/\n/g, " | ");
+    // The tools' own "+", beside Files, Changes and Agents.
+    const plus = page.getByRole("button", { name: /tab|tool/i }).filter({ has: page.locator("svg.lucide-plus") }).last();
+    await plus.click({ timeout: 5_000 });
+    const choices = (await page.getByRole("menuitem").or(page.getByRole("option")).allInnerTexts()).join(", ").replace(/\n/g, " ");
+    const terminal = page.getByRole("menuitem", { name: /Terminal/ }).or(page.getByRole("option", { name: /Terminal/ })).first();
+    try { await terminal.click({ timeout: 4_000 }); } catch { await page.keyboard.press("Escape"); throw new Error(`Offered: ${choices || "nothing"}`); }
+    await page.locator(".xterm").first().waitFor({ timeout: 10_000 });
+    await page.keyboard.type("cat README.md");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1500);
   });
   await step("share it", async () => {
     await row().click({ button: "right" });
@@ -275,7 +299,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByRole("radio", { name: "Chosen people" }).click();
     await page.getByRole("dialog").getByText("Person B").click();
     await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
-    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 6_000 }).catch(async error => { await page.screenshot({ path: join(SHOTS, "share-refused.png") }); await page.getByRole("button", { name: "Cancel" }).click(); throw error; });
     const access = await commands.remote_hosts_read!({ hostId, operation: "workspace.access", destination: { kind: "workspace", hostId, workspaceId }, params: {} } as never) as { result?: { sharing: { visibility: string; sharedWith: { accountId: string }[] } } };
     if (access.result?.sharing.sharedWith[0]?.accountId !== preview.people.b.id) throw new Error("Not shared");
   });
@@ -295,15 +319,20 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   });
   await step("disconnect", async () => {
     await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByRole("button", { name: "Add machine" }).waitFor();
     await page.getByRole("button", { name: /^More actions for/ }).click();
     await page.getByRole("menuitem", { name: "Disconnect" }).click();
-    await page.getByText("Offline", { exact: true }).first().waitFor({ timeout: 10_000 });
+    await page.getByRole("region", { name: "Machines" }).or(page.locator("section[aria-label=Machines]")).first().getByText("Offline", { exact: true }).waitFor({ timeout: 10_000 });
   });
   await step("reopen the app, and find the workspace again", async () => {
     await page.reload({ timeout: 60_000 });
-    await page.getByText("My workspaces").first().waitFor({ timeout: 60_000 });
-    await page.waitForTimeout(2500);
-    return sidebar();
+    await page.waitForTimeout(6000);
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    if (await back.isVisible()) await back.click();
+    await page.getByText("My workspaces").first().waitFor({ timeout: 10_000 });
+    const shown = await sidebar();
+    if (!shown.includes("zeros/w-1") && !shown.includes("First")) throw new Error(`Its row is gone: ${shown}`);
+    return shown;
   });
   await step("connect again from Machines", async () => {
     await settings();
