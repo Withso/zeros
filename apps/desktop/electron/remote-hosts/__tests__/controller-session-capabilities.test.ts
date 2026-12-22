@@ -263,7 +263,7 @@ describe("a controller's session capabilities", () => {
     const lost = await first.operate(operation, destination, params);
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     const id = lost.operationId!;
-    const original = sent.at(-1)!;
+    const original = sent.filter(frame => frame.type === "operate").at(-1)!;
     expect(await first.statusOf(id)).toMatchObject({ ok: true, result: { state: "unconfirmed", operationId: id } });
     first.close();
     await first.ended;

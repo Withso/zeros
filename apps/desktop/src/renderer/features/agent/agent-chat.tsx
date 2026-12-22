@@ -290,6 +290,7 @@ import {
   sendSessionRecoveryMode,
   unreadableTranscriptSendAction,
 } from "./session-reload-lifecycle";
+import { useRemoteTurn } from "../remote-hosts/remote-turn";
 import { startChatTitleRequest, settledFirstPromptForTitle } from "./chat-title";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
 import {
@@ -786,12 +787,13 @@ function AgentChatBody({
     titleMessageId,
     titlePrompt,
   ]);
-  const isStreaming =
+  const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive);
+  const isStreaming = remoteTurn.running || (
     !readOnly &&
     !(isCloudWorkspace(session.cwd) && session.cloudPromptPending) &&
     (agentFamily(session.agentId) === "claude"
       ? activity === "running"
-      : chatAgentActivity(session) === "running");
+      : chatAgentActivity(session) === "running"));
   const respondToQuestion = useCallback(
     (text: string) => {
       if (transcriptReadOnly) return;
@@ -1038,7 +1040,7 @@ function AgentChatBody({
       pendingQuestionToolCallIds: transcriptReadOnly
         ? NO_PENDING_QUESTION_TOOL_CALL_IDS
         : stablePendingQuestionToolCallIds,
-      hasBlockingQuestion: !transcriptReadOnly && hasBlockingQuestion,
+      hasBlockingQuestion: remoteTurn.asking || (!transcriptReadOnly && hasBlockingQuestion),
       pendingPermission: transcriptReadOnly ? null : session.pendingPermission,
       respondToPermission: respondToPermissionThroughRef,
       retrySafetyReview: retrySafetyReviewThroughRef,
@@ -1075,6 +1077,7 @@ function AgentChatBody({
       respondToQuestionThroughRef,
       stablePendingQuestionToolCallIds,
       hasBlockingQuestion,
+      remoteTurn.asking,
       session.pendingPermission,
       respondToPermissionThroughRef,
       retrySafetyReviewThroughRef,

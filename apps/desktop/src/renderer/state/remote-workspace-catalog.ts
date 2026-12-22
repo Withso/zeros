@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { parseRemoteWorkspaceKey, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { Project } from "./projects-store";
 
@@ -30,4 +31,24 @@ export function openRemoteWorkspaceKeys(): string[] {
 
 export function forgetRemoteProject(key: string): void {
   projects.delete(key);
+  setRemoteChatsKnown(key, true);
 }
+
+/** Opened by name only: whether they have chats is known once their computer answers, so none is started for them. */
+const unlisted = new Set<string>();
+const listeners = new Set<() => void>();
+
+export function setRemoteChatsKnown(key: string, known: boolean): void {
+  if (unlisted.has(key) !== known) return;
+  if (known) unlisted.delete(key);
+  else unlisted.add(key);
+  for (const listener of [...listeners]) listener();
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
+export const remoteChatsKnown = (folder: string | null | undefined) => !folder || !unlisted.has(folder);
+export const useRemoteChatsKnown = (folder: string | null | undefined) => useSyncExternalStore(subscribe, () => remoteChatsKnown(folder), () => true);

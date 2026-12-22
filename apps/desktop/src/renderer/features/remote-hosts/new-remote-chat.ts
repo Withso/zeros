@@ -17,8 +17,8 @@ export function agentForNewChat(ready: readonly RemoteAgentRow[], chosen: string
   return ready.find(row => row.provider === chosen) ?? ready.find(row => row.provider === preferred || (family && agentFamily(row.provider) === family)) ?? ready[0] ?? null;
 }
 
-/** Makes the chat on its computer. With one id it can be asked for again when no answer came. */
-export async function createRemoteChat(id: string, agentId: string, { modeId, modelId }: RemoteChatChoice): Promise<void> {
+/** Makes the chat on its computer, named by `title`. With one id it can be asked for again when no answer came. */
+export async function createRemoteChat(id: string, agentId: string, title: string | null, { modeId, modelId }: RemoteChatChoice): Promise<void> {
   const bridge = activeRemoteHostBridge(), chat = parseRemoteScopedId(id);
   if (!bridge || !chat) throw new RemoteRefusedError("feature-off");
   const target = { kind: "workspace" as const, hostId: chat.hostId, workspaceId: chat.workspaceId };
@@ -26,7 +26,7 @@ export async function createRemoteChat(id: string, agentId: string, { modeId, mo
     const answer = await bridge.operate(target, operation, params);
     if (!answer.ok) throw new RemoteRefusedError(answer.reason ?? "refused");
   };
-  await change("chats.upsert", { chat: { chatId: chat.id, agentId } });
+  await change("chats.upsert", { chat: { chatId: chat.id, agentId, ...(title && { title }) } });
   // A message's own choice is only for that message.
   if (modeId !== null) await change("AGENT_SET_MODE", { chatId: chat.id, modeId });
   if (modelId !== null) await change("AGENT_SET_MODEL", { chatId: chat.id, modelId });

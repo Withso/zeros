@@ -826,7 +826,7 @@ describe("main owns admission", () => {
       hosts: [{
         hostId: HOST, name: expect.any(String), hostKeyFingerprint: expect.stringMatching(/^SHA256:/),
         sshKeyFingerprint: expect.stringMatching(/^SHA256:/), lastSeen: expect.any(Number), repositoryLabels: {},
-        connected: false, state: null, grant: { repositories: { web: [...FULL] } },
+        connected: false, state: null, savesHistory: true, grant: { repositories: { web: [...FULL] } },
         pairing: expect.stringMatching(/^[0-9a-f]{32}$/),
       }],
     });
@@ -977,16 +977,17 @@ describe("an authorization change being revalidated", () => {
     const pending = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
     await hold.entered;
     expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: true, result: { workspaces: [] } });
+    const listed = reads(sent, "workspace.list");
     const token = service.suspend()!;
     hold.release();
     await until(() => c.controller.uncertainSends(HOST).length === 0, "the create receipt");
-    expect(reads(sent, "workspace.list")).toBe(1);
+    expect(reads(sent, "workspace.list")).toBe(listed);
     if (!allowed) entitled.delete(A.account);
     service.resume(token);
     const reply = await pending;
     if (!allowed) {
       expect(reply).toEqual({ ok: false, reason: "feature-off" });
-      expect(reads(sent, "workspace.list")).toBe(1);
+      expect(reads(sent, "workspace.list")).toBe(listed);
       return;
     }
     expect(reply.ok).toBe(true);

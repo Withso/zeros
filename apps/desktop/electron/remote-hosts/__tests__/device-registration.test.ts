@@ -60,6 +60,24 @@ describe("registering a device with Zeros", () => {
     expect(t.prove).not.toHaveBeenCalled();
   });
 
+  it("says who is gone, and confirms only where Zeros names this pairing's own key", async () => {
+    const projects = [randomUUID()], answers: Record<string, unknown[]> = {
+      none: [], otherKey: [machine({ hostKey: key("X"), devices: [HOST.controllerKey] })], administers: [machine({ administer: true, devices: null })],
+      otherDevice: [machine({ devices: [key("E")], projects })], own: [machine({ devices: [HOST.controllerKey], projects })], older: [machine({ devices: [HOST.controllerKey] })],
+    };
+    const gone = { gone: [HOST.hostId], confirmed: [], projects: {} }, named = { [HOST.hostId]: projects };
+    let asked = "";
+    const t = setup(() => list(...answers[asked]!));
+    const said: Record<string, unknown> = {};
+    for (asked of Object.keys(answers)) said[asked] = await t.registrations.standing([HOST], ME);
+    expect(said).toEqual({
+      none: gone, otherKey: gone, administers: { gone: [], confirmed: [], projects: {} },
+      otherDevice: { gone: [], confirmed: [], projects: named }, own: { gone: [], confirmed: [HOST.hostId], projects: named }, older: { gone: [], confirmed: [HOST.hostId], projects: {} },
+    });
+    expect(new Set(t.calls.map(call => call.path))).toEqual(new Set(["/v1/remote-hosts/machines?projects=1"]));
+    expect(await setup(() => ({ status: 503 })).registrations.standing([HOST], ME)).toBeUndefined();
+  });
+
   it("does nothing more for a device Zeros already lists", async () => {
     const t = setup(() => list(machine({ devices: [HOST.controllerKey] })));
     expect(await t.start()).toBe("listed");

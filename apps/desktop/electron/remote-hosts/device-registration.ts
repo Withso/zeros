@@ -1,4 +1,4 @@
-import { RemoteMachineListSchema } from "@zeros/protocol/remote-machines";
+import { RemoteMachineListSchema, type RemoteMachine } from "@zeros/protocol/remote-machines";
 import type { PairedHost } from "./paired-hosts";
 import type { RemoteHostsIdentity } from "./service";
 
@@ -13,6 +13,9 @@ export type RegisteredHost = Pick<PairedHost, "hostId" | "profileId" | "hostKey"
 export type ProveDevice = (input: { accountId: string; machineId: string; at: number }) => Promise<string | null>;
 /** One request as the session main holds now. It rejects when signed out or when Zeros can't be reached. */
 export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<{ status: number; code?: string; data: unknown }>;
+
+/** By computer, as Zeros lists them for one person. */
+export interface Standing { gone: string[]; confirmed: string[]; projects: Record<string, string[]> }
 
 export interface DeviceRegistrationDeps {
   request: MachineRequest;
@@ -82,6 +85,21 @@ export class DeviceRegistrations {
     return (await this.machineOf(host, owner))?.organizationId ?? undefined;
   }
 
+  /**
+   * What Zeros lists for this person now. `confirmed`: with this pairing's own
+   * key. An administrator is given every computer of the organization, also one
+   * that removed them, so the row alone proves nothing. `projects`: theirs on an
+   * organization's computer, left out where Zeros didn't say. Undefined: no answer.
+   */
+  async standing(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<Standing | undefined> {
+    const machines = await this.machines(owner, "?projects=1"), rowOf = (host: RegisteredHost) => machines?.find(row => same(row, host));
+    return machines && {
+      gone: hosts.filter(host => !rowOf(host)).map(host => host.hostId),
+      confirmed: hosts.filter(host => rowOf(host)?.devices?.includes(host.controllerKey)).map(host => host.hostId),
+      projects: Object.fromEntries(hosts.flatMap(host => { const projects = rowOf(host)?.projects; return projects ? [[host.hostId, projects]] : []; })),
+    };
+  }
+
   /** Signed out, another account, or the feature is off. */
   stop(): void {
     for (const run of this.runs.values()) run.stop.abort();
@@ -114,11 +132,12 @@ export class DeviceRegistrations {
   }
 
   private async machineOf(host: RegisteredHost, owner: RemoteHostsIdentity) {
-    const reply = await this.ask(owner, "GET", ROOT);
-    if (reply.status !== 200) return undefined;
-    // The key the person checked when they paired, not only an id anyone could enroll under.
-    return RemoteMachineListSchema.parse(reply.data).machines.find(row =>
-      row.hostId === host.hostId && row.profileId === host.profileId && row.hostKey === host.hostKey);
+    return (await this.machines(owner))?.find(row => same(row, host));
+  }
+
+  private async machines(owner: RemoteHostsIdentity, asking = "") {
+    const reply = await this.ask(owner, "GET", ROOT + asking);
+    return reply.status === 200 ? RemoteMachineListSchema.parse(reply.data).machines : undefined;
   }
 
   /** Never as anyone but `owner`: main's session can change while a request waits for its token. */
@@ -134,6 +153,9 @@ export class DeviceRegistrations {
     return now?.account === owner.account && now.session === owner.session;
   }
 }
+
+/** The key the person checked when they paired, not only an id anyone could enroll under. */
+const same = (row: RemoteMachine, host: RegisteredHost) => row.hostId === host.hostId && row.profileId === host.profileId && row.hostKey === host.hostKey;
 
 const keyOf = (owner: RemoteHostsIdentity, host: RegisteredHost) => JSON.stringify([owner.account, owner.session, host.hostId, host.controllerKey]);
 

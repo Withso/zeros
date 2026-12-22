@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteHostView, RemoteWorkspaceView } from "../remote-host-bridge";
-import { RemoteWorkspaceRows } from "../remote-workspace-rows";
+import { RemoteWorkspaceRows, type RemoteRepositorySource } from "../remote-workspace-rows";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const WS = [1, 2, 3].map(n => `${n}2222222-2222-4222-8222-222222222222`);
@@ -20,31 +20,36 @@ const savedChat = (n: number, change: object = {}) => ({
   chat: { title: "First", agentId: "codex", updatedAt: 50 }, ...change,
 });
 
-function setup(options: { hosts?: RemoteHostView[]; saved?: object[] } = {}) {
-  const state = { hosts: options.hosts ?? [host()], listed: [workspace(0), workspace(1)], saved: options.saved ?? [], now: 100 };
+const named = (n: number, change: object = {}) =>
+  ({ workspaceId: WS[n], name: `Named ${n}`, repository: { repositoryId: "web", name: "web" }, github: "acme/web", updatedAt: 40 + n, ...change });
+const namedHost = (workspaces: object[], change: object = {}) => ({ hostId: HOST, organizationId: null, savedAt: 95, workspaces, ...change });
+
+function setup(options: { hosts?: RemoteHostView[]; saved?: object[]; names?: object[] } = {}) {
+  const keep = vi.fn();
+  const state = { names: options.names ?? [], hosts: options.hosts ?? [host()], listed: [workspace(0), workspace(1)], saved: options.saved ?? [], now: 100 };
   const access = { owner: { accountId: "me", name: "Arun" }, visibility: "private" as const };
   state.listed[1] = { ...state.listed[1]!, access };
-  const list = vi.fn(async (_hostId: string) => state.listed), github = vi.fn(async (_row: RemoteWorkspaceView): Promise<string | null> => "acme/web");
+  const list = vi.fn(async (_hostId: string) => state.listed), source = vi.fn(async (_row: RemoteWorkspaceView): Promise<RemoteRepositorySource> => ({ github: "acme/web", projectId: null }));
   const rows = new RemoteWorkspaceRows({
-    hosts: () => state.hosts, connected: () => !!state.hosts[0]?.connected && !state.hosts[0].expired, list, github,
-    updatedAt: (_host, id) => WS.indexOf(id) + 1, saved: async () => ({ chats: state.saved }), now: () => state.now,
+    hosts: () => state.hosts, connected: () => !!state.hosts[0]?.connected && !state.hosts[0].expired, list, source,
+    updatedAt: (_host, id) => WS.indexOf(id) + 1, saved: async () => ({ chats: state.saved }), names: async () => ({ hosts: state.names }), keep, now: () => state.now,
   });
   const titles = () => rows.view().map(row => row.title);
   const hosts = (change: Partial<RemoteHostView>) => {
     state.hosts = [host(change)];
     rows.hostsChanged([HOST]);
   };
-  return { state, rows, list, github, titles, hosts };
+  return { state, rows, list, source, titles, hosts, keep };
 }
 
 it("reads each computer once for everyone who looks, and keeps its workspaces when it goes off", async () => {
-  const { rows, list, github, titles, hosts } = setup();
+  const { rows, list, source, titles, hosts } = setup();
   expect(list).not.toHaveBeenCalled();
   rows.subscribe(() => {});
   rows.subscribe(() => {});
   await vi.waitFor(() => expect(titles()).toEqual(["Work 1", "Work 0"]));
   expect(list).toHaveBeenCalledOnce();
-  expect(github).toHaveBeenCalledOnce();
+  expect(source).toHaveBeenCalledOnce();
   expect(rows.view()[0]).toMatchObject({ pairing: "first", github: "acme/web", updatedAt: 2, seenAt: 100, saved: [], access: { visibility: "private" } });
   expect(rows.view()).toBe(rows.view());
   hosts({ connected: false });
@@ -66,14 +71,74 @@ it("lists after a restart what this device keeps, until the computer says what t
   expect(rows.view()[1]!.saved).toEqual([]);
 });
 
-it("shows nothing of a computer past its limit, and all of it again once it answers", async () => {
+it("lists after a restart, before any connection, every workspace a computer named, with what is saved of it", async () => {
+  const { rows, titles, hosts, keep } = setup({
+    hosts: [host({ connected: false })], names: [namedHost([named(0), named(1, { updatedAt: 0 })])], saved: [savedChat(0), savedChat(2)],
+  });
+  expect(rows.gaveList(HOST)).toBe(false);
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(titles()).toEqual(["Named 0", "Saved 2", "Named 1"]));
+  expect(rows.gaveList(HOST)).toBe(true);
+  expect(rows.view()[0]).toMatchObject({ branch: "zeros/0", updatedAt: 50, seenAt: 95, organizationId: null, github: "acme/web", saved: [{ chatId: CHAT }] });
+  expect(rows.view()[2]).toMatchObject({ branch: "", updatedAt: 0, saved: [] });
+  expect(rows.view()[2]).not.toHaveProperty("access");
+  rows.access(HOST, [WS[1]!]);
+  expect(titles()).toEqual(["Named 0", "Saved 2"]);
+  expect(keep).not.toHaveBeenCalled();
+  hosts({ connected: false, pairing: "second" });
+  expect(rows.gaveList(HOST)).toBe(false);
+});
+
+it("knows a computer that has no workspace from one that never answered", async () => {
+  const { rows } = setup({ hosts: [host({ connected: false })], names: [namedHost([])] });
+  await rows.refreshSaved();
+  expect([rows.gaveList(HOST), rows.view()]).toEqual([true, []]);
+});
+
+it("keeps the name each row shows, the 200 newest, when the list was read and when another workspace becomes the newest", async () => {
+  const { rows, state, titles, keep } = setup({ names: [namedHost([named(2, { updatedAt: 80 })])] });
+  state.listed = [{ ...workspace(0), title: null }, workspace(1), workspace(2)];
+  await rows.refreshSaved();
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(titles()).toEqual(["Work 2", "Work 1", null]));
+  expect(keep.mock.calls).toEqual([[HOST, [
+    { workspaceId: WS[2], name: "Work 2", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, updatedAt: 80 },
+    { workspaceId: WS[1], name: "Work 1", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, updatedAt: 2 },
+    { workspaceId: WS[0], name: "zeros/0", repository: { repositoryId: "web", name: "web" }, github: "acme/web", projectId: null, updatedAt: 1 },
+  ]]]);
+  rows.worked(HOST, WS[2]!);
+  expect(keep).toHaveBeenCalledOnce();
+  rows.worked(HOST, WS[0]!);
+  expect(keep.mock.calls[1]![1][0]).toMatchObject({ workspaceId: WS[0], updatedAt: 100 });
+  state.listed = Array.from({ length: 201 }, (_, n) => ({ ...workspace(0), workspaceId: `w${n}`, key: `k${n}` }));
+  await rows.refresh(HOST);
+  expect(keep.mock.lastCall![1]).toHaveLength(200);
+});
+
+it("shows only the names of a computer past its limit, and all of it again once it answers", async () => {
   const { rows, titles, hosts } = setup({ saved: [savedChat(0)] });
   rows.subscribe(() => {});
   await vi.waitFor(() => expect(titles()).toHaveLength(2));
   hosts({ connected: false, expired: true });
+  expect(titles()).toEqual(["Work 1", "Work 0"]);
+  expect(rows.view().every(row => !row.saved.length && !row.access && !row.branch)).toBe(true);
+  // Nobody confirmed this person there any more.
+  hosts({ connected: false, expired: true, unconfirmed: true });
   expect(titles()).toEqual([]);
+  expect(rows.gaveList(HOST)).toBe(true);
   hosts({ connected: true });
   await vi.waitFor(() => expect(titles()).toHaveLength(2));
+});
+
+it("keeps what it knew of a repository when that can't be read, and says when it knows no project", async () => {
+  const { rows, state, source, keep } = setup();
+  rows.subscribe(() => {});
+  await vi.waitFor(() => expect(keep).toHaveBeenCalledOnce());
+  source.mockRejectedValue(new Error("offline"));
+  state.listed = [workspace(0), workspace(1, "docs")];
+  await rows.refresh(HOST);
+  expect(keep.mock.lastCall![1]).toMatchObject([{ github: null, updatedAt: 2 }, { github: "acme/web", projectId: null }]);
+  expect(keep.mock.lastCall![1][0]).not.toHaveProperty("projectId");
 });
 
 it("drops a removed workspace at once, and a list that arrives after the connection ended", async () => {

@@ -26,7 +26,7 @@ import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
 import { RemoteTranscripts, type RemoteChatEvent } from "./remote-transcripts";
-import { RemoteWorkspaceRows } from "./remote-workspace-rows";
+import { RemoteWorkspaceRows, type NamedWorkspace, type RemoteRepositorySource } from "./remote-workspace-rows";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
 import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
@@ -70,6 +70,8 @@ export interface RemoteHostView {
   organizationId?: string | null;
   /** It could not check for too long who may use it: nothing of it is shown until it answers. */
   expired?: true;
+  /** Nobody confirmed this person there within its limit: not even the names of its workspaces may be shown. */
+  unconfirmed?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
 }
@@ -122,6 +124,8 @@ export type RemoteHistoryAction =
   | { do: "clear" }
   | { do: "state" }
   | { do: "list" }
+  | { do: "workspaces" }
+  | { do: "names"; hostId: string; workspaces: NamedWorkspace[] }
   | ({ do: "read" } & HistoryChat)
   | ({ do: "save"; accessRevision: string; bindingGeneration: number; page: RemoteSavedPage; names?: RemoteSavedNames } & HistoryChat);
 
@@ -377,9 +381,11 @@ export class RemoteHostBridge implements RemoteRouter {
     hosts: () => this.live() ? this.hosts.values() : [],
     connected: hostId => this.connectedHost(hostId),
     list: hostId => this.workspaces(hostId),
-    github: row => this.github(row.key),
+    source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
     saved: () => [...this.hosts.values()].some(host => host.savesHistory) ? this.history({ do: "list" }, result => result) : Promise.resolve(null),
+    names: () => [...this.hosts.values()].some(host => host.carrier !== "local") ? this.history({ do: "workspaces" }, result => result) : Promise.resolve(null),
+    keep: (hostId, workspaces) => { if (this.hosts.get(hostId)?.carrier !== "local") void this.history({ do: "names", hostId, workspaces }, () => true); },
     now: () => this.deps.now?.() ?? Date.now(),
   });
   readonly agentLists = new RemoteAgentLists({
@@ -436,17 +442,18 @@ export class RemoteHostBridge implements RemoteRouter {
     return this.live() && !!host?.connected && !host.expired;
   }
 
-  private async github(key: string): Promise<string | null> {
+  private async sourceOf(key: string): Promise<RemoteRepositorySource> {
     const target = workspaceTarget(key);
-    return (await this.prepareRead("workspace.access", target.hostId, { kind: "workspace", ...target }))().github;
+    const { github, sharing } = (await this.prepareRead("workspace.access", target.hostId, { kind: "workspace", ...target }))();
+    return { github, projectId: sharing?.projectId ?? null };
   }
 
   /** Read once until a turn ends there, or the connection or access moves. */
   private async namesOf(target: RemoteWorkspaceTarget, chatId: string): Promise<RemoteSavedNames | undefined> {
     const key = remoteWorkspaceKey(target);
     const read = () => {
-      const names = Promise.all([this.workspace(key), this.chats(key), this.github(key).catch(() => null)])
-        .then(([workspace, chats, github]) => ({ workspace, chats, github }));
+      const names = Promise.all([this.workspace(key), this.chats(key), this.sourceOf(key).catch(() => ({ github: null }))])
+        .then(([workspace, chats, { github }]) => ({ workspace, chats, github }));
       this.names.set(key, names);
       names.catch(() => { if (this.names.get(key) === names) this.names.delete(key); });
       return names;
@@ -644,9 +651,11 @@ export class RemoteHostBridge implements RemoteRouter {
       this.unfollow(hostId);
       this.recovering.delete(hostId);
     }
-    // Neither is part of the access, and either can come later.
-    const rowsMoved = [...this.hosts.values()].some(host =>
-      next.get(host.hostId)?.savesHistory !== host.savesHistory || next.get(host.hostId)?.organizationId !== host.organizationId);
+    // None is part of the access, and each can come later.
+    const rowsMoved = [...this.hosts.values()].some(host => {
+      const { savesHistory, organizationId, unconfirmed } = next.get(host.hostId) ?? {};
+      return savesHistory !== host.savesHistory || organizationId !== host.organizationId || unconfirmed !== host.unconfirmed;
+    });
     this.enabled = message.enabled;
     this.hosts = next;
     this.deps.hostsChanged?.(next.values());

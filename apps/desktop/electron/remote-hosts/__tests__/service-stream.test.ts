@@ -5,7 +5,8 @@
 // or dismiss an uncertain send by id; it never sees a send's parameters.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
@@ -19,6 +20,7 @@ import {
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteNotices, type RemoteNotice } from "../notices";
 import { SavedHistory } from "../saved-history";
+import type { Standing } from "../device-registration";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
@@ -201,14 +203,20 @@ describe("chats kept on this device", () => {
     const seen = await open();
     return { ...world, chat, seen, open, read: () => service.savedHistory(OWNER, chat), save: (under = seen) => service.saveHistory(OWNER, chat, under, page, names) };
   }
+  const listed = (workspaceId: string, name = "zeros/fix") =>
+    ({ workspaceId, name, repository: { repositoryId: "web", name: "website" }, github: "acme/web", projectId: uuid(80), updatedAt: 7 });
   const names = {
     workspace: { title: "Fix it", branch: "zeros/fix", repository: { repositoryId: "web", name: "web" } },
     chat: { title: "First", agentId: "opencode", updatedAt: 7 }, github: "acme/web",
   };
-  const restart = async ({ c, carrier, h }: Pick<Awaited<ReturnType<typeof connected>>, "c" | "carrier" | "h">, account: string) => {
+  const restart = async (
+    { c, carrier, h }: Pick<Awaited<ReturnType<typeof connected>>, "c" | "carrier" | "h">, account: string,
+    known?: NonNullable<ConstructorParameters<typeof RemoteHostsService>[0]["registrations"]>,
+  ) => {
     const again = await testController(carrier, { now: () => h.clock.now, account, dir: c.dir, sealing: c.sealing }), events: RemoteHostsEvent[] = [];
     const restarted = new RemoteHostsService({
       controller: () => again.controller, authorizer: { entitled: () => true }, identity: () => ({ ...A, account }), emit: (_owner, event) => events.push(event), now: () => h.clock.now,
+      ...(known && { registrations: known }),
     });
     restarted.setEnabled(OWNER, true);
     return { restarted, events };
@@ -222,13 +230,8 @@ describe("chats kept on this device", () => {
     await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
   };
 
-  it.each(["enrolled", "unenrolled"] as const)("saves nothing until turned on, then opens without a connection, also after a restart (%s)", async shared => {
+  it.each(["enrolled", "unenrolled"] as const)("saves from the first chat on, and opens it without a connection, also after a restart (%s)", async shared => {
     const world = await kept({ shared }), { service, c, h } = world;
-    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("savesHistory");
-    expect(await world.save()).toEqual({ ok: false, reason: "not-available" });
-    expect(files(world)).toEqual([]);
-    expect(service.keepHistory(SECOND, true)).toEqual({ ok: false, reason: "not-authorized" });
-    expect(service.keepHistory(OWNER, true)).toEqual({ ok: true });
     expect(service.hosts(OWNER).hosts[0]).toMatchObject({ savesHistory: true });
     expect(await world.save()).toEqual({ ok: true });
     expect(await world.read()).toEqual({ ok: true, result: page });
@@ -248,13 +251,34 @@ describe("chats kept on this device", () => {
     expect(restarted.keepHistory(OWNER, false)).toEqual({ ok: true });
     expect(files(world)).toEqual([]);
     expect(await restarted.savedHistory(OWNER, world.chat)).toEqual({ ok: false, reason: "not-available" });
+    // Off is the person's own word, also at the next start and for a computer of their own.
+    const { restarted: later } = await restart(world, identity.account);
+    expect(later.keepHistory(SECOND, true)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(await later.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(later.historyState(OWNER)).toMatchObject({ result: { on: false } });
+    expect(later.hosts(OWNER).hosts[0]).not.toHaveProperty("savesHistory");
+    await later.openWorkspace(OWNER, HOST, world.chat.workspaceId);
+    expect(await later.saveHistory(OWNER, world.chat, world.seen, page)).toEqual({ ok: false, reason: "not-available" });
+    expect(later.keepHistory(OWNER, true)).toEqual({ ok: true });
+    expect(later.hosts(OWNER).hosts[0]).toMatchObject({ savesHistory: true });
+  });
+
+  it("saves nothing, and nothing in the clear, while the keychain is locked", async () => {
+    const world = await kept({ shared: "unenrolled" }), { service, c } = world;
+    const locked = vi.spyOn(c.sealing, "available").mockResolvedValue(false);
+    expect(await world.save()).toEqual({ ok: false, reason: "unavailable" });
+    expect(await service.saveWorkspaces(OWNER, HOST, [listed(world.chat.workspaceId)])).toEqual({ ok: false, reason: "unavailable" });
+    expect(files(world)).toEqual([]);
+    for (const name of readdirSync(c.profile.root).filter(name => name.startsWith("workspace-")))
+      expect(readFileSync(join(c.profile.root, name), "utf8")).not.toMatch(/private answer|zeros\/fix/);
+    locked.mockRestore();
+    expect(await world.save()).toEqual({ ok: true });
   });
 
   it("says whether chats are kept, how many and how large, and what an organization forbids", async () => {
     const world = await kept(), { service, update, tell } = world;
     expect(service.historyState(SECOND)).toEqual({ ok: false, reason: "not-authorized" });
-    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: false, count: 0, bytes: 0 } });
-    service.keepHistory(OWNER, true);
+    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: true, count: 0, bytes: 0 } });
     await world.save();
     const [file] = files(world);
     expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: true, count: 1, bytes: statSync(`${world.c.profile.root}/${file}`).size } });
@@ -281,7 +305,6 @@ describe("chats kept on this device", () => {
       history: async action => action.do === "read" ? service.savedHistory(OWNER, action) : action.do === "save" ? service.saveHistory(OWNER, action, action, action.page) : unused(),
     } });
     onTestFinished(() => view.close());
-    service.keepHistory(OWNER, true);
     await view.refresh();
     const chatId = `remote:${HOST}:${chat.workspaceId}:${chat.chatId}`;
     const { messages } = (await view.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId, limit: 200 } })).result as { messages: { msgId: string }[] };
@@ -295,7 +318,6 @@ describe("chats kept on this device", () => {
   it("lists after a restart what opens without a connection, and lets a message be saved for it", async () => {
     const world = await kept({ shared: "enrolled", registrations: registrations(uuid(77)) }), { service, chat } = world;
     await until(() => service.hosts(OWNER).hosts[0]!.organizationId === uuid(77), "the organization");
-    service.keepHistory(OWNER, true);
     await world.save();
     service.disconnect(OWNER, HOST);
     const { restarted } = await restart(world, uuid(34));
@@ -313,7 +335,6 @@ describe("chats kept on this device", () => {
   it("keeps a saved chat when the computer's list passes its limit while the chat is checked", async () => {
     const told = vi.spyOn(SavedHistory.prototype, "access");
     const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h } = world;
-    service.keepHistory(OWNER, true);
     await world.save();
     await disconnect(world);
     const read = RemoteHostSession.prototype.read, asked: string[] = [];
@@ -339,7 +360,6 @@ describe("chats kept on this device", () => {
     onTestFinished(() => told.mockRestore());
     const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h, emitted } = world;
     const expired = (events: RemoteHostsEvent[]) => events.filter(event => event.kind === "hosts").at(-1)?.hosts[0]?.expired;
-    service.keepHistory(OWNER, true);
     await world.save();
     service.disconnect(OWNER, HOST);
     const { restarted, events } = await restart(world, uuid(34));
@@ -359,7 +379,6 @@ describe("chats kept on this device", () => {
 
   it("keeps a computer's chats closed after it said it can't tell who may use it, until it answers", async () => {
     const world = await kept(), { service } = world;
-    service.keepHistory(OWNER, true);
     await world.save();
     const refusal = vi.spyOn(HostDirectory.prototype, "refusal").mockReturnValue("directory-expired");
     onTestFinished(() => refusal.mockRestore());
@@ -387,7 +406,6 @@ describe("chats kept on this device", () => {
 
   it("drops nothing of a workspace named again under the access it already had", async () => {
     const world = await kept(), { service, chat, emitted, tell } = world, unknown = uuid(95);
-    service.keepHistory(OWNER, true);
     await world.save();
     const frame = HostDirectory.prototype.frame;
     const named = vi.spyOn(HostDirectory.prototype, "frame").mockImplementationOnce(function (this: HostDirectory, controllerId, moved) {
@@ -404,7 +422,6 @@ describe("chats kept on this device", () => {
 
   it("removes a chat whose access moved, and refuses to save what was read before", async () => {
     const world = await kept(), { service, update, tell } = world;
-    service.keepHistory(OWNER, true);
     await world.save();
     expect(files(world)).toHaveLength(1);
     await update(permissions, { ...allowed, project: 6 });
@@ -421,7 +438,6 @@ describe("chats kept on this device", () => {
 
   it("stops a page still being saved when access ends", async () => {
     const world = await kept(), { service, c } = world;
-    service.keepHistory(OWNER, true);
     let finish!: () => void, started!: () => void;
     const held = new Promise<void>(resolve => { finish = resolve; }), entered = new Promise<void>(resolve => { started = resolve; });
     const seal = c.sealing.seal.bind(c.sealing);
@@ -437,7 +453,6 @@ describe("chats kept on this device", () => {
 
   it("asks about every saved chat after a connection, and removes one whose access moved while this device was away", async () => {
     const world = await kept(), { service, update } = world;
-    service.keepHistory(OWNER, true);
     await world.save();
     await disconnect(world);
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
@@ -452,7 +467,6 @@ describe("chats kept on this device", () => {
 
   it("removes everything and closes the window's workspaces when the computer says this person is no longer a member", async () => {
     const world = await kept(), { service, emitted } = world;
-    service.keepHistory(OWNER, true);
     await world.save();
     await disconnect(world);
     await world.leave();
@@ -464,7 +478,6 @@ describe("chats kept on this device", () => {
 
   it("follows an organization: pages stop opening at its limit, and go when it forbids them", async () => {
     const world = await kept(), { service, h, update, tell } = world;
-    service.keepHistory(OWNER, true);
     await world.save();
     await disconnect(world);
     h.clock.now += 86_400_000 - 60_000;
@@ -483,6 +496,178 @@ describe("chats kept on this device", () => {
     await until(() => files(world).length === 0, "the removal");
     expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("savesHistory");
     expect(await world.save()).toEqual({ ok: false, reason: "not-available" });
+  });
+
+  describe("and the names of its workspaces", () => {
+    const nameFiles = ({ c }: World) => readdirSync(c.profile.root).filter(name => /^workspace-names-.*\.sealed$/.test(name));
+    const zeros = (answer: Partial<Standing> | null) => {
+      const says = { answer };
+      return { says, standing: vi.fn(async () => {
+        if (!says.answer) throw new Error("offline");
+        return { gone: [], confirmed: [], projects: {}, ...says.answer };
+      }) };
+    };
+    const shown = async (service: RemoteHostsService) => (await service.savedWorkspaces(OWNER)).result as { hosts: { hostId: string; organizationId?: string | null; workspaces: { workspaceId: string }[] }[] };
+    const save = ({ service }: World, ...workspaces: ReturnType<typeof listed>[]) => service.saveWorkspaces(OWNER, HOST, workspaces);
+
+    it("are there after a restart before any connection, also with saving off and where an organization forbids it", async () => {
+      const world = await kept({ shared: "enrolled", registrations: registrations(uuid(77)) }), { service, update, tell, chat } = world;
+      await until(() => service.hosts(OWNER).hosts[0]!.organizationId === uuid(77), "the organization");
+      service.keepHistory(OWNER, false);
+      await update(permissions, { ...allowed, offlineHistory: "prohibited" });
+      tell();
+      await until(() => !!service.hosts(OWNER).hosts[0]!.historyProhibited, "the organization's rule");
+      const row = listed(chat.workspaceId, "From a first message");
+      expect(await save(world, row, listed(uuid(96)), { ...row, repository: { repositoryId: "other", name: "web" } })).toEqual({ ok: true });
+      service.disconnect(OWNER, HOST);
+      expect(await save(world, row)).toEqual({ ok: false, reason: "not-connected" });
+      const { restarted } = await restart(world, uuid(34));
+      // Only what the computer listed itself.
+      expect(await restarted.savedWorkspaces(OWNER)).toEqual({ ok: true, result: { hosts: [{ hostId: HOST, organizationId: uuid(77), savedAt: world.h.clock.now, workspaces: [row] }] } });
+      expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+      expect(await restarted.savedWorkspaces(SECOND)).toEqual({ ok: false, reason: "not-authorized" });
+      const { restarted: other } = await restart(world, uuid(35));
+      expect(await shown(other)).toEqual({ hosts: [] });
+    });
+
+    it("hide past the computer's limit, and come back once Zeros lists this device's own key there, when nothing else of it opens", async () => {
+      const { says, standing } = zeros({}), world = await kept({ shared: "enrolled", registrations: { ...registrations(uuid(77)), standing } }), { service, h, chat } = world;
+      await world.save();
+      await save(world, listed(chat.workspaceId));
+      await disconnect(world);
+      h.clock.now += 86_400_000;
+      service.reconnect();
+      service.disconnect(OWNER, HOST);
+      // Its administrator is given the computer too, also without being one of its people.
+      await until(() => standing.mock.calls.length > 0, "the question");
+      await settle(20);
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ expired: true, unconfirmed: true });
+      expect(await shown(service)).toEqual({ hosts: [] });
+      expect(nameFiles(world)).toHaveLength(1);
+      says.answer = { confirmed: [HOST] };
+      service.reconnect();
+      service.disconnect(OWNER, HOST);
+      await until(() => !service.hosts(OWNER).hosts[0]!.unconfirmed, "Zeros' word");
+      expect((await shown(service)).hosts[0]!.workspaces).toHaveLength(1);
+      expect(service.hosts(OWNER).hosts[0]).toMatchObject({ expired: true });
+      expect(await service.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+      // Also what a restart finds.
+      const { restarted } = await restart(world, uuid(34));
+      expect((await shown(restarted)).hosts[0]!.workspaces).toHaveLength(1);
+      h.clock.now += 86_400_000;
+      expect(await shown(restarted)).toEqual({ hosts: [] });
+    });
+
+    it("ask Zeros before the limit passes, so they never go and come back", async () => {
+      const { standing } = zeros({ confirmed: [HOST] }), world = await kept({ shared: "enrolled", registrations: { ...registrations(uuid(77)), standing } }), { service, h, chat } = world;
+      await save(world, listed(chat.workspaceId));
+      await disconnect(world);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        service.keepHistory(OWNER, true);
+        standing.mockClear();
+        for (let hour = 0; hour < 48; hour++) {
+          h.clock.now += 3_600_000;
+          await vi.advanceTimersByTimeAsync(60_000);
+          for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+          expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("unconfirmed");
+        }
+        expect(standing.mock.calls.length).toBeLessThan(5);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("go one by one as the computer takes them away, while connected and from its next list", async () => {
+      const world = await kept(), { service, chat, leave } = world;
+      const second = ((await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {})).result as { workspaceId: string }).workspaceId;
+      await save(world, listed(chat.workspaceId), listed(second));
+      expect((await shown(service)).hosts[0]!.workspaces.map(row => row.workspaceId)).toEqual([chat.workspaceId, second]);
+      await disconnect(world);
+      expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+      await save(world, listed(second));
+      expect((await shown(service)).hosts[0]!.workspaces.map(row => row.workspaceId)).toEqual([second]);
+      // Gone from the computer while this device was away.
+      await disconnect(world);
+      world.h.port.workspaces.delete([...world.h.port.workspaces.keys()].at(-1)!);
+      expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+      await expect.poll(async () => (await shown(service)).hosts.flatMap(host => host.workspaces)).toEqual([]);
+      await save(world, listed(chat.workspaceId));
+      await leave();
+      await expect.poll(async () => (await shown(service)).hosts.flatMap(host => host.workspaces)).toEqual([]);
+    });
+
+    it("go with Forget, and once the computer says this person is no longer a member, also after a restart", async () => {
+      const world = await kept(), { service, chat, leave } = world;
+      await save(world, listed(chat.workspaceId));
+      await disconnect(world);
+      const { restarted, events } = await restart(world, uuid(34));
+      expect((await shown(restarted)).hosts).toHaveLength(1);
+      await leave();
+      expect(await restarted.connect(OWNER, HOST)).toMatchObject({ ok: false });
+      expect(nameFiles(world)).toEqual([]);
+      expect(events.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [chat.workspaceId] }]);
+
+      const own = await kept({ shared: "unenrolled" });
+      await save(own, listed(own.chat.workspaceId));
+      expect(nameFiles(own)).toHaveLength(1);
+      expect(own.service.forget(OWNER, HOST)).toEqual({ ok: true });
+      expect(nameFiles(own)).toEqual([]);
+    });
+
+    it("go with its chats once Zeros no longer lists the computer for this person, and stay when Zeros gives no answer", async () => {
+      const world = await kept(), { service, chat } = world;
+      await world.save();
+      await save(world, listed(chat.workspaceId));
+      await disconnect(world);
+      const { says, standing } = zeros(null), { restarted, events } = await restart(world, uuid(34), { ...registrations(), standing });
+      await until(() => standing.mock.calls.length > 0, "the question");
+      await settle(20);
+      expect((await shown(restarted)).hosts).toHaveLength(1);
+      says.answer = { gone: [HOST] };
+      restarted.reconnect();
+      await until(() => events.some(event => event.kind === "access"), "the news");
+      expect(events.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [chat.workspaceId] }]);
+      expect([...nameFiles(world), ...files(world)]).toEqual([]);
+      expect(await shown(restarted)).toEqual({ hosts: [] });
+    });
+
+    it("go with the chats of a project Zeros says this person no longer has there, and stay when it doesn't say", async () => {
+      const { says, standing } = zeros({ confirmed: [HOST] }), world = await kept({ shared: "enrolled", registrations: { ...registrations(uuid(77)), standing } }), { service, chat } = world;
+      const second = ((await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {})).result as { workspaceId: string }).workspaceId;
+      await world.save();
+      await save(world, listed(chat.workspaceId), { ...listed(second), projectId: uuid(81) });
+      await disconnect(world);
+      const { restarted, events } = await restart(world, uuid(34), { ...registrations(uuid(77)), standing });
+      const ids = async () => (await shown(restarted)).hosts.flatMap(host => host.workspaces.map(row => row.workspaceId));
+      const ask = async () => {
+        const before = standing.mock.calls.length;
+        restarted.reconnect();
+        await until(() => standing.mock.calls.length > before, "the question");
+        await settle(20);
+      };
+      restarted.disconnect(OWNER, HOST);
+      await ask();
+      expect(await ids()).toEqual([chat.workspaceId, second]);
+      says.answer = { confirmed: [HOST], projects: { [HOST]: [uuid(81)] } };
+      await ask();
+      expect(await ids()).toEqual([second]);
+      expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+      expect(events.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [chat.workspaceId] }]);
+      says.answer = { confirmed: [HOST], projects: { [HOST]: [] } };
+      await ask();
+      expect(await ids()).toEqual([]);
+    });
+
+    it("learn their organization when it is known only later", async () => {
+      let tellOrganization!: (id: string) => void;
+      const organization = new Promise<string>(resolve => { tellOrganization = resolve; });
+      const world = await kept({ shared: "enrolled", registrations: { ...registrations(), organizationOf: () => organization } }), { service, chat } = world;
+      await save(world, listed(chat.workspaceId));
+      expect((await shown(service)).hosts[0]).not.toHaveProperty("organizationId");
+      tellOrganization(uuid(77));
+      await expect.poll(async () => (await shown(service)).hosts[0]!.organizationId).toBe(uuid(77));
+    });
   });
 });
 

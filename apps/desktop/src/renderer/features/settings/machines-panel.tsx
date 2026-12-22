@@ -23,9 +23,15 @@ export type OpenMachine = { machine: ComponentProps<typeof MachinePeoplePage>["m
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
 
+const REFUSED: Record<string, string> = {
+  "ssh-key-changed": "This computer’s SSH key changed. Check that it’s the same computer, then add it again.",
+  "device-key-changed": "This computer no longer has the identity you added. Check that it’s the same computer, then add it again.",
+  "relay-allowance-used": "This computer used its connection allowance for today. Zeros connects again after midnight UTC.",
+};
+
 const connectRefusal = (reason = "") => Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason) ? REMOTE_AUTHORITY_REFUSALS[reason as RemoteAuthorityRefusal]
   : reason === "access-revoked" || reason === "access-expired" ? "This Mac’s access to that computer has ended. Add it again."
-    : "Couldn’t connect to this machine.";
+    : Object.hasOwn(REFUSED, reason) ? REFUSED[reason]! : "Couldn’t connect to this machine.";
 
 function MachineRow({ machine, onForget, onOpen }: { machine: RemoteMachine; onForget(): void; onOpen?(): void }) {
   const [busy, setBusy] = useState(false);

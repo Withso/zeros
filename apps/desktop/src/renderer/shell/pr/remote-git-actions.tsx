@@ -10,6 +10,7 @@ import { gitPull, gitPush, type Workspace } from "../../platform/git";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useWorkspaceStore } from "../../state/store";
+import { useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkspaceBranchLabel, renameCheckedOutBranch, useCheckedOutBranch } from "../conversation/workspace-branch-label";
@@ -66,7 +67,8 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
   const connected = useSyncExternalStore(onRemoteRouterChange, () => !!bridge?.connected(id), () => false);
   const live = enabled && active && id === path && workspace.placement === "remote" && connected;
   const chat = useWorkspaceStore(s => selectActiveChatForFolder(s, id) ?? selectMostRecentChatForFolder(s, id));
-  const queues = bridge?.queues;
+  const isNew = useIsNewRemoteChat(chat ?? "");
+  const queues = isNew ? undefined : bridge?.queues;
   const working = useSyncExternalStore(
     useCallback(listener => live && chat && queues ? queues.subscribe(chat, listener) : () => {}, [live, chat, queues]),
     () => !!chat && !!queues?.view(chat)?.turnId, () => false,
