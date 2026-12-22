@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { localWindowsPath } from "./windows-profile";
 import { within } from "./profile";
 
@@ -58,6 +59,20 @@ function parse(text: string, platform: NodeJS.Platform): RepositorySource | { ki
 export function parseRepositorySource(text: string, platform: NodeJS.Platform = process.platform): RepositorySource | { kind: "ssh" } | null {
   const source = parse(text, platform);
   return source?.kind === "web" && !source.segments.length ? null : source;
+}
+
+/**
+ * What an approved checkout's own `origin` names, to compare and never to
+ * clone from. SSH as forges write it, for the `git` account on SSH's own
+ * port, is the HTTPS address of the same host and path. Any other account,
+ * port or home folder can name a different repository, so it matches nothing.
+ */
+export function originSource(origin: string): RepositorySource | null {
+  if (path.isAbsolute(origin)) origin = pathToFileURL(origin).href;
+  const ssh = /^(?:ssh|git\+ssh|ssh\+git):\/\/git@([A-Za-z0-9.-]+)(?::22)?\/([^?#\\]+)$/i.exec(origin) ?? /^git@([A-Za-z0-9.-]+):\/?([^/%?#\\][^%?#\\]*)$/.exec(origin);
+  const text = ssh && !ssh[2]!.startsWith("~") ? `https://${ssh[1]}/${ssh[2]}` : origin.replace(/^(https?:\/\/)[^/@]*@/i, "$1");
+  const source = parseRepositorySource(text);
+  return source?.kind === "ssh" ? null : source;
 }
 
 /** An owner's entry: one repository, or a folder, organization or server whose repositories are all allowed. */

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { allowsSource, parseAllowedSource, parseRepositorySource, sameSource, sourceName } from "../repository-source";
+import { allowsSource, originSource, parseAllowedSource, parseRepositorySource, sameSource, sourceName } from "../repository-source";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -77,6 +77,41 @@ describe("allowed sources", () => {
     expect(sameSource(source("file:///C:/Git/Web.git", "win32"), source("file:///c:/git/web.git", "win32"))).toBe(true);
     for (const text of ["file:///git/web", "file://server/share/web", "file:////server/share/web", "file:///C:/git/..%5Cweb", "file:///C|/git/web", "C:\\git\\web", "C:/git/web"])
       expect(parseRepositorySource(text, "win32"), text).toBeNull();
+  });
+});
+
+describe("the address a checkout already here came from", () => {
+  const matches = (origin: string, text: string) => {
+    const from = originSource(origin);
+    return from !== null && sameSource(from, source(text));
+  };
+  it.each([
+    ["git@git.example:org/web.git", "https://git.example/org/web"], ["git@git.example:/org/web", "https://git.example/org/web.git"],
+    ["ssh://git@git.example/org/web.git", "https://git.example/org/web"], ["ssh://git@git.example:22/org/web/", "https://git.example/org/web"],
+    ["git+ssh://git@GIT.example/org/web", "https://git.example:443/org/web"], ["git@github.com:Withso/Zeros.git", "https://github.com/withso/zeros"],
+    ["git@git.example:org/group/web", "https://git.example/org/group/web"], ["https://me@git.example/org/web", "https://git.example/org/web"],
+  ])("%s is %s", (origin, text) => {
+    expect(matches(origin, text)).toBe(true);
+  });
+
+  it.each([
+    ["another host", "git@git.example.evil:org/web", "https://git.example/org/web"], ["a subdomain", "git@ssh.git.example:org/web", "https://git.example/org/web"],
+    ["an SSH alias", "git@git.example-work:org/web", "https://git.example/org/web"], ["another path", "git@git.example:org/web2", "https://git.example/org/web"],
+    ["another case", "git@git.example:Org/web", "https://git.example/org/web"], ["a longer path", "git@git.example:srv/org/web", "https://git.example/org/web"],
+    ["an SSH port", "ssh://git@git.example:2222/org/web", "https://git.example/org/web"], ["the same odd port", "ssh://git@git.example:8443/org/web", "https://git.example:8443/org/web"],
+    ["an HTTPS port", "git@git.example:org/web", "https://git.example:8443/org/web"], ["the HTTPS port over SSH", "ssh://git@git.example:443/org/web", "https://git.example/org/web"],
+    ["plain HTTP", "git@localhost:org/web", "http://localhost/org/web"],
+    ["a person's own account", "alice@git.example:org/web", "https://git.example/org/web"], ["no account", "git.example:org/web", "https://git.example/org/web"],
+    ["a home folder", "ssh://git@git.example/~alice/web", "https://git.example/~alice/web"], ["a home folder", "git@git.example:~/org/web", "https://git.example/~/org/web"],
+    ["a parent folder", "git@git.example:org/../web", "https://git.example/web"], ["an encoded parent", "ssh://git@git.example/org/%2e%2e/web", "https://git.example/web"],
+    ["a password", "ssh://git:secret@git.example/org/web", "https://git.example/org/web"], ["an option", "ssh://-oProxyCommand=id/org/web", "https://git.example/org/web"],
+  ])("tells %s apart: %s", (_name, origin, text) => {
+    expect(matches(origin, text)).toBe(false);
+  });
+
+  it("is only ever compared: a controller's own SSH address stays refused", () => {
+    expect(parseRepositorySource("git@git.example:org/web")).toEqual({ kind: "ssh" });
+    expect(parseAllowedSource("ssh://git@git.example/org")).toBeNull();
   });
 });
 

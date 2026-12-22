@@ -206,6 +206,28 @@ describeDirectHost("preparing a repository on an empty host", () => {
     expect(left()).toEqual([]);
   });
 
+  it("offers a checkout cloned over SSH for its HTTPS address, and never one from another host or port", async () => {
+    const { repositories, connect } = await serve();
+    const checkout = (id: string, origin: string) => {
+      const at = path.join(t, id);
+      fs.mkdirSync(at);
+      git(at, "init", "-q", "-b", "main");
+      git(at, "commit", "-q", "--allow-empty", "-m", "x");
+      git(at, "remote", "add", "origin", origin);
+      repositories.approve(id, at);
+      return PREPARED;
+    };
+    // Nothing answers at any of these: only a checkout already here can.
+    const granted = { ssh: checkout("ssh", "git@localhost:org/web.git"), "ssh-port": checkout("ssh-port", "ssh://git@localhost:2222/org/web"), elsewhere: checkout("elsewhere", "git@other.example:org/web") };
+    const a = await connect(["https://localhost/org"], granted);
+    expect(await prepare(a, "https://localhost/org/web")).toEqual({ ok: true, result: { state: "ready", repositoryId: "ssh", origin: "existing", capabilities: PREPARED } });
+    expect(await prepare(a, "git@localhost:org/web.git")).toEqual(failure("repository-ssh-not-supported"));
+    const again = checkout("https", "https://localhost/org/web");
+    const b = await connect(["https://localhost/org"], { ...granted, https: again });
+    expect(await prepare(b, "https://localhost/org/web")).toMatchObject({ ok: true, result: { state: "choose", choices: [{ repositoryId: "https" }, { repositoryId: "ssh" }] } });
+    expect(left()).toEqual([]);
+  });
+
   it("gives another controller its own copy, and says nothing about the first", async () => {
     const source = fileUrl(remote("org/web"));
     const { connect } = await serve();
