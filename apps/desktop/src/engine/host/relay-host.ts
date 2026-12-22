@@ -1,10 +1,11 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { createCipheriv, createDecipheriv, createPrivateKey, hkdfSync, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { createPrivateKey, randomUUID } from "node:crypto";
+import { lstatSync, unlinkSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { issuerPost, provisionRoom, Refused, room, roomKnown, signedRequest, type Room } from "./relay-room";
+import { readRoom, ROOM_FILE, roomCipher, writeRoom } from "./relay-room-store";
+import { issuerPost, provisionRoom, Refused, roomKnown, signedRequest, type Room } from "./relay-room";
 export { Refused };
 import { RemoteCapabilitySchema, type RemoteCapability } from "@zeros/protocol/remote-host";
 import { randomToken } from "@zeros/protocol/relay/credentials";
@@ -45,7 +46,6 @@ export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --
 export { RELAY_INVITE_USAGE };
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
 export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
-const ROOM_FILE = "relay-room";
 const repositoryId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 const lease = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const ROOM_GONE = "This host's Relay room expired after a long time offline, or was removed. " +
@@ -128,48 +128,6 @@ function parse(args: readonly string[]): Options | null {
   options.target = { account: { origin: options.origin } };
   try { relayEndpoint(options.target); } catch { return null; }
   return options as Options;
-}
-
-// The saved room is sealed with the profile's unlock key, so only the owner's
-// phrase can restart its connection or provision it again.
-function roomCipher(unlock: Buffer, profileId: string) {
-  return Buffer.from(hkdfSync("sha256", unlock, "zeros.host.relay-room.v1", profileId, 32));
-}
-
-function readRoom(root: string, key: Buffer, profileId: string): Room | null {
-  const file = join(root, ROOM_FILE);
-  let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
-  let sealed: Buffer;
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 4096) throw new Error();
-    sealed = readFileSync(fd);
-  } finally { closeSync(fd); }
-  const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
-  decipher.setAAD(Buffer.from("zeros.host.relay-room.v1\0" + profileId));
-  decipher.setAuthTag(sealed.subarray(12, 28));
-  return room.parse(JSON.parse(Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString()));
-}
-
-function writeRoom(root: string, key: Buffer, profileId: string, value: Room) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from("zeros.host.relay-room.v1\0" + profileId));
-  const body = Buffer.concat([cipher.update(JSON.stringify(room.parse(value))), cipher.final()]);
-  const temp = join(root, "." + ROOM_FILE + "." + randomUUID() + ".tmp");
-  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try {
-    writeFileSync(fd, Buffer.concat([iv, cipher.getAuthTag(), body]));
-    fsyncSync(fd);
-  } finally { closeSync(fd); }
-  try { renameSync(temp, join(root, ROOM_FILE)); } catch (error) {
-    try { unlinkSync(temp); } catch { /* the rename failed first */ }
-    throw error;
-  }
 }
 
 /**
