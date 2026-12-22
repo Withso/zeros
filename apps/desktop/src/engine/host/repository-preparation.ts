@@ -356,7 +356,7 @@ export class HostRepositoryPreparations {
     const own = hostGitEnvironment();
     if (!own) throw new HostRepositoryError("Cloning needs a host profile's Git configuration.");
     const env = cloneEnvironment(own, source.kind === "file" ? "file" : source.scheme);
-    const result = await runClone([
+    const result = await gitChild([
       "-c", `core.hooksPath=${nullDevice}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
       "-c", "http.followRedirects=false", "-c", "fetch.uriprotocols=", "-c", "transfer.bundleURI=false",
       "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
@@ -366,7 +366,7 @@ export class HostRepositoryPreparations {
     ], env, path.dirname(checkout), run.stop.signal, () => this.end(run, "timeout"));
     if (run.ending) throw new Error("ended");
     if (result.code !== 0) throw new RepositoryPrepareRefused(cloneFailure(result.stderr));
-    const head = await runClone(["-C", checkout, "rev-parse", "--quiet", "--verify", "HEAD^{commit}"],
+    const head = await gitChild(["-C", checkout, "rev-parse", "--quiet", "--verify", "HEAD^{commit}"],
       { ...env, GIT_ALLOW_PROTOCOL: "" }, checkout, run.stop.signal, () => this.end(run, "timeout"));
     if (!run.ending && head.code !== 0) throw new RepositoryPrepareRefused("repository-incomplete");
   }
@@ -399,7 +399,7 @@ function killTree(child: ChildProcess, signal: "SIGTERM" | "SIGKILL"): void {
   } catch { /* already gone */ }
 }
 
-async function runClone(
+async function gitChild(
   args: string[], env: NodeJS.ProcessEnv, cwd: string, signal: AbortSignal, timedOut: () => void,
 ): Promise<{ code: number | null; stderr: string }> {
   const child = spawn(systemGit(), args, {

@@ -26,13 +26,15 @@ import {
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
+import { parseAllowedSource } from "./repository-source";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
 
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
-  "[--repository <id>=<folder>]... [--grant <capability,...>] [--own-workspaces] [--terminal] [--stored-unlock]";
+  "[--repository <id>=<folder>]... [--prepare <address>]... [--prepare-folder <folder>] [--grant <capability,...>] " +
+  "[--own-workspaces] [--terminal] [--stored-unlock]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
 export const RELAY_INVITE_USAGE = "Expected host invite --reentry --profile <folder>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
@@ -80,6 +82,8 @@ export type RelayHostDeps = {
 type Options = {
   target: TestRelayTarget; origin: string; root: string; lease?: string; terminal: boolean; storedUnlock: boolean;
   repositories: Map<string, string>; grant: string[]; ownWorkspaces?: true;
+  /** Addresses a paired device may bring repositories from, and where they go. */
+  prepare: string[]; prepareFolder?: string;
 };
 /** A refusal the owner reads, with the exit code a service manager acts on. */
 class Refused extends Error {
@@ -88,7 +92,7 @@ class Refused extends Error {
 
 function parse(args: readonly string[]): Options | null {
   const seen = new Set<string>();
-  const options: Partial<Options> = { terminal: false, storedUnlock: false, repositories: new Map(), grant: ["read"] };
+  const options: Partial<Options> = { terminal: false, storedUnlock: false, repositories: new Map(), grant: ["read"], prepare: [] };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
     if (flag === "--own-workspaces") {
@@ -103,11 +107,13 @@ function parse(args: readonly string[]): Options | null {
       continue;
     }
     const value = args[++i];
-    if (value === undefined || (flag !== "--repository" && seen.has(flag))) return null;
+    if (value === undefined || (flag !== "--repository" && flag !== "--prepare" && seen.has(flag))) return null;
     seen.add(flag);
     if (flag === "--relay") options.origin = value;
     else if (flag === "--profile" && isAbsolute(value)) options.root = value;
     else if (flag === "--preview" && lease.test(value)) options.lease = value;
+    else if (flag === "--prepare" && options.prepare!.length < 32 && parseAllowedSource(value)) options.prepare!.push(value);
+    else if (flag === "--prepare-folder" && isAbsolute(value)) options.prepareFolder = value;
     else if (flag === "--grant") {
       const grant = value.split(",");
       if (new Set(grant).size !== grant.length || !grant.every(c => RemoteCapabilitySchema.safeParse(c).success) ||
@@ -122,6 +128,8 @@ function parse(args: readonly string[]): Options | null {
     } else return null;
   }
   if (!options.origin || !options.root) return null;
+  if (options.prepareFolder && !options.prepare!.length) return null;
+  if (options.prepare!.length && !options.grant!.includes("create-workspace")) return null;
   // A Dev preview issues staging tickets only, so every host room is a staging room.
   options.target = { account: { origin: options.origin } };
   try { relayEndpoint(options.target); } catch { return null; }
@@ -438,6 +446,13 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
       try { await admin.send("approve-repository", { repositoryId: id, root: folder }); }
       catch { err(`Repository ${id} was not approved. It may already be approved, or the folder is not a Git checkout.`); }
     }
+    if (options.prepare.length) {
+      const chosen = (await admin.send("preparation-folder", options.prepareFolder ? { folder: options.prepareFolder } : {}).catch(() => null))
+        ?.preparation as { folder: string | null; usable: boolean } | undefined;
+      if (!chosen?.usable) err(chosen && !options.prepareFolder ? "No device can bring a repository yet: add --prepare-folder <folder> to choose where they go."
+        : "The clone folder can't be used. It must exist, belong to this account alone and be outside the host profile.");
+    }
+    const pairs = options.repositories.size > 0 || options.prepare.length > 0;
     let connected = false, gone = false;
     const room = { enabled: true, ...options.target, roomId: saved.roomId, slot: saved.slot, roomKey: signer, token,
       link, runtimeDir: "", signal: stop.signal };
@@ -454,7 +469,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
           connected = true;
           attempt = { kind: "connected" };
           if (!announced) out(`Host ${hostId} is online through Relay.` +
-            (options.repositories.size ? "" : " To pair a device, restart with --repository <id>=<folder>."));
+            (pairs ? "" : " To pair a device, restart with --repository <id>=<folder>, or let one bring its own with --prepare <address>."));
           else if (lost) out("Reconnected to Relay.");
           announced = true;
           lost = false;
@@ -490,7 +505,11 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const reader = lineReader(deps);
     const stopped = new Promise<null>(resolve => stop.signal.addEventListener("abort", () => resolve(null), { once: true }));
     const repositories = Object.fromEntries([...options.repositories.keys()].map(id => [id, options.grant]));
-    const summary = [...options.repositories.keys()].map(id => `${id} (${options.grant.join(", ")})`).join("; ");
+    const preparation = options.prepare.length ? { sources: options.prepare, capabilities: options.grant } : undefined;
+    const summary = [
+      ...[...options.repositories.keys()].map(id => `${id} (${options.grant.join(", ")})`),
+      ...(preparation ? [`repositories it brings from ${preparation.sources.join(", ")} (${options.grant.join(", ")})`] : []),
+    ].join("; ");
     const decide = async (offer: Offer) => {
       out(`Pairing request from "${offer.name}", device key ${deviceKeyFingerprint(String(offer.controllerKey))}, for ${summary}.`);
       if (options.ownWorkspaces) out(OWN_WORKSPACES_NOTICE);
@@ -517,7 +536,12 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
       const code = normalizeCode(typeof line === "string" ? line : "");
       if (code) {
         try {
-          const approved = await admin.send("approve", { pairingId: offer.pairingId, code, repositories });
+          const approved = await admin.send("approve", { pairingId: offer.pairingId, code, repositories, ...(preparation && { preparation }) });
+          if (typeof approved.outdated === "string") {
+            await admin.send("refuse", { invitationId: offer.invitationId }).catch(() => {});
+            err(`Pairing refused: ${approved.outdated}`);
+            return;
+          }
           out("Approved device " + String(approved.controllerId) + ".");
           return;
         } catch { /* refused below, as a mismatched code must be */ }
@@ -527,7 +551,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
         : "Pairing refused.");
     };
     const pairing = (async () => {
-      if (!options.repositories.size) return;
+      if (!pairs) return;
       let invitedAt = -Infinity;
       while (!stop.signal.aborted && child!.exitCode === null) {
         try {

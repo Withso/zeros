@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
@@ -241,12 +242,44 @@ it.skipIf(process.env.ZEROS_TEST_RELAY_ACCOUNT !== "1")("does the same through t
   expect(done.done ? null : JSON.parse(done.value)).toEqual({ disabled: true });
 }, 600_000);
 
+it("pairs a controller with an empty host through Relay, which brings a repository and works in it", async () => {
+  const w = await setup();
+  const owner = terminal();
+  const folder = join(w.dir, "code"), source = pathToFileURL(w.repo).href;
+  mkdirSync(folder);
+  const run = w.run([...w.base, "--preview", LEASE, "--prepare", source, "--prepare-folder", folder, "--grant", "read,create-workspace"], { lines: owner.lines });
+  onTestFinished(async () => { await run.stop(); });
+  await expect.poll(() => w.output.find(line => line.startsWith("{")), { timeout: 30_000 }).toBeTruthy();
+  expect(w.errors).toEqual([]);
+  const controller = internalController(join(w.dir, "peer"), "peer", fixtureSealing(), w.target);
+  onTestFinished(() => controller.shutdown());
+  let code = "";
+  const pairing = controller.pairRelay({ invitation: JSON.parse(w.output.find(line => line.startsWith("{"))!), label: "Host", source: "copied-text",
+    controllerName: "Peer", confirmCode: async view => { code = view.code; return true; } });
+  await expect.poll(() => w.output.some(line => line.startsWith('Pairing request from "Peer"')), { timeout: 15_000 }).toBe(true);
+  expect(w.output.find(line => line.startsWith("Pairing request"))).toContain(`for repositories it brings from ${source} (read, create-workspace).`);
+  owner.type(code);
+  const paired = await pairing;
+  if (!paired.ok) throw new Error(paired.reason);
+  const { hostId } = paired.host;
+  expect(paired.host.grant.repositories).toEqual({});
+  const connected = await controller.connect(hostId, { announce: ["repository-preparation"] });
+  if (!connected.ok) throw new Error(connected.reading.state);
+  const prepared = await connected.session.operate("repository.prepare", { kind: "host", hostId }, { source });
+  expect(prepared).toMatchObject({ ok: true, result: { state: "ready", origin: "cloned" } });
+  const { repositoryId } = prepared.result as { repositoryId: string };
+  expect(readdirSync(folder)).toEqual([repositoryId]);
+  expect(await connected.session.operate("workspace.create", { kind: "repository", hostId, repositoryId }, {})).toMatchObject({ ok: true });
+  expect(await run.stop()).toBe(0);
+}, 120_000);
+
 it("needs host init, the profile's phrase, a preview login and a staff account before reserving", async () => {
   const w = await setup();
   expect(await w.run(["--relay", w.origin]).done).toBe(2);
   expect(w.errors.pop()).toBe(RELAY_HOST_USAGE);
   for (const args of [["--relay", "https://example.com"], ["--relay", "http://localhost:1"], ["--grant", "everything"],
-    ["--repository", "web=relative"], ["--preview", "zd-1/short"], ["--terminal", "--terminal"], ["--own-workspaces", "--own-workspaces"]])
+    ["--repository", "web=relative"], ["--preview", "zd-1/short"], ["--terminal", "--terminal"], ["--own-workspaces", "--own-workspaces"],
+    ["--prepare", "git@git.example:org/web"], ["--prepare", "https://git.example/org"], ["--prepare-folder", "/code"]])
     expect(await w.run([...w.base, ...args]).done).toBe(2);
   expect(await w.run([...w.base.slice(0, 2), "--profile", join(w.dir, "missing")]).done).toBe(1);
   expect(await w.run(w.base, { phrase: "not the host phrase" }).done).toBe(1);
