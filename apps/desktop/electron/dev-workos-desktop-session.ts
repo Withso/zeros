@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { fixtureWorkflowTarget } from "./dev-workos-fixture-workflow";
+import { askWhileBusy } from "./workos-desktop-account";
 import type { WorkOSDesktopSession } from "./workos-desktop-client";
 
 /**
@@ -164,7 +165,8 @@ export async function importDevWorkOSDesktopSession(deps: DevSessionImportDeps):
       let accountId: string;
       try {
         session = await deps.verifySession(body);
-        accountId = await deps.resolveAccountId(session.accessToken);
+        const { accessToken } = session;
+        accountId = await askWhileBusy(() => deps.resolveAccountId(accessToken), { sleep });
       } catch {
         await revoke(body);
         return "rejected";
