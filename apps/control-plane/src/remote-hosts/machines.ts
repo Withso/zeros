@@ -286,7 +286,9 @@ export class RemoteMachines {
       for (const project of input.projects)
         await tx.query(`INSERT INTO remote_machine_projects AS held (machine_id, user_id, project_id, revision, capabilities, other_workspaces, workspace_limit)
           VALUES ($1, $2, $3, ${NEXT("0")}, $4, $5, $6)
-          ON CONFLICT (machine_id, user_id, project_id) DO UPDATE SET revision = ${NEXT("held.revision")}, capabilities = excluded.capabilities,
+          ON CONFLICT (machine_id, user_id, project_id) DO UPDATE SET revision = CASE
+            WHEN ('read' = ANY(held.capabilities), held.other_workspaces) IS DISTINCT FROM ('read' = ANY(excluded.capabilities), excluded.other_workspaces)
+              THEN ${NEXT("held.revision")} ELSE held.revision END, capabilities = excluded.capabilities,
             other_workspaces = excluded.other_workspaces, workspace_limit = excluded.workspace_limit
           WHERE (held.capabilities, held.other_workspaces, held.workspace_limit) IS DISTINCT FROM (excluded.capabilities, excluded.other_workspaces, excluded.workspace_limit)`,
         [machineId, personId, project.projectId, [...project.capabilities].sort(), project.otherWorkspaces, project.workspaceLimit]);

@@ -46,7 +46,7 @@ const member = z.strictObject({
   devices: z.array(RemoteDeviceKeySchema).max(20),
   projects: z.array(z.strictObject({
     projectId: uuid,
-    /** Moves each time this person's access to this project changes, so losing and regaining it is never the same access. */
+    /** Moves each time what this person may read of this project changes, so losing and regaining it is never the same access. */
     revision: positive,
     capabilities: z.array(RemoteCapabilitySchema).min(1).max(7)
       .refine(names => unique(names, name => name) && (!names.includes('run-agent') || names.includes('read')), 'Run agent needs Read'),

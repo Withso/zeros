@@ -257,9 +257,13 @@ suite("computers people control from another device", () => {
     // Said again as it was, nothing changed.
     await w.as(w.admin, "PUT", path, plain(project(w.api), project(w.web)));
     expect(await w.ask(first.revision)).toBe("unchanged");
-    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"] }), project(w.api)));
-    const second = await directory(w, first.revision);
-    expect(second.revision).toBeGreaterThan(first.revision);
+    // A device's saved chats are kept under what its person may read, so what else they may do leaves that alone.
+    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"], workspaceLimit: 2 }), project(w.api)));
+    const less = await directory(w, first.revision);
+    expect(less.revision).toBeGreaterThan(first.revision);
+    expect(less.members[0]!.projects.map(row => row.revision)).toEqual(first.members[0]!.projects.map(row => row.revision));
+    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"], otherWorkspaces: false }), project(w.api)));
+    const second = await directory(w, less.revision);
     const access = (value: RemoteDirectory, id: string) => value.members[0]!.projects.find(row => row.projectId === id)?.revision;
     expect(access(second, w.api)).toBe(access(first, w.api));
     expect(access(second, w.web)).toBeGreaterThan(access(first, w.web)!);
