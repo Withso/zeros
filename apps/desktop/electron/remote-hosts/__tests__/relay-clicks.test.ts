@@ -3,7 +3,7 @@
 // OpenCode, the local staging Relay and Zeros' computer routes over a test
 // PostgreSQL. The app's window runs in a browser over main's own service.
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -40,7 +40,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS ===
     out: line => { const code = /enter ([A-Z]{4}-[A-Z]{4})/.exec(line)?.[1]; if (code) preview.approve(code, "a"); } })).toBe(0);
   const main = peer({ home: appHome, lease: LEASE, login, account: preview.people.a.id, relay: relay.origin, ask: async (...question) => { githubQuestionText(...question); return true; } });
   onTestFinished(() => main.close());
-  const { page } = await appWindow({ main, preview, lease: LEASE });
+  const { page } = await appWindow({ main, preview, lease: LEASE, personal: randomUUID() });
   await turnOnRemote(page);
 
   let moving = true;
