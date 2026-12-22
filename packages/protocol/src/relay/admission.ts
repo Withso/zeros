@@ -14,12 +14,14 @@ import { REMOTE_PROTOCOL } from "../remote-host";
 import {
   MAX_REMOTE_INTRODUCTION_BYTES,
   REMOTE_CHALLENGE_TTL_MS,
+  REMOTE_EMPTY_GRANT_VERSION,
   RemoteDeviceNameSchema,
   RemoteChallengeSchema,
   type RemoteDeviceSigner,
   type RemotePinnedHost,
 } from "../remote-pairing";
 import {
+  acceptsEmptyGrant,
   deviceKey,
   domain,
   encoded,
@@ -42,6 +44,10 @@ const introduction = z.discriminatedUnion("mode", [
   z.strictObject({
     ...header,
     mode: z.literal("pair"),
+    versions: z.union([
+      header.versions,
+      z.tuple([z.literal(4), z.literal(REMOTE_EMPTY_GRANT_VERSION)]),
+    ]),
     invitationId: encoded(16),
     proof: encoded(32),
   }),
@@ -88,7 +94,13 @@ type Identity =
     };
 export type VerifiedRequest = { controllerKey: string; transcript: string } & (
   | { mode: "admit"; controllerId: string }
-  | { mode: "pair"; invitationId: string; controllerName: string }
+  | {
+      mode: "pair";
+      invitationId: string;
+      controllerName: string;
+      /** The device takes a grant that names no repository. */
+      emptyGrant: boolean;
+    }
 );
 function mac(
   secret: string,
@@ -123,6 +135,9 @@ export function introduce(
       ? {
           ...common,
           mode: identity.mode,
+          versions: acceptsEmptyGrant(identity.invitationId)
+            ? [4, REMOTE_EMPTY_GRANT_VERSION]
+            : common.versions,
           invitationId: identity.invitationId,
           proof: toBase64(
             mac(
@@ -404,6 +419,7 @@ export class RelayChallenge {
       controllerKey: key,
       controllerName,
       invitationId,
+      emptyGrant: i.versions.length === 2,
       transcript,
     };
   }

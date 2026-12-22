@@ -79,6 +79,10 @@ export const RemoteCapabilitySchema = z.enum([
 ]);
 export type RemoteCapability = z.infer<typeof RemoteCapabilitySchema>;
 
+/** Permissions over the host itself. Kept apart from the repository
+ * capabilities, so no grant on a repository can carry one. */
+export type RemoteHostPermission = 'prepare-repository';
+
 /** Identities are compared byte for byte (host.db keys, digests, bindings), so
  * only the canonical lowercase spelling is accepted: a case-only variant of
  * one id must never claim a second receipt (RFC 9562 section 4). */
@@ -104,14 +108,23 @@ export const RemoteWorkspaceBindingSchema = z.object({
 }).strict();
 export type RemoteWorkspaceBinding = z.infer<typeof RemoteWorkspaceBindingSchema>;
 
+/** `prepare-repository`: the sources a controller may bring to the host, and
+ * what it may then do in a repository it brought. */
+export const RemotePreparationSchema = z.object({
+  sources: z.array(z.string().min(1).max(2048)).min(1).max(32),
+  capabilities: z.array(RemoteCapabilitySchema).min(1).max(7),
+}).strict();
+export type RemotePreparation = z.infer<typeof RemotePreparationSchema>;
+
 /** Approved on the host by its owner. Repositories start with nothing; each
  * one carries its own capabilities. */
 export const RemoteGrantSchema = z.object({
   hostId: uuid, profileId: uuid, controllerId: uuid, epoch,
-  repositories: z.record(repositoryId, z.array(RemoteCapabilitySchema).min(1).max(7))
-    .refine(value => Object.keys(value).length > 0, 'A grant names at least one repository'),
+  repositories: z.record(repositoryId, z.array(RemoteCapabilitySchema).min(1).max(7)),
+  /** Never part of the summary a controller is sent. */
+  preparation: RemotePreparationSchema.optional(),
   issuedAt: time, expiresAt: time.optional(), revokedAt: time.optional(),
-}).strict();
+}).strict().refine(value => Object.keys(value.repositories).length > 0 || value.preparation, 'A grant names at least one repository');
 export type RemoteGrant = z.infer<typeof RemoteGrantSchema>;
 
 export const RemotePrincipalSchema = z.object({
@@ -155,6 +168,17 @@ export function authorizeRemote(
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return deny('repository-not-granted');
   return allowed.includes(capability) ? { ok: true } : deny('capability-not-granted');
+}
+
+export function authorizeRemoteHost(
+  grant: RemoteGrant | undefined,
+  principal: RemotePrincipal,
+  permission: RemoteHostPermission,
+  now: number,
+): RemoteDecision {
+  const standing = grantStanding(grant, principal, now);
+  if (!standing.ok || !grant) return standing;
+  return permission === 'prepare-repository' && grant.preparation ? { ok: true } : deny('capability-not-granted');
 }
 
 /** The host's binding for `workspaceId`, only if it is well formed and belongs
@@ -377,6 +401,17 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
   } satisfies Record<string, RemoteCapability>,
 ));
 
+/** Operations on the host itself, each with the one permission it requires. */
+const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = Object.freeze(Object.assign(
+  Object.create(null) as Record<string, RemoteHostPermission>,
+  { 'repository.prepare': 'prepare-repository', 'repository.cancelPrepare': 'prepare-repository' } satisfies Record<string, RemoteHostPermission>,
+));
+
+/** The permission a host operation requires, or undefined for any other operation. */
+export function remoteHostOperationPermission(operation: string): RemoteHostPermission | undefined {
+  return Object.hasOwn(REMOTE_HOST_OPERATIONS, operation) ? REMOTE_HOST_OPERATIONS[operation] : undefined;
+}
+
 /** Absent params mean none. `null` is refused: every engine handler reads
  * an object. */
 const paramsRecord = (params: unknown): Record<string, unknown> | null =>
@@ -414,7 +449,7 @@ const REMOTE_OPERATION_PARAMS: Readonly<Record<string, ParamsLimit>> = Object.fr
 /** Whether the params fit the operation's limits. Unregistered operations
  * never fit. */
 export function remoteOperationParamsAllowed(operation: string, params: unknown): boolean {
-  if (!Object.hasOwn(REMOTE_OPERATIONS, operation)) return false;
+  if (!operationAuthority(operation)) return false;
   const record = paramsRecord(params);
   if (!record) return false;
   return Object.hasOwn(REMOTE_OPERATION_PARAMS, operation) ? REMOTE_OPERATION_PARAMS[operation](record) : true;
@@ -427,13 +462,26 @@ export function remoteOperationCapability(operation: string): RemoteCapability |
   return Object.hasOwn(REMOTE_OPERATIONS, operation) ? REMOTE_OPERATIONS[operation] : undefined;
 }
 
+const operationAuthority = (operation: string): RemoteCapability | RemoteHostPermission | undefined =>
+  remoteOperationCapability(operation) ?? remoteHostOperationPermission(operation);
+
 /** Workspace creation targets a repository, because its workspace does not
- * exist yet; every other operation targets an existing workspace. */
+ * exist yet; a host operation targets the host, because its repository may
+ * not; every other operation targets an existing workspace. */
 export const RemoteDestinationSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('host'), hostId: uuid }).strict(),
   z.object({ kind: z.literal('workspace'), hostId: uuid, workspaceId: uuid }).strict(),
   z.object({ kind: z.literal('repository'), hostId: uuid, repositoryId }).strict(),
 ]);
 export type RemoteDestination = z.infer<typeof RemoteDestinationSchema>;
+
+/** The one destination kind each operation takes, or undefined for one no host offers. */
+export function remoteOperationDestination(operation: string): RemoteDestination['kind'] | undefined {
+  const authority = operationAuthority(operation);
+  if (!authority) return undefined;
+  if (authority === 'prepare-repository') return 'host';
+  return authority === 'create-workspace' ? 'repository' : 'workspace';
+}
 
 const DIGEST = /^[0-9a-f]{64}$/;
 
@@ -514,8 +562,9 @@ export function canonicalRemoteJson(value: unknown): string {
 
 /** What the host resolved the destination to when it admitted the operation:
  * the repository, and for a workspace destination the native workspace and
- * binding generation. */
+ * binding generation, or the host itself. */
 export const RemoteResolvedTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('host') }).strict(),
   z.object({
     kind: z.literal('workspace'), repositoryId,
     nativeWorkspaceId: z.string().regex(NATIVE_WORKSPACE_ID), bindingGeneration: epoch,
@@ -524,10 +573,12 @@ export const RemoteResolvedTargetSchema = z.discriminatedUnion('kind', [
 ]);
 export type RemoteResolvedTarget = z.infer<typeof RemoteResolvedTargetSchema>;
 
-const sameTarget = (a: RemoteResolvedTarget, b: RemoteResolvedTarget) =>
-  a.kind === b.kind && a.repositoryId === b.repositoryId &&
-  (a.kind === 'repository' || (b.kind === 'workspace' &&
-    a.nativeWorkspaceId === b.nativeWorkspaceId && a.bindingGeneration === b.bindingGeneration));
+const sameTarget = (a: RemoteResolvedTarget, b: RemoteResolvedTarget) => {
+  if (a.kind === 'host' || b.kind === 'host') return a.kind === b.kind;
+  return a.kind === b.kind && a.repositoryId === b.repositoryId &&
+    (a.kind === 'repository' || (b.kind === 'workspace' &&
+      a.nativeWorkspaceId === b.nativeWorkspaceId && a.bindingGeneration === b.bindingGeneration));
+};
 
 /** What a finished operation returned, kept so a retry replays it instead of
  * running the work again. Plain JSON only; the host bounds its size. */
@@ -562,7 +613,7 @@ export interface RemoteOperationLedger {
 }
 
 export type RemoteReconciliation =
-  | { action: 'execute'; receipt: RemoteOperationReceipt; target: RemoteResolvedTarget; capability: RemoteCapability }
+  | { action: 'execute'; receipt: RemoteOperationReceipt; target: RemoteResolvedTarget; capability: RemoteCapability | RemoteHostPermission }
   | { action: 'replay'; receipt: RemoteOperationReceipt }
   | { action: 'report-unknown'; receipt: RemoteOperationReceipt }
   | { action: 'reject'; reason: RemoteDenial };
@@ -623,6 +674,7 @@ type AuthorizationContext = Pick<RemoteOperationAcceptance, 'authenticated' | 'g
 async function resolveTarget(request: RemoteOperationRequest, accept: AuthorizationContext): Promise<Resolved> {
   const { destination } = request;
   if (destination.hostId !== accept.authenticated.hostId) return { ok: false, reason: 'wrong-host' };
+  if (destination.kind === 'host') return { ok: true, target: { kind: 'host' } };
   if (destination.kind === 'repository')
     return { ok: true, target: { kind: 'repository', repositoryId: destination.repositoryId } };
   const binding = trustedBinding(await accept.binding(destination.workspaceId), destination, accept.authenticated.profileId);
@@ -638,12 +690,17 @@ async function resolveTarget(request: RemoteOperationRequest, accept: Authorizat
 
 async function authorizeAcceptance(
   request: RemoteOperationRequest,
-  capability: RemoteCapability,
+  authority: RemoteCapability | RemoteHostPermission,
   accept: AuthorizationContext,
 ): Promise<Resolved> {
   const resolved = await resolveTarget(request, accept);
   if (!resolved.ok) return resolved;
-  const decision = authorizeRemote(await accept.grant(), accept.authenticated, resolved.target.repositoryId, capability, accept.now());
+  const { target } = resolved;
+  if ((authority === 'prepare-repository') !== (target.kind === 'host')) return { ok: false, reason: 'invalid-request' };
+  const grant = await accept.grant();
+  const decision = authority === 'prepare-repository' || target.kind === 'host'
+    ? authorizeRemoteHost(grant, accept.authenticated, 'prepare-repository', accept.now())
+    : authorizeRemote(grant, accept.authenticated, target.repositoryId, authority, accept.now());
   return decision.ok ? resolved : decision;
 }
 
@@ -651,7 +708,7 @@ async function authorizeAcceptance(
  * The host's acceptance boundary, in this order:
  *
  * 1. Validate the request; its principal must be the authenticated session's.
- * 2. Derive the capability from REMOTE_OPERATIONS; unknown operations fail,
+ * 2. Derive the capability or host permission from the operation tables; unknown operations fail,
  *    the destination kind must fit the operation, and the params must fit its
  *    limits.
  * 3. Resolve the repository and native workspace from the host's own binding
@@ -677,10 +734,9 @@ export async function acceptRemoteOperation(accept: RemoteOperationAcceptance): 
   const request = parsed.data;
   if (!samePrincipal(request.principal, accept.authenticated)) return { action: 'reject', reason: 'identity-changed' };
 
-  const capability = remoteOperationCapability(request.operation);
+  const capability = operationAuthority(request.operation);
   if (!capability) return { action: 'reject', reason: 'unknown-operation' };
-  if ((capability === 'create-workspace') !== (request.destination.kind === 'repository'))
-    return { action: 'reject', reason: 'invalid-request' };
+  if (request.destination.kind !== remoteOperationDestination(request.operation)) return { action: 'reject', reason: 'invalid-request' };
   if (!remoteOperationParamsAllowed(request.operation, accept.params)) return { action: 'reject', reason: 'invalid-request' };
 
   const before = await authorizeAcceptance(request, capability, accept);
@@ -733,7 +789,7 @@ export type RemoteOperationStatus =
   | { state: 'succeeded' | 'failed'; outcome: RemoteOperationOutcome };
 
 export type RemoteStatusLookup =
-  | { ok: true; status: RemoteOperationStatus; target: RemoteResolvedTarget; capability: RemoteCapability }
+  | { ok: true; status: RemoteOperationStatus; target: RemoteResolvedTarget; capability: RemoteCapability | RemoteHostPermission }
   | { ok: false; reason: RemoteDenial };
 
 export interface RemoteStatusRequest extends AuthorizationContext {
@@ -759,10 +815,9 @@ export async function lookupRemoteOperationStatus(lookup: RemoteStatusRequest): 
   const request = parsed.data;
   if (!samePrincipal(request.principal, lookup.authenticated)) return { ok: false, reason: 'identity-changed' };
 
-  const capability = remoteOperationCapability(request.operation);
+  const capability = operationAuthority(request.operation);
   if (!capability) return { ok: false, reason: 'unknown-operation' };
-  if ((capability === 'create-workspace') !== (request.destination.kind === 'repository'))
-    return { ok: false, reason: 'invalid-request' };
+  if (request.destination.kind !== remoteOperationDestination(request.operation)) return { ok: false, reason: 'invalid-request' };
   if (!remoteOperationParamsAllowed(request.operation, lookup.params)) return { ok: false, reason: 'invalid-request' };
 
   const resolved = await authorizeAcceptance(request, capability, lookup);
