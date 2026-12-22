@@ -175,7 +175,8 @@ describe("host.db upgrades from every schema version", () => {
   it("gives a schema 20 host no people, no wider access and nothing waiting", () => {
     const { db, controllerId } = peopled();
     for (const table of ["host_directory", "remote_workspace_access", "remote_workspace_shares", "host_repository_projects", "host_workspace_refs",
-      "host_device_consents", "host_prompt_states", "host_prompt_queue", "host_prompt_pauses", "host_transcript_senders", "host_people", "host_turn_payers", "host_running", "host_clone_key"])
+      "host_device_consents", "host_prompt_states", "host_prompt_queue", "host_prompt_pauses", "host_transcript_senders", "host_people", "host_turn_payers", "host_running", "host_clone_key",
+      "host_directory_devices", "host_repository_github"])
       expect(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT repositories, grant_epoch, revoked_at FROM host_controllers WHERE controller_id = ?").get(controllerId))
       .toEqual({ repositories: '{"web":["read"]}', grant_epoch: 1, revoked_at: null });
@@ -255,16 +256,17 @@ describe("host.db upgrades from every schema version", () => {
   it("never takes a directory, its key or a workspace's access back, and releases a host only without devices", () => {
     const { db, controllerId } = peopled();
     const key = "A".repeat(43), other = "B".repeat(43);
-    db.prepare("INSERT INTO host_directory (singleton, machine_id, key_sequence, key, enrolled_at) VALUES (1, ?, 2, ?, 1)").run(randomUUID(), key);
+    db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, 'https://api.example.test', 2, ?, 1)").run(randomUUID(), key);
     const set = (change: string, ...values: unknown[]) => db.prepare(`UPDATE host_directory SET ${change}`).run(...values);
     set("revision = 5, document = '{}', age_ms = 0, age_at = 1");
     expect(() => set("revision = 4")).toThrow("never go back");
     expect(() => set("revision = NULL, document = NULL")).toThrow("never go back");
     expect(() => set("key_sequence = 1")).toThrow("never go back");
     expect(() => set("key = ?", other)).toThrow("never go back");
+    expect(() => set("origin = 'https://other.example.test'")).toThrow("never go back");
     set("key_sequence = 3, key = ?", other);
     set("revision = 6, age_ms = NULL, age_at = NULL");
-    expect(() => db.prepare("INSERT OR REPLACE INTO host_directory (singleton, machine_id, key_sequence, key, enrolled_at) VALUES (1, ?, 1, ?, 1)").run(randomUUID(), key))
+    expect(() => db.prepare("INSERT OR REPLACE INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, 'https://api.example.test', 1, ?, 1)").run(randomUUID(), key))
       .toThrow("already enrolled");
     expect(() => db.prepare("DELETE FROM host_directory").run()).toThrow("End every device");
 
@@ -281,6 +283,29 @@ describe("host.db upgrades from every schema version", () => {
 
     db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = 2 WHERE controller_id = ?").run(controllerId);
     db.prepare("DELETE FROM host_directory").run();
+    db.prepare("DELETE FROM remote_workspace_access").run();
+  });
+
+  it("keeps the GitHub repository its owner named, as one owner and one name", () => {
+    const { db } = peopled();
+    const set = (project: string) => db.prepare("INSERT OR REPLACE INTO host_repository_github VALUES ('web', ?, 1)").run(project);
+    for (const project of ["withso/zeros", "withso/.github", "a/b"]) set(project);
+    for (const project of ["zeros", "/zeros", "withso/", "withso/a/b", "withso/ze ros", "-withso/zeros", "https://github.com/a/b", "withso/zeros?x"])
+      expect(() => set(project), project).toThrow(/CHECK/);
+    expect(() => db.prepare("INSERT INTO host_repository_github VALUES ('unknown', 'withso/zeros', 1)").run()).toThrow(/FOREIGN KEY/);
+  });
+
+  it("asks only a control plane named by its origin alone, over HTTPS or on this computer", () => {
+    const { db } = peopled();
+    const enroll = (origin: string) => db.transaction(() => {
+      db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, ?, 1, ?, 1)").run(randomUUID(), origin, "A".repeat(43));
+      throw new Error("kept nothing");
+    })();
+    for (const origin of ["https://api.example.test", "https://api.example.test:8443", "http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000"])
+      expect(() => enroll(origin), origin).toThrow("kept nothing");
+    for (const origin of ["http://api.example.test", "https://", "https://api.example.test/", "https://api.example.test/v1", "https://api.example.test?x", "https://api.example.test#x",
+      "https://me@api.example.test", "https://API.example.test", "http://127.0.0.1.example.test:80", "http://localhost.example.test:80", "http://127.0.0.1:4000/x"])
+      expect(() => enroll(origin), origin).toThrow(/CHECK/);
   });
 
   it("ends what the owner allowed a device with that device's access, and allows an unpaired one nothing", () => {

@@ -1,5 +1,5 @@
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
-import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
+import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
@@ -123,8 +123,8 @@ export const HOST_READ_PARAMS = {
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),
   "chats.summariesForFolder": z.strictObject({ excludeChatId: uuid.optional() }),
   "messages.search": RemoteMessageSearchParamsSchema,
-  /** The workspace's uncommitted changes against HEAD, bounded in files and bytes. */
-  "git.diff": EmptyParams,
+  /** The workspace's uncommitted changes against HEAD, or one file's, bounded in files and bytes. */
+  "git.diff": z.strictObject({ path: checkoutPath.optional() }),
   /** The host-owned transcript of one chat in the workspace, newest last. */
   "messages.window": z.object({
     chatId: uuid,

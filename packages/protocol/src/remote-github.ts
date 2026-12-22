@@ -1,0 +1,81 @@
+import { z } from 'zod';
+import { RemoteDeviceKeySchema } from './remote-pairing';
+
+/**
+ * GitHub access for one push or fetch on an enrolled host. The device signs
+ * what its person asked for, the host adds its own signature, and the control
+ * plane answers with a token for that one repository. A host can therefore
+ * never reach GitHub as someone who did not ask.
+ */
+
+const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
+const b64url = (bytes: number) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${Math.ceil((bytes * 4) / 3)}}$`));
+
+export const REMOTE_GITHUB_CONTEXTS = Object.freeze({
+  intent: 'zeros.remote.github.v1/intent',
+  request: 'zeros.remote.github.v1/request',
+});
+/** How far a device's clock may be off, and so how long a host can hold an unused intent. */
+export const REMOTE_GITHUB_INTENT_AGE_MS = 5 * 60_000;
+/** The control plane revokes the token by then, whether or not the host used it. */
+export const REMOTE_GITHUB_TOKEN_MS = 10 * 60_000;
+
+/** `owner/name` as GitHub writes it. `owner/.github` is one. */
+export const RemoteGithubProjectSchema = z.string().max(140)
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/).refine(value => !/\.(?:git)?$/i.test(value));
+
+/**
+ * `project` is the one the host names in `workspace.access`, and only after
+ * this device's person agreed to it for that repository on that host: a host
+ * could otherwise name any repository they can reach. A new name asks again.
+ */
+export const RemoteGithubIntentSchema = z.strictObject({
+  format: z.literal(1), hostId: uuid, profileId: uuid,
+  /** The operation it travels with. The control plane answers each one once. */
+  operationId: uuid,
+  use: z.enum(['push', 'fetch']), project: RemoteGithubProjectSchema,
+  at: z.int().nonnegative(),
+});
+export type RemoteGithubIntent = z.infer<typeof RemoteGithubIntentSchema>;
+
+/** The intent's exact text, and the pairing's device key over `<context>\0<text>`. */
+export const RemoteSignedIntentSchema = z.strictObject({
+  payload: z.string().min(2).max(1024), deviceKey: RemoteDeviceKeySchema, signature: b64url(64),
+});
+export type RemoteSignedIntent = z.infer<typeof RemoteSignedIntentSchema>;
+
+/** Sent as `RemoteSignedText`, signed by the host's key, as a directory request is. */
+export const RemoteGithubRequestSchema = z.strictObject({
+  format: z.literal(1), hostId: uuid, profileId: uuid, intent: RemoteSignedIntentSchema,
+});
+export type RemoteGithubRequest = z.infer<typeof RemoteGithubRequestSchema>;
+
+/**
+ * A refusal is the control plane's or GitHub's decision about this person.
+ * `not-allowed`: a member without Push on this machine; the host answers
+ * `capability-not-granted`, since `not-a-member` makes an app delete what it
+ * saved. A personal machine has no projects, and its owner may always ask. An
+ * outage, a rate limit or a repeated operation is an HTTP error instead, and
+ * the host answers `github-unavailable`: it must never read as lost access.
+ */
+export const RemoteGithubReplySchema = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('token'), token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/),
+    expiresInMs: z.int().positive().max(REMOTE_GITHUB_TOKEN_MS),
+  }),
+  z.strictObject({ state: z.literal('refused'), reason: z.enum(['not-a-member', 'not-allowed', 'github-app-required', 'repository-refused', 'device-clock-wrong']) }),
+]);
+export type RemoteGithubReply = z.infer<typeof RemoteGithubReplySchema>;
+
+export const remoteGithubSigned = (context: keyof typeof REMOTE_GITHUB_CONTEXTS, payload: string) =>
+  new TextEncoder().encode(`${REMOTE_GITHUB_CONTEXTS[context]}\0${payload}`);
+
+/** The signed intent, only if it says exactly what this device asked this host for. The signature is checked separately. */
+export function remoteGithubIntent(signed: RemoteSignedIntent, asked: Omit<RemoteGithubIntent, 'format' | 'at'> & { deviceKey: string }): RemoteGithubIntent | null {
+  let value: unknown;
+  try { value = JSON.parse(signed.payload); } catch { return null; }
+  const parsed = RemoteGithubIntentSchema.safeParse(value);
+  if (!parsed.success || signed.deviceKey !== asked.deviceKey) return null;
+  const intent = parsed.data;
+  return (['hostId', 'profileId', 'operationId', 'use', 'project'] as const).every(name => intent[name] === asked[name]) ? intent : null;
+}

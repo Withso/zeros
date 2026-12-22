@@ -972,6 +972,10 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TABLE host_directory (
         singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
         machine_id   TEXT NOT NULL CHECK (machine_id = lower(machine_id)),
+        -- The control plane that signs it, as an origin: no path, query or login.
+        origin       TEXT NOT NULL CHECK (length(origin) BETWEEN 8 AND 300 AND origin = lower(origin)
+          AND (origin GLOB 'https://?*' OR origin GLOB 'http://127.0.0.1:[0-9]*' OR origin GLOB 'http://localhost:[0-9]*' OR origin GLOB 'http://[[]::1]:[0-9]*')
+          AND substr(origin, 9) NOT GLOB '*[/?#@ ]*'),
         key_sequence INTEGER NOT NULL CHECK (key_sequence > 0),
         key          TEXT NOT NULL CHECK (length(key) = 43),
         revision     INTEGER CHECK (revision > 0),
@@ -984,7 +988,7 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         CHECK ((age_ms IS NULL) = (age_at IS NULL))
       );
       CREATE TRIGGER host_directory_forward BEFORE UPDATE ON host_directory
-        WHEN NEW.machine_id IS NOT OLD.machine_id OR NEW.enrolled_at IS NOT OLD.enrolled_at OR NEW.key_sequence < OLD.key_sequence
+        WHEN NEW.machine_id IS NOT OLD.machine_id OR NEW.origin IS NOT OLD.origin OR NEW.enrolled_at IS NOT OLD.enrolled_at OR NEW.key_sequence < OLD.key_sequence
           OR (NEW.key_sequence = OLD.key_sequence AND NEW.key IS NOT OLD.key)
           OR (OLD.revision IS NOT NULL AND (NEW.revision IS NULL OR NEW.revision < OLD.revision))
         BEGIN SELECT RAISE(ABORT, 'A directory and its key never go back'); END;
@@ -996,6 +1000,13 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TRIGGER host_directory_released BEFORE DELETE ON host_directory
         WHEN EXISTS (SELECT 1 FROM host_controllers WHERE revoked_at IS NULL)
         BEGIN SELECT RAISE(ABORT, 'End every device''s access before this host is released'); END;
+
+      -- Device keys a directory here ever listed. Only one of these can have been
+      -- removed; any other is new, and its app must keep what it saved.
+      CREATE TABLE host_directory_devices (
+        device_key TEXT PRIMARY KEY CHECK (length(device_key) = 43),
+        listed_at  INTEGER NOT NULL
+      ) WITHOUT ROWID;
 
       -- The last name this host knew for each account it met, kept after that
       -- person leaves, so what they made, own or wrote can still be read.
@@ -1010,6 +1021,15 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         repository_id TEXT PRIMARY KEY REFERENCES host_repositories(repository_id),
         project_id    TEXT NOT NULL CHECK (project_id = lower(project_id)),
         placed_at     INTEGER NOT NULL
+      ) WITHOUT ROWID;
+
+      -- The GitHub repository the host's owner said this is. Never read from Git's
+      -- own settings, which anything running in a checkout can change.
+      CREATE TABLE host_repository_github (
+        repository_id TEXT PRIMARY KEY REFERENCES host_repositories(repository_id),
+        project       TEXT NOT NULL CHECK (length(project) BETWEEN 3 AND 140 AND project GLOB '[A-Za-z0-9]*/?*'
+          AND project NOT GLOB '*[^A-Za-z0-9._/-]*' AND project NOT GLOB '*/*/*'),
+        confirmed_at  INTEGER NOT NULL
       ) WITHOUT ROWID;
 
       -- Who made, owns and may see a workspace, written with the workspace's
@@ -1031,7 +1051,9 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
           OR NEW.creator_controller IS NOT OLD.creator_controller OR NEW.revision <> OLD.revision + 1
           OR NEW.owner_revision <> OLD.owner_revision + (NEW.owner_account IS NOT OLD.owner_account)
         BEGIN SELECT RAISE(ABORT, 'A workspace''s access changes one revision at a time'); END;
+      -- Releasing the host forgets whose each one was, so it can be enrolled again.
       CREATE TRIGGER remote_workspace_access_kept BEFORE DELETE ON remote_workspace_access
+        WHEN EXISTS (SELECT 1 FROM host_directory)
         BEGIN SELECT RAISE(ABORT, 'A workspace keeps its owner'); END;
       -- 'since': the workspace's revision when this person was added, so being
       -- removed and added again is never the same access.

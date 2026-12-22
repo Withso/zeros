@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RemoteTranscriptTextSchema } from './remote-agents';
+import { RemoteGithubProjectSchema } from './remote-github';
 import { RemoteCapabilitySchema } from './remote-host';
 
 /**
@@ -33,6 +34,8 @@ export const RemoteAccessRevisionSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z
 /** `workspace.access`: only for a workspace this person may see. */
 export const RemoteWorkspaceAccessSchema = z.strictObject({
   workspaceId: uuid, accessRevision: RemoteAccessRevisionSchema,
+  /** The GitHub repository the host's owner named for it. Null: they named none, or nobody enrolled this host. */
+  github: RemoteGithubProjectSchema.nullable(),
   /** Null on a host nobody enrolled. */
   sharing: z.strictObject({
     /** Null on a personal machine: project rules don't apply there, and the device's own grant decides. */
@@ -134,13 +137,18 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'directory-required': 'This computer has not received its list of people yet. Try again when it is online.',
   'directory-expired': 'This computer has been offline too long to check who may use it. Connect it to the internet, then try again.',
   'isolation-unavailable': 'This computer can’t keep that separate from other people’s work, so only people its administrator trusts can use it.',
+  'full-terminal-required': 'This needs a full terminal, which the owner of this computer has not allowed for this device.',
   'owner-required': 'Only the owner of this workspace can change who sees it.',
   'access-changed': 'Who can see this workspace changed. Check it, then try again.',
   'workspace-limit': 'You have reached the number of workspaces you can have in this project on this computer.',
   'queue-full': 'This chat already has 32 waiting messages.',
   'payer-unavailable': 'The sign-in this chat uses is not available on this computer. Nothing was sent.',
   'git-actor-missing': 'Connect your GitHub account to Zeros so your commits here carry your name.',
-  'github-app-required': 'Connect the Zeros GitHub App to push from this computer.',
+  'github-app-required': 'Connect the Zeros GitHub App to use GitHub from this computer.',
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
+  'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
+  'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
+  'device-clock-wrong': 'This took too long, or the clock on this device is wrong. Try again.',
+  'github-not-set': 'The owner of this computer has not said which GitHub repository this is.',
 } as const;
 export type RemoteAuthorityRefusal = keyof typeof REMOTE_AUTHORITY_REFUSALS;
