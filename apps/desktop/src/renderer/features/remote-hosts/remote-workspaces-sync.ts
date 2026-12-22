@@ -119,10 +119,11 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   const bridge = new RemoteHostBridge({
     commands: runtime.commands,
     active: () => live && runtime.active(),
-    hostsChanged(hosts) {
+    hostsChanged(listed) {
+      const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;
-      retainCreates(new Set([...hosts].map(host => host.hostId)));
-      machines = [...hosts].filter(host => host.carrier !== "local")
+      retainCreates(new Set(hosts.map(host => host.hostId)));
+      machines = hosts.filter(host => host.carrier !== "local")
         .map(({ hostId, pairing, name, connected, reconnects, historyProhibited }) =>
           ({ hostId, pairing, name, connected, ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }) }));
       for (const listener of machineListeners) listener();
