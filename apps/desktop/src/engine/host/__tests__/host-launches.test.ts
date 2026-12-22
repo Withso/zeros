@@ -51,7 +51,7 @@ describe("everything that can start a program on an enrolled host", () => {
       const reply = await host.operate("arun", name, id, params);
       if (launch === null) expect(reply, name).not.toMatchObject({ reason: "isolation-unavailable" });
       else if (!name.startsWith("AGENT_SET_")) {
-        expect(reply, name).toEqual({ ok: false, reason: "isolation-unavailable" });
+        expect(reply, name).toEqual({ ok: false, started: false, reason: "isolation-unavailable" });
         expect(decision.asked, name).toContain(launch);
       }
     }
