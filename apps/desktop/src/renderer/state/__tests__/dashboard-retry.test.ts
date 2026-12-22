@@ -25,6 +25,7 @@ vi.mock("../../state/use-organization-projects", () => ({ useOrganizationProject
 vi.mock("../../state/use-folder-workspaces", () => ({ useFolderWorkspaces: (workspaces: unknown[]) => workspaces }));
 vi.mock("../../state/store", () => ({ useActivePage: () => "dashboard", useChats: () => [] }));
 vi.mock("../../features/team/team-store", () => ({
+  useTeams: () => ({ me: null }),
   useActiveOrganizationContext: () => ({
     organization: { id: "cloud-personal", name: "", isPersonal: true, workspaceCapabilities: { local: true, cloud: true } },
     accountSnapshotConfirmed: false,
