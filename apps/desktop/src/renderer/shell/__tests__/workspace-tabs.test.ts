@@ -893,6 +893,7 @@ describe("archived workspace filtering", () => {
       workspaceLabel(workspace("annex", { branch: "zeros/orchard-annex", title: null, parentWorkspaceId: "ws_parent" })),
     ).toBe("orchard-annex");
     expect(workspaceLabel(workspace("fresh", { title: null }))).toBe("Untitled");
+    expect(workspaceLabel(workspace("other", { title: null, placement: "remote", branch: "zeros/w-1" }))).toBe("zeros/w-1");
     expect(
       workspaceLabel(workspace("named", { title: "Annex chat", parentWorkspaceId: "ws_parent" })),
     ).toBe("Annex chat");
