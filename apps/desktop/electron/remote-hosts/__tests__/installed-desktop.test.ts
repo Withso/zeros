@@ -30,7 +30,7 @@ import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } 
 import { installOpenCode } from "./installed-opencode";
 import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
-import { handover } from "./relay-journey-handover";
+import { handover, pause } from "./relay-journey-handover";
 import { ownerJourney, type Questions } from "./live-shared-desktop";
 import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
 
@@ -114,7 +114,8 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       await exited;
       app = win = undefined;
     },
-    async signIn(account: { email: string; password: string }) {
+    async signIn(account: { email: string; password: string }, again = 2): Promise<void> {
+      await app!.evaluate(() => { delete (globalThis as { openedUrl?: string }).openedUrl; });
       await win!.getByRole("button", { name: "Sign in" }).first().click();
       const opened = () => app!.evaluate(() => (globalThis as { openedUrl?: string }).openedUrl);
       await expect.poll(opened, { timeout: 30_000 }).toBeTruthy();
@@ -126,7 +127,14 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
         await app!.evaluate(({ app }, url) => { app.emit("open-url", { preventDefault() {} }, url); }, link);
       } finally { await proxy.close(); }
       // A new account has no workspaces yet, so there is no Home to open.
-      await win!.getByText("My workspaces").first().waitFor({ timeout: 90_000 });
+      const home = win!.getByText("My workspaces").first();
+      // A busy server ends the attempt with a message and the button back. A person presses it again.
+      const failed = win!.getByRole("button", { name: "Sign in", exact: true }).first();
+      await home.or(failed.and(win!.locator(":enabled"))).first().waitFor({ timeout: 90_000 });
+      if (await home.isVisible()) return;
+      if (!again) throw new Error("Sign in failed");
+      await pause(2_000, AbortSignal.timeout(10_000));
+      return this.signIn(account, again - 1);
     },
     /** By the staff switch in Settings. Main still checks the account's role. */
     async turnOnRemote() {
