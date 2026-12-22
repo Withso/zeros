@@ -26,6 +26,7 @@ import {
 } from "../local-transcript-performance";
 import { remoteGuardGlobals } from "./remote-guard-harness";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
+import { RemoteHostBridge, type RemoteHostCommands } from "../../../platform/bridge/remote-host-bridge";
 
 const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let hydrateSource = "", reconcileSource = "", resetContextSource = "", prepareSource = "", cacheSubscriptionSource = "";
@@ -629,6 +630,31 @@ describe("a paired host's chat", () => {
     expect(h.read).not.toHaveBeenCalled();
     expect(h.pendingHydrates.has(chatId)).toBe(true);
     expect(slot(chatId)).toMatchObject({ transcriptState: "loading" });
+  });
+
+  it("shows its saved copy while its host is away, and the host's own messages once it is back", async () => {
+    const saved = { method: "history", messages: [{ id: "0", role: "user", text: "asked" }], before: null, shown: [{ msgId: "asked", createdAt: 3 }] };
+    const [, hostId] = chatId.split(":");
+    const commands = { history: vi.fn(async () => ({ ok: true, result: saved })) } as unknown as RemoteHostCommands;
+    const bridge = new RemoteHostBridge({ commands, active: () => true });
+    const report = (connected: boolean) => bridge.apply({ kind: "hosts", enabled: true, hosts: [{
+      hostId: hostId!, name: "Studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected, state: null,
+      grant: { repositories: { web: ["read"] } }, pairing: "p", savesHistory: true,
+    }] });
+    setRemoteRouter(bridge);
+    report(false);
+    const h = harness();
+    await h.hydrate(chatId);
+    await vi.waitFor(() => expect(slot(chatId)?.messages).toEqual([{ id: "asked", kind: "text", role: "user", text: "asked", createdAt: 3 }]));
+    expect(slot(chatId)).toMatchObject({ transcriptState: "loading", transcriptPresentation: { source: "cache" } });
+    expect(h.read).not.toHaveBeenCalled();
+    expect(localTranscriptCache.peek(chatId)).toBeFalsy();
+    report(true);
+    const reading = h.hydrate(chatId);
+    h.resolve({ messages: [user("asked"), agent("answered")], source: "local" });
+    await reading;
+    expect(slot(chatId)).toMatchObject({ transcriptState: "resident", transcriptPresentation: null });
+    expect(slot(chatId)?.messages.map(message => message.id)).toEqual(["asked", "answered"]);
   });
 
   it("reads nothing once the feature is off", async () => {

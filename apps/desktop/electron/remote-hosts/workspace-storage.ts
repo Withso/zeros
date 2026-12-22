@@ -16,6 +16,8 @@ const HISTORY_LIMIT = 32;
 const HISTORY_BYTES = 8 * 1024 * 1024;
 const HISTORY_AGE_MS = 30 * 24 * 60 * 60_000;
 const queueName = /^workspace-queue-([a-f0-9]{64})\.sealed$/;
+/** Present while the person keeps chats on this device. Without it nothing is saved or opened. */
+const HISTORY_KEPT = "workspace-saved-history";
 const HISTORY = "workspace-saved-history-";
 const historyName = /^workspace-saved-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
@@ -78,9 +80,17 @@ export function promptQueueKey(
 }
 
 const page = history.refine(result => result.method === "history");
-type HistoryPage = Extract<z.infer<typeof history>, { method: "history" }>;
 const time = z.int().nonnegative();
-const saved = z.strictObject({ scope: WorkspaceScopeSchema, page, savedAt: time, openUntil: time.optional() });
+const shownRows = z.array(z.strictObject({ msgId: z.string().min(1).max(1024), createdAt: time })).max(100).optional();
+/** `shown`: each message's id and time in the window, in the page's order. The page's own ids can't hold every such id. */
+export type SavedPage = Extract<z.infer<typeof history>, { method: "history" }> & { shown?: { msgId: string; createdAt: number }[] };
+export const SavedPageSchema = z.looseObject({ shown: shownRows }).transform(({ shown, ...value }, context): SavedPage => {
+  const parsed = page.safeParse(value);
+  if (parsed.success) return { ...parsed.data, ...(shown && { shown }) } as SavedPage;
+  context.addIssue({ code: "custom", message: "Not a page of messages" });
+  return z.NEVER;
+});
+const saved = z.strictObject({ scope: WorkspaceScopeSchema, page, shown: shownRows, savedAt: time, openUntil: time.optional() });
 
 async function protect<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
@@ -152,6 +162,15 @@ const placeOf = (scope: WorkspaceScope) =>
   scope.placement === "remote" ? scope.hostId : scope.placement === "cloud" ? scope.ownerId : scope.profileId;
 
 export interface StoredHistoryCache extends DeviceHistoryCache {
+  kept(): boolean;
+  /** Off also removes everything saved. */
+  keep(on: boolean): void;
+  /** Removes what is too old, or what turning it off left behind. */
+  tidy(): void;
+  read(scope: WorkspaceScope): Promise<SavedPage | null>;
+  store(scope: WorkspaceScope, page: SavedPage, options?: { openUntil?: number }): Promise<void>;
+  /** The host still allows a page already saved. */
+  renew(scope: WorkspaceScope, openUntil: number | undefined): Promise<void>;
   /** What is saved for an owner, also what no longer opens. One that can't be read is left out. */
   saved(owner: HistoryOwner): Promise<readonly WorkspaceScope[]>;
 }
@@ -404,14 +423,22 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
 
   // Only explicitly stored history is cached. Purge needs no Keychain and
   // invalidates even a first write still waiting for encryption.
+  const marker = path.join(root, HISTORY_KEPT);
+  const kept = () => readPrivateFile(marker) !== null;
+  const removeAll = (prefix: string) => {
+    for (const name of readdirSync(root)) if (name.startsWith(prefix)) remove(path.join(root, name));
+  };
   const cache: StoredHistoryCache = {
-    clear: owner => {
-      const prefix = historyPrefix(root, owner);
-      changeHistory(() => {
-        for (const name of readdirSync(root)) if (name.startsWith(prefix)) remove(path.join(root, name));
-      });
-    },
+    kept,
+    keep: on => changeHistory(() => {
+      if (on) return replace(marker, "kept");
+      remove(marker);
+      removeAll(HISTORY);
+    }),
+    tidy: () => changeHistory(() => kept() ? trim() : removeAll(HISTORY)),
+    clear: owner => changeHistory(() => removeAll(historyPrefix(root, owner))),
     saved: owner => protect(async () => {
+      if (!kept()) return [];
       changeHistory(() => trim());
       const prefix = historyPrefix(root, owner);
       const scopes: WorkspaceScope[] = [];
@@ -430,7 +457,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     }),
     read: scope => protect(async () => {
       const entry = record(scope, "history");
-      const value = readPrivateFile(entry.file);
+      const value = kept() ? readPrivateFile(entry.file) : null;
       if (value === null) return null;
       const opened = await entry.decode(value);
       const held = saved.parse(opened.data);
@@ -443,11 +470,22 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
         if (rotated) save(entry.file, rotated, held.savedAt);
         else remove(entry.file);
       });
-      return old || !opens(held) ? null : held.page as HistoryPage;
+      return old || !opens(held) ? null : { ...held.page, ...(held.shown && { shown: held.shown }) } as SavedPage;
     }),
-    store: (scope, input, { openUntil } = {}) => protect(async () => {
+    renew: (scope, openUntil) => protect(async () => {
+      const entry = record(scope, "history");
+      const value = kept() ? readPrivateFile(entry.file) : null;
+      if (value === null) return;
+      const { openUntil: before, ...held } = saved.parse((await entry.decode(value)).data);
+      if (before === openUntil) return;
+      const renewed = await entry.encode({ ...held, openUntil });
+      entry.verify();
+      changeHistory(() => { if (readPrivateFile(entry.file) === value) save(entry.file, renewed, held.savedAt); });
+    }),
+    store: (scope, { shown, ...input }, { openUntil } = {}) => protect(async () => {
+      if (!kept()) return;
       const savedAt = now();
-      const data = saved.parse({ scope, page: input, savedAt, openUntil });
+      const data = saved.parse({ scope, page: input, shown, savedAt, openUntil });
       const entry = record(scope, "history");
       const ticket = entry.file + ".pending";
       const nonce = randomUUID();
@@ -459,7 +497,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
         changeHistory(() => {
           if (readPrivateFile(ticket) !== nonce) return;
           remove(ticket);
-          if (value) {
+          if (value && kept()) {
             readPrivateFile(entry.file);
             save(entry.file, value, savedAt);
             trim(entry.file);
