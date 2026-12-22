@@ -58,7 +58,7 @@ function setup() {
   const refused = async () => ({ ok: false, reason: "not-available" });
   const resync = vi.fn(refused);
   const commands = {
-    open: async () => ({ ok: true, result: { scope: { ...scope } } }), read, resync, list: async () => ({ enabled: true, hosts: [view()] }), connect: refused,
+    open: async () => ({ ok: true, result: { scope: { ...scope } } }), operations: refused, read, resync, list: async () => ({ enabled: true, hosts: [view()] }), connect: refused,
     operate: refused, answer: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
   const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000_000 });

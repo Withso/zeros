@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
+import { REMOTE_BASE_OPERATIONS } from "@zeros/protocol/remote-operation-catalog";
 import type { WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { RuntimeClient } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
@@ -43,11 +44,15 @@ const view = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
 type Answer = { ok: boolean; reason?: string; result?: unknown };
 type Read = (operation: string, params: Record<string, unknown>) => Answer | Promise<Answer>;
 
-function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true, result: { scope: scope(), workspace: row } }))) {
+/** `revisions`: what a host with a list of its operations says of each; null for one from before the list. */
+function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true, result: { scope: scope(), workspace: row } })), revisions: Record<string, number> | null = null) {
   const reads = vi.fn(async (_host: string, operation: string, _destination: unknown, params: Record<string, unknown>) => read(operation, params));
+  const catalog = vi.fn(async (): Promise<Answer> => revisions ? ok({ operations: REMOTE_BASE_OPERATIONS.map(operation =>
+    ({ operation, revision: revisions[operation] ?? 1, state: "available" })) }) : { ok: false, reason: "not-available" });
   const refused = vi.fn(async () => ({ ok: false, reason: "not-available" }));
   const commands = {
-    list: vi.fn(async () => ({ enabled: true, hosts: [view()] })), open, read: reads, connect: refused, operate: refused, answer: refused, pending: refused,
+    list: vi.fn(async () => ({ enabled: true, hosts: [view()] })), open, connect: refused,
+    read: reads, operations: catalog, operate: refused, answer: refused, pending: refused,
     resync: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
   const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000 });
@@ -60,7 +65,7 @@ function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true
   const openPeer = vi.fn(async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>;
   runtime = new WorkspaceRuntimeClient({ open: openPeer, workspaces: () => [] });
   elsewhere = () => [nativeInvoke, ...local, openPeer as never];
-  return { bridge, reads, open, runtime };
+  return { bridge, reads, open, catalog, runtime };
 }
 let runtime: WorkspaceRuntimeClient;
 let elsewhere: () => ReturnType<typeof vi.fn>[];
@@ -169,6 +174,100 @@ describe("Git", () => {
     ] });
     expect(await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", filePath: "a.ts" })).toEqual({ hunks: [], patch: patchA });
     await expect(bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", filePath: "b.ts" })).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+  });
+
+  describe("on a host that answers for one file and pages its status", () => {
+    const REVISIONS = { "git.diff": 2, "git.status": 2 };
+    const LIMIT = 256 * 1024;
+    type Changed = { path: string; index: string; worktree: string; patch?: string };
+    /** As the host serves it: 200 files and 256 KB at most, for the whole checkout or for one file. */
+    const host = (changed: () => Changed[], fingerprint = () => digest): Read => (operation, { path, offset = 0, limit = 200 }) => {
+      const at = offset as number, files = changed();
+      if (operation === "git.status") return ok({
+        indexFingerprint: fingerprint(), files: files.slice(at, at + (limit as number)).map(({ patch: _, ...file }) => file), truncated: at + (limit as number) < files.length,
+      });
+      expect(operation).toBe("git.diff");
+      const asked = files.filter(file => path === undefined || file.path === path);
+      const patch = asked.map(patchOf).join("");
+      return ok({ files: asked.slice(0, 200).map(file => ({ path: file.path, additions: 1, deletions: 1 })), patch: patch.slice(0, LIMIT), truncated: asked.length > 200 || patch.length > LIMIT });
+    };
+    const patchOf = ({ path, patch }: Changed) => `diff --git a/${path} b/${path}\n${patch ?? "@@ -1 +1 @@\n-old\n+new\n"}`;
+    const many = (count: number): Changed[] => Array.from({ length: count }, (_, n) => ({ path: `src/${String(n).padStart(4, "0")}.ts`, index: " ", worktree: "M" }));
+    const summary = async () => (await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", rawPatch: true })).files!;
+    const patch = async (filePath: string) => (await bridgeGitDiff(runtime, { workspaceId: key, mode: "worktree-vs-head", filePath, rawPatch: true })).patch;
+
+    it("opens a one-line change beside a large lock file, and says only the lock file is too large", async () => {
+      const changed = [{ path: "package-lock.json", index: " ", worktree: "M", patch: "+x\n".repeat(LIMIT) }, { path: "src/app.ts", index: " ", worktree: "M" }];
+      const { reads } = setup(host(() => changed), undefined, REVISIONS);
+      expect((await summary()).map(file => file.path)).toEqual(["package-lock.json", "src/app.ts"]);
+      reads.mockClear();
+      expect(await patch("src/app.ts")).toBe(patchOf(changed[1]!));
+      expect(reads.mock.calls.map(call => [call[1], call[3]])).toEqual([["git.diff", { path: "src/app.ts" }]]);
+      await expect(patch("package-lock.json")).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+      expect(await patch("src/same.ts")).toBe("");
+    });
+
+    it("reaches every one of 201 files, and of 1,500", async () => {
+      for (const count of [201, 1_500]) {
+        const changed = many(count);
+        setup(host(() => changed), undefined, REVISIONS);
+        const { unstaged } = await bridgeGitStatus(runtime, key);
+        expect(unstaged.map(file => file.path)).toEqual(changed.map(file => file.path));
+        const files = await summary();
+        expect(files.map(file => file.path)).toEqual(changed.map(file => file.path));
+        // The host counted lines in the first 200 only.
+        expect(files.map(file => file.lineCountsKnown !== false)).toEqual(changed.map((_, n) => n < 200));
+        expect(await patch(changed.at(-1)!.path)).toBe(patchOf(changed.at(-1)!));
+        runtime.dispose();
+        setRemoteRouter(null);
+      }
+    });
+
+    it("starts the list again when it changed between two pages, and never shows one with a hole", async () => {
+      let changed = many(450), asked = 0;
+      const { reads } = setup(host(() => changed), undefined, REVISIONS);
+      const answer = reads.getMockImplementation()!;
+      reads.mockImplementation(async (...call) => {
+        const result = await answer(...call);
+        asked += 1;
+        if (asked === 1) changed = changed.slice(3);
+        return result;
+      });
+      expect((await bridgeGitStatus(runtime, key)).unstaged).toHaveLength(447);
+      runtime.dispose();
+      setRemoteRouter(null);
+
+      let count = 0;
+      setup(host(() => many(450), () => String(count++ % 10).repeat(64)), undefined, REVISIONS);
+      await expect(bridgeGitStatus(runtime, key)).rejects.toMatchObject({ code: "REMOTE_REFUSED" });
+    });
+
+    it("leaves out a file added and deleted again, which has no change to show", async () => {
+      const changed = [...many(201), { path: "z.ts", index: "A", worktree: "D" }];
+      setup(host(() => changed), undefined, REVISIONS);
+      expect((await summary()).map(file => file.path)).not.toContain("z.ts");
+    });
+
+    it("asks once what the host offers, and asks an older host only what it knows", async () => {
+      for (const revisions of [null, {}]) {
+        const { reads, catalog } = setup(host(() => many(201)), undefined, revisions as Record<string, number> | null);
+        await expect(bridgeGitStatus(runtime, key)).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+        await expect(summary()).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+        await expect(patch("src/0001.ts")).rejects.toMatchObject({ code: "REMOTE_TOO_LARGE" });
+        expect(reads.mock.calls.map(call => call[3])).toEqual([{ includeOperation: true }, {}, {}]);
+        expect(catalog).toHaveBeenCalledOnce();
+        runtime.dispose();
+        setRemoteRouter(null);
+      }
+    });
+
+    it("opens nothing when what the host offers can't be read, and asks again on the next request", async () => {
+      const { reads, catalog } = setup(host(() => many(1)), undefined, REVISIONS);
+      catalog.mockResolvedValueOnce({ ok: false, reason: "no-answer" });
+      await expect(bridgeGitStatus(runtime, key)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "no-answer" });
+      expect(reads).not.toHaveBeenCalled();
+      expect((await bridgeGitStatus(runtime, key)).unstaged).toHaveLength(1);
+    });
   });
 
   it("counts changes", async () => {

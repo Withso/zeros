@@ -86,6 +86,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
       list: async () => app.hosts(caller),
       connect: id => app.connect(caller, id),
       open: (...args) => app.openWorkspace(caller, ...args),
+      operations: id => app.read(caller, id, "session.operations", undefined, {}),
       read: (...args) => app.read(caller, ...args),
       operate: (...args) => app.operate(caller, ...args),
       checkStatus: (...args) => app.checkStatus(caller, ...args),
@@ -229,11 +230,23 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const chat = { chatId: randomUUID(), title: "Scoped turn", agentId: "opencode" };
       const otherKey = remoteScopedId(destination, chat.chatId);
       expect(await scoped.bridge.operate(destination, "chats.upsert", { chat })).toMatchObject({ ok: true });
+      const shown = async () => ((await scoped.bridge.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: otherKey, limit: 50 } })).result as {
+        messages: { msgId: string }[] }).messages.map(message => message.msgId);
+      expect(await shown()).toEqual([]);
       const prompt = randomUUID();
       const started = await scoped.bridge.operate(destination, "AGENT_PROMPT", { chatId: chat.chatId, prompt });
       expect(started.ok).toBe(true);
       await expect.poll(async () => (await scoped.bridge.messages(otherKey)).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
       const transcript = await scoped.bridge.messages(otherKey);
+      const historyReads = vi.spyOn(scoped.app, "read");
+      const rowIds = transcript.entries.slice(0, 2).map(({ seq }) => [hostId, other.workspaceId, 1, chat.chatId, seq].join(":"));
+      await expect.poll(shown).toEqual(rowIds);
+      historyReads.mockClear();
+      expect(await shown()).toEqual(rowIds);
+      expect(historyReads).not.toHaveBeenCalled();
+      historyReads.mockRestore();
+      expect((await scoped.app.read(caller, hostId, "session.operations", undefined, {})).result)
+        .toMatchObject({ operations: expect.arrayContaining([{ operation: "messages.window", revision: 1, state: "available" }]) });
       const otherTurn = transcript.entries[0]!.turnId;
       expect(started.result).toMatchObject({ turnId: otherTurn });
       expect(otherTurn).not.toBe(turnId);

@@ -62,6 +62,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
     list: vi.fn(async () => ({ enabled: true, hosts: [hostView()] })),
     connect: vi.fn(async () => ({ ok: true })),
     open: vi.fn(async (hostId: string, workspaceId: string) => ({ ok: true, result: { scope: scopeOf(hostId, workspaceId) } })),
+    operations: async () => ({ ok: false, reason: "not-available" }),
     // A new object each time, as main hands back what the host just said.
     read: vi.fn(async (_hostId: string, op: string, _destination?: unknown, params: Record<string, unknown> = {}) =>
       ({ ok: true, result: hostRead(op, (reads += 1), params) })),

@@ -13,6 +13,7 @@ import {
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
+import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
 import { forgetRemoteWorkspaces } from "./open-remote-workspace";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
@@ -24,6 +25,7 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   list: () => nativeInvoke<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>("remote_hosts_list"),
   connect: hostId => nativeInvoke<CallResult>("remote_hosts_connect", { hostId }),
   open: (hostId, workspaceId) => nativeInvoke<CallResult>("remote_hosts_open_workspace", { hostId, workspaceId }),
+  operations: hostId => nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation: REMOTE_OPERATION_CATALOG_READ, params: {} }),
   read: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation, ...(destination ? { destination } : {}), params }),
   operate: (hostId, operation, destination, params) =>

@@ -41,7 +41,7 @@ const row = { workspaceId: WS, branch: "zeros/fix", title: "Fix it", status: "re
 const read = vi.fn(async (_host: string, operation: string): Promise<{ ok: boolean; reason?: string; result?: unknown }> => operation === "workspace.get" ? { ok: true, result: row }
   : { ok: true, result: { chats: CHATS.map((chatId, n) => ({ chatId, title: `Chat ${n}`, agentId: "codex", updatedAt: n + 1 })) } });
 const commands = {
-  list: async () => ({ enabled: true, hosts: [host()] }), open: async () => ({ ok: true, result: { scope } }), read,
+  list: async () => ({ enabled: true, hosts: [host()] }), open: async () => ({ ok: true, result: { scope } }), read, operations: async () => ({ ok: false, reason: "not-available" }),
   resync: async () => ({ ok: true }), connect: vi.fn(),
 } as unknown as RemoteHostCommands;
 const opened = vi.fn();

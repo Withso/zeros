@@ -15,6 +15,8 @@ export interface PanelHost {
   /** Rejects with the host's refusal, or once access changed. */
   read<T>(operation: string, params?: Record<string, unknown>): Promise<T>;
   bindingGeneration(): Promise<number>;
+  /** The host serves this revision of an operation, whose params an older one would ignore or refuse. */
+  supports(operation: string, revision: number): Promise<boolean>;
   /** The names this window knows the host's shells by. */
   terminals(terminalIds: string[]): Promise<{ sessionId: string; exited?: true }[]>;
   transcripts: Pick<RemoteTranscripts, "latest">;
@@ -129,10 +131,46 @@ export async function readFile(host: PanelHost, path: string, includeVideo: bool
 const CHANGES = { A: "added", C: "added", D: "deleted", R: "renamed", M: "modified", T: "modified" } as const;
 const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
+type Status = {
+  indexFingerprint: string; files: { path: string; index: string; worktree: string }[]; truncated: boolean;
+  operation?: { kind: "merge" | "rebase" | "cherry-pick" | "revert" } | null;
+};
+const tooManyChanges = () => remoteTooLargeError("This workspace has too many changed files to show from another computer.");
+const STATUS_ATTEMPTS = 3;
+
+async function changedFiles(host: PanelHost, params: { includeOperation?: true } = {}): Promise<Status> {
+  if (!await host.supports("git.status", 2)) {
+    const current = await host.read<Status>("git.status", params);
+    if (current.truncated) throw tooManyChanges();
+    return current;
+  }
+  for (let attempt = 0; attempt < STATUS_ATTEMPTS; attempt += 1) {
+    const whole = await pagedStatus(host, params);
+    if (whole) return whole;
+  }
+  throw new RemoteRefusedError("failed");
+}
+
+/** Null when the list changed between two pages. Each page begins with the last file of the one before it, which shows a shift. */
+async function pagedStatus(host: PanelHost, params: { includeOperation?: true }): Promise<Status | null> {
+  const page = (offset: number) => host.read<Status>("git.status", { ...params, offset, limit: PAGE });
+  const first = await page(0);
+  const files = [...first.files];
+  for (let more = first.truncated; more;) {
+    const start = files.length - 1;
+    if (start < 0 || start >= FILE_LIMIT) throw tooManyChanges();
+    for (const next of await Promise.all(Array.from({ length: PAGES }, (_, n) => page(start + n * (PAGE - 1))))) {
+      if (!more) break;
+      if (next.indexFingerprint !== first.indexFingerprint || next.files[0]?.path !== files.at(-1)!.path) return null;
+      files.push(...next.files.slice(1));
+      more = next.truncated;
+    }
+  }
+  return { ...first, files };
+}
+
 export async function status(host: PanelHost, paths: string[] | undefined) {
-  type Status = { files: { path: string; index: string; worktree: string }[]; truncated: boolean; operation?: { kind: "merge" | "rebase" | "cherry-pick" | "revert" } | null };
-  const current = await host.read<Status>("git.status", { includeOperation: true });
-  if (current.truncated) throw remoteTooLargeError("This workspace has too many changed files to show from another computer.");
+  const current = await changedFiles(host, { includeOperation: true });
   const files = paths ? current.files.filter(file => paths.includes(file.path)) : current.files;
   const conflicted = files.filter(file => CONFLICTS.has(file.index + file.worktree));
   const side = (column: "index" | "worktree") => files.flatMap(file => {
@@ -145,22 +183,38 @@ export async function status(host: PanelHost, paths: string[] | undefined) {
   };
 }
 
+type Diff = { files: { path: string; additions: number | null; deletions: number | null }[]; patch: string; truncated: boolean };
+const tooLargeChange = () => remoteTooLargeError("This change is too large to show from another computer.");
+
 export async function diff(host: PanelHost, filePath: string | undefined) {
-  type Diff = { files: { path: string; additions: number | null; deletions: number | null }[]; patch: string; truncated: boolean };
+  if (filePath !== undefined && await host.supports("git.diff", 2)) {
+    const change = await host.read<Diff>("git.diff", { path: filePath });
+    if (change.truncated) throw tooLargeChange();
+    return { hunks: [], patch: change.patch };
+  }
   const current = await host.read<Diff>("git.diff");
-  if (current.truncated && current.files.length >= PAGE) throw remoteTooLargeError("This workspace has too many changed files to show from another computer.");
+  const cut = current.truncated && current.files.length >= PAGE;
   if (filePath === undefined) {
     if (!current.truncated) return { hunks: [], patch: current.patch };
-    return { hunks: [], summary: true, files: current.files.map(({ path, additions, deletions }) => ({
+    const files = current.files.map(({ path, additions, deletions }) => ({
       path, status: "modified" as const, additions: additions ?? 0, deletions: deletions ?? 0, binary: additions === null,
-    })) };
+    }));
+    if (!cut) return { hunks: [], summary: true, files };
+    if (!await host.supports("git.status", 2)) throw tooManyChanges();
+    // A file added and then deleted again has no change since the last commit.
+    const listed = new Set(files.map(file => file.path));
+    const rest = (await changedFiles(host)).files.filter(file => !listed.has(file.path) && !(file.index === "A" && file.worktree === "D"));
+    return { hunks: [], summary: true, files: [...files, ...rest.map(({ path }) => ({
+      path, status: "modified" as const, additions: 0, deletions: 0, binary: false, lineCountsKnown: false as const,
+    }))] };
   }
+  if (cut) throw tooManyChanges();
   // Git writes both lists in one order, and only a file's header starts a line this way.
   const patches = current.patch.split(/^(?=diff --git )/m).filter(Boolean);
   const at = current.files.findIndex(file => file.path === filePath);
   if (at < 0) return { hunks: [], patch: "" };
   const whole = current.truncated ? at < patches.length - 1 : patches.length === current.files.length;
-  if (!whole) throw remoteTooLargeError("This change is too large to show from another computer.");
+  if (!whole) throw tooLargeChange();
   return { hunks: [], patch: patches[at] };
 }
 

@@ -73,7 +73,8 @@ beforeEach(() => {
     active: () => true, now: () => 1_000,
     commands: {
       list: no, connect: no, answer: no, pending: no, resync: no, uncertain: no, checkStatus: no, retry: no, dismiss: no,
-      open: vi.fn(async () => ({ ok: true, result: { scope, workspace: row } })), read: computer.read, operate: computer.operate,
+      open: vi.fn(async () => ({ ok: true, result: { scope, workspace: row } })), operations: async () => ({ ok: false, reason: "not-available" }),
+      read: computer.read, operate: computer.operate,
     } as unknown as RemoteHostCommands,
   });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });

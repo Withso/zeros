@@ -339,6 +339,8 @@ export interface DiffFileSummary extends FileChange {
   additions: number;
   deletions: number;
   binary: boolean;
+  /** Set when nothing counted this file's lines: 0 says nothing then. */
+  lineCountsKnown?: false;
 }
 
 export interface Hunk {

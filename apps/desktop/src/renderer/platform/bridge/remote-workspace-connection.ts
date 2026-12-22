@@ -26,7 +26,7 @@ export class RemoteWorkspaceConnection {
   private sent: Promise<CallResult> | undefined;
 
   constructor(
-    private readonly commands: Pick<RemoteHostCommands, "open" | "read" | "operate">,
+    private readonly commands: Pick<RemoteHostCommands, "open" | "operations" | "read" | "operate">,
     private readonly target: RemoteWorkspaceTarget,
     /** Checked again before each read leaves: opening takes a while. */
     private readonly current: () => boolean,
@@ -36,6 +36,11 @@ export class RemoteWorkspaceConnection {
   async scope(): Promise<RemoteScope | { reason: string }> {
     const opened = await this.connect();
     return "reason" in opened ? opened : opened.scope;
+  }
+
+  async supports(operation: string, revision: number): Promise<{ supported: boolean } | { reason: string }> {
+    const opened = await this.connect();
+    return "reason" in opened ? opened : { supported: !opened.client.supports(operation, revision) };
   }
 
   async read(operation: string, params: Record<string, unknown>): Promise<CallResult> {
@@ -89,16 +94,24 @@ export class RemoteWorkspaceConnection {
     const parsed = WorkspaceScopeSchema.safeParse((answer.result as { scope?: unknown } | undefined)?.scope);
     const scope = parsed.data;
     if (scope?.placement !== "remote" || scope.hostId !== this.target.hostId || scope.workspaceId !== this.target.workspaceId) return failed("invalid-response");
+    let unread: string | undefined;
     const opened = await openWorkspaceOperations({
       connect: async hello => {
         const session = negotiateWorkspaceSession(hello, scope, ["operate", "status"]);
         return session.ok ? session.value : session;
       },
-      catalog: async () => null,
+      catalog: async () => {
+        const listed = await this.commands.operations(this.target.hostId);
+        if (listed.ok) return listed.result;
+        // A host from before the list: this device never asked it.
+        if (listed.reason === "not-available") return null;
+        unread = listed.reason;
+        throw new Error("The host's operations weren't read.");
+      },
       request: input => this.request(input),
       close: () => { this.closed = true; },
     }, scope, { sends: this.earlier });
-    if (!opened.ok) return failed(opened.code);
+    if (!opened.ok) return failed(unread ?? opened.code);
     this.open = opened.value;
     if (this.closed) opened.value.close();
     return { client: opened.value, scope };

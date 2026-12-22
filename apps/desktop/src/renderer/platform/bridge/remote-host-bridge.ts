@@ -89,6 +89,8 @@ export interface RemoteHostCommands {
   connect(hostId: string): Promise<CallResult>;
   /** A workspace's scope, which main reads from the host and its own session. */
   open(hostId: string, workspaceId: string): Promise<CallResult>;
+  /** What the host supports; `not-available` from one that keeps no such list. */
+  operations(hostId: string): Promise<CallResult>;
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<CallResult>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
@@ -495,6 +497,11 @@ export class RemoteHostBridge implements RemoteRouter {
         (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T,
       terminals: ids => this.terminals.named(target, ids),
       transcripts: this.transcripts,
+      supports: async (operation, revision) => {
+        const answer = await this.connection(target).supports(operation, revision);
+        if ("reason" in answer) throw new RemoteRefusedError(answer.reason);
+        return answer.supported;
+      },
       bindingGeneration: async () => {
         const scope = await this.connection(target).scope();
         if ("reason" in scope) throw new RemoteRefusedError(scope.reason);
