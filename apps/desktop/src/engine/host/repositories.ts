@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { localWindowsPath } from "./windows-profile";
 import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
@@ -19,6 +19,11 @@ export { HostRepositoryError } from "./stored-path";
  * retires it and approves the folder under a new id, with new grants.
  */
 export class RepositoryNeedsReapprovalError extends HostRepositoryError {}
+
+/** Nothing is known to be wrong with the folder: this computer was too busy to check it. */
+class RepositoryCheckTimeoutError extends HostRepositoryError {
+  constructor() { super("Git took too long to check this repository. Try again."); }
+}
 
 /**
  * approved: usable now. needs-reapproval: see RepositoryNeedsReapprovalError.
@@ -128,6 +133,7 @@ export class HostRepositories {
     try {
       current = this.verifiedCheckout(row.root);
     } catch (error) {
+      if (error instanceof RepositoryCheckTimeoutError) throw error;
       if (error instanceof HostRepositoryError && / is a partial clone;/.test(error.message))
         throw new HostRepositoryError("The approved repository is now a partial clone; a host works offline and needs every object locally.");
       throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
@@ -279,6 +285,7 @@ export class HostRepositories {
       gitIno = stat.ino.toString();
     } catch (error) {
       if (error instanceof HostRepositoryError) throw error;
+      if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new RepositoryCheckTimeoutError();
       throw new HostRepositoryError(`${root} could not be checked (${(error as Error).message}).`);
     }
     const profile = canonicalHostPath(this.protect.profileRoot);
@@ -296,11 +303,14 @@ export class HostRepositories {
  * A partial (promisor) clone can lack objects a checkout needs, and Git would
  * fetch them on demand. A host is offline, so such a repository is refused
  * outright: its config marks it (extensions.partialClone, remote.*.promisor)
- * or its packs do (*.promisor). The config is read with Git itself, from that
- * one file, with no personal or system configuration.
+ * or its packs do (*.promisor). Git can't escape or abbreviate a key's name, so
+ * a config without these words can't set one or include a file that does. Any
+ * other is read with Git itself, from that one file, with no personal or
+ * system configuration.
  */
 function isPartialClone(gitDir: string): boolean {
-  const marked = readGitConfig(gitDir, ["--includes", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"]);
+  const text = plainConfig(gitDir);
+  const marked = text !== null && !/promisor|partialclone|include/i.test(text) ? "" : readGitConfig(gitDir, ["--includes", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"]);
   for (const line of marked.split("\n")) {
     const [key, value = ""] = line.trim().split(/\s+/, 2);
     if (!key) continue;
@@ -315,6 +325,16 @@ function isPartialClone(gitDir: string): boolean {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   return entries.some(name => name.endsWith(".promisor"));
+}
+
+/** Null leaves it to Git, which has a time limit: agents can write this file, or put a pipe or an endless one here. */
+function plainConfig(gitDir: string): string | null {
+  let fd: number;
+  try { fd = openSync(path.join(gitDir, "config"), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)); } catch { return null; }
+  try {
+    const stat = fstatSync(fd);
+    return stat.isFile() && stat.size <= 1 << 20 ? readFileSync(fd, "latin1") : null;
+  } catch { return null; } finally { closeSync(fd); }
 }
 
 /** Reads one repository's own configuration file, and no other. Empty when the key is absent; throws when it can't be read. */

@@ -327,6 +327,9 @@ async function provision(account: VerifiedCliAccount, options: Options, saved: R
   return { ...record, registered: true };
 }
 
+/** The host's own reason, written for its owner. */
+class HostRefusal extends Refused {}
+
 // The child refuses a command that arrives while another runs, so the
 // connection and pairing loops take turns. A waiter settles on its reply,
 // its timeout or the child's exit, so polling retains nothing per command.
@@ -356,7 +359,7 @@ function childAdmin(child: ChildProcess) {
     const result = await reply;
     clearTimeout(timeout);
     waiting.delete(id);
-    if (!result?.ok) throw new Refused(typeof result?.message === "string" ? result.message : "The host refused " + action + ".");
+    if (!result?.ok) throw typeof result?.message === "string" ? new HostRefusal(result.message) : new Refused("The host refused " + action + ".");
     return result;
   };
   return {
@@ -454,7 +457,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const hostId = String((started.identity as { hostId?: unknown } | undefined)?.hostId ?? "");
     for (const [id, folder] of options.repositories) {
       try { await admin.send("approve-repository", { repositoryId: id, root: folder }); }
-      catch (error) { err(`Repository ${id} was not approved. ${error instanceof Refused ? error.message : "The host did not answer."}`); }
+      catch (error) { err(`Repository ${id} was not approved. ${error instanceof HostRefusal ? error.message : "The host did not answer."}`); }
     }
     if (options.prepare.length) {
       const chosen = (await admin.send("preparation-folder", options.prepareFolder ? { folder: options.prepareFolder } : {}).catch(() => null))
@@ -544,6 +547,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
         return;
       }
       const code = normalizeCode(typeof line === "string" ? line : "");
+      let why = code ? "the code did not match, or the device disconnected. Someone else may be in the middle of this connection." : "";
       if (code) {
         try {
           const approved = await admin.send("approve", { pairingId: offer.pairingId, code, repositories, ...(preparation && { preparation }) });
@@ -554,11 +558,13 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
           }
           out("Approved device " + String(approved.controllerId) + ".");
           return;
-        } catch { /* refused below, as a mismatched code must be */ }
+        } catch (error) {
+          // Refused below, as a mismatched code must be.
+          if (error instanceof HostRefusal) why = error.message;
+        }
       }
       await admin.send("refuse", { invitationId: offer.invitationId }).catch(() => {});
-      err(code ? "Pairing refused: the code did not match, or the device disconnected. Someone else may be in the middle of this connection."
-        : "Pairing refused.");
+      err(why ? `Pairing refused: ${why}` : "Pairing refused.");
     };
     const pairing = (async () => {
       if (!pairs) return;

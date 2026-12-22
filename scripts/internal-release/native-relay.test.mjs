@@ -118,11 +118,11 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
       }
     },
     err(line) {
-      const refusal = /^Repository web was not approved\. (.*)$/.exec(line);
+      const refusal = /^(Repository web was not approved\.|Pairing refused:) (.*)$/.exec(line);
       if (refusal) {
-        process.stderr.write("ZEROS_NATIVE_DETAIL=" + refusal[1].replaceAll(repo, "[repository]").replaceAll(homedir(), "[home]")
+        process.stderr.write("ZEROS_NATIVE_DETAIL=" + refusal[2].replaceAll(repo, "[repository]").replaceAll(homedir(), "[home]")
           .replace(/[^\x20-\x7e]/g, " ").slice(0, 240) + "\n");
-        invited.resolve(null);
+        if (refusal[1].startsWith("Repository")) invited.resolve(null);
       }
       if (line.startsWith("Pairing refused")) mark("host refused");
     },

@@ -1132,6 +1132,41 @@ describe("host Git is offline", () => {
     expect(fs.existsSync(w.contacted)).toBe(false);
   });
 
+  it("checks an ordinary repository without running Git, so a busy computer can't fail it", () => {
+    const w = world();
+    const PATH = process.env.PATH;
+    process.env.PATH = path.join(w.t, "no-programs");
+    try {
+      w.repositories.approve("repo-1", w.repo);
+      expect(w.repositories.root("repo-1")).toBe(w.repo);
+      expect(w.repositories.isActive("repo-1")).toBe(true);
+    } finally { process.env.PATH = PATH; }
+  });
+
+  it("still asks Git about a repository whose settings include another file or name a promisor", () => {
+    const w = world();
+    git(w.repo, "config", "remote.include.url", "https://example.invalid/promisor.git");
+    w.repositories.approve("repo-1", w.repo);
+    fs.writeFileSync(path.join(w.repo, ".git", "extra"), "[Remote \"origin\"]\n\tPromisor = true\n");
+    git(w.repo, "config", "include.path", "extra");
+    expect(() => w.repositories.root("repo-1")).toThrow(/partial clone/);
+    git(w.repo, "config", "--unset", "include.path");
+    expect(w.repositories.root("repo-1")).toBe(w.repo);
+  });
+
+  it.skipIf(process.platform === "win32")("says Git was too slow, never that the folder changed", () => {
+    const w = world();
+    git(w.repo, "config", "include.path", "extra");
+    w.repositories.approve("repo-1", w.repo);
+    const slow = path.join(w.t, "slow");
+    fs.mkdirSync(slow);
+    fs.writeFileSync(path.join(slow, "git"), "#!/bin/sh\nexec /bin/sleep 30\n", { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = slow;
+    try { expect(() => w.repositories.root("repo-1")).toThrow(/Git took too long/); } finally { process.env.PATH = PATH; }
+    expect(w.repositories.root("repo-1")).toBe(w.repo);
+  }, 20_000);
+
   it("drops inherited Git overrides from every host Git child, synchronous probes included", async () => {
     const w = world();
     process.env.GIT_CONFIG_COUNT = "1";

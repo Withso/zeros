@@ -10,7 +10,7 @@ import { describeHost, HostAdminChannel } from "./admin-channel";
 import { enrolledAccount } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
 import { cloudGrant, requestCloudText } from "./cloud-text";
-import { OutdatedControllerError, type DeviceApproval } from "./controllers";
+import { HostControllerError, OutdatedControllerError, type DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
@@ -237,8 +237,9 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     const message = parsed.data;
     active = execute(message).then(
       data => reply(message.id, { ok: true, ...data }),
-      // The owner named that folder on this terminal, so why it was refused is theirs to read.
-      error => reply(message.id, { ok: false, ...(error instanceof HostRepositoryError ? { message: error.message } : {}) }),
+      // The owner named that folder or grant on this terminal, so why it was refused is theirs to read.
+      error => reply(message.id, { ok: false,
+        ...(error instanceof HostRepositoryError || error instanceof HostControllerError ? { message: error.message } : {}) }),
     ).finally(() => { active = undefined; });
   }
   let unregister: (() => void) | undefined;
