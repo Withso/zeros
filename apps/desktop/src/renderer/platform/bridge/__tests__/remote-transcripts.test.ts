@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import { groupMessagesIntoTurns } from "../../../features/agent/turn-grouping";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { setRemoteRouter } from "../remote-router";
 import { bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
@@ -367,4 +369,35 @@ it("keeps a bounded number of chats and of unread events", async () => {
   host.record(2, prompt("next"));
   for (let n = 0; n < 3_000; n += 1) host.say(2, chunk("m2", "."));
   expect((await host.show()).at(-1)!.text).toHaveLength(3_000);
+});
+
+/** What stands under each prompt, from the top. */
+const turns = (rows: unknown[]) => groupMessagesIntoTurns(rows as AgentMessage[])
+  .map(turn => [turn.userPrompt?.text ?? null, turn.isSteer, turn.events.map(event => event.kind === "text" ? event.text : event.kind)]);
+
+it("shows an answer under its question, live and when opened again", async () => {
+  const host = setup();
+  await host.show();
+  host.message(1, "Fix the build", "running");
+  host.say(1, tool("t1", "pending"));
+  host.say(1, chunk("m1", "Finished"));
+  host.say(1, done);
+  host.message(2, "And the tests", "running");
+  host.say(2, chunk("m2", "Those too"));
+  const expected = [["Fix the build", false, ["tool", "Finished"]], ["And the tests", false, ["Those too"]]];
+  expect(turns(await host.show())).toEqual(expected);
+  expect(turns(await host.afresh())).toEqual(expected);
+});
+
+it("keeps a message sent into a running turn in that turn, on every page", async () => {
+  const host = setup();
+  await host.show();
+  host.message(1, "Fix the build", "running");
+  for (let n = 0; n < 250; n += 1) host.say(1, chunk(`a${n}`, `a${n}`));
+  host.message(1, "Only on Linux", "running");
+  host.say(1, chunk("b", "On Linux"));
+  const expected = [["Fix the build", false, 250], ["Only on Linux", true, 1]];
+  const counted = (rows: unknown[]) => turns(rows).map(([text, steer, events]) => [text, steer, (events as unknown[]).length]);
+  expect(counted(await host.show())).toEqual(expected);
+  expect(counted(await host.afresh())).toEqual(expected);
 });

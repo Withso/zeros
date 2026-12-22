@@ -59,6 +59,42 @@ describe("repository icons", () => {
     delete (globalThis as { localStorage?: Storage }).localStorage;
   });
 
+  describe("in a workspace on another computer", () => {
+    const FOLDER = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const IMAGE = "data:image/png;base64,ok";
+    const detect = (files: string[], reader: (path: string) => { kind?: string; dataUrl?: string } | null) => {
+      const read = vi.fn(async (_root: string, path: string) => reader(path));
+      return { read, icon: detectAutomaticRepositoryIcon(FOLDER, read, async () => null, async () => files) };
+    };
+
+    it("asks for no icon file its list doesn't have", async () => {
+      const { read, icon } = detect(["README.md", "src/index.ts"], () => null);
+      expect(await icon).toEqual({ imageUrl: null, source: null });
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it("asks only for the first one its list has", async () => {
+      const [, second, third] = AUTOMATIC_REPOSITORY_ICON_PATHS;
+      const { read, icon } = detect([third!, second!], () => ({ kind: "image", dataUrl: IMAGE }));
+      expect(await icon).toEqual({ imageUrl: IMAGE, source: { kind: "repository-file", path: second } });
+      expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks for the others together when that one can't be used", async () => {
+      const [first, second, third, fourth] = AUTOMATIC_REPOSITORY_ICON_PATHS;
+      let asked = 0, together = 0;
+      const read = vi.fn(async (_root: string, path: string) => {
+        together = Math.max(together, asked += 1);
+        await new Promise(resolve => setImmediate(resolve));
+        asked -= 1;
+        return path === third || path === fourth ? { kind: "image", dataUrl: IMAGE } : null;
+      });
+      const icon = await detectAutomaticRepositoryIcon(FOLDER, read, async () => null, async () => [first!, second!, third!, fourth!]);
+      expect(icon.source).toEqual({ kind: "repository-file", path: third });
+      expect(together).toBe(3);
+    });
+  });
+
   it("keeps the documented repository-file priority", () => {
     expect(AUTOMATIC_REPOSITORY_ICON_PATHS).toEqual([
       "public/apple-touch-icon.png",

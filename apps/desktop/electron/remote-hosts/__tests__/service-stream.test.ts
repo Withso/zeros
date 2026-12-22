@@ -20,7 +20,7 @@ import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer
 import { RemoteNotices, type RemoteNotice } from "../notices";
 import { SavedHistory } from "../saved-history";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
-import type { RemoteHostSession } from "../controller";
+import { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
 
 type Frame = Record<string, unknown>;
@@ -218,7 +218,7 @@ describe("chats kept on this device", () => {
   });
   const files = ({ c }: World) => readdirSync(c.profile.root).filter(name => name.startsWith("workspace-saved-history-"));
   const disconnect = async ({ service }: World) => {
-    sessionOf(service).close();
+    service.disconnect(OWNER, HOST);
     await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
   };
 
@@ -308,6 +308,30 @@ describe("chats kept on this device", () => {
     await expect.poll(async () => ((await restarted.devicePrompts(OWNER, chat, { do: "list" })).result as { prompts: { state: string }[] }).prompts[0]?.state).not.toBe("unsent");
     restarted.keepHistory(OWNER, false);
     expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+  });
+
+  it("keeps a saved chat when the computer's list passes its limit while the chat is checked", async () => {
+    const told = vi.spyOn(SavedHistory.prototype, "access");
+    const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h } = world;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    await disconnect(world);
+    const read = RemoteHostSession.prototype.read, asked: string[] = [];
+    // An empty list grants nothing, so main itself refuses what it asks after that.
+    const refused = vi.spyOn(RemoteHostSession.prototype, "read").mockImplementation(async function (this: RemoteHostSession, ...args: Parameters<typeof read>) {
+      if (args[0] !== "workspace.get") return read.apply(this, args);
+      if (asked.push(args[0]) === 1) h.clock.now += told.mock.lastCall![1].expiresInMs!;
+      return { ok: false, reason: "repository-not-granted" };
+    });
+    onTestFinished(() => { told.mockRestore(); refused.mockRestore(); });
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    await until(() => asked.length > 0, "the check");
+    await settle(20);
+    refused.mockRestore();
+    await disconnect(world);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    await until(() => files(world).length > 0, "the saved chat");
+    expect(await world.read()).toEqual({ ok: true, result: page });
   });
 
   it("says when a computer's limit passed, also after a restart, and takes it back when the computer answers", async () => {
@@ -550,6 +574,60 @@ describe("the window's stream of a host's content", () => {
     expect(next.slice(1).map(event => [event.stream, event.seq])).toEqual(next.slice(1).map((_, index) => [next[0]!.stream, index + 1]));
   });
 
+  it("comes back by itself after its connection drops, and stays away after Disconnect", async () => {
+    const { service, delivered } = await connected();
+    sessionOf(service).close();
+    await until(() => service.hosts(OWNER).hosts[0]!.connected && delivered().filter(event => event.kind === "sync").length === 2, "the connection");
+    service.disconnect(OWNER, HOST);
+    await settle(100);
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false });
+  });
+
+  // As after sleep: nothing says it ended, and nothing comes back over it.
+  const dead = async (timeoutMs: number) => {
+    const c = await connected({ timeoutMs });
+    const lost = sessionOf(c.service);
+    c.hold.type = "read";
+    const back = async () => {
+      await until(() => c.hold.held, "the question");
+      c.hold.type = null;
+      c.hold.ids.clear();
+      await until(() => lost.closed && c.service.hosts(OWNER).hosts[0]!.connected && sessionOf(c.service) !== lost, "the new connection");
+      expect(await c.service.read(OWNER, HOST, "workspace.list", undefined, {})).toMatchObject({ ok: true });
+    };
+    return { ...c, lost, back };
+  };
+
+  it("leaves a connection that died without closing once this Mac wakes", async () => {
+    const { service, back } = await dead(150);
+    service.reconnect();
+    await back();
+  });
+
+  it("leaves a connection that died without closing once a request gets no answer", async () => {
+    const { service, back } = await dead(150);
+    expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toMatchObject({ ok: false });
+    await back();
+  });
+
+  it("keeps a connection that something comes back over", async () => {
+    const { h, service, sent, gate } = await connected({ timeoutMs: 150 });
+    const live = sessionOf(service), { turnId } = await startTurn(service);
+    const asked = sent.length;
+    service.reconnect();
+    await until(() => sent.length > asked, "the question");
+    await settle(300);
+    expect(live.closed).toBe(false);
+    // The question itself is lost, but the turn goes on.
+    gate.dropNext = true;
+    service.reconnect();
+    await until(() => !gate.dropNext, "the lost question");
+    h.port.text(turnId, "still here");
+    await settle(300);
+    expect(live.closed).toBe(false);
+    expect(sessionOf(service)).toBe(live);
+  });
+
   it("needs one connection to come back from a lost one, as the window reads what main sends", async () => {
     const { h, c, service, emitted, sent } = await connected();
     const { turnId } = await startTurn(service);
@@ -565,13 +643,14 @@ describe("the window's stream of a host's content", () => {
     await until(() => emitted.some(event => event.kind === "event"), "an event");
     show();
     expect(JSON.stringify(view.content(HOST))).toContain("first");
+    const hellos = () => sent.filter(frame => frame.type === "hello").length;
+    const before = hellos();
     const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
     live.session.close();
     await until(() => emitted.some(event => event.kind === "hosts"), "the lost connection's report");
     show();
     expect(view.content(HOST)).toBeNull();
-    const hellos = () => sent.filter(frame => frame.type === "hello").length;
-    const before = hellos();
+    // It comes back by itself: this Connect joins that try.
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
     show();
     expect(JSON.stringify(view.content(HOST))).toContain("first");
@@ -589,10 +668,7 @@ describe("the window's stream of a host's content", () => {
     expect(next[0]!.stream).not.toBe(delivered()[0]!.stream);
     expect(c.controller.status(HOST).connected).toBe(true);
     // Never an admission of its own: a host not connected is refused.
-    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
-    live.session.close();
-    await until(() => !c.controller.status(HOST).connected, "the connection to end");
-    await settle(10);
+    service.disconnect(OWNER, HOST);
     expect(await service.resync(OWNER, HOST)).toEqual({ ok: false, reason: "not-connected" });
   });
 });

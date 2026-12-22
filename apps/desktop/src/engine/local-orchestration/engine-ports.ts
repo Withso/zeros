@@ -47,10 +47,12 @@ export interface LocalEngineHost {
   activePrompt(executionId: string): { turnId: string; startedAt: number; cancelled: boolean; ended: boolean } | null;
   currentModeId(executionId: string): string | null;
   chatForExecution(executionId: string): string | null;
-  pendingPermissions(): Iterable<[string, { agentId: string; request: RequestPermissionRequest }]>;
-  pendingQuestions(): Iterable<[string, { agentId: string; request: QuestionRequest }]>;
-  answerPermission(permissionId: string, executionId: string, response: RequestPermissionResponse, answeredBy: CardAnsweredBy): boolean;
-  answerQuestion(questionId: string, executionId: string, response: QuestionResponse, answeredBy: CardAnsweredBy, nativeRequestId?: string): boolean;
+  activeChatIds?(): string[];
+  ownerStopped?(chatId: string): void;
+  pendingPermissions(): Iterable<[string, { turnId?: string | null; expiresAt?: number; agentId: string; request: RequestPermissionRequest }]>;
+  pendingQuestions(): Iterable<[string, { turnId?: string | null; agentId: string; request: QuestionRequest }]>;
+  answerPermission(permissionId: string, executionId: string, response: RequestPermissionResponse, answeredBy?: CardAnsweredBy): boolean;
+  answerQuestion(questionId: string, executionId: string, response: QuestionResponse, answeredBy?: CardAnsweredBy, nativeRequestId?: string): boolean;
   initializeSnapshot(agentId: string): InitializeResponse | null;
   /** The adapter's current metadata, re-read (not the cached first read). */
   currentInitialize(agentId: string): Promise<InitializeResponse | null>;
@@ -153,6 +155,11 @@ export function localOwnerClaim(client: TransportClient) {
 export type OwnerQueueAction = "stop" | "send" | "end";
 
 export interface LocalEnginePorts extends LocalOrchestrationPorts {
+  ownerActivity?(): void;
+  activeChatIds(): string[];
+  cancelTurn(chatId: string, source?: "owner"): Promise<"stopped" | "not_running">;
+  answerPermission(card: LocalPendingCardRecord, response: RequestPermissionResponse, answeredBy?: CardAnsweredBy): boolean;
+  answerQuestion(card: LocalPendingCardRecord, response: QuestionResponse, answeredBy?: CardAnsweredBy): boolean;
   ownerQueue?(localId: string, action: OwnerQueueAction): void;
   startTurn(input: LocalStartTurnInput, claim?: OwnerClaim): Promise<LocalStartTurnOutcome>;
   /** For tests and diagnostics: workspaces whose setup state is still awaited. */
@@ -290,15 +297,16 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
         modeId: host.currentModeId(live.executionId),
       };
     },
+    activeChatIds: () => host.activeChatIds?.() ?? [],
     pendingCards: () => {
       const cards: LocalPendingCardRecord[] = [];
       for (const [id, pending] of host.pendingPermissions()) {
         const executionId = pending.request.sessionId;
-        cards.push({ id, type: "permission", chatId: host.chatForExecution(executionId), executionId, agentId: pending.agentId, permission: pending.request });
+        cards.push({ id, turnId: pending.turnId, type: "permission", chatId: host.chatForExecution(executionId), executionId, agentId: pending.agentId, permission: pending.request, expiresAt: pending.expiresAt });
       }
       for (const [id, pending] of host.pendingQuestions()) {
         const executionId = pending.request.sessionId;
-        cards.push({ id, type: "question", chatId: host.chatForExecution(executionId), executionId, agentId: pending.agentId, question: pending.request });
+        cards.push({ id, turnId: pending.turnId, type: "question", chatId: host.chatForExecution(executionId), executionId, agentId: pending.agentId, question: pending.request });
       }
       return cards;
     },
@@ -399,10 +407,11 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       return reply ? { kind: "not_delivered", reason: failureText(reply) } : { kind: "unknown", reason: "no reply" };
     },
 
-    cancelTurn: async (chatId) => {
+    cancelTurn: async (chatId, source) => {
       const live = host.executionForChat(chatId);
       const prompt = live ? host.activePrompt(live.executionId) : null;
       if (!live || !prompt || prompt.ended) return "not_running";
+      if (source === "owner") host.ownerStopped?.(chatId);
       const receiver = new Receiver();
       await host.dispatchAgent(
         createMessage({ type: "AGENT_CANCEL", source: "engine", agentId: live.agentId, sessionId: live.executionId, executionId: live.executionId }),

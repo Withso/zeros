@@ -130,6 +130,39 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(approval).toHaveCount(0);
   check("The approval is answered by its own button", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
 
+  for (const theme of ["", "&light"]) {
+    await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new${theme}`);
+    const agent = name => button(`Agent: ${name}`);
+    await expect(agent("Claude").or(agent("Codex"))).toBeVisible();
+    await agent("Claude").or(agent("Codex")).click();
+    await expect(page.getByRole("menuitemradio")).toHaveText(["Codex", "Claude"]);
+    await shot(`new${theme && "-light"}`);
+    await page.getByRole("menuitemradio", { name: "Codex" }).click();
+    await expect(agent("Codex")).toBeVisible();
+    await mode("Auto").click();
+    await expect(mode("Full access")).toBeVisible();
+    await box.fill("Fix the build");
+    check("A new chat offers only the agents that can work there, and writes nothing there", (await calls()).length === 0, (await calls()).join());
+    await drive("lose", true);
+    await box.press("Enter");
+    await expect(page.getByText("No answer came back. The message may have been sent.")).toBeVisible();
+    await expect(box).toHaveValue("Fix the build");
+    await drive("lose", false);
+    await box.press("Enter");
+    await expect(box).toHaveValue("");
+    await expect(agent("Codex")).toHaveCount(0);
+    const [lost, made, ...rest] = await calls();
+    check("Its first message makes the chat once, with its agent and mode", made === lost && made.startsWith("chats.upsert: codex ") &&
+      rest.join() === 'AGENT_SET_MODE: {"modeId":"full"},save: Fix the build (full, null)', [lost, made, ...rest].join());
+    await expect(box).toHaveAttribute("placeholder", "Send follow up");
+  }
+  await page.goto(`${harnessBase}/harness-remote-chat-dock.html?new&signed-out`);
+  await expect(box).toHaveAttribute("placeholder", "No agent is ready on studio-linux");
+  await box.fill("Fix the build");
+  await expect(button("Send message")).toBeDisabled();
+  await shot("new-no-agent");
+  check("Without an agent that can work there, it says so", true);
+
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?light`);
   await expect(card).toContainText("Paused by Priya");
   await expect(button("Model: Opus 5.6")).toBeVisible();

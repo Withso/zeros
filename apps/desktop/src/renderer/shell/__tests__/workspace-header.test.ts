@@ -136,6 +136,19 @@ describe("workspace column header", () => {
     expect(html).not.toContain("Share workspace"); expect(html).not.toContain("Port forwarding");
     expect(state.reads).toEqual([]);
   });
+  it("shows another computer's workspace with a server, and nothing of its key", () => {
+    const folder = "remote://55555555-5555-4555-8555-555555555555/66666666-6666-4666-8666-666666666666";
+    const html = render({ folder, name: "Fix the login", title: "Fix the login" });
+    const shown = identity(html);
+    expect(shown.html).toContain("lucide-server");
+    expect(shown.html).toContain('data-workspace-placement="remote"');
+    expect(shown.html).toContain("Fix the login");
+    // The Local card has a folder on this Mac, and this workspace has none.
+    expect(shown.tag).toBe("span");
+    expect(row(html)).not.toContain("66666666");
+    expect(html).toContain('aria-label="Summary"');
+    expect(state.reads).toEqual([]);
+  });
   // 2026-11-10 direction: where the workspace lives comes first, then its
   // name (`w-310`), as one ghost control that opens the workspace's details.
   // It has no fill at rest, only on hover and while its details are open.

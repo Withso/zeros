@@ -1,6 +1,7 @@
 import { canonicalRemoteOperationInput } from "@zeros/protocol/remote-host";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { linkSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { MacWorkspaces, type ProjectSelection } from "../mac-workspaces";
 let root: string;
 let selected: ProjectSelection | null;
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "z-mac-"));
+  root = mkdtempSync(join(realpathSync(tmpdir()), "z-mac-"));
   setZerosDbPathForTesting(join(root, "zeros.db"));
   setChatWorkspaceResolver(folder => getWorkspaceByPath(folder)?.id ?? null);
   selected = null;
@@ -280,7 +281,7 @@ it("gives the listed owner later projects without re-pairing, and forgets the or
   } finally { db.close(); }
 });
 
-it("serves a Mac's existing and later chats through its signed directory and separate ledger, without direct admission", async () => {
+async function servedMac() {
   const { composeMacHost } = await import("../mac-host");
   const { loopbackDirectory } = await import("./directory-fixtures");
   const { generateDeviceKey } = await import("../device-keys");
@@ -306,9 +307,21 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     if (!claim.dispatch()) return { kind: "failed" };
     return { kind: "accepted", turnId: message.turnId, executionId: "session" };
   });
-  const ports = { startTurn: start, liveChat: () => ({ activeTurn: null }), agentConnection: () => ({ connected: true }) };
+  const live = { activeTurn: null as null | { turnId: string; startedAt: number; cancelled: boolean }, executionId: "session", agentId: "opencode" };
+  const cards: unknown[] = [];
+  const ports = { startTurn: start, liveChat: () => live, agentConnection: () => ({ connected: true }),
+    activeChatIds: () => live.activeTurn ? [a.chat.id] : [], pendingCards: () => cards,
+    answerPermission: vi.fn(() => !!cards.shift()), answerQuestion: vi.fn(() => !!cards.shift()),
+    cancelTurn: vi.fn(async () => "stopped"), ownerActivity: undefined as undefined | (() => void) };
+  const wire = new CredentialTripwire(() => {});
+  wire.add("synthetic", "unit-test-private-marker-000000");
   const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay, askDirectory: askDirectoryAt(plane.origin),
-    accountId: owner, currentAccount: () => owner, projects: () => selected, ports: ports as never, tripwire: new CredentialTripwire() });
+    accountId: owner, currentAccount: () => owner, projects: () => selected, ports: ports as never, tripwire: wire });
+  const close = async () => {
+    await host.stop();
+    await plane.close();
+    db.close();
+  };
   try {
     const principal = principalOf(host.controllers.register({ deviceKey, displayName: "Laptop",
       repositories: { [a.repositoryId]: ["read", "run-agent"] } }));
@@ -317,6 +330,16 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     await vi.waitFor(() => expect(host.directory.refusal(principal.controllerId)).toBe("device-not-listed"));
     plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [deviceKey] })) });
     await vi.waitFor(() => expect(host.directory.refusal(principal.controllerId)).toBeNull(), { timeout: 3000 });
+    return { host, db, a, identity, principal, ports, live, cards, relay, start, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+it("serves a Mac's existing and later chats through its signed directory and separate ledger, without direct admission", async () => {
+  const { host, db, a, identity, principal, relay, start, close, ports, live, cards } = await servedMac();
+  try {
     expect(relay.listen).toHaveBeenCalledOnce();
     expect(host.transport.socketPath).toBeNull();
     const history = host.adapter.openHistory(vi.fn());
@@ -331,11 +354,24 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     const params = { chatId: chat!.chatId, prompt: "Remote message" };
     const payloadDigest = createHash("sha256").update(canonicalRemoteOperationInput(input, params)).digest("hex");
     const send = () => host.adapter.operate(principal, { ...input, payloadDigest }, params);
-    expect(await send()).toMatchObject({ ok: true, result: { state: "started" } });
+    const reply = await send();
+    expect(reply).toMatchObject({ ok: true, result: { state: "started" } });
     await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
     expect(start.mock.calls[0]![0]).toMatchObject({ chatId: a.chat.id, turnId: input.operationId, text: params.prompt });
     expect((await send()).ok).toBe(true);
     expect(start).toHaveBeenCalledOnce();
+    live.activeTurn = { turnId: input.operationId, startedAt: 123, cancelled: false };
+    cards.push({ id: "mac", turnId: input.operationId, chatId: a.chat.id, type: "permission", executionId: "session", agentId: "opencode",
+      permission: { sessionId: "session", toolCall: { title: "Read" }, options: [{ kind: "reject_once", optionId: "no" }] } });
+    ports.ownerActivity?.();
+    await new Promise(resolve => setImmediate(resolve));
+    const turnId = (reply as { result: { turnId: string } }).result.turnId;
+    expect(await host.adapter.pendingRequests(principal)).toMatchObject({ result: { requests: [{ turnId }] } });
+    cards.length = 0;
+    ports.ownerActivity?.();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(await host.adapter.pendingRequests(principal)).toMatchObject({ result: { requests: [] } });
+    live.activeTurn = null;
     start.mock.calls[0]![1].settled!("completed");
     await new Promise(resolve => setImmediate(resolve));
     expect.soft(db.prepare("SELECT COUNT(*) FROM host_transcript").pluck().get()).toBe(0);
@@ -366,9 +402,242 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     host.refresh();
     expect((await host.adapter.prepareSnapshot(principal)).ok).toBe(true);
     history?.close();
+  } finally { await close(); }
+});
+
+async function activeMac() {
+  const fixture = await servedMac();
+  const { host, principal, identity, ports, a, live, cards } = fixture;
+  const [chat] = await host.port.listChats(a.id);
+  const chatId = chat!.chatId;
+  const destination = { kind: "workspace" as const, hostId: identity.hostId, workspaceId: a.canonicalId };
+  const operate = (operation: string, params: Record<string, unknown>) => {
+    const input = { operationId: randomUUID(), principal, operation, destination };
+    const payloadDigest = createHash("sha256").update(canonicalRemoteOperationInput(input, params)).digest("hex");
+    return host.adapter.operate(principal, { ...input, payloadDigest }, params);
+  };
+  const sync = async () => {
+    ports.ownerActivity?.();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const pending = async () => {
+    const result = await host.adapter.pendingRequests(principal);
+    if (!result.ok) throw new Error(result.reason);
+    return (result.result as { requests: Array<{ requestId: string; turnId: string; kind: string; resolverEpoch: number }> }).requests;
+  };
+  const answer = (request: Awaited<ReturnType<typeof pending>>[number], response: object) => {
+    const { requestId, turnId, kind, resolverEpoch } = request;
+    return host.adapter.answer(principal, { principal, response, answer: { requestId, turnId, kind, resolverEpoch,
+      destination: { hostId: identity.hostId, workspaceId: a.canonicalId } } });
+  };
+  const permission = (command = "echo hello") => ({
+    id: "gate", turnId: "local", chatId: a.chat.id, type: "permission", executionId: "session", agentId: "opencode",
+    permission: { sessionId: "session", toolCall: { title: "Bash", kind: "execute", rawInput: { command } },
+      options: [{ kind: "allow_always", optionId: "never" }, { kind: "allow_once", optionId: "once" }] },
+  });
+  live.activeTurn = { turnId: "local", startedAt: 123, cancelled: false };
+  cards.push(permission());
+  await sync();
+  return { ...fixture, sync, pending, answer, operate, chatId, destination, permission };
+}
+
+it("offers a Local permission once across devices and keeps the original question on the Mac", async () => {
+  const { close, a, cards, ports, pending, answer, sync, permission } = await activeMac();
+  try {
+    const [ask] = await pending();
+    expect(ask).toMatchObject({ kind: "permission", title: "Bash: echo hello" });
+    expect(await answer(ask!, { decision: "allow" })).toMatchObject({ ok: true });
+    expect(await answer(ask!, { decision: "allow" })).toMatchObject({ ok: false });
+    expect(ports.answerPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "gate" }),
+      { outcome: { outcome: "selected", optionId: "once" } });
+    cards.push(permission());
+    await sync();
+    const [second] = await pending();
+    cards.shift(); // The Mac answered before the packet arrived.
+    cards.push(permission("another command"));
+    expect(await answer(second!, { decision: "allow" })).toMatchObject({ ok: false });
+    expect(ports.answerPermission).toHaveBeenCalledOnce();
+    cards.splice(0, 1, { id: "question", turnId: "local", chatId: a.chat.id, executionId: "session", agentId: "opencode", type: "question",
+      question: { sessionId: "session", nativeRequestId: "native", blocking: true, questions: [
+        { id: "q", prompt: "Which?", options: [{ id: "green", label: "Green" }] },
+      ] } });
+    await sync();
+    const [question] = await pending();
+    expect(question).toMatchObject({ kind: "question", prompt: "Which?\nChoices: Green" });
+    expect(await answer(question!, { text: "Green" })).toMatchObject({ ok: true });
+    expect(ports.answerQuestion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "question" }),
+      { outcome: { outcome: "answered", answers: [{ questionId: "q", selectedOptionIds: ["green"] }] } });
+  } finally { await close(); }
+});
+
+it("restores the exact Local turn on reconnect and pauses waiting sends when the other computer stops it", async () => {
+  const { close, a, host, principal, live, ports, pending, operate, chatId, destination } = await activeMac();
+  try {
+    const [ask] = await pending();
+    const prepared = await host.adapter.prepareSnapshot(principal);
+    if (!prepared.ok) throw new Error("missing snapshot");
+    expect(prepared.capture()).toMatchObject({ result: { transcripts: [{ chatId, entries: [{ turnId: ask?.turnId }] }] } });
+    expect(await operate("AGENT_PROMPT", { chatId, prompt: "wait" })).toMatchObject({ result: { state: "queued" } });
+    const stop = () => operate("AGENT_CANCEL", { chatId, turnId: ask!.turnId });
+    expect(await stop()).toMatchObject({ result: { cancelled: true } });
+    expect(ports.cancelTurn).toHaveBeenCalledExactlyOnceWith(a.chat.id, "owner");
+    expect(await host.adapter.read(principal, { principal, destination, operation: "chats.queue", params: { chatId } }))
+      .toMatchObject({ result: { paused: { reason: "stopped" }, waiting: [{ text: "wait" }] } });
+    live.activeTurn = { turnId: "local", startedAt: 124, cancelled: false };
+    expect(await stop()).toMatchObject({ result: { cancelled: false } });
+    expect(ports.cancelTurn).toHaveBeenCalledOnce();
+  } finally { await close(); }
+});
+
+it("withdraws Local questions on deselection without cancelling Local work", async () => {
+  const { close, ports, host, answer, pending, cards, sync } = await activeMac();
+  try {
+    const [ask] = await pending();
+    expect(ask).toBeDefined();
+    selected = new Set();
+    expect(await answer(ask!, { decision: "allow" })).toMatchObject({ ok: false });
+    await host.adapter.endTurnsWithoutAccess();
+    expect(ports.cancelTurn).not.toHaveBeenCalled();
+    expect(ports.answerPermission).not.toHaveBeenCalled();
+    await sync();
+    selected = "all";
+    cards.length = 0;
+    await sync();
+    expect(await pending()).toEqual([]);
+  } finally { await close(); }
+});
+
+it("keeps secrets, expired permissions and requests from an earlier turn on the Mac", async () => {
+  const { close, a, pending, cards, sync, permission, ports } = await activeMac();
+  try {
+    cards.splice(0, 1, permission("unit-test-private-marker-000000"),
+      { ...permission(), id: "expired", expiresAt: Date.now() - 1 },
+      { ...permission(), id: "previous", turnId: "earlier" },
+      { ...permission(), id: "auto", permission: { ...permission().permission, autoResolution: "deny" } },
+      { id: "question", turnId: "local", chatId: a.chat.id, executionId: "session", agentId: "opencode", type: "question",
+        question: { sessionId: "session", blocking: true, questions: [{ id: "q", secret: true, prompt: "Private", options: [] }] } });
+    await sync();
+    expect(await pending()).toEqual([]);
+    expect(ports.cancelTurn).not.toHaveBeenCalled();
+    expect(ports.answerPermission).not.toHaveBeenCalled();
+  } finally { await close(); }
+});
+
+async function sharedCheckout() {
+  const { host, a, principal, identity, close } = await servedMac();
+  vi.stubEnv("ZEROS_WORKSPACES_DIR", root);
+  try {
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args,
+    ], { cwd, stdio: "ignore" });
+    git(root, "init", "-b", "main", a.repoRoot);
+    writeFileSync(join(a.repoRoot, "file"), "before\n");
+    git(a.repoRoot, "add", "file");
+    git(a.repoRoot, "commit", "-m", "base");
+    const checkout = a.chat.folder;
+    git(a.repoRoot, "worktree", "add", "-b", "work", checkout);
+    const file = join(checkout, "file");
+    writeFileSync(file, "after\n");
+    writeFileSync(join(checkout, "untracked"), "private");
+    const destination = { kind: "workspace", hostId: identity.hostId, workspaceId: a.canonicalId };
+    const read = (operation: string, params = {}) => host.adapter.read(principal, { principal, destination, operation, params });
+    return { host, a, read, checkout, file, git: (...args: string[]) => git(checkout, ...args), close: async () => {
+      vi.unstubAllEnvs();
+      await close();
+    } };
+  } catch (error) {
+    vi.unstubAllEnvs();
+    await close();
+    throw error;
+  }
+}
+
+it("serves tracked files and changes only from a still-shared Mac checkout", async () => {
+  const { host, a, read, checkout, file, close } = await sharedCheckout();
+  try {
+    expect(await read("checkout.list")).toMatchObject({ ok: true, result: { paths: ["file"] } });
+    expect(await read("checkout.read", { path: "file" })).toMatchObject({ ok: true, result: { text: "after\n" } });
+    expect((await read("checkout.read", { path: "untracked" })).ok).toBe(false);
+    expect(await read("git.status")).toMatchObject({ result: { files: [{ path: "file", worktree: "M" }] } });
+    expect(await read("git.hasChanges")).toMatchObject({ result: { changed: true } });
+    expect(await read("git.changeCounts")).toMatchObject({ result: { all: 1, staged: 0, unstaged: 1, uncommitted: 1 } });
+    expect(await read("git.changeLineCounts")).toMatchObject({ result: { additions: 1, deletions: 1 } });
+    expect(await read("git.diff", { path: "file" })).toMatchObject({ result: {
+      files: [{ path: "file", additions: 1, deletions: 1 }], patch: expect.stringContaining("-before\n+after"),
+    } });
+    expect((await read("git.branches")).ok).toBe(false);
+    const diff = host.port.diff.bind(host.port);
+    const moved = vi.spyOn(host.port, "diff").mockImplementationOnce(async (...args) => {
+      const value = await diff(...args);
+      expect(value?.files).toHaveLength(1);
+      selected = new Set();
+      return value;
+    });
+    expect((await read("git.diff")).ok).toBe(false);
+    expect(moved).toHaveBeenCalledOnce();
+    expect(selected).toEqual(new Set());
+    expect(await diff(a.id, a.repositoryId, { maxBytes: 2000, maxFiles: 1 })).toBeNull();
+    selected = "all";
+    rmSync(file);
+    linkSync(join(checkout, "untracked"), file);
+    expect((await read("checkout.read", { path: "file" })).ok).toBe(false);
+    rmSync(file);
+    symlinkSync(join(checkout, "untracked"), file);
+    expect((await read("checkout.read", { path: "file" })).ok).toBe(false);
+    rmSync(join(checkout, ".git"));
+    expect((await read("git.status")).ok).toBe(false);
+  } finally { await close(); }
+});
+
+it("reads a Mac workspace after an agent switches and renames the checked-out branch", async () => {
+  const { git, read, checkout, close } = await sharedCheckout();
+  try {
+    for (const args of [["switch", "-c", "feature"], ["branch", "-m", "renamed"]]) {
+      git(...args);
+      expect(await read("checkout.read", { path: "file" })).toMatchObject({ ok: true, result: { text: "after\n" } });
+      expect(await read("git.status")).toMatchObject({ ok: true, result: { files: [{ path: "file" }] } });
+      expect(await read("git.diff")).toMatchObject({ ok: true, result: { patch: expect.stringContaining("+after") } });
+      expect(getWorkspaceByPath(checkout)?.branch).toBe("work");
+    }
+  } finally { await close(); }
+});
+
+it("shows a changed tracked link alongside a regular diff without following that link", async () => {
+  const { git, read, checkout, close } = await sharedCheckout();
+  try {
+    const link = join(checkout, "link");
+    symlinkSync("file", link);
+    git("add", "link");
+    git("commit", "-m", "link");
+    rmSync(link);
+    symlinkSync("untracked", link);
+    const reply = await read("git.diff");
+    expect(reply).toMatchObject({ ok: true, result: { files: [{ path: "file" }, { path: "link" }],
+      patch: expect.stringContaining("+untracked") } });
+    expect(JSON.stringify(reply)).not.toContain("private");
+    expect((await read("checkout.read", { path: "link" })).ok).toBe(false);
+  } finally { await close(); }
+});
+
+it("rechecks after an index rewrite during a Mac status read and gives up after three tries", async () => {
+  const { git, read, close } = await sharedCheckout();
+  const worktree = await import("../../git/worktree");
+  const verify = worktree.workspaceOwnsManagedCheckout;
+  let rewrites = 2;
+  const check = vi.spyOn(worktree, "workspaceOwnsManagedCheckout").mockImplementation(async (...args) => {
+    const result = await verify(...args);
+    if (rewrites-- > 0) git("update-index", "--force-write-index");
+    return result;
+  });
+  try {
+    expect(await read("git.status")).toMatchObject({ ok: true, result: { files: [{ path: "file" }] } });
+    expect(check).toHaveBeenCalledTimes(3);
+    rewrites = 4;
+    check.mockClear();
+    expect((await read("git.status")).ok).toBe(false);
+    expect(check).toHaveBeenCalledTimes(3);
   } finally {
-    await host.stop();
-    await plane.close();
-    db.close();
+    check.mockRestore();
+    await close();
   }
 });

@@ -61,6 +61,7 @@ import {
 } from "./operation-params";
 import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
+import type { MacActivityView } from "./mac-activity";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
 /**
@@ -114,6 +115,7 @@ export interface HostEnginePort {
     accountId: string;
     current(repositoryId: string, binding?: RemoteWorkspaceBinding): boolean;
     busy(chatId: string): boolean;
+    live?(turnId: string): boolean;
     observe(listener: (chatId: string, event: "stop" | "send" | "end") => void): () => void;
   };
   openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
@@ -123,7 +125,7 @@ export interface HostEnginePort {
   terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
     { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
   /** `seen`: leaves out names that work in any other workspace gave the shared repository. */
-  readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces): Promise<unknown>;
+  readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string): Promise<unknown>;
   readonly publishingEnabled?: boolean;
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
@@ -218,7 +220,7 @@ export interface HostEnginePort {
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   sessionCommand?(native: string, controllerId: string, command: SessionCommand, authorize: () => boolean): Promise<unknown>;
-  cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
+  cancelTurn(input: { owner?: true; nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
   /**
    * Uncommitted changes against HEAD, with repository-relative paths only.
@@ -450,6 +452,8 @@ const hostFailed = (): HostResult => ({ ok: false, reason: "failed", error: fixe
 type Allowed = { ok: true } | { ok: false; reason: HostRefusal };
 
 type Turn = {
+  local?: true;
+  macStartedAt?: number;
   turnId: string;
   workspaceId: string;
   chatId: string;
@@ -1083,6 +1087,39 @@ export class HostAdapter {
     return delivered ? { ok: true, result: { answered: true } } : refuse("wrong-request");
   }
 
+  /** Only the profile writer observes these turns. The wire carries their
+   * activity, while chats.history remains the sole source of message content. */
+  syncMacActivity(view: MacActivityView): void {
+    const mac = this.deps.port.macOwner;
+    if (!mac || this.queueClosed) return;
+    const live = new Set(view.turns.map(item => item.turnId));
+    for (const turn of this.turns.values()) {
+      if (turn.local && !live.has(turn.turnId)) this.onAgentEvent({ kind: "done", turnId: turn.turnId, stopReason: "end_turn" });
+    }
+    for (const { turnId, workspaceId, chatId, fromMac, startedAt } of view.turns) {
+      const binding = this.trustedBinding(workspaceId);
+      if (!binding || !mac.current(binding.repositoryId, binding)) continue;
+      if (fromMac && !this.turns.has(turnId)) {
+        this.turns.set(turnId, {
+          local: true, turnId, chatId, workspaceId, nativeWorkspaceId: binding.nativeWorkspaceId,
+          repositoryId: binding.repositoryId, bindingGeneration: binding.generation,
+          sender: { accountId: mac.accountId, controllerId: this.deps.hostId, operationId: turnId },
+          grantEpoch: 0, operationId: turnId, editAtStart: false,
+        });
+      }
+      const turn = this.turns.get(turnId);
+      if (turn && turn.macStartedAt === undefined && turn.chatId === chatId && turn.workspaceId === workspaceId) {
+        turn.macStartedAt = startedAt;
+        this.onAgentEvent({ kind: "text", turnId, text: "" });
+      }
+    }
+    const asks = new Map(view.asks.map(ask => [ask.providerRequestId, ask]));
+    for (const [id, pending] of this.pending) {
+      if (!asks.delete(pending.providerRequestId)) this.pending.delete(id);
+    }
+    for (const ask of asks.values()) if ((ask.deadline ?? Infinity) > this.now()) this.onAgentEvent(ask);
+  }
+
   /**
    * The engine reports agent activity here; it is mapped to remote ids before
    * anyone sees it. A turn whose workspace was remapped since it started keeps
@@ -1091,7 +1128,7 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
-    if (event.kind === "done" && (turn.interrupted || this.directoryPending(turn.sender.controllerId)))
+    if (event.kind === "done" && !turn.local && (turn.interrupted || this.directoryPending(turn.sender.controllerId)))
       event = { ...event, stopReason: "interrupted" };
     // Completion can arrive during start. Drop any pending asks now, but
     // release the chat only after the buffered transcript has been flushed.
@@ -1365,6 +1402,7 @@ export class HostAdapter {
   }
 
   private turnAuthorized(turn: Turn) {
+    if (turn.local) return this.turnBindingCurrent(turn) && !!this.deps.port.macOwner?.live?.(turn.turnId);
     const origin = { hostId: this.deps.hostId, profileId: this.deps.profileId,
       controllerId: turn.sender.controllerId, grantEpoch: turn.grantEpoch };
     const target: WorkspaceTarget = { kind: "workspace", repositoryId: turn.repositoryId,
@@ -1407,6 +1445,7 @@ export class HostAdapter {
     this.deps.scripts?.recheck();
     this.prompts?.recheck();
     for (const turn of [...this.turns.values()]) {
+      if (turn.local) continue;
       if (controllerId !== undefined && turn.sender.controllerId !== controllerId) continue;
       if (!this.turnAuthorized(turn)) {
         if (this.directoryPending(turn.sender.controllerId)) turn.interrupted = true;
@@ -1418,7 +1457,7 @@ export class HostAdapter {
   /** The default response window, never longer than the owner's grant or the provider's own deadline. */
   private promptExpiry(turn: Turn, deadline: number | undefined): number {
     const limits = [this.now() + PERMISSION_RESPONSE_TIMEOUT_MS];
-    const grantExpiry = this.deps.grant(turn.sender.controllerId)?.expiresAt;
+    const grantExpiry = turn.local ? undefined : this.deps.grant(turn.sender.controllerId)?.expiresAt;
     if (grantExpiry !== undefined) limits.push(grantExpiry);
     if (deadline !== undefined && Number.isFinite(deadline)) limits.push(deadline);
     return Math.min(...limits);
@@ -1427,6 +1466,7 @@ export class HostAdapter {
   private async expire(pending: Pending): Promise<void> {
     if (this.pending.get(pending.requestId) !== pending) return;
     this.pending.delete(pending.requestId);
+    if (this.turns.get(pending.turnId)?.local) return;
     // Kept in the chat, for whoever asks for it later: a device that was away never saw the request.
     this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: {
       sessionUpdate: "tool_call", toolCallId: `unanswered-${pending.requestId}`, title: UNANSWERED, kind: "other", status: "failed",
@@ -1559,6 +1599,11 @@ export class HostAdapter {
     }
     const transcripts: Array<{ workspaceId: string; chatId: string; unrecorded?: number } & HostTranscriptWindow> = [];
     let transcriptsTruncated = false;
+    const activity = new Map<string, HostTranscriptWindow>();
+    if (this.deps.port.macOwner) for (const turn of this.turns.values()) {
+      if (turn.macStartedAt !== undefined && this.turnBindingCurrent(turn) && this.deps.port.macOwner.live?.(turn.turnId))
+        activity.set(turn.chatId, { entries: [{ kind: "text", text: "", seq: 1, recordedAt: turn.macStartedAt, turnId: turn.turnId }], hasOlder: false });
+    }
     const listed = new Map(rows.map(row => [row.workspaceId, row]));
     for (const workspace of workspaces) {
       const row = listed.get(workspace.workspaceId)!;
@@ -1566,7 +1611,7 @@ export class HostAdapter {
       for (const chat of workspace.chats) {
         const window = this.deps.transcript?.window({
           workspaceId: row.workspaceId, bindingGeneration: generation, chatId: chat.chatId, limit: limits.transcriptEntries,
-        });
+        }) ?? activity.get(chat.chatId);
         const gap = this.unrecordedOf(row.workspaceId, generation, chat.chatId);
         if (!window?.entries.length && !("unrecorded" in gap)) continue;
         const entry = { workspaceId: row.workspaceId, chatId: chat.chatId, ...(window ?? { entries: [], hasOlder: false }), ...gap };
@@ -1753,7 +1798,7 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutReads, operation)) {
       if (!this.deps.port.readCheckout) return refuse("not-available");
       const request = { operation, params } as CheckoutRead;
-      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId));
+      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId), session.controllerId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       const result = checkoutReadResults[request.operation].safeParse(value);
@@ -1911,7 +1956,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      scripts: !!this.deps.scripts, publishing: !!port.publishingEnabled, preparation: this.offersPreparation(),
+      scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2084,7 +2129,7 @@ export class HostAdapter {
 
   private forgetTurn(turnId: string, release = true): void {
     const turn = this.turns.get(turnId);
-    if (turn && release) {
+    if (turn && !turn.local && release) {
       if (turn.queued) queueMicrotask(() => this.prompts?.finish(turn.queued!));
       else {
         this.releaseSlot(turn.operationId);
@@ -2506,12 +2551,16 @@ export class HostAdapter {
     if ((turn && !this.matchesTurn(turn, workspaceId, chatId, target)) || ((!authority || !this.prompts) && !this.deps.access &&
         (origin.sender.controllerId !== session.controllerId || origin.grantEpoch !== session.grantEpoch)))
       throw new HostFailure("turn-not-owned");
+    if (turn?.local) {
+      if (!this.turnAuthorized(turn)) return { cancelled: false };
+      this.prompts?.ownerAction(chatId, "stop", this.sender(session, target.repositoryId, operationId));
+    }
     if (active?.turnId === turnId) this.prompts?.pause(active, this.sender(session, target.repositoryId, operationId));
     if (!turn) return { cancelled: true };
     const starting = !!turn.queued && this.starting.has(turnId);
     let accepted = false;
     try {
-      const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId });
+      const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId, ...(this.deps.port.macOwner && { owner: true as const }) });
       accepted = starting || result.cancelled === true;
       return { cancelled: accepted };
     } finally {

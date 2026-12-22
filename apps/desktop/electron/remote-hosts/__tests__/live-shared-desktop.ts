@@ -7,6 +7,7 @@ import type { RemoteCallResult } from "../controller";
 import type { RemoteHostView, RemoteHostsEvent } from "../service";
 import { before, handover, pause as pauseFor, type Confirmed } from "./relay-journey-handover";
 import { CUES, OWNER_STEPS, type OwnerInvited } from "./live-shared-handover";
+import type { Hands, Press, Sight } from "./live-shared-window";
 import { promptFor } from "./scripted-opencode-model";
 
 export interface Window {
@@ -15,7 +16,6 @@ export interface Window {
 }
 /** How the person at the window answers the system's question, and what it said. */
 export interface Questions { refresh?(): Promise<void>; answer(choice: "Cancel" | "Allow"): void; asked(): { message: string; detail: string; buttons: string[] }[] }
-export type Sight = "member's waiting message" | "paused queue" | "member's turn" | "push";
 
 export class Failed extends Error {}
 export const answered = <T>(reply: RemoteCallResult, what: string): T => {
@@ -109,6 +109,8 @@ export async function pair(window: Window, { invitation, name, signal, confirmed
 
 export interface OwnerResult {
   ok: boolean; step: string; reason?: string; seconds: Record<string, number>; checks: Record<string, boolean>;
+  /** With hands at the window: what they saw and pressed there, or that this build has it nowhere. */
+  window: Record<string, "done" | "not available">;
   /** What the system asked, word for word but for this run's own names. */
   questions: { message: string; detail: string; buttons: string[] }[];
   /** This run's own mark, to look for where it must not be. */
@@ -118,11 +120,11 @@ export interface OwnerResult {
 /** Everything the organization's owner does at the window. It never throws. */
 export async function ownerJourney(window: Window, options: {
   handover: string; waitMs: number; questions: Questions; say(line: string): void;
-  /** Looks at what the window draws, where the build draws it. */
-  look?(sight: Sight, chat: { hostId: string; workspaceId: string; chatId: string }): Promise<boolean>;
+  /** Eyes and hands at the window, in a build that has these screens. Without them its commands are sent directly. */
+  hands?: Hands;
 }): Promise<OwnerResult> {
   const files = handover(options.handover), { say, questions } = options;
-  const result: OwnerResult = { ok: false, step: OWNER_STEPS[0], seconds: {}, checks: {}, questions: [], planted: "" };
+  const result: OwnerResult = { ok: false, step: OWNER_STEPS[0], seconds: {}, checks: {}, window: {}, questions: [], planted: "" };
   let began = Date.now();
   const step = (name: (typeof OWNER_STEPS)[number]) => {
     result.step = name;
@@ -132,6 +134,16 @@ export async function ownerJourney(window: Window, options: {
   const check = (name: string, ok: boolean, otherwise = `Not as expected: ${name}`) => {
     result.checks[name] = ok;
     if (!ok) throw new Failed(otherwise);
+  };
+  /** False where there are no hands, or no such button. */
+  const press = async (button: Press) => {
+    const pressed = await options.hands?.press(button);
+    if (pressed !== undefined) result.window[`press ${button}`] = pressed ? "done" : "not available";
+    return pressed === true;
+  };
+  const sees = async (sight: Sight, expected: { name: string; text: string }) => {
+    const seen = await options.hands?.sees(sight, expected);
+    if (seen !== undefined) result.window[sight] = seen ? "done" : "not available";
   };
   try {
     say(OWNER_STEPS[0]);
@@ -177,7 +189,7 @@ export async function ownerJourney(window: Window, options: {
     check("the workspace is shared with the member", (await host.access(workspaceId)).sharing!.sharedWith.map(person => person.accountId).join() === peer.accountId);
 
     step("start a turn");
-    const chatId = randomUUID(), chat = { hostId, workspaceId, chatId };
+    const chatId = randomUUID();
     answered(await host.operate("chats.upsert", workspaceId, { chat: { chatId, title: `${planted} chat`, agentId: "opencode" } }), "No chat");
     const mine = answered<{ state: string; turnId: string }>(await host.operate("AGENT_PROMPT", workspaceId, { chatId, prompt: promptFor("cancel") }), "The prompt was refused");
     if (mine.state !== "started") throw new Failed("The owner's prompt did not start.");
@@ -191,21 +203,23 @@ export async function ownerJourney(window: Window, options: {
     check("the waiting message carries the member's name", waiting.kind === "message" && !!waiting.sender.name && waiting.text === promptFor("allow"));
     const { waiting: rows } = await queue();
     check("one message waits, and it is the member's", rows.length === 1 && rows[0]!.sender.accountId === peer.accountId && !!rows[0]!.sender.name);
-    if (options.look) check("the window draws the member's waiting message", await options.look("member's waiting message", chat));
+    const theirs = { name: waiting.kind === "message" ? waiting.sender.name ?? "" : "", text: promptFor("allow") };
+    await options.hands?.open(`${planted} chat`);
+    await sees("the member's waiting message", theirs);
 
     step("stop and see the pause");
-    answered(await host.operate("AGENT_CANCEL", workspaceId, { chatId, turnId: mine.turnId }), "Not stopped");
+    if (!await press("Stop")) answered(await host.operate("AGENT_CANCEL", workspaceId, { chatId, turnId: mine.turnId }), "Not stopped");
     await until(() => inChat().find(event => event.kind === "done" && event.turnId === mine.turnId && event.stopReason === "cancelled"), 30_000, "The turn did not end.");
     await until(() => inChat().find(event => event.kind === "queue" && event.paused?.reason === "stopped"), 15_000, "The window never heard the pause.");
     const paused = await queue();
     check("Stop keeps the member's message and pauses it", paused.paused?.reason === "stopped" && paused.waiting.length === 1 && !message("running"));
-    if (options.look) check("the window draws the paused queue", await options.look("paused queue", chat));
+    await sees("the pause", theirs);
 
     step("resume and see the member's turn");
-    answered(await host.operate("AGENT_RESUME_QUEUE", workspaceId, { chatId }), "Not resumed");
+    if (!await press("Resume")) answered(await host.operate("AGENT_RESUME_QUEUE", workspaceId, { chatId }), "Not resumed");
     const running = await until(() => message("running"), 30_000, "The member's message never ran.");
     if (running.kind !== "message") throw new Failed("No message.");
-    if (options.look) check("the window draws the member's turn", await options.look("member's turn", chat));
+    await sees("who sent the running message", theirs);
     const ended = await until(() => inChat().find(event => event.kind === "done" && event.turnId === running.turnId), 90_000, "The member's turn did not end.");
     check("the member's turn ran once and finished", ended.kind === "done" && ended.stopReason === "end_turn" &&
       inChat().filter(event => event.kind === "message" && event.state === "running" && event.operationId === running.operationId).length === 1);
@@ -216,19 +230,25 @@ export async function ownerJourney(window: Window, options: {
     const head = await until(async () => { const [first] = await log(); return first && first.sha !== sha && first.sha; }, 60_000, "The member never committed.");
 
     const { github } = await host.access(workspaceId);
-    const push = () => host.operate("git.push", workspaceId, { project: github, expectedHead: head, expectedRemote: null });
+    const asks = async (count: number) => { await questions.refresh?.(); return questions.asked().length === count; };
+    /** What the button did not say, only the question tells: how GitHub answered is then on screen alone. */
+    const push = async (count: number) => {
+      if (!await press("Push")) return refusal(await host.operate("git.push", workspaceId, { project: github, expectedHead: head, expectedRemote: null }));
+      await until(() => asks(count), 30_000, "The system never asked.");
+      return null;
+    };
     step("press Push and cancel");
     questions.answer("Cancel");
-    check("Cancel pushes nothing", refusal(await push()) === "github-declined");
+    const declined = await push(1);
+    if (declined) check("Cancel pushes nothing", declined === "github-declined");
     await questions.refresh?.();
     check("the system asked once", questions.asked().length === 1);
     step("press Push and allow");
     questions.answer("Allow");
-    const pushed = refusal(await push());
-    check("Allow asks GitHub, which this preview can't", pushed === "github-unavailable", `Push answered ${pushed}`);
+    const pushed = await push(2);
+    if (pushed) check("Allow asks GitHub, which this preview can't", pushed === "github-unavailable", `Push answered ${pushed}`);
     await questions.refresh?.();
     check("the system asked again after Cancel", questions.asked().length === 2);
-    if (options.look) check("the window draws the push", await options.look("push", chat));
     const after = await host.view();
     check("nobody is told they lost access", after?.connected === true && after.state === null);
     answered(await host.operate("checkout.create", workspaceId, { path: CUES.pushed, text: "now\n" }), "No note");

@@ -7,7 +7,7 @@ import { HostTerminals, type HostTerminalScope } from "./terminals";
 import type { HostSignIns } from "./agent-sign-in";
 import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider, type HostSignInProvider } from "./operation-params";
 import { createHash } from "node:crypto";
-import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
@@ -18,9 +18,9 @@ import { branchChange, observeBranches, rememberBranches } from "./observed-bran
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
-import { branchStart, bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
+import { branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
-import { pathspecBatches } from "./checkout-pathspecs";
+import { directoryIdentity, gitFileIdentity, managedGitIdentity, smallFile } from "./checkout-identity";
 import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
 import { finishSequence, startSequence } from "./checkout-sequence";
 import { HostCheckoutUploads } from "./checkout-uploads";
@@ -906,6 +906,8 @@ export class RealHostEnginePort implements HostEnginePort {
    * text conversion. File names come from Git, relative to the checkout; the
    * patch stops at a line boundary under the byte cap.
    */
+  private readonly readDiff = readDiff;
+
   async diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }, file?: string): Promise<HostDiffView | null> {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     if (!proof) return null;
@@ -945,21 +947,37 @@ export class RealHostEnginePort implements HostEnginePort {
     return branch;
   }
 
-  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces) {
+  /** A read never mixes two states of the index. When someone else stages or commits meanwhile, it starts again, a few times. */
+  async readCheckout(...read: [nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string]) {
+    for (let attempt = 1; ; attempt++) {
+      let indexMoved = false;
+      const result = await this.readCheckoutOnce(() => { indexMoved = true; }, ...read).catch(error => { if (!indexMoved) throw error; return null; });
+      if (result !== null || !indexMoved || attempt === 3) return result;
+    }
+  }
+
+  private async readCheckoutOnce(moved: () => void, nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     if (!proof) return null;
     const index = worktreeIndexIdentity(proof);
-    const current = () => !!index && this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index;
+    const current = () => {
+      if (!index || !this.stillInPlace(proof)) return false;
+      if (worktreeIndexIdentity(proof) === index) return true;
+      moved();
+      return false;
+    };
     if (!current()) return null;
-    const result = await readCheckout(proof.path, request, current, (fd, full) => this.openedAt(fd, full), async () => {
+    const untracked = () => !!controllerId && this.repositories.permitsUntracked(controllerId);
+    const allowed = untracked();
+    const result = await readCheckout(proof.path, request, current, openedAt, async () => {
       const ws = getWorkspaceById(nativeWorkspaceId);
       if (!ws || !current()) throw new HostEnginePortError("Checkout changed.");
       return allChangesFloor(ws);
     }, () => {
       const workspaceId = hostWorkspaceId(nativeWorkspaceId);
       return workspaceId ? this.repositories.refs.stashes({ workspaceId, repositoryId }) : new Set<string>();
-    }, this.shown(proof.path, repositoryId, seen));
-    return this.stillOwned(proof) && current() ? result : null;
+    }, this.shown(proof.path, repositoryId, seen), allowed);
+    return this.stillOwned(proof) && current() && (!allowed || untracked()) ? result : null;
   }
 
   get publishingEnabled() { return !!this.publishing; }
@@ -990,7 +1008,7 @@ export class RealHostEnginePort implements HostEnginePort {
         if (!index) return null;
         return changeFile(proof.path, { operation: "checkout.create", params: { path: name }, content },
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
-          () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
+          () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, openedAt);
       };
       if (request.operation === "checkout.upload") {
         const { uploadId, path: name, size, digest, expectedDigest = null, offset, base64 } = request.params;
@@ -1025,7 +1043,7 @@ export class RealHostEnginePort implements HostEnginePort {
         }
         return changeFile(proof.path, request,
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
-          () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
+          () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, openedAt);
       }
       const sequence = isRefChange(request) || isFileChange(request) || request.operation === "git.continue" || request.operation === "git.abort" ||
         request.operation === "git.rebase" || request.operation === "git.revert" || request.operation === "git.cherryPick";
@@ -1079,7 +1097,7 @@ export class RealHostEnginePort implements HostEnginePort {
         }
         if (isFileChange(request)) {
           const result = await changeReviewedFiles(nativeWorkspaceId, proof.path, request, beforeSpawn,
-            (fd, file) => this.openedAt(fd, file), () => !!scope && this.repositories.permitsUntracked(scope.controllerId),
+            openedAt, () => !!scope && this.repositories.permitsUntracked(scope.controllerId),
             this.publishing?.scope.repositoryId === repositoryId);
           if (dispatched && !this.stillOwned(proof)) throw new CheckoutUncertain();
           return result;
@@ -1186,39 +1204,6 @@ export class RealHostEnginePort implements HostEnginePort {
     }));
   }
 
-  private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }, file?: string): Promise<HostDiffView> {
-    const base = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
-    // A literal pathspec still includes a directory's descendants, even when HEAD names a file there.
-    const selected = file === undefined ? [] : [":(top,literal)" + file, ":(top,exclude,literal)" + file + "/"];
-    const { stdout: numstat } = await runGitRead(checkout, [...base, "--numstat", "-z", "HEAD", "--", ...selected], { maxBufferBytes: 4 * 1024 * 1024 });
-    const entries = numstat.split("\0").filter(Boolean).map(line => {
-      const [added, deleted, ...rest] = line.split("\t");
-      const count = (value: string | undefined) => (value === undefined || value === "-" ? null : Number(value));
-      return { path: rest.join("\t"), additions: count(added), deletions: count(deleted) };
-    }).filter(entry => entry.path);
-    const files = entries.slice(0, limits.maxFiles);
-    let truncated = entries.length > files.length;
-    if (!files.length) return { files, patch: "", truncated };
-    let patch = "";
-    try {
-      // Each batch is a separate diff of the same commit, so the parts join in the order the files are listed.
-      const batches = selected.length ? [selected] : pathspecBatches(files.map(file => `:(literal)${file.path}`));
-      for (const specs of batches) {
-        patch += (await runGitRead(checkout, [...base, "HEAD", "--", ...specs], { maxBufferBytes: limits.maxBytes * 4 + 64 * 1024 })).stdout;
-        if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) break;
-      }
-    } catch {
-      // Larger than the read would ever return: the file list stands alone.
-      return { files, patch: "", truncated: true };
-    }
-    if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) {
-      const cut = Buffer.from(patch, "utf8").subarray(0, limits.maxBytes).toString("utf8");
-      patch = cut.slice(0, cut.lastIndexOf("\n") + 1);
-      truncated = true;
-    }
-    return { files, patch, truncated };
-  }
-
   /**
    * The turn's one controlled edit, decided once. `settle` records the
    * outcome before the provider hears it, so nothing reports completion that
@@ -1246,15 +1231,6 @@ export class RealHostEnginePort implements HostEnginePort {
     }
     this.provider.completeEdit(input.providerRequestId, outcome);
     return outcome;
-  }
-
-  /** The descriptor is a regular, singly linked file, and the very file now at `full` (no link on the way). */
-  private openedAt(fd: number, full: string): boolean {
-    const opened = fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.nlink !== 1n) return false;
-    if (realpathSync(full) !== full) return false;
-    const there = lstatSync(full, { bigint: true });
-    return there.dev === opened.dev && there.ino === opened.ino;
   }
 
   /** The host never offered this permission: its owner lacks the capability it needs. */
@@ -1306,10 +1282,10 @@ export class RealHostEnginePort implements HostEnginePort {
       return "refused";
     }
     try {
-      if (!this.openedAt(fd, full)) return "refused";
+      if (!openedAt(fd, full)) return "refused";
       if (!verify() || !this.stillOwned(proof)) return "refused";
       // The final checks: none runs Git, and the grant and clock are read last.
-      if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !this.openedAt(fd, full)) return "refused";
+      if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !openedAt(fd, full)) return "refused";
       if (expectedDigest) {
         const prior = typeof content === "string" ? textAt(fd).digest : digestAt(fd);
         if (prior !== expectedDigest) return "refused";
@@ -1383,114 +1359,6 @@ function branchIdentity(proof: CheckoutProof) {
 function watchFiles(files: string[]) {
   const versions = files.map(file => gitFileIdentity(file, true));
   return () => files.every((file, i) => versions[i] && gitFileIdentity(file, true) === versions[i]);
-}
-
-function gitFileIdentity(file: string, optional = false): string | null {
-  try {
-    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-    if (!stat) return optional ? "absent" : null;
-    if (!stat.isFile() || stat.nlink !== 1n) return null;
-    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
-  } catch {
-    return null;
-  }
-}
-
-const GIT_LINK_MAX_BYTES = 4096;
-
-/** A small regular file's identity and bytes, read from a descriptor opened without following a link or blocking. */
-function smallFile(file: string): { dev: string; ino: string; text: string } | null {
-  let fd: number;
-  try {
-    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    const stat = fstatSync(fd, { bigint: true });
-    if (!stat.isFile() || stat.size > GIT_LINK_MAX_BYTES) return null;
-    if (process.platform === "win32") {
-      const current = lstatSync(file, { bigint: true });
-      if (!current.isFile() || current.dev !== stat.dev || current.ino !== stat.ino || realpathSync(file) !== file) return null;
-    }
-    const bytes = Buffer.alloc(GIT_LINK_MAX_BYTES + 1);
-    let length = 0;
-    for (let read = -1; read !== 0 && length <= GIT_LINK_MAX_BYTES;) {
-      read = readSync(fd, bytes, length, bytes.length - length, length);
-      length += read;
-    }
-    if (length > GIT_LINK_MAX_BYTES) return null;
-    return { dev: stat.dev.toString(), ino: stat.ino.toString(), text: bytes.subarray(0, length).toString("utf8") };
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/**
- * A linked checkout's managed Git identity, read without running Git: its
- * `.git` file and the worktree administrative directory that file names,
- * with that directory's HEAD, common directory and link back to the checkout.
- * Any change to which repository or worktree registration owns the folder
- * changes it, even while the folder itself stays in place.
- */
-function managedGitIdentity(checkout: string, repository: string, branch: string, registrationOnly: boolean) {
-  const link = smallFile(path.join(checkout, ".git"));
-  const named = link?.text.match(/^gitdir: (.+)\n?$/);
-  if (!link || !named) return null;
-  const admin = path.resolve(checkout, named[1]!);
-  // Only inspect the registration of a worktree of this verified main
-  // checkout. In particular a link must never initiate a Windows UNC read.
-  if (path.dirname(admin) !== path.join(repository, ".git", "worktrees")) return null;
-  const directory = directoryIdentity(admin);
-  if (!directory) return null;
-  const common = smallFile(path.join(admin, "commondir")), back = smallFile(path.join(admin, "gitdir"));
-  if (!common || !back) return null;
-  const registration = JSON.stringify([link, admin, directory, common, back]);
-  const registered = { registration, admin, adminInode: directory.ino };
-  if (registrationOnly) return { git: registration, ...registered };
-  const head = smallFile(path.join(admin, "HEAD"));
-  if (!head) return null;
-  const git = JSON.stringify([registration, head]);
-  const name = /^ref: refs\/heads\/(.+)\n?$/.exec(head.text)?.[1];
-  if (name) return { git, ...registered, branch: name };
-
-  // A stopped rebase detaches HEAD. Only the registered branch at its original tip can take it back.
-  const dir = path.join(admin, "rebase-merge");
-  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-  if (!oid.test(head.text.trim())) return null;
-  if (!lstatSync(dir, { throwIfNoEntry: false }) && !lstatSync(path.join(admin, "rebase-apply"), { throwIfNoEntry: false }))
-    return { git, ...registered, detached: true };
-  if (!directoryIdentity(dir)) return null;
-  const state = (name: string) => smallFile(path.join(dir, name))?.text.trim();
-  const original = state("orig-head"), stopped = state("stopped-sha");
-  if (state("head-name") !== "refs/heads/" + branch || !original || !oid.test(original) ||
-      !stopped || !oid.test(stopped) || smallFile(path.join(admin, "REBASE_HEAD"))?.text.trim() !== stopped) return null;
-  return { git: JSON.stringify([git, branch, original, stopped]), ...registered, rebasingFrom: original };
-}
-
-/** The identity of a local directory, rejecting symbolic links. */
-function directoryIdentity(dir: string): { dev: string; ino: string } | null {
-  // Windows does not expose directory descriptors through fs.open.
-  // Sample the full NTFS id on both sides of resolution, rejecting junctions.
-  if (process.platform === "win32") {
-    const before = lstatSync(dir, { bigint: true });
-    if (!before.isDirectory() || realpathSync(dir) !== dir) return null;
-    const after = lstatSync(dir, { bigint: true });
-    if (!after.isDirectory() || before.dev !== after.dev || before.ino !== after.ino) return null;
-    return { dev: before.dev.toString(), ino: before.ino.toString() };
-  }
-  let fd: number;
-  try {
-    fd = openSync(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    const stat = fstatSync(fd, { bigint: true });
-    return stat.isDirectory() ? { dev: stat.dev.toString(), ino: stat.ino.toString() } : null;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 /** One path below the checkout's root: no absolute path, no `..`, no NUL, no `.git`. */

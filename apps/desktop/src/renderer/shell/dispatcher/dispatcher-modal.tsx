@@ -15,7 +15,10 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { createDrafts, lastCreateMachine, machineOwner, rememberCreateMachine } from "../../features/remote-hosts/remote-create-here";
 import { useRemoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { useMyUserId } from "../../platform/team-sharing-state";
+import { RemoteCreatePage } from "./remote-create-page";
 import { RunOnMenu } from "./run-on-menu";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { connectCloudAgentMessage, createTrayState } from "./create-tray";
@@ -132,7 +135,6 @@ interface DispatcherPageProps {
   active: boolean;
   /** Repository context supplied by the app sidebar, when available. */
   initialProjectId?: string | null;
-  onRunOnMachine?(machine: RemoteMachine): void;
   /** Shared add-project flows (from AddProjectProvider) inside the project picker. */
   onOpenProject: (options?: AddProjectOptions) => void;
   onOpenGithubProject: (options?: AddProjectOptions) => void;
@@ -161,8 +163,29 @@ function resolveInitialProjectId(
 
 export function DispatcherPage(props: DispatcherPageProps) {
   const paused = useOrganizationCloudPaused();
+  const { active, initialProjectId } = props;
+  const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects(), organizationId = useActiveOrganization() && getActiveOrganizationIdSnapshot();
+  const [pairing, setPairing] = useState(() => initialProjectId ? null : lastCreateMachine());
+  const choose = (next: string | null) => { rememberCreateMachine(next); setPairing(next); };
+  // A repository chosen in the sidebar is on this Mac or in Cloud.
+  const routed = useRef(initialProjectId);
+  useLayoutEffect(() => {
+    if (initialProjectId && routed.current !== initialProjectId) choose(null);
+    routed.current = initialProjectId;
+  }, [initialProjectId]);
   if (paused) return <main className="p-8"><CloudWorkspacePausedNotice /></main>;
-  return <ActiveDispatcherPage {...props} />;
+  const machine = machines.find(row => row.pairing === pairing), owner = machine && machineOwner(machine);
+  if (machine && account && (owner === undefined || owner === organizationId)) return (
+    <RemoteCreatePage key={machine.pairing} account={account} machine={machine} active={active} projects={projects}
+      picker={<RunOnMenu machines={machines} value={machine} disabled={!active} onMachine={next => choose(next.pairing)}
+        onPlacement={placement => { rememberCreatePlacement(placement); choose(null); }} />} />
+  );
+  return <ActiveDispatcherPage {...props} onRunOnMachine={(next, text) => {
+    // A copy. What was written stays where it was.
+    const scope = { account: account ?? "", hostId: next.hostId, repositoryId: null };
+    if (text.trim() && !createDrafts.get(scope)) createDrafts.set(scope, { text });
+    choose(next.pairing);
+  }} />;
 }
 
 /** Where "Manage repositories" leads: the Cloud Computer before connection levels; the
@@ -180,7 +203,7 @@ function ActiveDispatcherPage({
   onOpenProject,
   onOpenGithubProject,
   onQuickStart,
-}: DispatcherPageProps) {
+}: DispatcherPageProps & { onRunOnMachine(machine: RemoteMachine, text: string): void }) {
   const { projects: ownerProjects } = useOrganizationProjects();
   // unified-workspaces lists cloud repositories under an organization too; the
   // This Mac side shows local projects only.
@@ -1011,7 +1034,7 @@ function ActiveDispatcherPage({
 
             {unified && cloudFeature && (machines.length ? (
               <RunOnMenu machines={machines} value={placement} disabled={busy || !active}
-                onPlacement={choosePlacement} onMachine={onRunOnMachine} />
+                onPlacement={choosePlacement} onMachine={next => onRunOnMachine(next, (draftKey && createComposerDrafts.get(draftKey)?.draft.text) || "")} />
             ) : (
               <Tabs
                 className="ml-auto"

@@ -9,6 +9,8 @@ import { resolveChildSettings } from "../local-orchestration/spawn-settings";
 import type { HostAgentEvent, HostChatClaim, HostEnginePort } from "./adapter";
 import { HostControllers } from "./controllers";
 import type { HostAccessDirectory } from "./workspace-access";
+import { readMacCheckout, readMacDiff } from "./mac-checkout";
+import { MacActivity } from "./mac-activity";
 import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
 import { HOST_SESSION_PROVIDERS } from "./operation-params";
 import type { HistoryProtection } from "./stored-history-row";
@@ -56,8 +58,21 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
   async writeFixtureFile() { return "refused" as const; }
   declineFixtureEdit() {}
   refuseForCapability() {}
-  async answer() { return false; }
-  async diff() { return null; }
+  readonly activity: MacActivity;
+  async answer(request: Parameters<HostEnginePort["answer"]>[0]) { return this.activity.answer(request); }
+
+  private checkout(native: string, repository: string) {
+    const item = this.selectedWorkspace(native);
+    return item?.repositoryId === repository ? item.workspace : null;
+  }
+
+  readCheckout(native: string, repository: string, request: Parameters<NonNullable<HostEnginePort["readCheckout"]>>[2]) {
+    return readMacCheckout(() => this.checkout(native, repository), request);
+  }
+
+  diff(native: string, repository: string, limits: { maxBytes: number; maxFiles: number }, file?: string) {
+    return readMacDiff(() => this.checkout(native, repository), limits, file);
+  }
 
   readonly requiresCommandAccess = true;
   readonly macOwner: NonNullable<HostEnginePort["macOwner"]>;
@@ -65,7 +80,11 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
 
   constructor(private readonly options: Options) {
     super(() => options.accountId && options.currentAccount() === options.accountId ? options.projects() : null, options.tripwire);
+    this.activity = new MacActivity(options.ports, options.tripwire, local => this.sharedChat(local), (local, operation) => {
+      for (const [id, active] of this.running) if (active.local === local && active.operation === operation) return id;
+    });
     this.macOwner = {
+      live: turnId => !!this.activity.localFor(turnId),
       accountId: options.accountId, current: (repo, binding) => this.current(repo, binding),
       busy: id => {
         const chat = this.chat(id);
@@ -206,11 +225,16 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     return result.kind === "accepted";
   }
 
-  async cancelTurn({ nativeWorkspaceId, chatId, turnId }: Cancel) {
+  async cancelTurn({ nativeWorkspaceId, chatId, turnId, owner }: Cancel) {
     const live = this.running.get(turnId);
     const { ports } = this.options;
-    if (!live || nativeWorkspaceId !== live.native || live.chat !== chatId ||
+    if (!live) {
+      const local = this.activity.localFor(turnId);
+      if (!owner || !local || this.resolve(nativeWorkspaceId, chatId)?.id !== local) return { cancelled: false };
+      return { cancelled: await ports.cancelTurn(local, "owner") === "stopped" };
+    }
+    if (nativeWorkspaceId !== live.native || live.chat !== chatId ||
         ports.liveChat(live.local).activeTurn?.turnId !== live.operation) return { cancelled: false };
-    return { cancelled: await ports.cancelTurn(live.local) === "stopped" };
+    return { cancelled: await ports.cancelTurn(live.local, owner ? "owner" : undefined) === "stopped" };
   }
 }

@@ -58,6 +58,12 @@ describe("operation catalogue", () => {
 });
 
 describe("destructive Git params", () => {
+  it("only cleans a staged addition on its own", () => {
+    const one = { ...accepted["git.clean"], staged: true };
+    expect(REMOTE_GIT_CHANGE_PARAMS["git.clean"].safeParse(one).success).toBe(true);
+    expect(REMOTE_GIT_CHANGE_PARAMS["git.clean"].safeParse({ ...one, paths: ["a", "b"], expectedDigests: [digest, digest] }).success).toBe(false);
+  });
+
   it.each(Object.entries(accepted))("%s takes exactly what the person saw", (operation, params) => {
     const schema = REMOTE_GIT_CHANGE_PARAMS[operation as keyof typeof accepted];
     expect(schema.safeParse(params).success).toBe(true);

@@ -5,29 +5,33 @@ import { expect, it, vi } from "vitest";
 import { digest, gitHost } from "./host-git-fixture";
 import { windowsTimeout } from "./profile-fixtures";
 
-const cases = ["git.discard", "git.restore", "git.clean", "git.stageHunk", "git.unstageHunk", "git.discardHunk", "soft", "mixed"];
+const cases = ["git.discard", "git.restore", "git.clean", "stagedNew", "git.stageHunk", "git.unstageHunk", "git.discardHunk", "soft", "mixed"];
 
 async function prepare(kind: string) {
   const host = await gitHost();
   const { c } = host;
   const reset = kind === "soft" || kind === "mixed";
-  const operation = reset ? "git.reset" : kind;
-  const path = kind === "git.clean" ? "notes.txt" : "shared.txt";
+  const operation = reset ? "git.reset" : kind === "stagedNew" ? "git.clean" : kind;
+  const path = operation === "git.clean" ? "notes.txt" : "shared.txt";
   const file = join(c.path, path);
   if (reset || kind === "git.restore") c.commitIn(c.path, { [path]: "committed\n" }, "second");
-  if (kind === "git.clean") { host.consent(); host.consent(host.other); }
+  if (operation === "git.clean") { host.consent(); host.consent(host.other); }
   writeFileSync(file, "changed\n");
   const original = c.head();
   const expectedDigest = digest("changed\n");
   const patch = c.git(c.path, "diff", "--", path) + "\n";
-  if (kind === "git.unstageHunk") c.git(c.path, "add", path);
+  if (kind === "git.unstageHunk" || kind === "stagedNew") c.git(c.path, "add", path);
   const { indexFingerprint: expectedIndexFingerprint } = await c.status();
-  const params = { expectedIndexFingerprint, ...(reset
+  const params = { expectedIndexFingerprint, ...(kind === "stagedNew" && { staged: true }), ...(reset
     ? { mode: kind, expectedHead: c.head(), expectedTarget: c.base }
     : kind.endsWith("Hunk") ? { path, expectedDigest, patch }
     : { paths: [path], expectedDigests: [expectedDigest], ...(kind === "git.restore" && { expectedSource: c.base }) }) };
   const verify = () => {
-    if (kind === "git.clean") return expect(existsSync(file)).toBe(false);
+    if (operation === "git.clean") {
+      expect(existsSync(file)).toBe(false);
+      expect(c.git(c.path, "ls-files", "--", path)).toBe("");
+      return;
+    }
     const working = reset || kind === "git.stageHunk" || kind === "git.unstageHunk" ? "changed" : "base";
     expect(readFileSync(file, "utf8")).toBe(working + "\n");
     expect(c.head()).toBe(reset ? c.base : original);
@@ -172,4 +176,65 @@ it("rejects a missing path restored from another workspace's history", async () 
   const params = { paths: ["foreign"], expectedDigests: [null], expectedSource, expectedIndexFingerprint: (await c.status()).indexFingerprint };
   expect((await run("git.restore", params)).ok).toBe(false);
   expect(existsSync(join(c.path, "foreign"))).toBe(false);
+}, windowsTimeout(60_000));
+
+it("paginates one ordered list across tracked and private-device untracked files", async () => {
+  const { c, first, other, consent, adapter } = await gitHost();
+  const destination = { kind: "workspace", hostId: first.hostId, workspaceId: c.scope.workspaceId };
+  const read = (operation: string, params = {}, principal = first) => adapter.read(principal, { principal, destination, operation, params });
+  const paths = Array.from({ length: 199 }, (_, i) => `file-${i}.txt`);
+  for (const path of paths) writeFileSync(join(c.path, path), "new");
+  c.git(c.path, "add", "--", ...paths);
+  const extras = ["! [é] 白.txt", "-next", "z.txt"];
+  for (const path of [...extras, ".env", "ignored"]) writeFileSync(join(c.path, path), "extra");
+  const ignore = c.git(c.path, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude");
+  writeFileSync(ignore, "ignored\n", { flag: "a" });
+  const page = { includeUntracked: true, limit: 200, offset: 0 };
+  const old = await read("git.status");
+  expect(old).toMatchObject({ ok: true, result: { files: expect.objectContaining({ length: 199 }), truncated: false } });
+  expect(await read("git.status", page)).toEqual(old);
+  consent();
+  expect(await read("git.status")).toEqual(old);
+  expect(await read("git.status", page, other)).toEqual(old);
+  expect(await read("git.status", page)).toMatchObject({ ok: true, result: { files: expect.objectContaining({ length: 199 }), untracked: [extras[0]], truncated: true } });
+  expect(await read("git.status", { ...page, offset: 198 })).toMatchObject({ result: { files: expect.objectContaining({ length: 1 }), untracked: extras, truncated: false } });
+  expect(await read("git.status", { ...page, offset: 200 })).toMatchObject({ result: { files: [], untracked: extras.slice(1), truncated: false } });
+  expect(await read("git.changeCounts")).toMatchObject({ result: { all: 202, uncommitted: 202, staged: 199, unstaged: 3 } });
+  expect(await read("git.changeCounts", {}, other)).toMatchObject({ result: { all: 199, uncommitted: 199, staged: 199, unstaged: 0 } });
+  expect(await read("checkout.read", { path: extras[0] })).toMatchObject({ result: { text: "extra" } });
+  for (const path of [".env", "ignored"]) expect((await read("checkout.read", { path })).ok).toBe(false);
+  c.host.hostDb.prepare("DELETE FROM host_device_consents").run();
+  expect((await read("checkout.read", { path: extras[0] })).ok).toBe(false);
+  expect(await read("git.status", page)).toEqual(old);
+}, windowsTimeout(60_000));
+
+it("removes only the single staged addition the device reviewed, while both permissions still hold", async () => {
+  const { c, run, consent, other } = await gitHost();
+  const path = "- [café] file.txt", file = join(c.path, path);
+  const add = () => c.git(c.path, "add", "--", path);
+  writeFileSync(file, "first");
+  add();
+  const review = async (text: string) => ({ staged: true, paths: [path], expectedDigests: [digest(text)],
+    expectedIndexFingerprint: (await c.status()).indexFingerprint });
+  const old = await review("first");
+  consent();
+  expect((await run("git.clean", old, other)).ok).toBe(false);
+  expect((await run("git.clean", { paths: old.paths, expectedDigests: old.expectedDigests, expectedIndexFingerprint: old.expectedIndexFingerprint })).ok).toBe(false);
+  writeFileSync(file, "later");
+  expect((await run("git.clean", old)).ok).toBe(false);
+  expect(c.git(c.path, "show", ":" + path)).toBe("first");
+  add();
+  writeFileSync(file, "first");
+  expect((await run("git.clean", old)).ok).toBe(false);
+  expect(c.git(c.path, "show", ":" + path)).toBe("later");
+  expect(readFileSync(file, "utf8")).toBe("first");
+  const latest = await review("first");
+  c.host.hostDb.prepare("DELETE FROM host_device_consents").run();
+  expect(await run("git.clean", latest)).toMatchObject({ ok: false, error: { code: "untracked-files-not-granted" } });
+  consent();
+  expect(await run("git.clean", { ...latest, paths: ["shared.txt"], expectedDigests: [digest("base\n")] })).toMatchObject({ ok: false });
+  const outcome = await run("git.clean", latest);
+  expect(outcome).toMatchObject({ ok: true, result: { removed: [path] } });
+  expect(existsSync(file)).toBe(false);
+  expect(c.git(c.path, "diff", "--cached", "--name-only")).toBe("");
 }, windowsTimeout(60_000));

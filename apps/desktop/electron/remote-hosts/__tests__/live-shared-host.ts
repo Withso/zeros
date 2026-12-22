@@ -404,7 +404,9 @@ async function main() {
     check("the member is cut off within seconds", Date.now() - gone < 10 * seconds);
     check("the member's app says their account lost access", told === "not-a-member", `The member's app was told: ${told}`);
     report.removedWords = REMOTE_AUTHORITY_REFUSALS["not-a-member"];
-    check("the shared workspace is refused too", refusal(await mine.read("workspace.get", theirs)) === "not-a-member");
+    const shared = refusal(await mine.read("workspace.get", theirs));
+    // The app forgets a computer's workspaces once told so, and then refuses by itself.
+    check("the shared workspace is refused too", shared === "not-a-member" || shared === "unknown-workspace", `The shared workspace answered ${shared}`);
     check("nothing can be answered after that", !(await guest.device.invoke<{ ok: boolean }>("remote_hosts_answer", { hostId: mine.hostId, answer: { destination: { hostId: mine.hostId, workspaceId: theirs },
       requestId: ending.kind === "permission" ? ending.requestId : "", resolverEpoch: ending.kind === "permission" ? ending.resolverEpoch : 0, turnId: "turnId" in ending ? ending.turnId : "", kind: "permission" }, response: { decision: "allow" } })).ok);
     step("wait for the owner");
