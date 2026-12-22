@@ -8,7 +8,7 @@ import {
   applyRemoteStream, RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema,
   type RemoteHostContent, type RemoteTranscriptEntry,
 } from "./remote-host-stream";
-import { answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
+import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
@@ -105,6 +105,7 @@ export interface RemoteHostCommands {
 
 export interface RemoteHostBridgeDeps {
   commands: RemoteHostCommands;
+  hostsChanged?(hosts: Iterable<RemoteHostView>): void;
   /** The effective internal gate, read at every dispatch. */
   active: () => boolean;
   now?: () => number;
@@ -371,6 +372,7 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     this.enabled = message.enabled;
     this.hosts = next;
+    this.deps.hostsChanged?.(next.values());
     notifyRemoteRouter();
     for (const hostId of changed) this.terminals.accessChanged(hostId, next.has(hostId));
     for (const hostId of back) this.reread(hostId);
@@ -382,6 +384,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.epoch += 1;
     this.enabled = false;
     this.hosts = new Map();
+    this.deps.hostsChanged?.([]);
     this.streams.clear();
     this.transcripts.forget();
     this.recovering.clear();
@@ -571,7 +574,8 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!request.success) throw new RemoteRefusedError("invalid-params");
     const deliver = await this.prepareRead(operation, target.hostId, { kind: "workspace", ...target }, request.data);
     const reply = deliver();
-    if ((operation === "git.stashList" && (!("stashes" in reply) || !answersStashPage(request.data, reply))) ||
+    if (((operation === "git.branches" || operation === "git.tagList") && !answersRefList(request.data, reply)) ||
+        (operation === "git.stashList" && (!("stashes" in reply) || !answersStashPage(request.data, reply))) ||
         ("path" in request.data && (!("path" in reply) || reply.path !== request.data.path)) ||
         ("sha" in request.data && (!("sha" in reply) || reply.sha !== request.data.sha)))
       throw new RemoteRefusedError("invalid-response");

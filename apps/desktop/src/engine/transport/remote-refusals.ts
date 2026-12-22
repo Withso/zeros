@@ -75,6 +75,7 @@ const operationOf = (request: unknown) => (request as { operation?: unknown } | 
 /** Operations and reads only a session that speaks agent sessions may send. */
 const AGENT_SESSION_OPERATIONS: ReadonlySet<unknown> = new Set([
   "AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+  "AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT",
 ]);
 
 /** The refusal a session gets for an operation or read it doesn't speak, before the host sees it; null to go ahead. */

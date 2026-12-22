@@ -19,7 +19,8 @@ import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
 import { verifiedExecutable } from "./pinned-executable";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
 import { permissionText } from "./permission-text";
-import { HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
+import { SessionCommands } from "./session-commands";
+import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
 
 export type HostSessionProvider = (typeof HOST_SESSION_PROVIDERS)[number];
@@ -82,6 +83,9 @@ export type HostSessionOpen = {
 
 /** The parts of the Local agent gateway a host's sessions use. */
 export interface HostSessionGateway {
+  compactContext?(agentId: string, sessionId: string): Promise<void>;
+  stopBackgroundTask?(agentId: string, sessionId: string, taskId: string): Promise<void>;
+  readBackgroundTaskOutput?(agentId: string, sessionId: string, taskId: string): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
   newSession(agentId: string, opts: HostSessionOpen):
     Promise<{ sessionId: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
   /** Resumes the provider's own session a binding names, as a new execution. */
@@ -271,6 +275,7 @@ function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undef
 }
 
 type OpenSession = {
+  commands: SessionCommands;
   gitActor?: HostGitActor | null;
   runtime: HostAgentRuntime;
   provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
@@ -347,7 +352,7 @@ export class HostAgentSessions {
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
   readonly events: HostSessionEvents = {
-    onSessionUpdate: (_agentId, notification) => this.onUpdate(notification),
+    onSessionUpdate: (agentId, notification) => this.onUpdate(agentId, notification),
     onPermissionRequest: (_agentId, permissionId, request) => this.onPermission(permissionId, request),
     onQuestionRequest: (_agentId, questionId, request) => this.onQuestion(questionId, request),
   };
@@ -375,7 +380,7 @@ export class HostAgentSessions {
     const { chatId, turnId, provider } = input;
     const controllerId = input.sender?.controllerId ?? input.controllerId;
     if (input.controllerId && input.controllerId !== controllerId) return false;
-    if (this.stopped || this.turns.has(chatId) || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
+    if (this.stopped || this.turns.has(chatId) || this.sessions.get(chatId)?.commands.compacting || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
     if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
       return false;
     const selected = this.runtime(provider);
@@ -512,11 +517,19 @@ export class HostAgentSessions {
     return this.gateway.answerQuestion(providerRequestId, questionAnswer(pending.request, response.text), pending.request.nativeRequestId);
   }
 
-  /** Cancels every turn and ends every session; nothing starts afterwards. */
-  get activeForUpdate(): boolean {
-    return this.turns.size > 0;
+  async command(native: string, provider: HostSessionProvider, controllerId: string, command: SessionCommand, authorize: () => boolean) {
+    const { chatId } = command.params;
+    const session = this.sessions.get(chatId);
+    if (!session || session.nativeWorkspaceId !== native || session.provider !== provider || provider === "opencode" || !this.gateway) return null;
+    const current = () => !this.stopped && this.sessions.get(chatId) === session && sameRuntime(session.runtime, this.runtime(provider)) && authorized(authorize);
+    return session.commands.run(this.gateway, provider, session.sessionId, controllerId, command, !this.turns.has(chatId), current, this.tripwire);
   }
 
+  get activeForUpdate(): boolean {
+    return this.turns.size > 0 || [...this.sessions.values()].some(session => session.commands.compacting);
+  }
+
+  /** Cancels every turn and ends every session; nothing starts afterwards. */
   async stop(): Promise<void> {
     this.stopped = true;
     const turns = [...this.turns.values()];
@@ -581,6 +594,7 @@ export class HostAgentSessions {
       }
       turn.sessionId = sessionId;
       this.bySession.set(sessionId, turn);
+      this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: input.authorize });
       const prompt = gateway.prompt(turn.provider, sessionId, [{ type: "text", text: input.prompt }], turn.turnId);
       // A provider that outlives its grace period settles after the turn has ended.
       prompt.catch(() => undefined);
@@ -662,6 +676,7 @@ export class HostAgentSessions {
     session.idle = setTimeout(() => {
       // A turn that started meanwhile, and any prompt it has open, keeps its session.
       if (this.turns.has(chatId) || this.sessions.get(chatId) !== session || !this.gateway) return;
+      if (session.commands.compacting) return this.keepIdle(chatId, sessionId);
       this.sessions.delete(chatId);
       void this.retireIdle(this.gateway, chatId, session).catch(() => undefined);
     }, HOST_IDLE_SESSION_MS);
@@ -996,6 +1011,7 @@ export class HostAgentSessions {
     // Only a new session reports its default: a resumed one reports the model it was given.
     if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const session: OpenSession = {
+      commands: new SessionCommands(),
       provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId,
@@ -1175,7 +1191,7 @@ export class HostAgentSessions {
   private endIdleBeyond(gateway: HostSessionGateway, keep: number): void {
     for (const [chatId, session] of this.sessions) {
       if (this.sessions.size <= keep) return;
-      if (this.turns.has(chatId)) continue;
+      if (this.turns.has(chatId) || session.commands.compacting) continue;
       this.sessions.delete(chatId);
       void this.retireIdle(gateway, chatId, session).catch(() => undefined);
     }
@@ -1217,7 +1233,7 @@ export class HostAgentSessions {
     return turn && !turn.abort.signal.aborted && (!turnId || turnId === turn.turnId) ? turn : undefined;
   }
 
-  private onUpdate({ sessionId, turnId, update }: SessionNotification): void {
+  private onUpdate(agentId: string, { sessionId, turnId, update }: SessionNotification): void {
     // A provider can emit binding and mode updates before load or create returns.
     if (update.sessionUpdate === "provider_binding_update" || update.sessionUpdate === "provider_binding_detached" ||
         update.sessionUpdate === "current_mode_update") {
@@ -1237,6 +1253,12 @@ export class HostAgentSessions {
     // The mode a session runs in, whichever turn is running: one a person may not choose is undone.
     if (update.sessionUpdate === "current_mode_update" && !this.keepMode(sessionId, update.currentModeId)) return;
     const turn = this.activeTurn(sessionId, turnId);
+    if (update.sessionUpdate === "background_tasks_update") {
+      const route = this.routes.get(sessionId);
+      const session = route && this.sessions.get(route.chatId);
+      if (session?.sessionId === sessionId && agentId === session.provider) session.commands.observe(update.tasks, turn?.turnId, turnId);
+      return;
+    }
     if (!turn) return;
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;

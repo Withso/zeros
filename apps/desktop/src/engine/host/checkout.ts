@@ -158,7 +158,7 @@ export async function stageArguments(root: string, paths: string[], stage: boole
 }
 
 /** On a machine several people share: what was made in workspaces this person may see. */
-export interface ShownNames { branch: ReadonlySet<string>; tag: ReadonlySet<string>; stash: ReadonlySet<string> }
+export interface ShownNames { branch: ReadonlySet<string>; tag: ReadonlySet<string> }
 
 /**
  * Whether a branch may be named to them: one of those, one on the
@@ -173,17 +173,19 @@ export async function branchShown(root: string, shown: ShownNames): Promise<(nam
 
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
-  floor: () => Promise<string>, shown?: ShownNames,
+  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>, shown?: ShownNames,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
-  const refs = async (namespace: "heads" | "remotes" | "tags") => {
+  const refs = async (namespace: "heads" | "remotes" | "tags", includeTargets = false) => {
     const hidden = shown && namespace !== "remotes";
-    const raw = await read("for-each-ref", ...(hidden ? [] : ["--count=" + (MAX_ENTRIES + 1)]), "--sort=refname", "--format=%(refname:strip=2)",
-      "refs/" + namespace + "/");
+    const raw = await read("for-each-ref", ...(hidden ? [] : ["--count=" + (MAX_ENTRIES + 1)]), "--sort=refname",
+      "--format=%(refname:strip=2)%00%(objectname)", "refs/" + namespace + "/");
     const mayName = !hidden ? () => true : namespace === "tags" ? (name: string) => shown.tag.has(name) : await branchShown(root, shown);
     // Left out before the limit, which would otherwise count them.
-    const names = raw.split("\n").filter(name => name && mayName(name));
-    return { names: names.slice(0, MAX_ENTRIES), truncated: names.length > MAX_ENTRIES };
+    const all = raw.split("\n").filter(Boolean).map(line => line.split("\0")).filter(row => mayName(row[0]!));
+    const rows = all.slice(0, MAX_ENTRIES);
+    return { names: rows.map(row => row[0]!), truncated: all.length > MAX_ENTRIES,
+      ...(includeTargets && { targets: rows.map(row => row[1]!) }) };
   };
   switch (request.operation) {
     case "git.changeCounts":
@@ -298,29 +300,32 @@ export async function readCheckout(
       const changes = await read("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=all");
       if (request.operation === "git.hasChanges") return { changed: changes !== "" };
       const rows = changes.split("\0").filter(Boolean);
-      const files = rows.slice(0, MAX_ENTRIES).map(row => ({
+      const { offset = 0, limit = MAX_ENTRIES } = request.params;
+      const files = rows.slice(offset, offset + limit).map(row => ({
         path: row.slice(3), index: row[0], worktree: row[1],
       }));
       if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
-      return { indexFingerprint: fingerprint, files, truncated: files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
+      return { indexFingerprint: fingerprint, files, truncated: offset + files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
     }
     case "git.stashList": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
-      if (shown && !shown.stash.size) return { stashes: [], truncated: false };
-      const raw = await read("stash", "list", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%ct%x00%gs",
-        ...(shown ? [] : ["--max-count=" + (limit + 1), "--skip=" + offset]));
-      let fields = raw.split("\0");
+      const owned = ownedStashes();
+      if (!owned.size) return { stashes: [], truncated: false };
+      const raw = await read("stash", "list", "--no-show-signature", "--no-decorate", "--no-notes", "-z", "--format=%H%x00%ct%x00%gs");
+      const fields = raw.split("\0");
       if (fields.pop() !== "" || fields.length % 3) throw new Error("Invalid Git stash list");
-      if (shown) fields = fields.filter((_, i) => shown.stash.has(fields[i - i % 3]!)).slice(3 * offset);
       const stashes = [];
-      for (let i = 0; i < fields.length && i < 3 * limit; i += 3) {
-        const index = offset + i / 3;
+      let index = 0;
+      for (let i = 0; i < fields.length; i += 3) {
+        if (!owned.has(fields[i]!)) continue;
+        if (index++ < offset) continue;
+        if (stashes.length === limit) return { stashes, truncated: true };
         const subject = fields[i + 2]!;
         const message = subject.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "");
-        stashes.push({ index, ref: `stash@{${index}}`, sha: fields[i]!, date: Number(fields[i + 1]) * 1000,
+        stashes.push({ index: index - 1, ref: `stash@{${index - 1}}`, sha: fields[i]!, date: Number(fields[i + 1]) * 1000,
           message, ...(message.length < subject.length && { messageTruncated: true }) });
       }
-      return { stashes, truncated: fields.length > 3 * limit };
+      return { stashes, truncated: false };
     }
     case "git.log": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
@@ -332,8 +337,8 @@ export async function readCheckout(
         commits.push({ sha: fields[i], subject: fields[i + 1]!.slice(0, 1024) });
       return { commits, truncated: fields.length > 2 * limit + 1 };
     }
-    case "git.tagList": return refs("tags");
-    case "git.branches": return refs("heads");
+    case "git.tagList": return refs("tags", request.params.includeTargets);
+    case "git.branches": return refs("heads", request.params.includeTargets);
     case "git.remoteBranches": return refs("remotes");
     case "git.listAllBranches": return { local: await refs("heads"), remote: await refs("remotes") };
   }

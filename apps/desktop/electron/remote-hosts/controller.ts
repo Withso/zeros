@@ -9,7 +9,7 @@ import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
-import { answersStashPage, type StashPage, base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
+import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -64,7 +64,7 @@ import {
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
@@ -440,7 +440,11 @@ const OPERATION_RESULTS = {
   ...checkoutWriteResults,
   ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
+  "workspace.createFromBranch": z.strictObject({ workspaceId: uuid }),
+  "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, rootChatId: uuid }),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
+  AGENT_COMPACT: sessionResponses.AGENT_COMPACT,
+  AGENT_STOP_BACKGROUND_TASK: sessionResponses.AGENT_STOP_BACKGROUND_TASK,
   AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
   AGENT_UNQUEUE: RemoteUnqueueResultSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueResultSchema,
@@ -463,6 +467,7 @@ const READ_RESULTS = {
   ...remoteHistoryResults,
   ...checkoutReadResults,
   PTY_LIST: terminalView,
+  AGENT_BACKGROUND_TASK_OUTPUT: sessionResponses.AGENT_BACKGROUND_TASK_OUTPUT,
   "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
   "workspace.get": WorkspaceRowSchema,
   "workspace.access": RemoteWorkspaceAccessSchema,
@@ -486,11 +491,10 @@ const AGENT_SESSION_READ_RESULTS: Readonly<Record<keyof typeof READ_RESULTS, z.Z
   ...READ_RESULTS,
   "messages.window": z.object(agentSessionWindow).strict(),
 };
-/** The sign-ins, which run a provider's login outside the workspace sandbox on the host. */
-const SIGN_IN_REQUESTS: ReadonlySet<string> = new Set(["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"]);
-/** A chat's mode and model, which its real agent turns run with. */
-const AGENT_CHOICES: ReadonlySet<string> = new Set(["AGENT_SET_MODE", "AGENT_SET_MODEL"]);
-const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([...SIGN_IN_REQUESTS, ...AGENT_CHOICES]);
+const AGENT_SESSION_OPERATIONS: ReadonlySet<string> = new Set([
+  "AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+  ...Object.keys(sessionResponses),
+]);
 
 export const CONTROLLER_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([]);
 
@@ -1825,19 +1829,14 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
-  if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
+  if (checkoutSwitches.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
-  // A provider sign-in runs outside the workspace sandbox on the host: every grant a real agent turn takes.
-  // So do a chat's mode and model, as its turns do.
-  if ((SIGN_IN_REQUESTS.has(input.operation) || AGENT_CHOICES.has(input.operation)) &&
+  if (AGENT_SESSION_OPERATIONS.has(input.operation) &&
       !(["read", "edit", "terminal"] as const).every(needed => allowed.includes(needed)))
     return "capability-not-granted";
-  if ((capability === "run-agent" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
+  if ((capability === "run-agent" || input.operation === "workspace.createFromBranch" || Object.hasOwn(checkoutWriteResults, input.operation)) && !allowed.includes("read")) return "capability-not-granted";
   return null;
 }
-
-/** Operations that rewrite the checkout as well as history, so the host also requires Edit. */
-const CHECKOUT_SWITCHES = new Set(["git.checkoutBranch", "git.merge", "git.continue", "git.abort"]);
 
 /** The params fit what the host admits for this operation or read (the host's own schemas). */
 function paramsAdmitted(operation: string, params: unknown): boolean {
@@ -1854,6 +1853,13 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
 function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "AGENT_COMPACT":
+    case "AGENT_STOP_BACKGROUND_TASK":
+    case "AGENT_BACKGROUND_TASK_OUTPUT": {
+      const request = params as { chatId: string; turnId: string; taskId?: string };
+      const response = result as typeof request;
+      return response.chatId === request.chatId && response.turnId === request.turnId && response.taskId === request.taskId;
+    }
     case "workspace.access":
     case "workspace.share":
       return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId;
@@ -1880,6 +1886,18 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       } else if (report.state !== "dirty" && (report.state === "diverged") !== (input.mode === "ff-only")) return false;
       return report.sha === input.expectedHead;
     }
+    case "git.reset":
+      return (result as { sha: string }).sha === (params as { expectedTarget: string }).expectedTarget;
+    case "git.revert":
+    case "git.cherryPick":
+    case "git.rebase": {
+      const report = result as { state: string; sha: string };
+      return (report.state !== "dirty" && (report.state !== "conflicted" || operation === "git.rebase")) ||
+        report.sha === (params as { expectedHead: string }).expectedHead;
+    }
+    case "git.continue":
+      return (result as { state: string }).state === "conflicted" ||
+        ((result as { state: string }).state === "merged") === ((params as { kind: string }).kind === "merge");
     case "git.abort":
       return (result as { kind: string }).kind === (params as { kind: string }).kind;
     case "git.status":
@@ -1892,6 +1910,17 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return (operation === "git.fetch" && !input.project) || (input.project === report.project &&
         (report.state !== "published" || report.sha === input.expectedHead));
     }
+    case "git.stashApply":
+    case "git.stashPop":
+    case "git.stashDrop":
+      return (result as { stashRef: string }).stashRef === (params as { expectedStash: string }).expectedStash;
+    case "git.renameBranch": {
+      const ref = result as { name: string; sha: string };
+      const input = params as { to: string; expectedTarget: string };
+      return ref.name === input.to && ref.sha === input.expectedTarget;
+    }
+    case "git.tagDelete":
+    case "git.deleteBranch":
     case "git.checkoutBranch": {
       const ref = result as { name: string; sha: string };
       const input = params as { name: string; expectedTarget: string };
@@ -1946,8 +1975,19 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       }
       return typeof content.text === "string" && file.digest === sha256(content.text);
     }
+    case "git.branches":
+    case "git.tagList":
+      return answersRefList(params, result);
     case "git.stashList":
       return answersStashPage(params, result as StashPage);
+    case "git.clean":
+      return isDeepStrictEqual((result as { removed: string[] }).removed, (params as { paths: string[] }).paths);
+    case "git.stageHunk":
+    case "git.unstageHunk":
+    case "git.discardHunk":
+      return isDeepStrictEqual((result as { paths: string[] }).paths, [(params as { path: string }).path]);
+    case "git.discard":
+    case "git.restore":
     case "git.stage":
     case "git.unstage":
       return isDeepStrictEqual((result as { paths: string[] }).paths, (params as { paths: string[] }).paths);
@@ -1962,6 +2002,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
         answersRemoteSearch(result as RemoteMessageSearchResult, destination.workspaceId, (params as { limit?: number }).limit);
     case "messages.window":
       return (result as { chatId: string }).chatId === asked.chatId;
+    case "chats.createChild": {
+      const child = result as { chatId: string; parentChatId: string };
+      return child.chatId === asked.chatId && child.parentChatId === (params as { parentChatId: string }).parentChatId;
+    }
     case "chats.upsert":
       return (result as { chat: { chatId: string } }).chat.chatId === asked.chat?.chatId;
     default:
@@ -2564,7 +2608,7 @@ export class RemoteHostSession {
       if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data)) return this.malformed() ?? uncertain;
       this.controller.settleSend(operationId);
       if (this.options.alive()) this.learnPrepared(request, parsed.data);
-      if (operation === "workspace.create" && this.options.alive())
+      if ((operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
         await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
     }
@@ -2647,7 +2691,7 @@ export class RemoteHostSession {
     if (status.state === "succeeded" || status.state === "failed" || status.state === "queued" || status.state === "running" || status.state === "dropped") {
       this.controller.settleSend(operationId);
       if (status.state === "succeeded" && this.options.alive()) this.learnPrepared(request, status.result);
-      if (status.state === "succeeded" && operation === "workspace.create" && this.options.alive())
+      if (status.state === "succeeded" && (operation === "workspace.create" || operation === "workspace.createFromBranch") && this.options.alive())
         await this.learnCreated(request, status.result, true);
     } else if (status.state === "unconfirmed" && RECEIPT_HELD.has(send.status)) {
       // The host reported a receipt before: that stands, and is what the caller hears.
@@ -2699,7 +2743,7 @@ export class RemoteHostSession {
         : operation === "agents.list" && !Object.values(this.grant.repositories).some(allowed => allowed.includes("run-agent"))
           ? refuse("capability-not-granted") : null;
     } else {
-      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : operation === "agents.signIn" ? "run-agent" : "read");
+      refused = this.authorizeLocally(operation, target, operation === "PTY_LIST" ? "terminal" : AGENT_SESSION_OPERATIONS.has(operation) ? "run-agent" : "read");
     }
     if (refused) return refused;
     if (!isReadName(operation)) return refuse("not-available");

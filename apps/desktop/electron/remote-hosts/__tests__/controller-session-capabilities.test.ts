@@ -401,3 +401,24 @@ describe("agent sessions are negotiated, never read from a version", () => {
     for (const file of app) expect(fs.readFileSync(path.join(root, file), "utf8"), file).not.toMatch(/\bannounce\s*:/);
   });
 });
+
+it("sends only the observed chat, turn and task after the host accepts provider sessions", async () => {
+  const { h, connect } = await setup();
+  Object.assign(h.port, { sessionCommand: async (_native: string, _id: string, command: { operation: string; params: object }) => ({
+    ...command.params, ...(command.operation === "AGENT_COMPACT" ? { started: true } :
+      command.operation === "AGENT_STOP_BACKGROUND_TASK" ? { stopped: true } : { output: "tail", totalBytes: 4, truncated: false }),
+  }) });
+  const session = await connect({ announce: ["agent-sessions"] });
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const destination = workspaceDestination(workspaceId);
+  const turn = { chatId: crypto.randomUUID(), turnId: crypto.randomUUID() };
+  const task = { ...turn, taskId: "job" };
+  await session.operate("chats.upsert", destination, { chat: { chatId: turn.chatId } });
+  expect(await session.read("AGENT_BACKGROUND_TASK_OUTPUT", destination, { ...task, sessionId: "foreign" }))
+    .toEqual({ ok: false, reason: "invalid-params" });
+  expect(await session.read("AGENT_BACKGROUND_TASK_OUTPUT", destination, task))
+    .toMatchObject({ ok: true, result: { ...task, output: "tail" } });
+  expect(await session.operate("AGENT_STOP_BACKGROUND_TASK", destination, task))
+    .toMatchObject({ ok: true, result: { ...task, stopped: true } });
+  expect(await session.operate("AGENT_COMPACT", destination, turn)).toMatchObject({ ok: true, result: { ...turn, started: true } });
+});

@@ -17,30 +17,37 @@ const ENGINE_KEY = "engineAfterQuit";
 /** Install after app readiness. Only the app window's main frame reports a
  * count; no prompt text, paths or chat IDs cross IPC. */
 export function installQuitConfirm(stopEngine?: () => Promise<void>): void {
+  const remembered = () => {
+    const choice = getAppSetting(ENGINE_KEY);
+    return choice === "stop" || choice === "keep" ? choice : null;
+  };
+  const preference = () => ({
+    enabled: isAskingBeforeQuit(),
+    ...(stopEngine && { engine: remembered() ?? "ask" }),
+  });
   installQuitConfirmHost({
     ...(stopEngine ? { engine: {
-      remembered: () => {
-        const choice = getAppSetting(ENGINE_KEY);
-        return choice === "stop" || choice === "keep" ? choice : null;
-      },
+      remembered,
       remember: choice => setAppSetting(ENGINE_KEY, choice),
       stop: stopEngine,
     } } : {}),
     async ask(working, stopFailed = false) {
       const win = getMainWindow();
-      const buttons = stopEngine ? ["Keep Running", "Stop and Quit", "Cancel"] : ["Quit", "Cancel"];
+      const buttons = !stopEngine ? ["Quit", "Cancel"] : stopFailed
+        ? ["Try Again", "Keep in Background", "Cancel"]
+        : ["Keep in Background", "Quit Completely", "Cancel"];
       const options = {
         type: "warning" as const,
-        message: "Quit Zeros?",
+        message: stopFailed ? "Zeros is still running" : "Quit Zeros?",
         detail: stopEngine ? quitEngineDetail(working, stopFailed) : quitConfirmDetail(working),
         buttons,
         defaultId: 0,
         cancelId: buttons.length - 1,
-        checkboxLabel: "Don't ask again",
+        ...(!stopFailed && { checkboxLabel: "Don't ask again" }),
       };
       const answer = (result: Electron.MessageBoxReturnValue) => ({
-        quit: result.response !== options.cancelId, dontAskAgain: result.checkboxChecked,
-        ...(stopEngine ? { stopEngine: result.response === 1 } : {}),
+        quit: result.response !== options.cancelId, dontAskAgain: !stopFailed && result.checkboxChecked,
+        ...(stopEngine ? { stopEngine: result.response === (stopFailed ? 0 : 1) } : {}),
       });
       if (!win) return answer(await dialog.showMessageBox(options));
       if (win.isMinimized()) win.restore();
@@ -74,12 +81,17 @@ export function installQuitConfirm(stopEngine?: () => Promise<void>): void {
   });
   setCommand("quit_confirm_get", (_args, event) => {
     requireMainFrame(event);
-    return { enabled: isAskingBeforeQuit() };
+    return preference();
   });
   setCommand("quit_confirm_set", (args, event) => {
     requireMainFrame(event);
-    if (typeof args.enabled !== "boolean") throw new Error("Invalid quit confirm preference.");
-    setAskingBeforeQuit(args.enabled);
-    return { enabled: isAskingBeforeQuit() };
+    if (stopEngine && (args.engine === "ask" || args.engine === "keep" || args.engine === "stop")) {
+      setAppSetting(ENGINE_KEY, args.engine === "ask" ? "" : args.engine);
+      setAskingBeforeQuit(args.engine === "ask");
+    } else {
+      if (typeof args.enabled !== "boolean" || "engine" in args) throw new Error("Invalid quit confirm preference.");
+      setAskingBeforeQuit(args.enabled);
+    }
+    return preference();
   });
 }

@@ -15,6 +15,8 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { useRemoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { RunOnMenu } from "./run-on-menu";
 import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { connectCloudAgentMessage, createTrayState } from "./create-tray";
 import { recordCloudProjectAccess } from "./cloud-project-access";
@@ -130,6 +132,7 @@ interface DispatcherPageProps {
   active: boolean;
   /** Repository context supplied by the app sidebar, when available. */
   initialProjectId?: string | null;
+  onRunOnMachine?(machine: RemoteMachine): void;
   /** Shared add-project flows (from AddProjectProvider) inside the project picker. */
   onOpenProject: (options?: AddProjectOptions) => void;
   onOpenGithubProject: (options?: AddProjectOptions) => void;
@@ -173,6 +176,7 @@ export function githubManageSection(leveled: boolean, connections: { solo: boole
 function ActiveDispatcherPage({
   active,
   initialProjectId,
+  onRunOnMachine,
   onOpenProject,
   onOpenGithubProject,
   onQuickStart,
@@ -286,6 +290,7 @@ function ActiveDispatcherPage({
   const preferredCloudRepository = contextDocument ? `${contextDocument.repository.owner}/${contextDocument.repository.name}`.toLowerCase() : null;
   // A sidebar route into Create names its project's side; otherwise the last
   // choice, or the cloud when this Mac has no projects yet.
+  const machines = useRemoteMachines();
   const savedPlacement = useSavedCreatePlacement();
   const activeOrganization = useActiveOrganization();
   const { me } = useTeams();
@@ -1004,7 +1009,10 @@ function ActiveDispatcherPage({
               />
             )}
 
-            {unified && cloudFeature && (
+            {unified && cloudFeature && (machines.length ? (
+              <RunOnMenu machines={machines} value={placement} disabled={busy || !active}
+                onPlacement={choosePlacement} onMachine={onRunOnMachine} />
+            ) : (
               <Tabs
                 className="ml-auto"
                 value={placement}
@@ -1031,7 +1039,7 @@ function ActiveDispatcherPage({
                   </Tooltip>
                 </TabsList>
               </Tabs>
-            )}
+            ))}
           </div>
 
           {!unified && computerCreateNotice?.owner === cloud.computerOwner && cloud.computerOwner && (
