@@ -43,9 +43,11 @@ export function RemoteAgentPill({ agents, agent, disabled, onChoose, onOpen, onC
 }
 
 /** The model and the permission mode the chat's next message runs with on its computer. */
-export function RemoteChatControls({ agent, choice, disabled, cycleRef, onChoose, onOpen, onCloseFocus }: {
+export function RemoteChatControls({ agent, choice, named, disabled, cycleRef, onChoose, onOpen, onCloseFocus }: {
   agent: RemoteAgentRow;
   choice: RemoteChatChoice;
+  /** The agent's own button is beside these, with its logo. */
+  named?: boolean;
   disabled: boolean;
   cycleRef: MutableRefObject<(() => boolean) | null>;
   onChoose: (change: Partial<RemoteChatChoice>) => void;
@@ -60,7 +62,7 @@ export function RemoteChatControls({ agent, choice, disabled, cycleRef, onChoose
   return (
     <>
       <AgentSessionOptionPill
-        option={model} label="Model" logo={<AgentIcon agentId={provider} iconUrl={null} size={12} className="shrink-0" />} pending={disabled} onOpen={onOpen} onCloseFocus={onCloseFocus}
+        option={model} label="Model" logo={named ? undefined : <AgentIcon agentId={provider} iconUrl={null} size={12} className="shrink-0" />} pending={disabled} onOpen={onOpen} onCloseFocus={onCloseFocus}
         onChange={(_, value) => onChoose({ modelId: String(value) || null })}
       />
       {!!permissionModes?.length && (

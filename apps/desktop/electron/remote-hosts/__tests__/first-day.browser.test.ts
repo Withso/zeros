@@ -342,4 +342,75 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByText("Online", { exact: true }).first().waitFor({ timeout: 20_000 });
   });
   void main;
+
+  // ── 410: what a person sees first in its workspace ──
+  const read = commands.remote_hosts_read!, files: string[] = [];
+  commands.remote_hosts_read = ((args: { operation: string; params: { path?: string } }) => {
+    if (args.operation === "checkout.read") files.push(args.params.path ?? "");
+    return read(args as never);
+  }) as typeof read;
+  // The chat before this one stays in the page, hidden.
+  const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  const answered = async () => {
+    await inView("Finished").waitFor({ timeout: 40_000 });
+    const [question, answer] = [await inView(promptFor("allow")).boundingBox(), await inView("Finished").boundingBox()];
+    if (!question || !answer || question.y >= answer.y) throw new Error(`The answer is at ${answer?.y}, its question at ${question?.y}`);
+  };
+  await step("open its workspace again, and read the question above its answer", async () => {
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    if (await back.isVisible()) await back.click();
+    await row().click();
+    await answered();
+  });
+  await step("see its name and its computer in the tab and the header", async () => {
+    const tab = page.getByRole("tab", { selected: true }).filter({ has: page.getByRole("button", { name: /^Close / }) }).first(), name = await tab.innerText();
+    if (/[0-9a-f]{8}-[0-9a-f]{4}/.test(name)) throw new Error(`The tab says ${name}`);
+    await tab.getByRole("img", { name: "Another computer" }).waitFor({ timeout: 5_000 });
+    await page.locator("[data-workspace-header] [data-workspace-placement=remote]").waitFor({ timeout: 5_000 });
+    return name;
+  });
+  await step("see no merge target nobody named, and ask for no icon that isn't there", async () => {
+    await page.getByText("Changes", { exact: true }).first().click();
+    await page.getByText("README.md").first().waitFor({ timeout: 10_000 });
+    if (await page.getByText("origin/", { exact: true }).count()) throw new Error("It says origin/");
+    const missing = files.filter(path => path !== "README.md");
+    if (missing.length) throw new Error(`Asked for ${missing.length} files: ${missing.slice(0, 3).join(", ")}`);
+  });
+  await step("start another chat with New chat, choose its agent and get an answer", async () => {
+    await page.keyboard.press("Meta+t");
+    const agent = page.getByRole("button", { name: /^Agent: / });
+    await agent.waitFor({ timeout: 10_000 });
+    await agent.click();
+    const offered = await page.getByRole("menuitemradio").allInnerTexts();
+    await page.keyboard.press("Escape");
+    await box().fill(promptFor("allow"));
+    await box().press("Enter");
+    const card = page.locator("[data-permission-card]");
+    await card.waitFor({ timeout: 60_000 });
+    await card.getByRole("button", { name: /Approve once/ }).click();
+    await answered();
+    return `Offered: ${offered.join(", ")}`;
+  });
+  await step("save chats for offline reading, and read one after a restart", async () => {
+    await settings();
+    await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByRole("switch", { name: "Save chats for offline reading" }).click();
+    await page.getByRole("switch", { name: "Save chats for offline reading", checked: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: /online/i }).first().click();
+    await page.getByRole("switch", { name: "Offline chats" }).click();
+    await page.getByRole("switch", { name: "Offline chats", checked: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await row().click();
+    await answered();
+    await settings();
+    await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByText("Saved chats", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: /^More actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+    await inView("Offline").waitFor({ timeout: 10_000 });
+    await page.reload({ timeout: 60_000 });
+    await page.getByRole("button", { name: "Back", exact: true }).click({ timeout: 20_000 });
+    await row().click({ timeout: 20_000 });
+    await answered();
+  });
 }

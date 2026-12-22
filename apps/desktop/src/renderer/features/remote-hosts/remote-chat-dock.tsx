@@ -290,7 +290,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
               )}
               {choice && agent && (
                 <RemoteChatControls
-                  agent={agent} choice={choice} disabled={!connected || (isNew && busy)} cycleRef={cycle}
+                  agent={agent} choice={choice} named={isNew} disabled={!connected || (isNew && busy)} cycleRef={cycle}
                   onChoose={isNew ? change => setFirstChoice(value => ({ ...value, ...change })) : choose}
                   onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
                 />
