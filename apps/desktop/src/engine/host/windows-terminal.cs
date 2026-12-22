@@ -1,6 +1,6 @@
 // ConPTY helper for a host checkout inside a private host profile on NTFS.
-// Compile with the trusted .NET Framework x64 compiler. No inherited shell
-// environment, application handles, network capabilities or profile reuse.
+// The separated shell gets a new AppContainer. Only the host's explicit
+// account mode inherits the host-supplied terminal environment.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -227,7 +227,7 @@ internal static class WorkspaceTerminal {
             } finally { turn.ReleaseMutex(); }
         }
     }
-    static void Run(string root, int size) {
+    static void Run(string root, int size, bool account) {
         P input = P.Zero, write = P.Zero, output = P.Zero, read = P.Zero, console = P.Zero;
         P job = P.Zero, sid = P.Zero, token = P.Zero, env = P.Zero, cap = P.Zero;
         var name = "Zeros.Workspace." + Guid.NewGuid().ToString("N");
@@ -239,16 +239,18 @@ internal static class WorkspaceTerminal {
         bool attrs = false, granted = false;
         try {
             stage = 1;
-            // Windows resolves the container from the launcher's local app
-            // data. The child receives only its own newly created profile.
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (String.IsNullOrEmpty(local)) throw new InvalidDataException();
-            Environment.SetEnvironmentVariable("LOCALAPPDATA", local);
-            Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, P.Zero, 0, out sid));
-            package = new SecurityIdentifier(sid);
-            stage = 2;
-            granted = true;
-            Access(root, package, true);
+            if (!account) {
+                // Windows resolves the container from the launcher's local app
+                // data. The child receives only its own newly created profile.
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (String.IsNullOrEmpty(local)) throw new InvalidDataException();
+                Environment.SetEnvironmentVariable("LOCALAPPDATA", local);
+                Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, P.Zero, 0, out sid));
+                package = new SecurityIdentifier(sid);
+                stage = 2;
+                granted = true;
+                Access(root, package, true);
+            }
             stage = 3;
             Check(CreatePipe(out input, out write, P.Zero, 0));
             Check(CreatePipe(out read, out output, P.Zero, 0));
@@ -261,43 +263,48 @@ internal static class WorkspaceTerminal {
             var limits = new Limits { flags = 0x2000 | 0x8, active = 32 };
             Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(Limits))));
             P bytes = P.Zero;
-            InitializeProcThreadAttributeList(P.Zero, 2, 0, ref bytes);
+            InitializeProcThreadAttributeList(P.Zero, account ? 1 : 2, 0, ref bytes);
             startup.attributes = Marshal.AllocHGlobal(bytes);
-            Check(InitializeProcThreadAttributeList(startup.attributes, 2, 0, ref bytes));
+            Check(InitializeProcThreadAttributeList(startup.attributes, account ? 1 : 2, 0, ref bytes));
             attrs = true;
-            var caps = new Capabilities { sid = sid };
-            int length = Marshal.SizeOf(caps);
-            cap = Marshal.AllocHGlobal(length);
-            Marshal.StructureToPtr(caps, cap, false);
-            Install(startup.attributes, 0x20009, cap, length);
+            if (!account) {
+                var caps = new Capabilities { sid = sid };
+                int length = Marshal.SizeOf(caps);
+                cap = Marshal.AllocHGlobal(length);
+                Marshal.StructureToPtr(caps, cap, false);
+                Install(startup.attributes, 0x20009, cap, length);
+            }
             Install(startup.attributes, 0x20016, console, P.Size);
             stage = 5;
             string bin = Environment.SystemDirectory;
             string cmd = Path.Combine(bin, "cmd.exe");
-            P location;
-            Marshal.ThrowExceptionForHR(GetAppContainerFolderPath(package.Value, out location));
-            string appData = Marshal.PtrToStringUni(location);
-            Marshal.FreeCoTaskMem(location);
-            string temp = Path.Combine(appData, "Temp");
-            string block = "ComSpec=" + cmd + "\0LOCALAPPDATA=" + appData + "\0PATH=" + bin +
-                "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + temp + "\0TMP=" + temp + "\0\0";
-            env = Marshal.StringToHGlobalUni(block);
+            if (!account) {
+                P location;
+                Marshal.ThrowExceptionForHR(GetAppContainerFolderPath(package.Value, out location));
+                string appData = Marshal.PtrToStringUni(location);
+                Marshal.FreeCoTaskMem(location);
+                string temp = Path.Combine(appData, "Temp");
+                string block = "ComSpec=" + cmd + "\0LOCALAPPDATA=" + appData + "\0PATH=" + bin +
+                    "\0SystemRoot=" + Path.GetDirectoryName(bin) + "\0TEMP=" + temp + "\0TMP=" + temp + "\0\0";
+                env = Marshal.StringToHGlobalUni(block);
+            }
             var command = new StringBuilder("cmd.exe /D /Q /K echo ZEROS_READY");
             Check(CreateProcessW(cmd, command, P.Zero, P.Zero, false, 0x80000 | 0x400 | 4, env, root, ref startup, out child));
-            // The process cannot execute until we verify its actual AppContainer SID.
             stage = 6;
             Check(AssignProcessToJobObject(job, child.process));
-            Check(OpenProcessToken(child.process, 8, out token));
-            int lengthNeeded;
-            GetTokenInformation(token, 31, P.Zero, 0, out lengthNeeded);
-            Check(lengthNeeded > P.Size && lengthNeeded <= 1024);
-            P info = Marshal.AllocHGlobal(lengthNeeded);
-            try {
-                int returned;
-                Check(GetTokenInformation(token, 31, info, lengthNeeded, out returned));
-                P actual = Marshal.ReadIntPtr(info);
-                Check(actual != P.Zero && EqualSid(actual, sid));
-            } finally { Marshal.FreeHGlobal(info); }
+            if (!account) {
+                Check(OpenProcessToken(child.process, 8, out token));
+                int lengthNeeded;
+                GetTokenInformation(token, 31, P.Zero, 0, out lengthNeeded);
+                Check(lengthNeeded > P.Size && lengthNeeded <= 1024);
+                P info = Marshal.AllocHGlobal(lengthNeeded);
+                try {
+                    int returned;
+                    Check(GetTokenInformation(token, 31, info, lengthNeeded, out returned));
+                    P actual = Marshal.ReadIntPtr(info);
+                    Check(actual != P.Zero && EqualSid(actual, sid));
+                } finally { Marshal.FreeHGlobal(info); }
+            }
             stage = 7;
             var source = new FileStream(new SafeFileHandle(read, false), FileAccess.Read);
             var sink = new FileStream(new SafeFileHandle(write, false), FileAccess.Write);
@@ -358,7 +365,8 @@ internal static class WorkspaceTerminal {
     }
     static int Main(string[] args) {
         try {
-            if (args.Length != 3 || !Environment.Is64BitProcess) return 2;
+            bool account = args.Length == 4 && args[3] == "--account";
+            if ((!account && args.Length != 3) || !Environment.Is64BitProcess) return 2;
             string root = Path.GetFullPath(args[0]);
             if (root != args[0] || root.StartsWith(@"\\") || !File.Exists(Path.Combine(root, ".git"))) return 2;
             var drive = new DriveInfo(Path.GetPathRoot(root));
@@ -366,14 +374,14 @@ internal static class WorkspaceTerminal {
             if ((File.GetAttributes(Path.Combine(root, ".git")) & FileAttributes.ReparsePoint) != 0) return 2;
             for (var dir = new DirectoryInfo(root); dir != null; dir = dir.Parent)
                 if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return 2;
-            // This changes the checkout's access list while it runs, so it serves
+            // The separated shell changes the checkout's access list. Both modes serve
             // only the host's own checkouts in <profile>\workspaces, never a user's.
             var me = WindowsIdentity.GetCurrent().User;
             DirectoryInfo profile = null;
             for (var dir = new DirectoryInfo(root).Parent; profile == null && dir != null && dir.Parent != null; dir = dir.Parent)
                 if (String.Equals(dir.Name, "workspaces", StringComparison.OrdinalIgnoreCase) && Private(dir.Parent, me)) profile = dir.Parent;
             if (profile == null) return 2;
-            Run(root, Size(args[1], args[2]));
+            Run(root, Size(args[1], args[2]), account);
             return 0;
         } catch (Exception error) {
             var win = error as Win32Exception;

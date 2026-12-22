@@ -10,7 +10,13 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
 import { mf, start } from "../../../../../apps/relay/test/harness";
 import { accountVault } from "../../../src/cli-vault";
+import * as services from "../../../src/engine/host/service-inventory";
+import * as running from "../../../src/engine/host/direct-registration";
+import { hostServiceLabel } from "../../../src/engine/host/service-definition";
 import { callHostAdmin, HostNotRunningError } from "../../../src/engine/host/admin-channel";
+import { readHostIdentity } from "../../../src/engine/host/host-db";
+import { readHostDeviceKey } from "../../../src/engine/host/device-key-store";
+import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import {
@@ -250,9 +256,6 @@ it("brings a signed-in host online through Relay, pairs a controller and resumes
   await pairAndResume(await setup());
 }, 120_000);
 
-// The operator CLI deploys the staging Worker's ordinary entry with a fresh
-// issuer's public keys and republishes it disabled when stopped. Needs the
-// operator's access and duration reading in the environment.
 it("tells a device over Relay why an enrolled host refuses it", async () => {
   const w = await setup(), owner = terminal();
   const opened = openHostProfile({ root: w.root });
@@ -276,6 +279,9 @@ it("tells a device over Relay why an enrolled host refuses it", async () => {
   expect(await controller.connect(paired.host.hostId, { announce: ["authority"] })).toEqual({ ok: false, reading: { state: "unreachable", cause: "directory-required" } });
 }, 60_000);
 
+// The operator CLI deploys the staging Worker's ordinary entry with a fresh
+// issuer's public keys and republishes it disabled when stopped. Needs the
+// operator's access and duration reading in the environment.
 it.skipIf(process.env.ZEROS_TEST_RELAY_ACCOUNT !== "1")("does the same through the staging Worker's account entry", async () => {
   const issuer = relayIssuer(randomBytes(32), "staging");
   const stage = spawn(process.execPath, ["--import", "tsx", join(__dirname, "../../../../relay/test/staging-cli.ts"), "--account"], {
@@ -848,3 +854,222 @@ it.skipIf(process.platform === "win32")("attaches this computer's desktop to a R
   expect(await paired).toMatchObject({ ok: true });
   expect((await grants()).filter(grant => grant.ownWorkspaces)).toHaveLength(1);
 }, 120_000);
+
+it("invites from the only installed host and requires the selected access and the Mac code", async () => {
+  const w = await setup();
+  const run = w.run([...w.base, "--preview", LEASE, "--repository", "web=" + w.repo]);
+  onTestFinished(async () => { await run.stop(); });
+  await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
+  const state = await callHostAdmin(w.root, { op: "status" });
+  if (!state.ok || !("status" in state)) throw Error("Host unavailable");
+  const service = { label: hostServiceLabel(state.status.profileId), argv: [process.execPath, "--no-global-search-paths", "host.cjs",
+    "host", "service", "run", "--profile", w.root] };
+  const installed = vi.spyOn(services, "installedServices").mockReturnValue([service]);
+  const direct = vi.spyOn(running, "runningDirectHosts").mockReturnValue([]);
+  onTestFinished(() => { installed.mockRestore(); direct.mockRestore(); });
+  for (const attempt of ["first", "wrong", "next"]) {
+    const client = internalController(join(w.dir, attempt), attempt, fixtureSealing(), w.target);
+    onTestFinished(() => client.shutdown());
+    const questions: string[] = [], errors: string[] = [];
+    let paired: Promise<boolean> | undefined, code = "";
+    const result = await inviteRelayDevice([], {
+      out: line => {
+        if (!line.startsWith("{")) return;
+        const { invitation, name } = JSON.parse(line);
+        paired = client.pairRelay({ invitation, source: "copied-text", label: name, controllerName: "Mac",
+          confirmCode: async view => { code = view.code; return true; } }).then(reply => {
+          if (reply.ok) expect(reply.host.grant.repositories).toEqual({ web: ["read"] });
+          return reply.ok;
+        });
+      },
+      err: line => errors.push(line),
+      prompt: async question => {
+        questions.push(question);
+        if (questions.length < 3) return attempt === "first" ? (questions.length === 1 ? "web" : "read") : "=";
+        return attempt === "wrong" ? (code === "AAAAAA" ? "BBBBBB" : "AAAAAA") : code;
+      },
+    });
+    expect(result).toBe(attempt === "wrong" ? 1 : 0);
+    expect(await paired).toBe(attempt !== "wrong");
+    expect(questions).toHaveLength(3);
+    if (attempt !== "first") {
+      expect(questions[0]).toContain("Last: web");
+      expect(questions[1]).toContain("Last: read");
+    }
+    expect(questions[2]).toContain("code");
+  }
+  for (const when of ["before", "during"]) {
+    const cancelled = new AbortController();
+    const client = internalController(join(w.dir, when), when, fixtureSealing(), w.target);
+    onTestFinished(() => client.shutdown());
+    let verdict: Promise<boolean> | undefined;
+    let waited = false;
+    const result = inviteRelayDevice(["--profile", w.root], {
+      out: line => {
+        const { invitation, name, expiresAt } = JSON.parse(line);
+        expect(expiresAt).toBeGreaterThan(Date.now());
+        verdict = client.pairRelay({ invitation, source: "copied-text", label: name, controllerName: "Mac",
+          signal: cancelled.signal, confirmCode: async () => when === "during",
+        }).then(reply => reply.ok);
+      },
+      err: () => {},
+      prompt: async () => {
+        waited = true;
+        cancelled.abort();
+        return new Promise<string>(() => {});
+      },
+    });
+    expect(await Promise.race([result, new Promise(resolve => setTimeout(() => resolve("stuck"), 5000))]), when).toBe(1);
+    expect(await verdict).toBe(false);
+    expect(waited).toBe(when === "during");
+  }
+  const sealing = fixtureSealing();
+  const reopen = () => internalController(join(w.dir, "interrupted"), w.accountId, sealing, w.target);
+  const original = reopen();
+  onTestFinished(() => original.shutdown());
+  let interrupted!: ReturnType<typeof original.pairRelay>, resumed!: ReturnType<typeof original.resumeRelay>;
+  let again = false, freshCode = "";
+  const continued = await inviteRelayDevice([], {
+    out: line => {
+      const { invitation, name } = JSON.parse(line);
+      interrupted = original.pairRelay({ invitation, source: "copied-text", label: name, controllerName: "Mac", confirmCode: async () => true });
+    },
+    err: () => {},
+    prompt: async text => {
+      if (!again) {
+        again = true;
+        original.shutdown();
+        expect(await interrupted).toMatchObject({ reason: "approval-unknown" });
+        const next = reopen();
+        onTestFinished(() => next.shutdown());
+        resumed = next.resumeRelay(next.pendingRelayPairings()[0]!.alias, {
+          controllerName: "Mac", confirmCode: async view => { freshCode = view.code; return true; },
+        });
+        return new Promise<string>(() => {});
+      }
+      return text.includes("code") ? freshCode : "=";
+    },
+  });
+  expect(continued).toBe(0);
+  expect((await resumed).ok).toBe(true);
+  installed.mockReturnValue([service, { ...service, label: hostServiceLabel(randomUUID()) }]);
+  const errors: string[] = [];
+  expect(await inviteRelayDevice([], { prompt: async () => "", err: line => errors.push(line) })).toBe(1);
+  expect(errors[0]).toContain("zeros host invite --profile");
+}, 90_000);
+
+it.runIf(process.platform === "linux" && process.versions.node.startsWith("24."))("pairs by code alone on an installed organization host and follows only the current signed projects", async () => {
+  const w = await setup();
+  const machineId = randomUUID(), projectId = randomUUID(), ownerId = randomUUID();
+  const opened = openHostProfile({ root: w.root });
+  const identity = readHostIdentity(opened.hostDb)!;
+  const plane = await loopbackDirectory({ ...identity, hostKey: readHostDeviceKey(opened.hostDb)! }, {
+    revision: 1, maxAgeMs: 900_000, projects: [{ projectId, name: "Private project" }], members: [],
+    machine: { machineId, ownerId, kind: "organization", trustedPeople: true, offlineHistory: "prohibited" },
+  });
+  onTestFinished(plane.close);
+  try {
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
+  } finally { opened.release(); }
+  const install = join(w.dir, "signed");
+  execFileSync(process.execPath, ["scripts/build-internal-host.mjs", install], { timeout: 60_000, stdio: "pipe" });
+  const file = join(install, "zeros.cjs");
+  const start = async (launcher = file) => {
+    const before = w.output.length;
+    const host = w.run([...w.base, "--preview", LEASE], { file: launcher });
+    onTestFinished(async () => { await host.stop(); });
+    await expect.poll(() => w.output.slice(before).some(line => line.includes("online through Relay")), { timeout: 30_000 }).toBe(true);
+    return host;
+  };
+  const service = await start();
+  const enrolled = async () => {
+    const answer = await callHostAdmin(w.root, { op: "enrollment.show" });
+    return answer.ok && "enrollment" in answer ? answer.enrollment?.revision : null;
+  };
+  await expect.poll(enrolled).toBe(1);
+  expect(await callHostAdmin(w.root, { op: "repositories.approve", repositoryId: "web", root: w.repo })).toMatchObject({ ok: true });
+  const client = internalController(join(w.dir, "Mac"), w.accountId, fixtureSealing(), w.target);
+  onTestFinished(() => client.shutdown());
+  let pairing!: ReturnType<typeof client.pairRelay>, code = "";
+  const asked: string[] = [];
+  const status = await inviteRelayDevice(["--profile", w.root], {
+    out: line => {
+      const { invitation, name } = JSON.parse(line);
+      pairing = client.pairRelay({ invitation, source: "copied-text", label: name, controllerName: "Mac",
+        confirmCode: async view => { code = view.code; return true; } });
+    }, err: () => {}, prompt: async question => { asked.push(question); return code; },
+  });
+  expect(asked).toEqual([expect.stringMatching(/code/)]);
+  expect(status).toBe(0);
+  const paired = await pairing;
+  if (!paired.ok) throw Error(paired.reason);
+  expect(paired.host.grant).toEqual({ grantEpoch: 1, repositories: {} });
+  const { controllerId, controllerKey, hostId } = paired.host;
+  const current = async () => {
+    const list = await callHostAdmin(w.root, { op: "grants.list" });
+    if (!list.ok || !("grants" in list)) throw Error("Host stopped");
+    return list.grants.find(row => row.controllerId === controllerId);
+  };
+  expect((await current())?.repositories).toEqual({});
+  const connect = () => client.connect(hostId, { announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog"] });
+  expect(await connect()).toMatchObject({ ok: false, reading: { cause: "device-not-listed" } });
+  const member = { accountId: w.accountId, name: "Person", role: "member" as const, trusted: false, fullTerminal: false,
+    git: null, devices: [controllerKey], projects: [{ projectId, capabilities: ["read" as const], revision: 1, otherWorkspaces: true, workspaceLimit: null }] };
+  plane.publish({ members: [member] });
+  await expect.poll(enrolled).toBe(2);
+  expect((await current())?.repositories).toEqual({});
+  const place = (value: string | null) => callHostAdmin(w.root, { op: "enrollment.place", repositoryId: "web", projectId: value });
+  expect(await place(projectId)).toMatchObject({ ok: true });
+  const active = await connect();
+  expect(await current()).toMatchObject({ epoch: 1, repositories: { web: ["read"] } });
+  if (!active.ok) throw Error(active.reading.state);
+  expect(active.session.grant).toMatchObject({ grantEpoch: 1, repositories: { web: ["read"] } });
+  expect((await active.session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" })).ok).toBe(false);
+  await place(null);
+  await expect.poll(() => active.session.grant.repositories).toEqual({});
+  await place(projectId);
+  await expect.poll(() => active.session.grant.repositories).toEqual({ web: ["read"] });
+  plane.publish({ members: [] });
+  await expect.poll(enrolled).toBe(3);
+  expect((await current())?.repositories).toEqual({});
+  expect(await service.stop()).toBe(0);
+
+  const previous = process.env.ZEROS_TEST_PREVIOUS_INVITE_HOST;
+  if (previous) {
+    const older = await start(previous);
+    expect(await current()).toBeUndefined();
+    expect((await connect()).ok).toBe(false);
+    expect(await older.stop()).toBe(0);
+  }
+  plane.publish({ members: [member] });
+  const restarted = await start();
+  await expect.poll(enrolled).toBe(4);
+  expect(await current()).toMatchObject({ epoch: 1, repositories: { web: ["read"] } });
+  expect(await restarted.stop()).toBe(0);
+  plane.reach(false);
+  const offline = openHostProfile({ root: w.root });
+  try { new HostDirectoryStore(offline.hostDb).saveAge({ ageMs: 900_001, at: Date.now() }); }
+  finally { offline.release(); }
+  const stale = await start();
+  expect((await current())?.repositories).toEqual({});
+  expect(await stale.stop()).toBe(0);
+  const unreadable = openHostProfile({ root: w.root });
+  try { unreadable.hostDb.prepare("UPDATE host_directory SET document = '{}'").run(); }
+  finally { unreadable.release(); }
+  const waiting = await start();
+  expect(await enrolled()).toBeNull();
+  expect((await current())?.repositories).toEqual({});
+  expect(await waiting.stop()).toBe(0);
+  const released = openHostProfile({ root: w.root });
+  try {
+    const store = new HostDirectoryStore(released.hostDb);
+    expect(() => released.hostDb.prepare("DELETE FROM host_directory").run()).toThrow(/End every device/);
+    expect(store.release(Date.now())).toBe(1);
+    expect(released.hostDb.prepare("SELECT 1 FROM host_controllers WHERE revoked_at IS NULL").get()).toBeUndefined();
+    store.enroll({ machineId: randomUUID(), origin: plane.origin, trust: plane.trust, personalOwner: member.accountId }, Date.now());
+  } finally { released.release(); }
+  const personal = await start();
+  expect((await current())?.revokedAt).toBeDefined();
+  expect((await connect()).ok).toBe(false);
+  expect(await personal.stop()).toBe(0);
+}, 150_000);

@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { FULL, HOST } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemotePairingClient } from "../../../src/renderer/platform/bridge/remote-host-pairing";
@@ -272,4 +272,80 @@ it("admits from the owning window's invitation and restores the Relay connection
   service.setEnabled(owner, true);
   expect(service.hosts(owner).hosts).toMatchObject([{ hostId: HOST, carrier: "relay", name: "Linux" }]);
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
+});
+
+const proofs = (dir: string) => readdirSync(dir, { recursive: true, encoding: "utf8" })
+  .filter(path => /relay-zeros-.*\.sealed$/.test(path));
+
+it("erases the sealed proof and device key on a cancel with no acknowledgement", async () => {
+  const c = await setup();
+  const stop = new AbortController();
+  const pairing = c.controller.pairRelay({ ...c.input, signal: stop.signal });
+  const offer = await c.confirm();
+  const [{ alias }] = c.controller.pendingRelayPairings();
+  expect(proofs(c.dir)).toHaveLength(1);
+  vi.spyOn(c.authority, "cancel").mockImplementation(() => {});
+  stop.abort();
+  await expect.poll(() => c.store.pending().length, { timeout: 2000 }).toBe(0);
+  expect(proofs(c.dir)).toHaveLength(0);
+  await expect(c.keys.load(alias)).rejects.toThrow();
+  expect(await pairing).toMatchObject({ ok: false, reason: "cancelled" });
+  expect(c.h.controllers.byDeviceKey(offer.controllerKey)).toBeUndefined();
+}, 10_000);
+
+it("restores a valid interrupted comparison only until the host's code deadline, then removes it without a paste", async () => {
+  const c = await setup();
+  const pairing = c.controller.pairRelay(c.input);
+  const offer = await c.confirm();
+  const [{ alias }] = c.controller.pendingRelayPairings();
+  c.controller.shutdown();
+  expect(await pairing).toMatchObject({ reason: "approval-unknown" });
+  const next = c.boot();
+  expect(next.pendingRelayPairings()[0]?.expiresAt).toBe(offer.deadline);
+  expect(proofs(c.dir)).toHaveLength(1);
+  const now = vi.spyOn(Date, "now").mockReturnValue(offer.deadline);
+  try {
+    expect(c.boot().pendingRelayPairings()).toEqual([]);
+    expect(proofs(c.dir)).toEqual([]);
+    await expect(c.keys.load(alias)).rejects.toThrow();
+  } finally { now.mockRestore(); }
+});
+
+it("destroys the pending proof when the owner refuses a comparison", async () => {
+  const c = await setup();
+  const pairing = c.controller.pairRelay(c.input);
+  await c.confirm();
+  expect(proofs(c.dir)).toHaveLength(1);
+  c.authority.cancel(c.invitation.invitationId);
+  expect(await pairing).toMatchObject({ ok: false, reason: "refused" });
+  expect(c.controller.pendingRelayPairings()).toEqual([]);
+  expect(proofs(c.dir)).toHaveLength(0);
+});
+
+it("deletes a suspended proof on deadline even if the person leaves Machines closed", async () => {
+  const c = await setup();
+  const pairing = c.controller.pairRelay(c.input);
+  const offer = await c.confirm();
+  c.controller.shutdown();
+  expect(await pairing).toMatchObject({ reason: "approval-unknown" });
+  vi.useFakeTimers();
+  try {
+    const next = c.boot();
+    vi.advanceTimersByTime(offer.deadline - Date.now() - 1);
+    expect(proofs(c.dir)).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(proofs(c.dir)).toHaveLength(0);
+    expect(next.pendingRelayPairings()).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("delivers Cancel after confirmation so the host can stop asking its owner", async () => {
+  const c = await setup();
+  const stop = new AbortController();
+  const pairing = c.controller.pairRelay({ ...c.input, signal: stop.signal });
+  await c.confirm();
+  stop.abort();
+  expect(await pairing).toMatchObject({ ok: false, reason: "cancelled" });
+  await expect.poll(() => c.authority.review()).toBeUndefined();
+  expect(c.controller.pendingRelayPairings()).toEqual([]);
 });

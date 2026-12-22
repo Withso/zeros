@@ -61,6 +61,7 @@ export interface RelayPairingAdmin {
    * only a device this host already knows, with its existing grant.
    */
   invite(mode: "pair" | "reentry"): Promise<unknown>;
+  inviting(invitationId: string): boolean;
   review(): RelayOffer | undefined;
   /** Only for the device waiting with a confirmed request. A code that does not match refuses it, as at the terminal. */
   approve(pairingId: string, code: string, input: DeviceApproval):
@@ -82,7 +83,7 @@ export function createHostAdmin(stores: {
     issueController: input => controllers.issue(input),
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
     revokeController: controllerId => controllers.revoke(controllerId),
-    listControllers: () => controllers.list(),
+    listControllers: () => controllers.list(true),
     personalProjects: controllers.personalProjects?.bind(controllers),
     approveRepository: (repositoryId, root, github) => repositories.approve(repositoryId, root, undefined, github),
     confirmGithub: (repositoryId, project) => repositories.confirmGithub(repositoryId, project),

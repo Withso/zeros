@@ -6,6 +6,8 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect } from "vitest";
+import { quoteSetupArgument } from "@zeros/protocol/run-actions";
+import { hostGitPaths, hostProfileLayout } from "../../apps/desktop/src/engine/host/profile";
 import { inspectWindowsStorage, createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
 
 const windows = process.platform === "win32";
@@ -35,6 +37,46 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'Full
   await inspectWindowsStorage(dir, [file]);
 }
 
+async function diagnoseClient(host, dir, port, trace) {
+  const ssh = windows ? join(bin, "ssh.exe") : "/usr/bin/ssh";
+  const path = name => join(dir, name).replaceAll("\\", "/");
+  const args = ["-F", "none", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes",
+    "-oUpdateHostKeys=no", "-oPreferredAuthentications=publickey", "-oForwardAgent=no", "-oClearAllForwardings=yes",
+    '-oUserKnownHostsFile="' + path("known_hosts") + '"', '-oIdentityFile="' + path("client") + '"',
+    "-p", String(port), userInfo().username + "@127.0.0.1", "git-upload-pack '/org/web.git'"];
+  try {
+    const probe = promisify(execFile)(ssh, args, { cwd: dir, env: host.env, timeout: 10_000, windowsHide: true });
+    probe.child.stdin?.on("error", () => {});
+    probe.child.stdin?.end();
+    await probe;
+    trace.sshProbe(0, "");
+  } catch (error) { trace.sshProbe(error.code, error.stderr ?? error.code ?? ""); }
+  if (!windows) return;
+  const git = join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe");
+  const { SystemRoot, ComSpec, PATHEXT, TMP, TEMP, ProgramData } = host.env;
+  const own = hostGitPaths(hostProfileLayout(host.profile));
+  const env = {
+    SystemRoot, ComSpec, PATHEXT, TEMP, TMP, USERPROFILE: own.home,
+    APPDATA: join(own.home, "AppData", "Roaming"), LOCALAPPDATA: join(own.home, "AppData", "Local"),
+    PATH: join(git, "..") + ";" + join(SystemRoot, "System32"), LANG: "C", LC_ALL: "C",
+    HOME: own.home, XDG_CONFIG_HOME: own.xdgConfigHome, GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "ssh", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never",
+    GIT_SSH_COMMAND: [ssh.replaceAll("\\", "/"), ...args.slice(0, -4)].map(quoteSetupArgument).join(" "),
+    GIT_SSH_VARIANT: "ssh", GIT_TRACE: "1",
+  };
+  const source = "ssh://" + userInfo().username + "@127.0.0.1:" + port + "/org/web.git";
+  const check = async (extra, report) => {
+    try {
+      const { stderr } = await promisify(execFile)(git, ["ls-remote", "--", source, "HEAD"],
+        { cwd: dir, env: { ...env, ...extra }, timeout: 10_000, windowsHide: true });
+      report(0, stderr);
+    } catch (error) { report(error.code, error.stderr ?? error.code ?? ""); }
+  };
+  await check({}, trace.gitProbe);
+  await check({ ProgramData }, (code, text) => trace.alternate("dataProbe", code, text));
+  await check({ USERPROFILE: host.folder }, (code, text) => trace.alternate("profileProbe", code, text));
+}
+
 async function portNumber() {
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
@@ -44,7 +86,7 @@ async function portNumber() {
   return port;
 }
 
-export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, folder) {
+export async function cloneOverSsh({ host, first, mark, step, cleanup, trace }, bare, folder) {
   if (!existsSync(sshd)) return mark("ssh", "not available");
   step("ssh-keygen");
   const dir = join(host.folder, ".ssh");
@@ -93,10 +135,13 @@ export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, f
   step("ssh-session");
   expect((await first.read("workspace.list")).ok).toBe(true);
   step("ssh-unknown");
-  expect(await clone()).toMatchObject({ ok: false, error: { code: "repository-ssh-host-unknown" } });
+  const unknown = await clone();
+  if (unknown.error?.code !== "repository-ssh-host-unknown") await diagnoseClient(host, dir, port, trace);
+  expect(unknown).toMatchObject({ ok: false, error: { code: "repository-ssh-host-unknown" } });
   step("ssh-clone");
   writeFileSync(file("known_hosts"), "[127.0.0.1]:" + port + " " + readFileSync(file("server.pub"), "utf8"), { flag: "wx", mode: 0o600 });
   const reply = await clone();
+  if (!reply.ok) await diagnoseClient(host, dir, port, trace);
   expect(reply).toMatchObject({ ok: true, result: { origin: "cloned" } });
   expect(readFileSync(join(folder, reply.result.repositoryId, "shared.txt"), "utf8")).toBe("base\n");
   step("ssh-clear");

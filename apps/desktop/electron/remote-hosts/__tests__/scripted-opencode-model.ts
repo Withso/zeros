@@ -18,7 +18,7 @@ export const promptFor = (step: ModelStep) => `Run local check ${step}`;
 export const EDITED = "README.md";
 
 /** Serves the model and gives the OpenCode of this home its configuration and synthetic credential. */
-export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string }, commands?: { command: string; lines: number }[]) {
+export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string }, commands?: { command: string; lines: number; onTool?(content: unknown): void }[]) {
   const windows = process.platform === "win32";
   const marker = randomUUID();
   const seen = {
@@ -33,11 +33,12 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
     : `printf %s ${marker}-${n} > ${EDITED}`;
   const resultOf = (n: number) => `${marker}-${n}${windows ? "\r\n" : ""}`;
   let lines = 0;
+  let onTool: ((content: unknown) => void) | undefined;
   const model = createServer(async (req, res) => {
     if (!req.url?.endsWith("/chat/completions")) return void res.writeHead(404).end();
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const body = JSON.parse(Buffer.concat(chunks).toString()) as { model?: string; tools?: unknown[]; messages: Array<{ role: string }> };
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { model?: string; tools?: unknown[]; messages: Array<{ role: string; content?: unknown }> };
     seen.modelSelected &&= body.model === (body.tools?.length ? seen.expectedModel : "qwenlocal");
     seen.accountSelected &&= req.headers.authorization === "Bearer local-only";
     const send = (delta: object, finish: string | null = null) =>
@@ -57,6 +58,7 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
       const scripted = commands?.shift();
       const command = commands ? scripted?.command : commandFor(seen.context.length);
       lines = scripted?.lines ?? 0;
+      onTool = scripted?.onTool;
       if (!command) {
         if (lines) { await stream(); send({}, "stop"); }
         return void res.end('data: [DONE]\n\n');
@@ -65,6 +67,10 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
         function: { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
       send({}, "tool_calls");
     } else {
+      if (body.tools?.length && body.messages.at(-1)?.role === "tool") {
+        onTool?.(body.messages.at(-1)?.content);
+        onTool = undefined;
+      }
       if (lines && body.tools?.length) await stream();
       send({ role: "assistant", content: body.tools?.length ? "Finished" : "Title" });
       send({}, "stop");

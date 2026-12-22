@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { windowsWorkspaceShell } from "../windows-workspace-shell";
+import { windowsAccountShell, windowsWorkspaceShell } from "../windows-workspace-shell";
 import { HostTerminals } from "../terminals";
 import { createPrivateWindowsProfile } from "../windows-profile";
 
@@ -61,6 +61,21 @@ describe.skipIf(!helper || process.platform !== "win32")("a Windows terminal for
     const owner = { controllerId: randomUUID(), workspaceId: randomUUID(), bindingGeneration: 1, grantEpoch: 1 };
     return { pool, owner };
   }
+
+  it("keeps the existing checkout ACLs while a full terminal reads its account home", async () => {
+    const home = ordinaryFolder(), profile = join(home, "private");
+    createPrivateWindowsProfile(profile);
+    const root = checkout(profile), paths = tree(root);
+    const before = snapshot(paths);
+    writeFileSync(join(home, "test.txt"), "outside-checkout");
+    const { pool, owner } = terminals();
+    const SystemRoot = process.env.SystemRoot!;
+    const spawn = windowsAccountShell(helper!, { USERPROFILE: home, SystemRoot, PATH: join(SystemRoot, "System32") });
+    const { terminalId } = await pool.open(owner, root, { cols: 100, rows: 30 }, () => true, { spawn });
+    pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data: 'type "%USERPROFILE%\\test.txt"\r' } });
+    await expect.poll(() => pool.list(owner, { terminalId }).output, { timeout: 5000 }).toContain("outside-checkout");
+    expect(snapshot(paths)).toEqual(before);
+  }, 30_000);
 
   it("repeats cleanup when a file moves into a folder already visited, and bounds continuous changes", () => {
     const root = ordinaryFolder();
