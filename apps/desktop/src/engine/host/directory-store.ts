@@ -67,8 +67,10 @@ export class HostDirectoryStore {
       .run(repositoryId, projectId, at);
   }
 
-  placed(): Map<string, string> {
-    return new Map((this.db.prepare("SELECT repository_id, project_id FROM host_repository_projects").all() as { repository_id: string; project_id: string }[])
+  /** `usable`: without the repositories their owner retired. */
+  placed(usable = false): Map<string, string> {
+    return new Map((this.db.prepare(`SELECT p.repository_id, p.project_id FROM host_repository_projects p${usable
+      ? " JOIN host_repositories r ON r.repository_id = p.repository_id AND r.retired_at IS NULL" : ""}`).all() as { repository_id: string; project_id: string }[])
       .map(row => [row.repository_id, row.project_id]));
   }
 

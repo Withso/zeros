@@ -105,9 +105,10 @@ export class HostDirectory implements HostAccessDirectory {
 
   organizationProjects(controllerId: string) {
     if (this.held?.machine.kind !== "organization" || this.refusal(controllerId)) return {};
-    return Object.fromEntries([...this.store.placed().keys()].flatMap(id => {
-      const member = this.member(controllerId, id);
-      return member ? [[id, [...member.capabilities]]] : [];
+    const allowed = new Map(this.person(controllerId)!.projects.map(row => [row.projectId, row.capabilities]));
+    return Object.fromEntries([...this.store.placed(true)].flatMap(([id, project]) => {
+      const capabilities = allowed.get(project);
+      return capabilities ? [[id, [...capabilities]]] : [];
     }));
   }
 
