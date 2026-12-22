@@ -1,6 +1,7 @@
 // A second signed-in device on this machine: main's own service over its own
 // files, registering itself with Zeros as the app does. Its sign-in is the
 // one `zeros login` saved, renewed by the CLI's own code.
+import { REMOTE_HOSTS_ARGS } from "../../ipc/commands/remote-hosts-args";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -44,6 +45,9 @@ export function peer({ home, lease, login, account, relay, ask }: {
     remote_hosts_pair: args => service.startPairing(caller, args as never),
     remote_hosts_pair_answer: args => service.answerPairing(caller, args.pairingId!, args.go!),
   };
-  const window: Window = { events, invoke: async <T>(command: string, args = {}) => await commands[command]!(args) as T };
+  const window: Window = { events, invoke: async <T>(command: string, args = {}) => {
+    REMOTE_HOSTS_ARGS[command]?.parse(args);
+    return await commands[command]!(args) as T;
+  } };
   return { ...window, ask, request, token, service, caller, close() { service.contentsEnded(caller.contents); controller.shutdown(); } };
 }

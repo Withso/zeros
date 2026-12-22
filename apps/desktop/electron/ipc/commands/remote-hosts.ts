@@ -2,13 +2,10 @@ import { installedDevProfile } from "../../../shared/installed-dev-profile";
 import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
-import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { localDevicesAt } from "../../remote-hosts/local-attachment";
 import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
-import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
-import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { CommandHandler } from "../router";
 import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
@@ -19,17 +16,16 @@ import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-d
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
-import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
-import { SAVED_WORKSPACE_LIMIT, SavedNamesSchema, SavedPageSchema, SavedWorkspaceSchema } from "../../remote-hosts/workspace-storage";
+import {
+  AbandonArgs, AnswerArgs, CatalogArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, ScanArgs, UncertainArgs, WorkspaceArgs, uuid,
+} from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
 import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
-import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
 import {
-  readSshIdentity, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
+  readSshIdentity, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
 } from "../../remote-hosts/ssh-enrollment";
 
 /**
@@ -293,85 +289,6 @@ function callerOf(event: IpcMainInvokeEvent): RemoteHostsCaller {
   return { contents: sender.id, document: documents.get(sender.id) ?? 0, appWindow };
 }
 
-const uuid = z.uuid().refine(value => value === value.toLowerCase());
-const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
-const readNames = Object.keys(HOST_READ_PARAMS) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
-
-const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
-const NoArgs = z.union([z.undefined(), z.object({}).strict()]);
-const HostArgs = z.object({ hostId: uuid }).strict();
-// Parameters are required and checked with the host's own schema: nothing is defaulted, so null never becomes {}.
-const OperateArgs = z.object({
-  hostId: uuid, operation: z.enum(operationNames), destination: RemoteDestinationSchema, params: z.unknown(),
-}).strict().superRefine((args, context) => {
-  if (args.destination.kind !== remoteOperationDestination(args.operation)) context.addIssue({ code: "custom", message: "destination" });
-  if (!HOST_OPERATION_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
-});
-/** Of the host itself, which answers it outside its table of reads. */
-const CatalogArgs = z.strictObject({ hostId: uuid, operation: z.literal(REMOTE_OPERATION_CATALOG_READ), params: z.strictObject({}) });
-const ReadArgs = z.object({
-  hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
-}).strict().superRefine((args, context) => {
-  const listed = args.operation === "workspace.list" || args.operation === "agents.list";
-  if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
-  if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
-});
-const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
-const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
-const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
-  z.strictObject({ do: z.literal("list") }),
-  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId }),
-  z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
-]) });
-const HistoryArgs = z.discriminatedUnion("do", [
-  z.strictObject({ do: z.literal("keep"), on: z.boolean() }),
-  z.strictObject({ do: z.literal("clear") }),
-  z.strictObject({ do: z.literal("state") }),
-  z.strictObject({ do: z.literal("list") }),
-  z.strictObject({ do: z.literal("workspaces") }),
-  z.strictObject({ do: z.literal("names"), hostId: uuid, workspaces: z.array(SavedWorkspaceSchema).max(SAVED_WORKSPACE_LIMIT) }),
-  z.strictObject({ do: z.literal("read"), ...WorkspaceArgs.shape, chatId: uuid }),
-  z.strictObject({
-    do: z.literal("save"), ...WorkspaceArgs.shape, chatId: uuid,
-    accessRevision: z.string().min(1).max(256), bindingGeneration: z.int().positive(), page: SavedPageSchema, names: SavedNamesSchema.optional(),
-  }),
-]);
-const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
-const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
-
-// Add a Mac. Every SSH value reaches OpenSSH as one argument or one config value: nothing that could read as an option or a second value.
-const sshHost = z.string().min(1).max(255).regex(SSH_HOST_PATTERN);
-const sshPort = z.number().int().min(1).max(65_535);
-const sshUser = z.string().min(1).max(64).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/);
-const publicKeyFile = z.string().min(5).max(1024).refine(value => value.startsWith("/") && value.endsWith(".pub") && !/[\0\n\r]/.test(value));
-const SshPinArgs = z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string().max(256) }).strict()
-  .refine(pin => sshHostKeyValid(pin.algorithm, pin.key));
-const SshPairArgs = z.object({
-  ssh: z.object({ user: sshUser, host: sshHost, port: sshPort, identityFile: publicKeyFile }).strict(),
-  sshPin: SshPinArgs,
-  // Printable text only: it is shown on the host's pairing review.
-  controllerName: z.string().trim().min(1).max(64).refine(value => [...value].every(char => char >= " " && char !== "\u007f")),
-}).strict();
-const PairingArgs = z.object({ pairingId: uuid }).strict();
-const PairingAnswerArgs = z.object({ pairingId: uuid, go: z.boolean() }).strict();
-const pairingAlias = z.string().regex(/^zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-const PairArgs = z.union([
-  SshPairArgs,
-  z.strictObject({ carrier: z.literal("local"), profileId: uuid, controllerName: SshPairArgs.shape.controllerName }),
-  z.strictObject({ carrier: z.literal("local"), discover: z.literal(true), controllerName: SshPairArgs.shape.controllerName }),
-  z.strictObject({
-    carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
-    invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
-    label: z.string().trim().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
-    pendingAlias: pairingAlias.optional(),
-  }),
-  z.strictObject({ carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName, resume: pairingAlias }),
-]);
-const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
-const AbandonArgs = z.object({ alias: pairingAlias }).strict();
-const ScanArgs = z.object({ host: sshHost, port: sshPort }).strict();
-const IdentityArgs = z.object({ identityFile: publicKeyFile }).strict();
-
 function parsed<T>(schema: z.ZodType<T>, args: unknown): T {
   const result = schema.safeParse(args);
   if (!result.success) throw new Error("Invalid remote host request");
@@ -563,7 +480,7 @@ export const remoteHostsPairAbandon: CommandHandler = (args, event) => {
   return service.abandonPairing(callerOf(event), alias);
 };
 export const remoteHostsForget: CommandHandler = (args, event) => {
-  const { hostId, pairing } = parsed(HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]{32}$/).optional() }), args);
+  const { hostId, pairing } = parsed(ForgetArgs, args);
   return service.forget(callerOf(event), hostId, pairing);
 };
 

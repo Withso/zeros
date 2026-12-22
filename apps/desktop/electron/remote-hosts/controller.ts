@@ -16,7 +16,7 @@ import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
-import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
+import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES, unsignedFetch } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -2751,7 +2751,7 @@ export class RemoteHostSession {
     const transfer = operation === "git.fetch" || operation === "git.push";
     if (transfer && frozen && typeof frozen === "object" && "intent" in frozen) return refuse("invalid-params");
     if (transfer && this.access?.machine && operation === "git.fetch") {
-      if (!z.strictObject({ project: RemoteGithubProjectSchema.optional() }).safeParse(frozen).success) return refuse("invalid-params");
+      if (!unsignedFetch.safeParse(frozen).success) return refuse("invalid-params");
       const access = await this.read("workspace.access", destination);
       if (!access.ok) return access;
       const { github } = RemoteWorkspaceAccessSchema.parse(access.result);
