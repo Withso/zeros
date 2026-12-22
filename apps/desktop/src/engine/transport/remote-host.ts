@@ -1211,7 +1211,7 @@ export class RemoteHostTransport {
   private sendAccess(session: Session): void {
     const { directory, adapter } = this.deps, { controllerId } = session.principal;
     if (!session.authority) return;
-    if (!directory) return void this.send(session, { type: "access", machine: null, account: null, expiresInMs: null, changed: [], removed: [] } satisfies RemoteAccessFrame, true);
+    if (!directory) return void this.send(session, { type: "access", machine: null, account: null, expiresInMs: null, changed: [], removed: [] } satisfies RemoteAccessFrame);
     const refusal = directory.refusal(controllerId), changed: RemoteAccessFrame["changed"] = [], removed: string[] = [];
     if (refusal === null || refusal === "not-a-member") for (const [workspaceId, was] of session.shown ?? []) {
       const accessRevision = adapter.workspaceRevision?.(session.principal, workspaceId) ?? null;
@@ -1224,7 +1224,7 @@ export class RemoteHostTransport {
         session.shown!.set(workspaceId, accessRevision);
       }
     }
-    do this.send(session, directory.frame(controllerId, { changed: changed.splice(0, 1000), removed: removed.splice(0, 1000) }), true);
+    do this.send(session, directory.frame(controllerId, { changed: changed.splice(0, 1000), removed: removed.splice(0, 1000) }));
     while (changed.length || removed.length);
   }
 

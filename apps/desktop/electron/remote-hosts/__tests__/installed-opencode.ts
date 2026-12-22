@@ -160,5 +160,5 @@ export async function installOpenCode(fixture: Fixture, binary: string | { archi
     expect(existsSync(join(controller, path))).toBe(false);
     expect(seen.context).toHaveLength(steps.length);
   }
-  return { run, close, verifyFinal };
+  return { run, close, verifyFinal, seen };
 }
