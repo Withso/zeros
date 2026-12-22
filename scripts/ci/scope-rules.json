@@ -507,6 +507,7 @@
     ],
     "vitest": [
       "root-vitest",
+      "bun-host-recovery",
       "web-static-and-tests",
       "codex-keeper-pin",
       "preload",
@@ -595,6 +596,16 @@
       "execution_group": "scope-core",
       "commands": [],
       "runs_elsewhere": ".github/workflows/ci.yml:scope and ci-gate"
+    },
+    "bun-host-recovery": {
+      "when": {
+        "always": false,
+        "full": true,
+        "any_lanes": ["desktop-engine", "electron", "protocol", "control-plane", "packaging"]
+      },
+      "execution_group": "runtime-qualification",
+      "commands": ["node scripts/smoke-host-bun.mjs"],
+      "runs_elsewhere": "The runtime workflow checks for changes to host, database, Relay or recovery files before starting this job."
     },
     "root-vitest": {
       "when": {
@@ -973,7 +984,6 @@
         "bun build apps/desktop/src/cli.ts --compile --target=bun-darwin-arm64 --outfile <binary>",
         "node scripts/smoke-profile-recovery.mjs",
         "node scripts/smoke-profile-mounts.mjs",
-        "node scripts/smoke-host-bun.mjs",
         "pnpm exec vitest run apps/desktop/electron/remote-hosts/__tests__/internal-installer.test.ts apps/desktop/electron/remote-hosts/__tests__/relay-host.test.ts",
         "node scripts/build-internal-host.mjs <new-directory>",
         "node scripts/check-internal-host.mjs <directory>"

@@ -480,8 +480,6 @@ jobs:
           node scripts/smoke-profile-mounts.mjs || mounts=$?
           wait "$recovery"
           exit "$mounts"
-      - name: Recover direct and Relay writes under Bun from source and a single file
-        run: node scripts/smoke-host-bun.mjs
       - name: Interrupt and recover installed host updates
         # The installed launcher refuses any other Node major, so the Node 22 test shards skip these cases.
         run: pnpm exec vitest run apps/desktop/electron/remote-hosts/__tests__/internal-installer.test.ts apps/desktop/electron/remote-hosts/__tests__/relay-host.test.ts

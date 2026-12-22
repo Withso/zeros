@@ -13,6 +13,8 @@ jobs:
     name: agent-runtime-qualification
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      host: ${{ steps.host.outputs.changed }}
     steps:
       - name: Verify scope result
         env:
@@ -25,6 +27,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Select Bun host recovery
+        id: host
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          changed=true
+          if [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] && ! [[ "$BASE" =~ ^0+$ ]] &&
+            git diff --quiet --no-renames "$BASE" HEAD -- \
+              apps/desktop/src/engine/host/ apps/desktop/src/engine/transport/ apps/desktop/src/engine/db/ \
+              apps/desktop/electron/remote-hosts/ apps/control-plane/src/remote-hosts/ apps/relay/ \
+              packages/protocol/src/relay/ 'packages/protocol/src/remote-*' scripts/smoke-host-bun.mjs \
+              .github/workflows/agent-runtime-qualification.yml; then
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -55,3 +73,24 @@ jobs:
           path: ${{ runner.temp }}/runtime-qualification/report.json
           retention-days: 7
           if-no-files-found: error
+
+  bun-host-recovery:
+    name: Bun host recovery
+    needs: qualification
+    if: needs.qualification.outputs.host == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/smoke-host-bun.mjs

@@ -81,7 +81,7 @@ describe("CI scope job mapping", () => {
     const decision = decide([change("apps/relay/src/index.ts")]);
     expect(decision.full).toBe(false);
     expect(selectChecks(POLICY, decision)).toEqual(
-      expect.arrayContaining(["root-vitest", "desktop-static"]),
+      expect.arrayContaining(["root-vitest", "desktop-static", "bun-host-recovery"]),
     );
   });
 
@@ -125,6 +125,7 @@ describe("CI scope job mapping", () => {
     ]);
     expect(POLICY.jobs?.vitest).toEqual([
       "root-vitest",
+      "bun-host-recovery",
       "web-static-and-tests",
       "codex-keeper-pin",
       "preload",
