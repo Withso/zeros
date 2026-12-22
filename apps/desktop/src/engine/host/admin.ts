@@ -1,6 +1,7 @@
 import type { RemoteGrant, RemotePreparation } from "@zeros/protocol/remote-host";
 import type { DeviceApproval, HostControllers, IssuedController, ListedController } from "./controllers";
 import type { AttachDesktopInput, AttachDesktopResult, DesktopAttachment, DesktopStanding } from "./desktop-attachment";
+import type { HostEnrollments } from "./enrollment";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
 import type { HostRelayAdmission } from "./relay-admission";
 import type { HostRepositories, RepositoryState } from "./repositories";
@@ -34,6 +35,8 @@ export interface HostAdmin {
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
   approvePairing(pairingId: string, input: DeviceApproval): PairingApproval;
   refusePairing(pairingId: string): boolean;
+  /** What this host records of its enrollment. Who its people are comes from the control plane. */
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable">;
   /** Absent when device admission is off. */
   desktop?: { standing(account: string): DesktopStanding; attach(input: AttachDesktopInput): AttachDesktopResult };
   /** Absent when the host's engine cannot remove checkouts. */
@@ -63,8 +66,9 @@ export function createHostAdmin(stores: {
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
   attachment?: Pick<DesktopAttachment, "standing" | "attach"> | null;
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable">;
 }): HostAdmin {
-  const { controllers, repositories, pairings, workspaces, attachment } = stores;
+  const { controllers, repositories, pairings, workspaces, attachment, enrollment } = stores;
   const { preparations } = repositories;
   return Object.freeze({
     issueController: input => controllers.issue(input),
@@ -84,6 +88,7 @@ export function createHostAdmin(stores: {
     pendingPairings: () => pairings?.pending() ?? [],
     approvePairing: (pairingId, input) => pairings ? pairings.approve(pairingId, input) : { ok: false, reason: "unknown" },
     refusePairing: pairingId => pairings?.refuse(pairingId) ?? false,
+    ...(enrollment ? { enrollment } : {}),
     ...(attachment ? { desktop: attachment } : {}),
     ...(workspaces ? { workspaces } : {}),
   } satisfies HostAdmin);

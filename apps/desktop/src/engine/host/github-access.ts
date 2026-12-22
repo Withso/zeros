@@ -17,7 +17,7 @@ type Ask = (request: RemoteSignedText) => Promise<Buffer>;
 const MAX_REPLY = 4096;
 
 export function askGithubAt(origin: string, fetcher = fetch): Ask {
-  const url = new URL("/host/v1/github-access", origin);
+  const url = new URL("/v1/remote-hosts/github-access", origin);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("GitHub access requires HTTPS");
   return async signed => {
@@ -74,7 +74,7 @@ export class HostGithubAccess {
   }) {}
 
   async transfer<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
-    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: RemoteAuthorityRefusal } | { result: T }> {
+    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: RemoteAuthorityRefusal | "not-allowed" } | { result: T }> {
     const { hostId, profileId, controllerId, repositoryId } = scope;
     const use = change.operation === "git.push" ? "push" : "fetch";
     const refusal = use === "push" ? "publish-refused" : "fetch-refused";

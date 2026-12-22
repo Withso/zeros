@@ -25,7 +25,7 @@ type Connection = (userId: string, orgId: string | null) => Promise<{ accessToke
 type Refusal = Extract<RemoteGithubReply, { state: "refused" }>["reason"];
 const invalid = () => new HttpError(403, "invalid_proof", "Access was not signed for this computer");
 const unavailable = () => new Error("GitHub unavailable");
-const route = "/host/v1/github-access";
+const route = "/v1/remote-hosts/github-access";
 const repository = z.object({ id: z.int().positive(), full_name: z.string() });
 const credential = z.object({ token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/), expires_at: z.string().nullish() });
 

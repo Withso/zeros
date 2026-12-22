@@ -1,0 +1,140 @@
+import type Database from "better-sqlite3";
+import type { z } from "zod";
+import {
+  RemoteMachineDetailSchema, RemoteMachineEnrolledSchema, remoteMachineHostProof, type RemoteMachineDetail, type RemoteMachinePersonSchema,
+} from "@zeros/protocol/remote-machines";
+import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
+import type { VerifiedCliAccount } from "../../cli-account";
+import { HostDirectoryStore } from "./directory-store";
+import type { HostIdentity } from "./host-db";
+import { canEdit } from "./launch-decision";
+
+/** A reason written for the person at the terminal. */
+export class EnrollmentError extends Error {}
+
+/** What this host itself records. Its people and their projects are the control plane's to say. */
+export interface EnrollmentView {
+  machineId: string;
+  /** The control plane this host asks. */
+  origin: string;
+  /** From the directory it holds. Null until the first one. */
+  kind: "personal" | "organization" | null;
+  revision: number | null;
+  repositories: Array<{ repositoryId: string; projectId: string | null }>;
+}
+export interface EditableWorkspace { workspaceId: string; repositoryId: string }
+
+/** The enrollment as `host.db` records it, for a host that is running or not. */
+export class HostEnrollments {
+  /** After a repository moved to another project: who may use its workspaces changed. */
+  onPlaced: () => void = () => undefined;
+  private readonly store: HostDirectoryStore;
+
+  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {
+    this.store = new HostDirectoryStore(db);
+  }
+
+  show(): EnrollmentView | null {
+    const held = this.store.read();
+    if (!held) return null;
+    const placed = this.store.placed();
+    return {
+      machineId: held.machineId, origin: held.origin, kind: held.directory?.machine.kind ?? null, revision: held.directory?.revision ?? null,
+      repositories: this.approved().map(repositoryId => ({ repositoryId, projectId: placed.get(repositoryId) ?? null })),
+    };
+  }
+
+  place(repositoryId: string, projectId: string | null): void {
+    const held = this.store.read();
+    if (!held) throw new EnrollmentError("This host is not enrolled, so its repositories need no project.");
+    if (held.directory?.machine.kind === "personal") throw new EnrollmentError("A personal computer has no projects: its owner sees every workspace on it.");
+    if (!this.approved().includes(repositoryId)) throw new EnrollmentError(`No approved repository ${repositoryId} is on this host.`);
+    this.store.place(repositoryId, projectId, this.now());
+    this.onPlaced();
+  }
+
+  /** Workspaces here that this person can change files in now. */
+  editable(accountId: string): EditableWorkspace[] {
+    const person = this.store.read()?.directory?.members.find(member => member.accountId === accountId);
+    if (!person) return [];
+    const placed = this.store.placed();
+    const shares = this.db.prepare("SELECT account_id FROM remote_workspace_shares WHERE workspace_id = ?");
+    const rows = this.db.prepare(`SELECT b.workspace_id, b.repository_id, a.owner_account, a.visibility FROM remote_workspace_bindings b
+      JOIN remote_workspace_access a ON a.workspace_id = b.workspace_id
+      WHERE NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = b.workspace_id) ORDER BY b.repository_id, b.workspace_id`).all() as
+      Array<{ workspace_id: string; repository_id: string; owner_account: string; visibility: "private" | "shared" | "project" }>;
+    return rows.filter(row => canEdit(person, {
+      projectId: placed.get(row.repository_id) ?? "", owner: row.owner_account, visibility: row.visibility,
+      sharedWith: (shares.all(row.workspace_id) as { account_id: string }[]).map(share => share.account_id),
+    })).map(row => ({ workspaceId: row.workspace_id, repositoryId: row.repository_id }));
+  }
+
+  private approved(): string[] {
+    return (this.db.prepare("SELECT repository_id FROM host_repositories WHERE retired_at IS NULL ORDER BY repository_id").all() as { repository_id: string }[])
+      .map(row => row.repository_id);
+  }
+}
+
+export type EnrollmentAccount = Pick<VerifiedCliAccount, "accountId" | "base" | "serverNow" | "machineRequest">;
+export type MachinePerson = z.infer<typeof RemoteMachinePersonSchema>;
+
+/** What each refusal means to the person who asked. Anything else is worth another try. */
+const REFUSED: Record<string, string> = {
+  forbidden: "Only an administrator of this organization can do that.",
+  not_found: "Zeros has no such computer, organization, person or project for this login.",
+  machine_already_enrolled: "This computer is already enrolled by someone else. They must release it first.",
+  machine_limit: "That is more than one computer, person or organization can have. Remove something first.",
+  machine_clock_wrong: "This computer's clock is wrong. Correct it, then try again.",
+  machine_proof_invalid: "Zeros did not accept this host's key.",
+  machine_trust_off: "This computer does not allow trusted people yet. Turn that on first: zeros host people trust on.",
+  machine_directory_full: "This computer has too many people and projects for one list. Remove some first.",
+  machine_personal: "This is a personal computer: only its owner uses it.",
+  project_name_taken: "This organization already has a project with that name.",
+};
+
+/** Zeros' own answers about one enrolled computer, as the signed-in person. */
+export class MachineAdministration {
+  constructor(private readonly account: EnrollmentAccount, private readonly machineId: string) {}
+
+  async detail(): Promise<RemoteMachineDetail> {
+    return RemoteMachineDetailSchema.parse(await ask(this.account, "GET", this.path()));
+  }
+  async settings(change: Record<string, unknown>) { await ask(this.account, "PATCH", this.path(), change); }
+  async setPerson(accountId: string, person: MachinePerson) { await ask(this.account, "PUT", this.path(`/people/${accountId}`), person); }
+  async removePerson(accountId: string) { await ask(this.account, "DELETE", this.path(`/people/${accountId}`)); }
+  async addProject(name: string): Promise<string> {
+    return ((await ask(this.account, "POST", this.path("/projects"), { name })) as { projectId: string }).projectId;
+  }
+  async release() { await ask(this.account, "DELETE", this.path()); }
+
+  private path(rest = "") { return `/v1/remote-hosts/machines/${this.machineId}${rest}`; }
+}
+
+/**
+ * Enrolls this host for `organizationId`, or as the signed-in person's own
+ * computer. The host's key signs for exactly that. A lost answer is safe: asked
+ * again, Zeros names the same machine.
+ */
+export async function enrollHost(db: Database.Database, identity: HostIdentity, signer: RemoteDeviceSigner, account: EnrollmentAccount,
+  { organizationId, name }: { organizationId: string | null; name: string }): Promise<string> {
+  const store = new HostDirectoryStore(db);
+  if (store.read()) throw new EnrollmentError("This host is already enrolled. Release it first: zeros host release.");
+  const { hostId, profileId } = identity, at = Math.round(account.serverNow?.() ?? Date.now());
+  const proof = remoteMachineHostProof({ accountId: account.accountId, organizationId, hostId, profileId, at });
+  const enrolled = RemoteMachineEnrolledSchema.parse(await ask(account, "POST", "/v1/remote-hosts/machines", {
+    organizationId, hostId, profileId, hostKey: signer.publicKey, name, at, signature: signer.sign(Buffer.from(proof, "utf8")),
+  }));
+  store.enroll({
+    machineId: enrolled.machineId, origin: account.base, trust: enrolled.trust, personalOwner: organizationId ? null : account.accountId,
+  }, Date.now());
+  return enrolled.machineId;
+}
+
+type Method = Parameters<NonNullable<EnrollmentAccount["machineRequest"]>>[0];
+async function ask(account: EnrollmentAccount, method: Method, path: string, body?: unknown): Promise<unknown> {
+  if (!account.machineRequest) throw new EnrollmentError("This Zeros login cannot manage computers.");
+  const reply = await account.machineRequest(method, path, body);
+  if (reply.status >= 200 && reply.status < 300) return reply.data;
+  if (reply.status === 404 && !reply.code) throw new EnrollmentError("This Zeros server does not enroll computers.");
+  throw new EnrollmentError((reply.code && REFUSED[reply.code]) ?? "Zeros did not confirm that. Try again.");
+}

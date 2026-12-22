@@ -1,7 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import { withImmediate } from "./host-db";
-import type { RemoteAccessFrame, RemoteAuthorityRefusal, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
+import type { z } from "zod";
+import type {
+  RemoteAccessFrame, RemoteAuthorityRefusal, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+} from "@zeros/protocol/remote-authority";
 import {
   REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_FORMATS, RemoteDirectoryReplySchema,
   type RemoteDirectory, type RemoteSignedText,
@@ -12,10 +15,13 @@ import type { WorkspaceReservation } from "./bindings";
 import { DirectoryAge, type DirectoryClock } from "./directory-age";
 import { HostDirectoryStore } from "./directory-store";
 import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
-import { untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
+import { decideLaunch, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
 
 type Person = RemoteDirectory["members"][number];
+type WorkspaceShare = z.infer<typeof RemoteWorkspaceShareParamsSchema>;
+type WorkspaceReassign = z.infer<typeof RemoteWorkspaceReassignParamsSchema>;
+type RemoteWorkspaceAccessSummary = z.infer<typeof RemoteWorkspaceAccessSummarySchema>;
 type AccessRow = {
   creator_account: string; creator_controller: string | null; owner_account: string; visibility: HostWorkspaceSharing["visibility"];
 };
@@ -25,20 +31,19 @@ export interface HostDirectoryDeps {
   identity: { hostId: string; profileId: string };
   signer: RemoteDeviceSigner;
   /** Paired devices that may still connect, and the key each one proves. */
-  devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined; pairedAt(controllerId: string): number | undefined };
+  devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined };
   clock?: DirectoryClock;
   /** Read when a terminal is asked for, since the host's shell is found after this. */
   isolatedTerminal?: () => TerminalIsolation;
 }
 /** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
 export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
+export class WorkspaceLimitReached extends Error {}
 /** `fresh` false: nothing newer yet, which proves nothing, so the directory held keeps ageing. */
 export type DirectoryTaken = { ok: true; changed: boolean; fresh: boolean } | { ok: false; reason: DirectoryRefusal };
 
 /** A fresh copy is asked for this often, and at least four times within the age limit. */
 const FRESH_MS = 60 * 60_000;
-/** How long a device's own app has to be named by the directory after it was paired. */
-const LISTING_MS = 10 * 60_000;
 /** On a personal machine only its owner is a person, and each device's own grant decides. */
 const EVERYTHING = RemoteCapabilitySchema.options;
 
@@ -53,8 +58,11 @@ const ownClock: DirectoryClock = { wall: Date.now, awake: () => performance.now(
 export class HostDirectory implements HostAccessDirectory {
   /** Devices whose own access changed, once the new state already decides. */
   onChange: (controllerIds: readonly string[]) => void = () => undefined;
+  /** This host may work longer again without another answer. */
+  onRenewed: () => void = () => undefined;
   private people = new Map<string, Person>();
-  private readonly listed = new Set<string>();
+  /** Every device a directory here ever named. Kept here too, for when it can't be saved. */
+  private readonly listed: Set<string>;
   private seen = new Map<string, string>();
   /** The control plane knew less than this host, as after a restored backup. Told so, it answers with a higher revision. */
   private behind = false;
@@ -64,14 +72,15 @@ export class HostDirectory implements HostAccessDirectory {
     const store = new HostDirectoryStore(deps.db);
     const saved = store.read();
     if (!saved) return null;
-    const { machineId, trust, directory, age } = saved;
-    return new HostDirectory(deps, store, machineId, trust, directory, new DirectoryAge(deps.clock ?? ownClock, age));
+    const { machineId, origin, trust, directory, age } = saved;
+    return new HostDirectory(deps, store, machineId, origin, trust, directory, new DirectoryAge(deps.clock ?? ownClock, age));
   }
 
   private constructor(
     private readonly deps: HostDirectoryDeps, private readonly store: HostDirectoryStore, private readonly machineId: string,
-    private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge,
+    readonly origin: string, private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge,
   ) {
+    this.listed = new Set(store.listedDevices());
     this.index();
     this.changed();
   }
@@ -85,9 +94,8 @@ export class HostDirectory implements HostAccessDirectory {
     if (!this.held) return "directory-required";
     if (!this.age.within(this.held.maxAgeMs)) return "directory-expired";
     if (this.person(controllerId)) return null;
-    const key = this.deps.devices.deviceKey(controllerId), pairedAt = this.deps.devices.pairedAt(controllerId);
-    const since = pairedAt === undefined ? Infinity : this.clock.wall() - pairedAt;
-    return key && !this.listed.has(key) && since >= 0 && since < LISTING_MS ? "device-not-listed" : "not-a-member";
+    // An app deletes what it saved at `not-a-member`, so only a device that was listed and no longer is hears it.
+    return this.listed.has(this.deps.devices.deviceKey(controllerId) ?? "") ? "not-a-member" : "device-not-listed";
   }
 
   member(controllerId: string, repositoryId: string): HostMember | undefined {
@@ -112,70 +120,160 @@ export class HostDirectory implements HostAccessDirectory {
       creator: { accountId: row.creator_account, device: row.creator_controller } };
   }
 
-  frame(controllerId: string): RemoteAccessFrame {
+  /** `moved`: what the session was shown that it may no longer see, or sees anew. Only its connection knows. */
+  frame(controllerId: string, moved: Pick<RemoteAccessFrame, "changed" | "removed"> = { changed: [], removed: [] }): RemoteAccessFrame {
     const person = !this.refusal(controllerId) && this.person(controllerId);
     const machine = this.held?.machine;
     return {
       type: "access", account: person ? { accountId: person.accountId, name: person.name } : null,
       machine: machine ? { kind: machine.kind, offlineHistory: machine.offlineHistory } : null,
       expiresInMs: this.held?.maxAgeMs == null ? null : Math.max(0, Math.floor(this.held.maxAgeMs - this.age.now())),
-      changed: [], removed: [],
+      ...moved,
     };
   }
 
-  view(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteWorkspaceAccess["may"]["capabilities"]): RemoteWorkspaceAccess {
-    const db = this.deps.db;
-    const { workspaceId } = binding;
-    const actor = this.person(controllerId)!;
+  /**
+   * The same value while what this person may read here has not changed: which
+   * workspace it is, how they come to see it, and since when. What else they
+   * may do is not in it, so allowing them more never throws away the chats a
+   * device kept, and other people's changes never move it.
+   */
+  accessRevision(controllerId: string, binding: RemoteWorkspaceBinding): string {
+    const { workspaceId, generation } = binding, person = this.person(controllerId)!, sharing = this.sharing(binding)!;
+    const row = this.recorded(workspaceId);
+    const since = sharing.owner === person.accountId ? ["owner", row.owner_revision]
+      : sharing.visibility === "shared" ? ["shared", this.deps.db.prepare("SELECT since FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?")
+        .pluck().get(workspaceId, person.accountId) as number]
+        : ["project", row.revision];
+    const project = person.projects.find(row => row.projectId === sharing.projectId);
+    return createHash("sha256").update(canonicalRemoteJson([workspaceId, generation, person.accountId, sharing.projectId, project?.revision ?? null, since])).digest("hex");
+  }
+
+  /** For a row this person may see. */
+  summary(controllerId: string, binding: RemoteWorkspaceBinding): RemoteWorkspaceAccessSummary {
     const sharing = this.sharing(binding)!;
-    const row = db.prepare("SELECT owner_revision, revision FROM remote_workspace_access WHERE workspace_id = ?")
-      .get(workspaceId) as { owner_revision: number; revision: number };
-    const person = (accountId: string) => ({ accountId, name: db.prepare<[string], { name: string }>(
-      "SELECT name FROM host_people WHERE account_id = ?").get(accountId)?.name ?? null });
-    const owner = sharing.owner === actor.accountId;
-    const project = actor.projects.find(p => p.projectId === sharing.projectId);
-    const since = db.prepare("SELECT since FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?")
-      .get(workspaceId, actor.accountId);
-    const may = {
-      capabilities, share: owner && !!project, agents: capabilities.includes("run-agent"),
-      terminal: !capabilities.includes("terminal") ? "none" as const : actor.fullTerminal ? "full" as const : "isolated" as const,
-      untrackedFiles: capabilities.includes("edit"),
-    };
-    const accessRevision = createHash("sha256").update(canonicalRemoteJson([
-      workspaceId, binding.generation, actor.accountId, project?.revision ?? null, may, owner ? row.owner_revision : since ?? row.revision,
-    ])).digest("hex");
-    return { workspaceId, accessRevision, may, sharing: {
-      projectId: sharing.projectId, creator: person(sharing.creator.accountId), owner: person(sharing.owner), ownerRevision: row.owner_revision,
-      visibility: sharing.visibility, sharedWith: sharing.sharedWith.map(person), revision: row.revision,
-    } };
+    return { accessRevision: this.accessRevision(controllerId, binding), owner: this.named(sharing.owner), visibility: sharing.visibility };
   }
 
-  share(controllerId: string, binding: RemoteWorkspaceBinding, change: Parameters<NonNullable<HostAccessDirectory["share"]>>[2]): RemoteAuthorityRefusal | null {
-    const db = this.deps.db;
-    const { workspaceId } = binding;
-    const failure = withImmediate(db, () => {
-      const sharing = this.sharing(binding);
-      if (!sharing || this.refusal(controllerId) || this.person(controllerId)?.accountId !== sharing.owner) return "owner-required";
-      if (!sharing.projectId || change.accounts.some(id => id === sharing.owner ||
-          !this.held?.members.some(m => m.accountId === id && m.projects.some(p =>
-            p.projectId === sharing.projectId && p.otherWorkspaces && p.capabilities.includes("read"))))) return "access-changed";
-      if (!db.prepare("UPDATE remote_workspace_access SET visibility = ?, revision = revision + 1 WHERE workspace_id = ? AND revision = ?")
-        .run(change.visibility, workspaceId, change.expectedRevision).changes) return "access-changed";
-      for (const id of sharing.sharedWith) if (!change.accounts.includes(id))
+  /** `capabilities`: what the device's grant and the directory both allow there now. */
+  view(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteWorkspaceAccess["may"]["capabilities"]): RemoteWorkspaceAccess {
+    const { workspaceId } = binding, actor = this.person(controllerId)!, sharing = this.sharing(binding)!, row = this.recorded(workspaceId);
+    const facts = { ...this.launchFacts(controllerId, sharing), capabilities };
+    const terminal = decideLaunch("terminal", facts);
+    return {
+      workspaceId, accessRevision: this.accessRevision(controllerId, binding),
+      github: this.deps.db.prepare("SELECT project FROM host_repository_github WHERE repository_id = ?").pluck().get(binding.repositoryId) as string | undefined ?? null,
+      may: {
+        capabilities, share: sharing.owner === actor.accountId && sharing.projectId !== null, agents: decideLaunch("agent", facts).ok,
+        terminal: terminal.ok ? terminal.shell : "none", untrackedFiles: capabilities.includes("read") && this.accepted(controllerId, "untracked-files"),
+      },
+      sharing: {
+        projectId: sharing.projectId, creator: this.named(sharing.creator.accountId), owner: this.named(sharing.owner), ownerRevision: row.owner_revision,
+        visibility: sharing.visibility, sharedWith: sharing.sharedWith.map(id => this.named(id)), revision: row.revision,
+      },
+    };
+  }
+
+  /** By its owner alone. Whoever loses sight of it is told, and what they run there ends. */
+  share(controllerId: string, binding: RemoteWorkspaceBinding, { visibility, accounts, expectedRevision }: WorkspaceShare): RemoteAuthorityRefusal | null {
+    return this.changeWorkspace(controllerId, binding, sharing => {
+      const { workspaceId } = binding, { db } = this.deps;
+      if (accounts.some(id => id === sharing.owner || !this.mayReceive(id, sharing.projectId!))) return "access-changed";
+      const moved = db.prepare("UPDATE remote_workspace_access SET visibility = ?, revision = revision + 1 WHERE workspace_id = ? AND revision = ?")
+        .run(visibility, workspaceId, expectedRevision).changes;
+      if (!moved) return "access-changed";
+      for (const id of sharing.sharedWith) if (!accounts.includes(id))
         db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(workspaceId, id);
-      for (const id of change.accounts) if (!sharing.sharedWith.includes(id))
-        db.prepare("INSERT INTO remote_workspace_shares VALUES (?, ?, ?)").run(workspaceId, id, change.expectedRevision + 1);
+      for (const id of accounts) if (!sharing.sharedWith.includes(id))
+        db.prepare("INSERT INTO remote_workspace_shares VALUES (?, ?, ?)").run(workspaceId, id, expectedRevision + 1);
       return null;
+    });
+  }
+
+  /** By its owner alone, to someone who may see it in its project. Who else sees it stays as it was. */
+  reassign(controllerId: string, binding: RemoteWorkspaceBinding, { toAccountId, expectedOwnerAccountId, expectedOwnerRevision }: WorkspaceReassign): RemoteAuthorityRefusal | null {
+    return this.changeWorkspace(controllerId, binding, sharing => {
+      const { workspaceId, repositoryId } = binding, { db } = this.deps;
+      if (sharing.owner !== expectedOwnerAccountId || !this.mayReceive(toAccountId, sharing.projectId!)) return "access-changed";
+      if (this.atLimit(toAccountId, repositoryId)) return "workspace-limit";
+      const moved = db.prepare("UPDATE remote_workspace_access SET owner_account = ?, owner_revision = owner_revision + 1, revision = revision + 1 WHERE workspace_id = ? AND owner_revision = ?")
+        .run(toAccountId, workspaceId, expectedOwnerRevision).changes;
+      if (!moved) return "access-changed";
+      db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(workspaceId, toAccountId);
+      return null;
+    });
+  }
+
+  private changeWorkspace(controllerId: string, binding: RemoteWorkspaceBinding, change: (sharing: HostWorkspaceSharing) => RemoteAuthorityRefusal | null): RemoteAuthorityRefusal | null {
+    const failure = withImmediate(this.deps.db, () => {
+      const sharing = this.sharing(binding);
+      const refused = this.refusal(controllerId);
+      if (refused) return refused;
+      return !sharing?.projectId || this.person(controllerId)?.accountId !== sharing.owner ? "owner-required" : change(sharing);
     });
     if (!failure) this.onChange(this.deps.devices.activeControllerIds());
     return failure;
+  }
+
+  /** Someone who would see a workspace of this project if it were theirs or shared with them. */
+  private mayReceive(accountId: string, projectId: string): boolean {
+    return this.held?.members.some(member => member.accountId === accountId && member.projects.some(project =>
+      project.projectId === projectId && project.otherWorkspaces && project.capabilities.includes("read"))) ?? false;
+  }
+
+  /** Workspaces they own in this project here, a create still under way included. */
+  private atLimit(accountId: string, repositoryId: string): boolean {
+    const projectId = this.projectOf(repositoryId);
+    const limit = this.held?.members.find(member => member.accountId === accountId)?.projects.find(project => project.projectId === projectId)?.workspaceLimit;
+    if (limit === null || limit === undefined) return false;
+    const owned = this.deps.db.prepare(`SELECT count(*) FROM remote_workspace_access a
+      LEFT JOIN remote_workspace_bindings b ON b.workspace_id = a.workspace_id
+      LEFT JOIN remote_workspace_reservations r ON r.workspace_id = a.workspace_id AND r.abandoned_at IS NULL AND b.workspace_id IS NULL
+      JOIN host_repository_projects p ON p.repository_id = coalesce(b.repository_id, r.repository_id) AND p.project_id = ?
+      WHERE a.owner_account = ? AND NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = a.workspace_id)`).pluck().get(projectId, accountId) as number;
+    return owned >= limit;
+  }
+
+  /**
+   * Someone who lost a project loses what was shared with them in it, so being
+   * let in again never brings it back. Its owner may share it again.
+   */
+  dropLostShares(): void {
+    const { db } = this.deps;
+    withImmediate(db, () => {
+      const rows = db.prepare(`SELECT s.workspace_id, s.account_id, p.project_id FROM remote_workspace_shares s
+        JOIN remote_workspace_bindings b ON b.workspace_id = s.workspace_id JOIN host_repository_projects p ON p.repository_id = b.repository_id`).all() as
+        { workspace_id: string; account_id: string; project_id: string }[];
+      const lost = rows.filter(row => !this.mayReceive(row.account_id, row.project_id));
+      for (const row of lost) db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(row.workspace_id, row.account_id);
+      for (const id of new Set(lost.map(row => row.workspace_id))) db.prepare(`UPDATE remote_workspace_access SET revision = revision + 1,
+        visibility = CASE WHEN EXISTS (SELECT 1 FROM remote_workspace_shares WHERE workspace_id = @id) THEN visibility ELSE 'private' END WHERE workspace_id = @id`).run({ id });
+    });
+  }
+
+  /** Signs this machine's agents in, which everyone here then uses. */
+  administers(controllerId: string): boolean {
+    const role = this.person(controllerId)?.role;
+    return this.held?.machine.kind === "personal" || role === "owner" || role === "admin";
+  }
+
+  private recorded(workspaceId: string) {
+    return this.deps.db.prepare("SELECT owner_revision, revision FROM remote_workspace_access WHERE workspace_id = ?").get(workspaceId) as { owner_revision: number; revision: number };
+  }
+
+  private named(accountId: string) {
+    return { accountId, name: this.deps.db.prepare("SELECT name FROM host_people WHERE account_id = ?").pluck().get(accountId) as string | undefined ?? null };
+  }
+
+  private accepted(controllerId: string, consent: "untracked-files" | "full-terminal"): boolean {
+    return this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = ?").get(controllerId, consent) !== undefined;
   }
 
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities"> {
     const person = this.person(controllerId) ?? null;
     return {
       machine: this.held?.machine.kind ?? "organization", person,
-      fullTerminalAccepted: this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = 'full-terminal'").get(controllerId) !== undefined,
+      fullTerminalAccepted: this.accepted(controllerId, "full-terminal"),
       isolatedTerminal: this.deps.isolatedTerminal?.() ?? "none",
       untrustedCanEdit: this.held ? untrustedCanEdit(this.held, sharing) : true,
     };
@@ -186,6 +284,7 @@ export class HostDirectory implements HostAccessDirectory {
     const receipt = this.deps.db.prepare("SELECT controller_id FROM remote_receipts WHERE operation_id = ?").get(operationId) as { controller_id: string } | undefined;
     const creator = receipt && !this.refusal(receipt.controller_id) ? this.member(receipt.controller_id, repositoryId) : undefined;
     if (!receipt || !creator) throw new Error("A workspace on an enrolled host needs the person who made it");
+    if (this.atLimit(creator.accountId, repositoryId)) throw new WorkspaceLimitReached();
     this.deps.db.prepare("INSERT INTO remote_workspace_access (workspace_id, creator_account, creator_controller, owner_account) VALUES (?, ?, ?, ?)")
       .run(workspaceId, creator.accountId, receipt.controller_id, creator.accountId);
   }
@@ -237,8 +336,10 @@ export class HostDirectory implements HostAccessDirectory {
     this.index();
     try {
       this.store.saveAnswer({ trust, directory: answer.directory, age: age.save() });
+      if (answer.changed) this.dropLostShares();
     } finally {
       this.tell();
+      this.onRenewed();
     }
     return { ok: true, changed: answer.changed, fresh: true };
   }
@@ -272,8 +373,8 @@ export class HostDirectory implements HostAccessDirectory {
   private get clock(): DirectoryClock { return this.deps.clock ?? ownClock; }
 
   private index(): void {
-    for (const key of this.people.keys()) this.listed.add(key);
     this.people = new Map(this.held?.members.flatMap(person => person.devices.map(key => [key, person] as const)));
+    for (const key of this.people.keys()) this.listed.add(key);
   }
 
   private person(controllerId: string): Person | undefined {

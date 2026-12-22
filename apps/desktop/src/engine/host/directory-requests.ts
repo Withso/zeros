@@ -10,8 +10,19 @@ export class DirectoryNotAnswered extends Error {
   constructor(readonly status: number) { super(`The control plane answered ${status}`); }
 }
 
-/** Fixed words for the host's own log: never the answer, which names people. */
 export type DirectoryProblem = DirectoryRefusal | "not-answered" | "refused" | "not-saved";
+
+const KEPT = "This host keeps the last list it had until that is too old.";
+const NOT_OURS = `This host did not accept the list of people Zeros sent. ${KEPT} If this stays, release this host and enroll it again.`;
+/** For the owner, at the host's own terminal. Fixed words: never the answer, which names people. */
+export const DIRECTORY_PROBLEM_TEXT: Readonly<Record<DirectoryProblem, string>> = {
+  "not-answered": `This host can't reach Zeros to ask who may use it. ${KEPT}`,
+  refused: `Zeros did not answer who may use this host. ${KEPT} Check that the clock is right and that nobody released this host.`,
+  "not-saved": "This host could not save its list of people. Free some disk space.",
+  "unreadable-format": `Update Zeros on this computer: its list of people is newer than this version reads. ${KEPT}`,
+  invalid: NOT_OURS, "too-large": NOT_OURS, unsigned: NOT_OURS, "wrong-host": NOT_OURS, "not-fresh": NOT_OURS, conflict: NOT_OURS,
+  older: `Zeros sent this host an older list of people than it has. ${KEPT}`,
+};
 
 export const DIRECTORY_REQUEST_TIMEOUT_MS = 40_000;
 /** The largest directory as JSON text inside JSON, where each quote takes two bytes, with its keys. */
@@ -32,7 +43,7 @@ const LONGEST_WAIT_MS = 5 * 60_000;
  * and never follows a redirect. `headers`: a Dev preview names its lease.
  */
 export function askDirectoryAt(origin: string, options: { headers?: Record<string, string>; fetcher?: typeof fetch } = {}): AskDirectory {
-  const url = new URL("/host/v1/directory", origin);
+  const url = new URL(origin + "/v1/remote-hosts/directory");
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("A directory is only asked for over HTTPS");
   return async (question, signal) => {
@@ -54,6 +65,7 @@ export function askDirectoryAt(origin: string, options: { headers?: Record<strin
 }
 
 export interface DirectoryRequestOptions {
+  /** Once for each new problem, not for every attempt. */
   problem?: (reason: DirectoryProblem) => void;
   clock?: { wall(): number };
   random?: () => number;
@@ -77,6 +89,7 @@ export class DirectoryRequests {
   private lastLook = 0;
   private lastSave = 0;
   private hurry = false;
+  private reported: DirectoryProblem | null = null;
   /** Until this run was answered once, nobody knows whether what was saved still holds. */
   private first = true;
 
@@ -121,7 +134,7 @@ export class DirectoryRequests {
 
   private save(): void {
     this.lastSave = this.now();
-    try { this.directory.save(); } catch { this.options.problem?.("not-saved"); }
+    try { this.directory.save(); } catch { this.report("not-saved"); }
   }
 
   private async run(): Promise<void> {
@@ -132,6 +145,7 @@ export class DirectoryRequests {
       try {
         const changed = await this.once();
         this.retry.next({ kind: "connected" });
+        this.reported = null;
         pause = changed ? SPACING_MS : Math.max(SPACING_MS, this.timing.held - (performance.now() - started));
       } catch (error) {
         pause = this.hurry ? 0 : Math.min(this.failed(error), LONGEST_WAIT_MS);
@@ -158,16 +172,21 @@ export class DirectoryRequests {
     return taken.changed;
   }
 
+  private report(reason: DirectoryProblem): void {
+    if (this.reported !== reason) this.options.problem?.(reason);
+    this.reported = reason;
+  }
+
   private failed(error: unknown): number {
     if (error instanceof Unusable) {
-      this.options.problem?.(error.reason);
+      this.report(error.reason);
       return this.retry.next(error.reason === "not-saved" ? { kind: "failed" } : { kind: "refused", status: 422, notice: error.reason });
     }
     if (!(error instanceof DirectoryNotAnswered)) {
-      this.options.problem?.("not-answered");
+      this.report("not-answered");
       return this.retry.next({ kind: "failed" });
     }
-    this.options.problem?.("refused");
+    this.report("refused");
     return this.retry.next({ kind: "refused", status: error.status });
   }
 

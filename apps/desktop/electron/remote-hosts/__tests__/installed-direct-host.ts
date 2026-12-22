@@ -7,7 +7,7 @@ import { spawn } from "node-pty";
 import { expect } from "vitest";
 import { offlineOpenCode } from "./scripted-opencode-model";
 
-export async function installedDirectHost({ localModel = false, terminals = false }: { localModel?: boolean; terminals?: boolean } = {}) {
+export async function installedDirectHost({ localModel = false, terminals = false, env: extra = {} }: { localModel?: boolean; terminals?: boolean; env?: Record<string, string> } = {}) {
   const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
   const folder = join(staging, "it's a folder");
   mkdirSync(folder);
@@ -15,7 +15,7 @@ export async function installedDirectHost({ localModel = false, terminals = fals
   const pkg = join(folder, "pkg");
   const script = join(pkg, "zeros.cjs");
   const profileArgs = ["--profile", profile];
-  const env = { ...(localModel ? offlineOpenCode : {}), PATH: process.env.PATH!, HOME: folder };
+  const env = { ...(localModel ? offlineOpenCode : {}), PATH: process.env.PATH!, HOME: folder, ...extra };
   const options = { cwd: folder, env, timeout: 30000, encoding: "utf8" as const };
   const node = process.execPath;
   const phrase = randomBytes(32).toString("hex");
@@ -74,15 +74,14 @@ export async function installedDirectHost({ localModel = false, terminals = fals
     git("add", "README.md");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "test");
     expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]).exit).toBe(0);
-    const start = async (origin?: string) => {
-      if (origin) Object.assign(env, { ZEROS_HOST_CONTROL_PLANE_ORIGIN: origin });
+    const start = async () => {
       const host = terminal(["host", "start"], [["Host unlock phrase", phrase]], script, terminals ? ["--terminal"] : []);
       await expect.poll(host.ready, { timeout: 15000 }).toBe(true);
       return host;
     };
     const host = await start();
     cli("host", "repositories", "approve", "web", repo);
-    return { staging, folder, profile, node, script, profileArgs, cli, terminal, git, repo, host, start, competingStart, cleanup };
+    return { staging, folder, profile, node, script, profileArgs, env, phrase, cli, terminal, git, repo, host, start, competingStart, cleanup };
   } catch (error) {
     cleanup();
     throw error;

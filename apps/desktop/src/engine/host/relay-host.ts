@@ -95,7 +95,7 @@ type Options = {
  */
 const ownProgram = () => typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ ? __filename : process.argv[1]!;
 /** A refusal the owner reads, with the exit code a service manager acts on. */
-class Refused extends Error {
+export class Refused extends Error {
   constructor(message: string, readonly exit: number = SERVICE_EXIT.failed) { super(message); }
 }
 
@@ -208,21 +208,21 @@ async function unlockProfile(root: string, source: { phrase: string } | { stored
       // Confirmed against the profile, and removed if the profile refuses it.
       const loaded = await storedUnlockFor(profile, source.stored);
       if (!loaded.ok) throw new Refused(loaded.message, unlockExitCode(loaded));
-      return { profileId: id.profileId, unlock: loaded.key, release: () => profile.release() };
+      return { profileId: id.profileId, profile, unlock: loaded.key, release: () => profile.release() };
     }
     const unlock = hostUnlockKey(source.phrase, id.profileId);
     try { protectedHostKeys(profile.hostDb, unlock, "resume").invitationKey.fill(0); } catch (error) {
       unlock.fill(0);
       throw error;
     }
-    return { profileId: id.profileId, unlock, release: () => profile.release() };
+    return { profileId: id.profileId, profile, unlock, release: () => profile.release() };
   } catch (error) {
     profile.release();
     throw error;
   }
 }
 
-async function unlocked(options: Options, deps: RelayHostDeps) {
+export async function unlocked(options: Pick<Options, "root" | "storedUnlock">, deps: Pick<RelayHostDeps, "secret" | "unlockStore">) {
   let source: { phrase: string } | { stored: HostUnlockStoreDeps } = { stored: deps.unlockStore ?? {} };
   if (!options.storedUnlock) {
     const phrase = await (deps.secret ?? hiddenLine)("Host unlock phrase: ");
@@ -244,7 +244,7 @@ async function unlocked(options: Options, deps: RelayHostDeps) {
  * Tells the owner why a run ended with `error`, and returns the service exit
  * code for it, so a service manager restarts only what can recover.
  */
-function failed(error: unknown, err: (line: string) => void, otherwise: string): number {
+export function failed(error: unknown, err: (line: string) => void, otherwise: string): number {
   if (error instanceof Refused) {
     err(error.message);
     return error.exit;

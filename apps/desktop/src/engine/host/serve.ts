@@ -9,6 +9,7 @@ import { controllerAuthority, HostControllers } from "./controllers";
 import { DesktopAttachment } from "./desktop-attachment";
 import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
+import { HostEnrollments } from "./enrollment";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
 import { askGithubAt, HostGithubAccess } from "./github-access";
 import { HostDirectory } from "./host-directory";
@@ -61,7 +62,7 @@ export interface HostServices {
   port?: HostEnginePort;
   adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "recoverPrompts">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
-  /** Present only on an enrolled host that was told where to ask. */
+  /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
 }
 
@@ -275,14 +276,9 @@ export function resolveHostAdmission(
   return undefined;
 }
 
-function installedDirectory(): HostDirectoryOptions | undefined {
-  const origin = process.env.ZEROS_HOST_CONTROL_PLANE_ORIGIN;
-  return origin ? { origin, ask: askDirectoryAt(origin) } : undefined;
-}
-
 export interface HostDirectoryOptions {
-  ask: AskDirectory;
-  origin?: string;
+  /** How it asks. By default over HTTPS, the control plane it was enrolled with. */
+  ask?: AskDirectory;
   problem?: (reason: DirectoryProblem) => void;
   clock?: DirectoryClock;
   timing?: DirectoryRequestOptions["timing"];
@@ -295,7 +291,6 @@ export function composeHostServices(
     hostId: string;
     profileId: string;
     access?: import("./workspace-access").HostAccessDirectory;
-    /** How an enrolled host asks its control plane. Without it, the directory it has holds until its age limit. */
     directory?: HostDirectoryOptions;
     createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
       signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
@@ -335,8 +330,8 @@ export function composeHostServices(
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     ...(access ? { access } : {}),
-    github: directory && signer && options.directory?.origin ? new HostGithubAccess({
-      signer, deviceKey: id => controllers.deviceKey(id), origin: id => repositories.origin(id), ask: askGithubAt(options.directory.origin),
+    github: directory && signer ? new HostGithubAccess({
+      signer, deviceKey: id => controllers.deviceKey(id), origin: id => repositories.origin(id), ask: askGithubAt(directory.origin),
     }) : undefined,
     grant: controllerId => controllers.grant(controllerId),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
@@ -366,15 +361,18 @@ export function composeHostServices(
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
   // Deferred, so every device a new directory changes is told before any of their turns ends.
   controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
+  if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
+  const enrollment = new HostEnrollments(db, now);
+  enrollment.onPlaced = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
     adapter, transport, controllers, repositories, port, pairings,
-    directoryRequests: directory && options.directory ? new DirectoryRequests(directory, options.directory.ask, options.directory) : null,
-    admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment }),
+    directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
+    admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
   };
 }
 
@@ -425,7 +423,7 @@ export function hostServeSteps(options: {
       deviceAdmission: options.deviceAdmission
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
-      directory: options.directory ?? installedDirectory(),
+      directory: options.directory,
       ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };

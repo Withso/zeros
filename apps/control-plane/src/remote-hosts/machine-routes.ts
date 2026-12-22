@@ -5,10 +5,13 @@ import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
 import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema } from "./directory-contract.js";
-import { RemoteMachineDeviceSchema, RemoteMachineEnrollSchema, RemoteMachinePersonSchema, RemoteMachineSettingsSchema } from "./machine-contract.js";
+import {
+  RemoteMachineDeviceSchema, RemoteMachineEnrollSchema, RemoteMachinePersonSchema, RemoteMachineProjectSchema, RemoteMachineSettingsSchema,
+} from "./machine-contract.js";
 import type { RemoteMachines } from "./machines.js";
 
 const ROOT = "/v1/remote-hosts/machines";
+export const DIRECTORY_PATH = "/v1/remote-hosts/directory";
 const uuid = z.uuid();
 const id = (c: Context, name: string) => {
   const value = uuid.safeParse(c.req.param(name));
@@ -34,11 +37,11 @@ async function body<T>(c: Context, schema: z.ZodType<T>, max: number): Promise<T
 export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory">): Hono {
   const app = new Hono();
   app.onError(refused);
-  app.use("/host/v1/directory", rateLimit("remote-directory", 240, 60_000, c => {
+  app.use(DIRECTORY_PATH, rateLimit("remote-directory", 240, 60_000, c => {
     const address = c.req.header("X-Real-IP")?.trim() ?? "";
     return isIP(address) ? address : "unknown";
   }));
-  app.post("/host/v1/directory", async c => {
+  app.post(DIRECTORY_PATH, async c => {
     c.header("Cache-Control", "no-store");
     return c.json(await machines.directory(await body(c, RemoteSignedTextSchema, 4096), c.req.raw.signal));
   });
@@ -66,6 +69,8 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
     await machines.release(me(c), id(c, "machine"));
     return c.body(null, 204);
   });
+  app.post(`${ROOT}/:machine/projects`, change, async c =>
+    c.json(await machines.addProject(me(c), id(c, "machine"), await body(c, RemoteMachineProjectSchema, 4096)), 201));
   app.put(`${ROOT}/:machine/people/:person`, change, async c => {
     await machines.setPerson(me(c), id(c, "machine"), id(c, "person"), await body(c, RemoteMachinePersonSchema, 128 * 1024));
     return c.body(null, 204);
