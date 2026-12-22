@@ -14,7 +14,15 @@ import {
 
 const HISTORY_LIMIT = 32;
 const historyName = /^workspace-history-[a-f0-9]{64}\.sealed$/;
-const unavailable = () => new Error("Workspace storage unavailable.");
+/** Room kept in a full queue, so its first prompt can still be marked sent. */
+const STATE_ROOM = 256;
+/** Tells the person what to do without repeating what was being saved. */
+export class WorkspaceStorageError extends Error {
+  constructor(readonly code: "unavailable" | "full" | "locked") {
+    super(code === "full" ? "Workspace storage is full." : "Workspace storage unavailable.");
+  }
+}
+const unavailable = () => new WorkspaceStorageError("unavailable");
 
 // Reuse the portable validators without inventing a connection or request ID.
 function promptFields() {
@@ -62,7 +70,8 @@ function page(value: unknown) {
 
 async function protect<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
-  catch { throw unavailable(); } // Neither schema errors nor sealing errors may echo content.
+  // Neither schema errors nor sealing errors may echo content.
+  catch (error) { throw error instanceof WorkspaceStorageError ? error : unavailable(); }
 }
 
 function replace(file: string, value: string) {
@@ -147,18 +156,20 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
           realpathSync(dir) !== root || workspaceScopeKey(scope) !== scopeKey) throw unavailable();
     }
     verify();
-    async function encode(data: unknown) {
-      if (!await sealing.available()) throw unavailable();
+    async function encode(data: unknown, room = 0) {
+      if (!await sealing.available()) throw new WorkspaceStorageError("locked");
       const text = JSON.stringify({ version: 1, key, data });
-      if (Buffer.byteLength(text) > CONTROLLER_FILE_LIMIT) throw unavailable();
+      const limit = CONTROLLER_FILE_LIMIT - room;
+      if (Buffer.byteLength(text) > limit) throw new WorkspaceStorageError("full");
       const encrypted = await sealing.seal(text);
       const value = encrypted.toString("base64");
-      if (!value || value.length > CONTROLLER_FILE_LIMIT || (await sealing.unseal(encrypted)).plainText !== text)
+      if (value.length > limit) throw new WorkspaceStorageError("full");
+      if (!value || (await sealing.unseal(encrypted)).plainText !== text)
         throw unavailable();
       return value;
     }
     async function decode(value: string) {
-      if (!await sealing.available()) throw unavailable();
+      if (!await sealing.available()) throw new WorkspaceStorageError("locked");
       const bytes = Buffer.from(value, "base64");
       if (!value || bytes.toString("base64") !== value) throw unavailable();
       const { plainText, shouldReEncrypt } = await sealing.unseal(bytes);
@@ -171,7 +182,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 
   async function editList<T, R>(
     scope: RemoteScope, kind: "queue" | "failed", schema: z.ZodType<T[]>, edit: (items: T[]) => R | Promise<R>,
-    writable?: () => boolean,
+    writable?: () => boolean, room?: number,
   ) {
     const entry = record(scope, kind);
     return serialize(entry.file, async () => {
@@ -182,7 +193,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
       entry.verify();
       const result = await edit(items);
       const changed = before !== JSON.stringify(items);
-      const next = changed && items.length ? await entry.encode(items) : null;
+      const next = changed && items.length ? await entry.encode(items, room) : null;
       entry.verify();
       if (readPrivateFile(entry.file) !== original) throw unavailable();
       if (changed) changeDirectory(root, () => {
@@ -197,8 +208,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     });
   }
 
-  function update<T>(scope: RemoteScope, edit: (items: Row[]) => T | Promise<T>, writable?: () => boolean) {
-    return editList(scope, "queue", rows, edit, writable);
+  function update<T>(scope: RemoteScope, edit: (items: Row[]) => T | Promise<T>, writable?: () => boolean, room?: number) {
+    return editList(scope, "queue", rows, edit, writable, room);
   }
 
   // Only the head can leave. Its durable uncertain state blocks later
@@ -237,7 +248,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
         if (existing?.state === "uncertain") throw unavailable();
         if (existing) Object.assign(existing, { text: item.text, target: targetOf(scope) });
         else items.push({ ...item, state: "unsent", target: targetOf(scope) });
-      }, writable);
+      }, writable, STATE_ROOM);
     }),
     cancelUnsent: (scope, id, writable) => protect(() => update(scope, items => {
       const index = items.findIndex(item => item.operationId === id && item.state === "unsent");

@@ -5,6 +5,7 @@
 // the gate goes off, connects only on an explicit Connect, and keeps nothing
 // a host sends for a second read.
 
+import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -265,7 +266,7 @@ describe("main-process draft attachments", () => {
     const drafts = await c.service.openPromptQueue(OWNER, current);
     if (!drafts) throw new Error("missing chat attachment");
     const draft = { operationId: uuid(412), text: "message for this binding" };
-    expect(await drafts.putUnsent(draft)).toBe(true);
+    expect(await drafts.putUnsent(draft)).toEqual({ ok: true });
     return { ...c, current, view, drafts, draft };
   }
 
@@ -326,7 +327,7 @@ describe("main-process draft attachments", () => {
     await until(() => seal.mock.calls.length > 0, "draft update to reach sealing");
     expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
     release();
-    expect(await editing).toEqual(action === "edit" ? false : expect.objectContaining({ ok: false }));
+    expect(await editing).toMatchObject({ ok: false });
     const next = await service.openPromptQueue(OWNER, current);
     expect(await next?.list()).toEqual([{ ...draft, state: "unsent" }]);
     expect(h.port.turns.size).toBe(0);
@@ -482,7 +483,7 @@ describe("main-process draft attachments", () => {
     expect(await drafts.list()).toBeNull();
     expect(await drafts.deliver()).toMatchObject({ ok: false });
     expect(h.port.turns.size).toBe(0);
-    expect(await next.putUnsent(draft)).toBe(true);
+    expect(await next.putUnsent(draft)).toEqual({ ok: true });
     expect(await next.deliver()).toMatchObject({ ok: true });
     expect(h.port.turns.size).toBe(1);
   });
@@ -513,12 +514,22 @@ describe("main-process draft attachments", () => {
     h.controllers.revoke(host.controllerId);
     await until(() => c.controller.status(HOST).reading?.state === "access-revoked", "the controller revocation");
     expect(await drafts.list()).toBeNull();
-    expect(await drafts.putUnsent(draft)).toBe(false);
+    expect(await drafts.putUnsent(draft)).toEqual({ ok: false, reason: "superseded" });
     expect(await drafts.deliver()).toMatchObject({ ok: false });
     await h.transport.stop();
     expect(await service.connect(OWNER, HOST)).toMatchObject({ ok: false });
     expect(await drafts.list()).toBeNull();
     expect(h.port.turns.size).toBe(0);
+  });
+
+  it("tells the window why a draft was not saved", async () => {
+    const { c, drafts } = await open();
+    const add = (text: string) => drafts.putUnsent({ operationId: randomUUID(), text });
+    let last = await add("x".repeat(90_000));
+    for (let i = 0; i < 20 && last.ok; i++) last = await add("x".repeat(90_000));
+    expect(last).toEqual({ ok: false, reason: "full" });
+    vi.spyOn(c.sealing, "available").mockResolvedValue(false);
+    expect(await add("short")).toEqual({ ok: false, reason: "storage-locked" });
   });
 
   it("withdraws draft access during revalidation and on account change", async () => {

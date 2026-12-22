@@ -327,7 +327,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await host.host.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
       const draft = { operationId: randomUUID(), text: randomUUID() };
-      expect(await queue.putUnsent(draft)).toBe(true);
+      expect(await queue.putUnsent(draft)).toEqual({ ok: true });
       expect(await queue.deliver()).toMatchObject({ ok: false });
       expect(await queue.list()).toEqual([{ ...draft, state: "unsent" }]);
       const restarted = await host.start();
@@ -366,7 +366,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await prompts()).toHaveLength(2);
       app.contentsEnded(caller.contents);
       expect(await reopened.list()).toBeNull();
-      expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toBe(false);
+      expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toMatchObject({ ok: false });
       host.cli("host", "stop");
       expect(await restarted.exit).toBe(0);
     } finally {

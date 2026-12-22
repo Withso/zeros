@@ -10,7 +10,7 @@ import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
-import type { StoredPromptQueue } from "./workspace-storage";
+import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
@@ -947,8 +947,15 @@ export class RemoteHostsService {
       }
       return {
         list: () => guard(() => queue.list(scope), null),
-        putUnsent: (draft: { operationId: string; text: string }) =>
-          guard(async () => { await queue.putUnsent(scope, draft, writable); return true; }, false),
+        putUnsent: (draft: { operationId: string; text: string }) => guard(async (): Promise<RemoteCallResult> => {
+          try {
+            await queue.putUnsent(scope, draft, writable);
+            return { ok: true };
+          } catch (error) {
+            const code = error instanceof WorkspaceStorageError ? error.code : "unavailable";
+            return refuse(code === "locked" ? "storage-locked" : code);
+          }
+        }, refuse("superseded")),
         cancelUnsent: (id: string) => guard(() => queue.cancelUnsent(scope, id, writable), false),
         dismissUncertain: (id: string) => guard(() => queue.dismissUncertain(scope, id, writable), false),
         failedDrafts: () => guard(() => queue.failedDrafts(scope), null),

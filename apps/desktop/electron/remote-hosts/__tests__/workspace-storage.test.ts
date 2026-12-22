@@ -227,6 +227,34 @@ describe("device prompt queue", () => {
     expect(await queue.claimUnsent(changed, next.operationId)).toEqual(next);
   });
 
+  it("says the queue is full, keeps what it holds, and can still send the first prompt", async () => {
+    const { queue, open } = fixture();
+    const add = (text: string) => queue.putUnsent(remote, { operationId: randomUUID(), text });
+    await queue.putUnsent(remote, draft);
+    for (const size of [30_000, 1_000, 30, 1]) {
+      let error: unknown;
+      for (let i = 0; i < 60 && !error; i++) await add("x".repeat(size)).catch(e => { error = e; });
+      expect(error).toMatchObject({ code: "full" });
+    }
+    const saved = await open().queue.list(remote);
+    expect(saved[0]).toEqual({ ...draft, state: "unsent" });
+    await expect(queue.putUnsent(remote, { ...draft, text: "y".repeat(1_000) })).rejects.toMatchObject({ code: "full" });
+    expect(await open().queue.list(remote)).toEqual(saved);
+    // Sending the first prompt writes more state into the same full file.
+    expect(await queue.claimUnsent(remote, draft.operationId)).toEqual(draft);
+    await queue.noteReceipt(remote, draft.operationId);
+    await queue.settle(remote, draft.operationId);
+    await add("room again");
+  });
+
+  it("says the keychain is locked, without echoing the prompt", async () => {
+    const { queue, sealing } = fixture();
+    sealing.setAvailable(false);
+    const error = await queue.putUnsent(remote, draft).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "locked", message: "Workspace storage unavailable." });
+    expect(JSON.stringify(error)).not.toContain(draft.text);
+  });
+
   it("does not return a claim or destroy the prior draft if the sealed save fails", async () => {
     const { queue, open, sealing } = fixture();
     await queue.putUnsent(remote, draft);
