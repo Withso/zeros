@@ -263,3 +263,44 @@ it("shows the Dock badge count while agent notifications are on, and clears it f
   notify.dispose();
   expect(h.badge).toHaveBeenLastCalledWith(0);
 });
+
+it("shows a remote alert without the chat's title, keeps it to its account, and closes exactly what is asked", async () => {
+  const notify = installNotifyUser(), host = "11111111-1111-4111-8111-111111111111";
+  const chat = (workspace: string, id: string) => `remote:${host}:${workspace}:${id}`;
+  const one = "22222222-2222-4222-8222-222222222222", two = "33333333-3333-4333-8333-333333333333";
+  const show = (chatId: string, about: string) => notify.remote.show({ chatId, workspaceName: "Checkout page", kind: "approval", about });
+  show(chat(one, "a"), "r1");
+  show(chat(two, "b"), "r2");
+  await vi.waitFor(() => expect(h.open).toHaveLength(2));
+  expect(h.open[0]).toMatchObject({ title: "Zeros · Checkout page", body: "Needs your approval" });
+  show(chat(one, "a"), "r1");
+  await Promise.resolve();
+  expect(h.open).toHaveLength(2);
+  h.open[0]!.click?.();
+  notify.remote.close(`remote:${host}:${one}:`);
+  expect(h.open.map(row => row.closed)).toEqual([true, false]);
+  expect(takeOpen()).toBeNull();
+  h.window = null;
+  h.open[1]!.click?.();
+  expect(takeOpen()).toEqual({ chatId: chat(two, "b") });
+  h.focused = true;
+  invoke("notify_user_view", { chats: [`local:${chat(one, "a")}`] });
+  show(chat(one, "a"), "r3");
+  await Promise.resolve();
+  expect(h.open).toHaveLength(2);
+  sessionChanged("account-b");
+  expect(h.open.every(row => row.closed)).toBe(true);
+  notify.dispose();
+});
+
+it("shows no remote alert whose request ended while macOS was asked for permission", async () => {
+  const notify = installNotifyUser();
+  let allow!: (value: string) => void;
+  h.permission.mockImplementationOnce(() => new Promise(resolve => { allow = resolve; }));
+  notify.remote.show({ chatId: "remote:a:b:c", workspaceName: "W", kind: "approval", about: "r1" });
+  notify.remote.close("remote:a:b:");
+  allow("authorized");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(h.open).toEqual([]);
+  notify.dispose();
+});

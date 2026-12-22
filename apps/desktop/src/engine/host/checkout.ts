@@ -158,7 +158,11 @@ export async function stageArguments(root: string, paths: string[], stage: boole
 }
 
 /** On a machine several people share: what was made in workspaces this person may see. */
-export interface ShownNames { branch: ReadonlySet<string>; tag: ReadonlySet<string> }
+export interface ShownNames {
+  /** Read from Git's logs, so only a request about branches asks. */
+  branches(): Promise<ReadonlySet<string>>;
+  tag: ReadonlySet<string>;
+}
 
 /** Branch names on the repository's remotes, each with the ref that holds what was pushed. */
 async function published(root: string) {
@@ -172,8 +176,8 @@ async function published(root: string) {
 const openInMain = async (root: string) => /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
 
 async function branchShown(root: string, shown: ShownNames) {
-  const pushed = await published(root), main = await openInMain(root);
-  return (name: string, target: string) => shown.branch.has(name) || name === main ? target : pushed.get(name)?.target;
+  const pushed = await published(root), main = await openInMain(root), theirs = await shown.branches();
+  return (name: string, target: string) => theirs.has(name) || name === main ? target : pushed.get(name)?.target;
 }
 
 /**
@@ -183,7 +187,7 @@ async function branchShown(root: string, shown: ShownNames) {
  * ref is whole, since Git reads a short name as a tag first.
  */
 export async function branchStart(root: string, shown: ShownNames, name: string): Promise<string | null> {
-  const theirs = shown.branch.has(name) || name === await openInMain(root), local = `refs/heads/${name}`;
+  const theirs = (await shown.branches()).has(name) || name === await openInMain(root), local = `refs/heads/${name}`;
   if (theirs && (await runGitRead(root, ["for-each-ref", "--format=%(refname)", local], options)).stdout.split("\n").includes(local)) return local;
   return (await published(root)).get(name)?.ref ?? null;
 }

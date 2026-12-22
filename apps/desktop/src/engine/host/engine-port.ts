@@ -16,6 +16,7 @@ import { changeReviewedFiles, isFileChange } from "./checkout-edits";
 import { branchChange, observeBranches, rememberBranches } from "./observed-branch";
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
+import { branchOrigins, sharedGitDir } from "./branch-origins";
 import { branchStart, bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
 import { pathspecBatches } from "./checkout-pathspecs";
@@ -255,7 +256,7 @@ export class RealHostEnginePort implements HostEnginePort {
       throw new HostEnginePortError("This host runs the fixture agent only.");
     const repoRoot = this.repositories.root(input.repositoryId);
     if (!repoRoot) throw new HostEnginePortError("That repository isn't approved on this host.");
-    const shown = this.shown(input.repositoryId, input.seen);
+    const shown = this.shown(repoRoot, input.repositoryId, input.seen);
     const baseBranch = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
     if (baseBranch === null) throw new HostEnginePortError("That branch isn't here.");
     const created = await createWorkspace({
@@ -285,13 +286,14 @@ export class RealHostEnginePort implements HostEnginePort {
     return withWorkspaceGitMutation(root, async () => {
       const ref = "refs/heads/" + input.branch;
       await runGitRead(root, ["check-ref-format", ref]);
-      const start = seen ? await branchStart(root, this.shown(repositoryId, seen())!, input.branch) : ref;
+      const common = seen && await sharedGitDir(root);
+      const start = seen ? await branchStart(root, this.shown(root, repositoryId, seen())!, input.branch) : ref;
       if (!start) throw new HostEnginePortError("Branch unavailable.");
       const current = watchFiles([ref, start, "packed-refs"].map(file => path.join(root, ".git", file)));
       if (start !== ref && (await runGitRead(root, ["rev-parse", "--verify", start])).stdout.trim() !== input.expectedTarget)
         throw new HostEnginePortError("Branch unavailable.");
       const check = () => {
-        if (!authorize() || (seen && start === ref && !this.shown(repositoryId, seen())?.branch.has(input.branch)) ||
+        if (!authorize() || (seen && start === ref && !this.branchesOf(common!, repositoryId, seen()).has(input.branch)) ||
             root !== this.repositories.recordedRoot(repositoryId) || !current())
           throw new HostEnginePortError("Branch or access changed.");
       };
@@ -907,14 +909,34 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   /** `seen`: the workspaces of this repository a person may see, on a machine they share with others. */
-  private shown(repositoryId: string, seen: SeenWorkspaces | undefined): ShownNames | undefined {
+  private shown(root: string, repositoryId: string, seen: SeenWorkspaces | undefined): ShownNames | undefined {
     if (!seen) return undefined;
-    const made = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
-    for (const { nativeWorkspaceId } of seen) {
-      const branch = getWorkspaceById(nativeWorkspaceId)?.branch;
-      if (branch) made.branch.add(branch);
+    const { tag } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
+    return { tag, branches: async () => this.branchesOf(await sharedGitDir(root), repositoryId, seen) };
+  }
+
+  private branchesOf(common: string, repositoryId: string, seen: SeenWorkspaces): ReadonlySet<string> {
+    const origins = branchOrigins(common), theirs = new Set<string>(), branch = new Set<string>();
+    for (const { workspaceId, nativeWorkspaceId } of seen) {
+      const checkout = getWorkspaceById(nativeWorkspaceId)?.path;
+      if (!checkout) continue;
+      theirs.add(checkout);
+      const { open, made } = origins.at(checkout);
+      if (open) branch.add(open);
+      // Kept, so the name stays theirs once the checkout and its log are gone.
+      for (const name of made) {
+        branch.add(name);
+        if (origins.madeIn(name) === checkout && !this.repositories.refs.owns({ repositoryId, workspaceId }, "branch", name)) this.repositories.refs.record({ repositoryId, workspaceId }, "branch", name);
+      }
     }
-    return made;
+    const { branch: recorded } = this.repositories.namesMadeBy(repositoryId, seen.map(row => row.workspaceId));
+    // A name can be deleted with Git and used again by someone else: a record is good only for the branch it was made for.
+    // Once Git no longer says when that was, as after 90 days, only having it open keeps it theirs.
+    for (const [name, at] of recorded) {
+      const maker = origins.madeIn(name), created = origins.created(name);
+      if (maker ? theirs.has(maker) : created !== null && created <= Math.floor(at / 1000)) branch.add(name);
+    }
+    return branch;
   }
 
   async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces) {
@@ -930,7 +952,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }, () => {
       const workspaceId = hostWorkspaceId(nativeWorkspaceId);
       return workspaceId ? this.repositories.refs.stashes({ workspaceId, repositoryId }) : new Set<string>();
-    }, this.shown(repositoryId, seen));
+    }, this.shown(proof.path, repositoryId, seen));
     return this.stillOwned(proof) && current() ? result : null;
   }
 
@@ -1024,6 +1046,8 @@ export class RealHostEnginePort implements HostEnginePort {
         if (isRefChange(request)) {
           const workspaceId = hostWorkspaceId(nativeWorkspaceId);
           if (!scope || !workspaceId || scope.workspaceId !== workspaceId) return null;
+          if (scope.seen && (request.operation === "git.deleteBranch" || request.operation === "git.renameBranch") &&
+              !(await this.shown(proof.path, repositoryId, scope.seen)!.branches()).has(request.params.name)) return null;
           let renamed = false;
           const result = await changeOwnedRef({
             nativeWorkspaceId, workspaceId, repositoryId, path: proof.path, refs: this.repositories.refs, beforeSpawn,
@@ -1079,7 +1103,7 @@ export class RealHostEnginePort implements HostEnginePort {
           const ref = "refs/heads/" + name;
           const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
           await read("check-ref-format", ref);
-          const shown = this.shown(repositoryId, scope?.seen);
+          const shown = this.shown(proof.path, repositoryId, scope?.seen);
           const start = shown && await branchStart(proof.path, shown, name);
           if (start === null || (start && start !== ref && await read("rev-parse", "--verify", start) !== expectedTarget)) return null;
           const from = getWorkspaceById(nativeWorkspaceId)?.branch;

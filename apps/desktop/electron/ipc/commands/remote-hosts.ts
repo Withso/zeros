@@ -21,6 +21,7 @@ import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
+import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
 import {
   readSshIdentity, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
@@ -83,8 +84,13 @@ const registrations = new DeviceRegistrations({
   identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
 });
 
+let noticeSink: RemoteNoticeSink | null = null;
+/** Where alerts are shown, once the app has a notification center. */
+export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
+const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
+
 service = new RemoteHostsService({
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, ...systemSsh,
 });
 
 let authWired = false;

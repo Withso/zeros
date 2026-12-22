@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { randomUUID } from "node:crypto";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { RemoteHostBridge, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
+import { setRemoteRouter } from "../../../platform/bridge/remote-router";
+import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+
+const toasts = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn() }));
+vi.mock("@/renderer/shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: toasts }));
+import { RemoteApprovals, remotePermissionRequest } from "../remote-approvals";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const HOST = randomUUID(), WORKSPACE = randomUUID(), CHAT = randomUUID(), OTHER_CHAT = randomUUID();
+const id = (chat = CHAT) => remoteScopedId({ hostId: HOST, workspaceId: WORKSPACE }, chat);
+const answer = vi.fn(async (..._args: unknown[]): Promise<{ ok: boolean; reason?: string }> => ({ ok: true }));
+let bridge: RemoteHostBridge, root: Root, element: HTMLDivElement, seq = 0, stream = "";
+
+const host = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
+  hostId: HOST, name: "Build box", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: 0, repositoryLabels: {}, connected: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "p", ...change,
+});
+const ask = (change: Record<string, unknown> = {}) => ({
+  kind: "permission", workspaceId: WORKSPACE, chatId: CHAT, turnId: randomUUID(), requestId: randomUUID(), resolverEpoch: 1, expiresAt: Date.now() + 60_000, title: "Run command: npm test\nIn: ./web", ...change,
+}) as { requestId: string; turnId: string };
+const order = () => ({ bootId: HOST, sequence: seq });
+const sync = (requests: unknown[] = []) => act(async () => {
+  stream = randomUUID(); seq = 0;
+  bridge.apply({ kind: "sync", hostId: HOST, stream, seq: 0, mode: "resynced", requests, snapshot: { order: order(), workspaces: [], requests, transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
+});
+const event = (value: unknown) => act(async () => { seq += 1; bridge.apply({ kind: "event", hostId: HOST, stream, seq, order: order(), event: value }); });
+const show = (chatId = id(), surfaceActive = true) => act(async () => root.render(createElement(TooltipProvider, null, createElement(RemoteApprovals, { chatId, surfaceActive }))));
+const button = (text: string) => [...element.querySelectorAll("button")].find(item => item.textContent?.includes(text));
+const press = (text: string) => act(async () => { button(text)!.click(); });
+
+beforeEach(async () => {
+  bridge = new RemoteHostBridge({ active: () => true, commands: { answer } as never });
+  setRemoteRouter(bridge);
+  bridge.apply({ kind: "hosts", enabled: true, hosts: [host()] });
+  element = document.createElement("div");
+  document.body.append(element);
+  root = createRoot(element);
+  await sync();
+  await show();
+});
+afterEach(async () => { await act(async () => root.unmount()); element.remove(); setRemoteRouter(null); answer.mockReset().mockResolvedValue({ ok: true }); vi.clearAllMocks(); });
+
+it("shows what the agent asks, once it arrives, and sends exactly that request's answer", async () => {
+  expect(element.textContent).toBe("");
+  const asked = ask();
+  await event(asked);
+  expect(element.textContent).toContain("Do you want to run this command?");
+  expect(element.textContent).toContain("npm test");
+  expect(element.textContent).toContain("In: ./web");
+  await press("Approve once");
+  expect(answer).toHaveBeenCalledExactlyOnceWith(HOST, { destination: { hostId: HOST, workspaceId: WORKSPACE }, requestId: asked.requestId, resolverEpoch: 1, turnId: asked.turnId, kind: "permission" }, { decision: "allow" });
+  expect(element.textContent).toBe("");
+});
+
+it("never approves by the Enter key, and offers nothing wider than this once", async () => {
+  await event(ask());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(answer.mock.calls.filter(call => (call[2] as { decision: string }).decision === "allow")).toEqual([]);
+  expect(button("don't ask again")).toBeUndefined();
+});
+
+it("asks one at a time, a question by its text, and only in the chat it is for", async () => {
+  await event(ask({ chatId: OTHER_CHAT, title: "Edit: hidden.ts" }));
+  expect(element.textContent).toBe("");
+  const first = ask(), second = ask({ kind: "question", title: undefined, prompt: "Which port?" });
+  await event(first);
+  await event(JSON.parse(JSON.stringify(second)));
+  expect(element.textContent).not.toContain("Which port?");
+  await press("No");
+  expect(answer.mock.calls[0]![2]).toEqual({ decision: "deny" });
+  expect(element.textContent).toContain("Which port?");
+  await show(id(), false);
+  expect(element.textContent).toBe("");
+});
+
+it("takes away a request that ran out while this Mac was away, and refuses a late answer without a second try", async () => {
+  const asked = ask();
+  await event(asked);
+  await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ connected: false })] }); });
+  expect(element.textContent).toBe("");
+  await act(async () => { bridge.apply({ kind: "hosts", enabled: true, hosts: [host()] }); });
+  await sync([]);
+  expect(element.textContent).toBe("");
+  // Still on screen when it ran out: the host has the last word.
+  await event(ask());
+  answer.mockResolvedValueOnce({ ok: false, reason: "expired" });
+  await press("Approve once");
+  expect(toasts.info).toHaveBeenCalledExactlyOnceWith("That request is no longer waiting.", expect.anything());
+  expect(element.textContent).toBe("");
+});
+
+it("keeps a request whose answer was not confirmed, to be answered again", async () => {
+  await event(ask());
+  answer.mockResolvedValueOnce({ ok: false, reason: "uncertain" });
+  await press("No");
+  expect(toasts.error).toHaveBeenCalledWith("Couldn't send your answer", expect.objectContaining({ description: expect.stringContaining("Try again") }));
+  expect(element.textContent).toContain("npm test");
+});
+
+it("reads the host's own words for an action, whatever they hold", () => {
+  const view = (title: string) => remotePermissionRequest(id(), { ...ask(), title } as never);
+  expect(view("Bash: echo a: b").toolCall).toMatchObject({ kind: "execute", rawInput: { command: "echo a: b" } });
+  expect(view("Edit: src/a.ts\nAgent's description: Run command: rm").toolCall).toMatchObject({ kind: "other", rawInput: { description: "Edit", file_path: "src/a.ts" } });
+  expect(view("Tool")).toMatchObject({ toolCall: { title: "Tool", rawInput: { description: "Tool" } }, contextItems: [] });
+  expect(view("Tool").options.map(option => option.kind)).toEqual(["allow_once", "reject_once"]);
+});

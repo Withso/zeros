@@ -14,6 +14,7 @@ import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from
 import { QueuedMessagesCard, type QueuedRowAction } from "../agent/queued-messages-card";
 import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORTCUT } from "../agent/stop-turn-shortcut";
 import type { AgentTextMessage } from "../agent/use-agent-session";
+import { RemoteApprovals } from "./remote-approvals";
 import { pausedLabel, PLACEHOLDER, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
 
@@ -210,6 +211,7 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
           senderOf={id => { const message = named(id); return message ? senderLabel(message) : ""; }}
           actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected)}
         />
+        <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} />
         <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS)}>
           <PromptInput onSubmit={event => { event.preventDefault(); void submit(); }}>
             {editing && (

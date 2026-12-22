@@ -1038,6 +1038,40 @@ describe("remote host transport: prompts and the clock", () => {
     expect(await pendingOf(A.client)).toEqual([]);
   });
 
+  it("tells a device that was away that a request ran out: nobody can answer it late, and the turn moved on once", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    await A.client.call("resume", {});
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.permission(turn.turnId);
+    const asked = (await A.client.waitFor<EventFrame>(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission")).event as Extract<EventFrame["event"], { kind: "permission" }>;
+    await A.client.close();
+    // Coming back in between doesn't make it wait longer.
+    h.clock.now = asked.expiresAt - 1;
+    const between = await admit(h, a.controllerId, a.secret);
+    expect(await between.client.call("pending", {})).toMatchObject({ ok: true, result: { requests: [{ requestId: asked.requestId, expiresAt: asked.expiresAt }] } });
+    await between.client.close();
+    h.clock.now = asked.expiresAt;
+    await h.adapter.expirePending();
+    await h.adapter.expirePending();
+    expect(h.port.answers).toEqual([]);
+    expect(h.port.cancels).toEqual([turn.turnId]);
+
+    const back = await admit(h, a.controllerId, a.secret);
+    await back.client.call("read", { request: { principal: back.principal, operation: "session.capabilities", params: { announce: ["agent-sessions"] } } });
+    expect(await back.client.call("answer", answerRequest(back.principal, asked))).toMatchObject({ ok: false, reason: "wrong-request" });
+    expect(await back.client.call("pending", {})).toEqual({ ok: true, result: { requests: [] } });
+    const window = await back.client.call("read", { request: { principal: back.principal, operation: "messages.window", destination: workspaceDestination(turn.workspaceId), params: { chatId: turn.chatId } } });
+    const { entries } = window.result as { entries: Array<{ kind: string }> };
+    expect(entries).toEqual([
+      expect.objectContaining({ kind: "user" }),
+      expect.objectContaining({ kind: "update", update: expect.objectContaining({ sessionUpdate: "tool_call", status: "failed", title: "Nobody answered in time, so the agent stopped" }) }),
+      expect.objectContaining({ kind: "done", stopReason: "cancelled" }),
+    ]);
+    expect(h.port.answers).toEqual([]);
+  });
+
   it("forwards no answer whose prompt expired while its repository was being verified", async () => {
     const clock = { now: 1_800_000_000_000 };
     const h = await host({ clock });

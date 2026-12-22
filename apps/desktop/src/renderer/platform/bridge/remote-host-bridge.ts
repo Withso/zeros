@@ -284,6 +284,14 @@ const historyRequest = z.discriminatedUnion("op", [
   }),
 ]);
 
+const promptWatchers = new Set<() => void>();
+const promptsMoved = () => { for (const watcher of [...promptWatchers]) watcher(); };
+/** Called when what an agent asks this person, on any paired computer, may have changed. */
+export function watchRemotePrompts(watcher: () => void): () => void {
+  promptWatchers.add(watcher);
+  return () => { promptWatchers.delete(watcher); };
+}
+
 export class RemoteHostBridge implements RemoteRouter {
   private hosts = new Map<string, RemoteHostView>();
   private enabled = false;
@@ -362,7 +370,9 @@ export class RemoteHostBridge implements RemoteRouter {
       });
       this.recovering.set(hostId, pending);
     } else if (content) {
+      const before = this.streams.get(hostId)?.prompts;
       this.streams.set(hostId, content);
+      if (before !== content.prompts) promptsMoved();
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
@@ -380,6 +390,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   private unfollow(hostId: string): void {
     this.streams.delete(hostId);
+    promptsMoved();
     this.transcripts.forget(hostId);
   }
 
@@ -437,6 +448,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.hosts = next;
     this.deps.hostsChanged?.(next.values());
     notifyRemoteRouter();
+    promptsMoved();
     for (const hostId of changed) this.terminals.accessChanged(hostId, next.has(hostId));
     for (const hostId of changed) this.queues.changed(hostId);
     for (const hostId of back) this.reread(hostId);
@@ -458,6 +470,7 @@ export class RemoteHostBridge implements RemoteRouter {
     for (const waiting of this.rereads.values()) clearTimeout(waiting);
     this.rereads.clear();
     notifyRemoteRouter();
+    promptsMoved();
   }
 
   private live(): boolean {

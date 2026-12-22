@@ -80,6 +80,17 @@ describe("NotifyUser in the renderer", () => {
       getState.mockRestore();
     }
   });
+  it("leaves alerts for a chat on another computer to main, and opens one that was clicked", async () => {
+    const id = "remote:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:33333333-3333-4333-8333-333333333333";
+    const store = useSessionsStore.getState(), stop = startNotifyUser();
+    try {
+      store.patchSession(id, { cwd: "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", status: "streaming" });
+      store.patchSession(id, { pendingPermission: { permissionId: "p", request: {} } as never });
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toEqual([]);
+      await openNotifiedChat({ chatId: id });
+      expect(state.open).toHaveBeenLastCalledWith({ kind: "remote", destination: id });
+    } finally { stop(); }
+  });
   it("names the workspace of an off-screen chat in its toast and opens that chat, for Local and cloud", async () => {
     const store = useSessionsStore.getState();
     state.workspaces = [{ path: "/fixture/app", id: "app", branch: "zeros/app", title: "App work" }];
