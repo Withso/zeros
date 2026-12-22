@@ -11,6 +11,7 @@ import {
 import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
+import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
@@ -75,7 +76,14 @@ let identity: () => RemoteHostsIdentity | null = signedInIdentity;
 /** The system's SSH steps: `ssh-keyscan` and the owner's `.pub` file. Only the signed-in service gets them, never a fixture. */
 const systemSsh = { scanSshHost: systemSshHostScanner(), readSshIdentity };
 
-service = new RemoteHostsService({ controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, ...systemSsh });
+/** Lets Zeros know this device for the enrolled computers it is paired with, as the account main holds. */
+const registrations = new DeviceRegistrations({
+  identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
+});
+
+service = new RemoteHostsService({
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, ...systemSsh,
+});
 
 let authWired = false;
 /**

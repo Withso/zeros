@@ -4,6 +4,7 @@ import {
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
+import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
@@ -1554,6 +1555,15 @@ export class RemoteHostController {
     const paired = this.deps.store.get(hostId);
     return !!paired && paired.pairingAlias === alias && paired.controllerId === controllerId &&
       (carrier === undefined || paired.carrier === carrier);
+  }
+
+  /** Proves this pairing's key to Zeros, for one account and enrolled computer (`remoteMachineDeviceProof`). Null once it can't. */
+  async machineProof(hostId: string, input: Parameters<typeof remoteMachineDeviceProof>[0]): Promise<string | null> {
+    const host = this.deps.store.get(hostId);
+    if (!host || !this.ownsAccount(input.accountId)) return null;
+    const signer = await this.deps.keys.load(host.pairingAlias).catch(() => null);
+    return signer && signer.publicKey === host.controllerKey && this.currentPairing(hostId, host.pairingAlias, host.controllerId)
+      ? signer.sign(new TextEncoder().encode(remoteMachineDeviceProof(input))) : null;
   }
 
   /** @internal The host's current grant as its session last confirmed it. A record that can't be kept is confirmed again at the next Connect. */
