@@ -273,7 +273,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
         if (!target || matches.length !== 1) throw recoveryError();
         const evidence = inspect(target);
         if (!evidence || evidence.identity !== item.identity || stateOf(target) === "unknown" ||
-            (!after && (item.copies.length !== evidence.copies.length || item.copies.some(copy => !evidence.copies.includes(copy)))))
+            item.copies.some(copy => !evidence.copies.includes(copy)) || (!after && item.copies.length !== evidence.copies.length))
           throw recoveryError();
         before.set(target, item);
         stopped.push(target);
@@ -289,11 +289,13 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       journal = null;
     }
   };
-  const unchanged = (target: Target) => {
+  const canRestart = (target: Target) => {
     const old = before.get(target)!;
     const current = inspect(target);
-    return current && current.identity === old.identity && current.copies.length === old.copies.length &&
-      current.copies.every(name => old.copies.includes(name));
+    // Only the verified candidate can resume a migration it began before the interruption.
+    const resume = pending?.phase === "publishing" && installed?.version === pending.to.version;
+    return current && current.identity === old.identity && (resume || current.copies.length === old.copies.length) &&
+      old.copies.every(name => current.copies.includes(name));
   };
   const withheld = new Set<Target>();
   const start = (targets: readonly Target[]) => targets.filter(target => {
@@ -302,7 +304,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       if (state === "unknown") throw recoveryError();
       if (state === "running") return false;
     }
-    if (!unchanged(target)) {
+    if (!canRestart(target)) {
       withheld.add(target);
       report(target, "stays stopped because its profile changed before restart", "");
       return true;

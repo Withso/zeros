@@ -344,3 +344,23 @@ it.runIf(process.platform === "linux")("detects a recovered service exiting whil
   expect(fixture.active()).toEqual(["a", "b"]);
   expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(false);
 }, 30000);
+
+it.runIf(process.platform === "linux").each(["healthy", "fails"])(
+  "restarts a stopped migrated profile only on its published build (%s)", async outcome => {
+    const fixture = await interrupted();
+    expect(fixture.run("health").signal).toBe("SIGKILL");
+    fs.writeFileSync(join(fixture.home, "a/data/zeros.db.pre-migration-v55-123.bak"), "");
+    fs.unlinkSync(join(fixture.home, "a/running"));
+    const before = fixture.events().length;
+    const retry = fixture.run(outcome === "fails" ? "fail" : "");
+    expect(fixture.events().slice(before).match(/a start/g)).toHaveLength(1);
+    if (outcome === "fails") {
+      expect(retry.status).toBe(8);
+      expect(fixture.active()).toEqual(["b"]);
+    } else {
+      expect(retry.status).toBe(0);
+      expect(fixture.events().slice(before)).toContain("a health");
+      expect(fixture.active()).toEqual(["a", "b"]);
+    }
+    expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(outcome === "healthy");
+  }, 30000);
