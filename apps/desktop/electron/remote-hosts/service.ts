@@ -17,7 +17,7 @@ import type {
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
-import { WorkspaceStorageError, type SavedPage, type StoredPromptQueue } from "./workspace-storage";
+import { WorkspaceStorageError, type SavedNames, type SavedPage, type StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
@@ -65,6 +65,10 @@ export interface RemoteHostView {
   savesHistory?: true;
   /** Its organization doesn't let its chats be kept on this device. */
   historyProhibited?: true;
+  /** The organization the computer belongs to, once known. Null: nobody's but its owner's. */
+  organizationId?: string | null;
+  /** It could not check for too long who may use it: nothing held of it may be shown until it answers. */
+  expired?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
 }
@@ -262,7 +266,7 @@ export interface RemoteHostsServiceDeps {
   /** Reads the public half of the owner's SSH identity. Never defaulted either: without one the step is refused. */
   readSshIdentity?: (file: string) => SshIdentityResult;
   /** Absent where there is no Zeros account to register a device with. */
-  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop">;
+  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf">;
   notices?: RemoteNotices;
   consent?: {
     unlocked(): boolean;
@@ -273,6 +277,7 @@ export interface RemoteHostsServiceDeps {
 }
 
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
+const EXPIRY_CHECK_MS = 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
 const RECONNECTS_AT_ONCE = 3;
 
@@ -378,7 +383,10 @@ export class RemoteHostsService {
   private readonly pairings = new Map<string, PairingRun>();
 
   /** The binding each workspace had when it was last opened: a prompt can be saved for it without a connection. */
-  private readonly opened = new Map<string, OpenedWorkspace & { account: string }>();
+  private readonly opened = new Map<string, OpenedWorkspace & { account: string; saved?: true }>();
+  private readonly organizations = new Map<string, string | null>();
+  private expiry: ReturnType<typeof setTimeout> | undefined;
+  private toldExpired: ReadonlySet<string> = new Set();
   /** Counts what a host said of each workspace's access, so an answer from before it isn't kept. */
   private readonly moves = new Map<string, number>();
   private readonly history = new SavedHistory({
@@ -388,16 +396,7 @@ export class RemoteHostsService {
     admission: () => this.suspension ?? (this.owner && this.ownerCurrent() ? this.generation : null),
     scope: chat => this.promptScope(chat),
     queue: () => this.current()?.openPromptQueue(),
-    saved: async hostId => {
-      const account = this.owner?.account, caller = this.ownerCaller();
-      const host = this.current()?.paired().find(entry => entry.hostId === hostId);
-      const queue = this.current()?.openPromptQueue();
-      if (!account || !caller || !host || !queue) return [];
-      const chats = await queue.chats({ accountId: account, hostId, profileId: host.profileId });
-      for (const workspaceId of new Set(chats.map(chat => chat.workspaceId)))
-        if (!this.opened.has(`${hostId}/${workspaceId}`)) await this.openWorkspace(caller, hostId, workspaceId);
-      return chats.map(chat => ({ hostId, ...chat }));
-    },
+    saved: hostId => this.promptChats(hostId),
     connected: hostId => !!this.sessions.get(hostId) && !this.sessions.get(hostId)!.closed && !this.suspension,
     attach: async chat => {
       const caller = this.ownerCaller(), scope = this.promptScope(chat), { generation } = this;
@@ -416,6 +415,24 @@ export class RemoteHostsService {
 
   private ownerCaller(): RemoteHostsCaller | null {
     return this.owner && { contents: this.owner.contents, document: this.owner.document, appWindow: true };
+  }
+
+  /** The chats with prompts on a connected host, once their workspaces were opened there. */
+  private async promptChats(hostId: string): Promise<DevicePromptChat[]> {
+    const account = this.owner?.account, caller = this.ownerCaller();
+    const host = this.current()?.paired().find(entry => entry.hostId === hostId);
+    const queue = this.current()?.openPromptQueue();
+    if (!account || !caller || !host || !queue) return [];
+    const chats = await queue.chats({ accountId: account, hostId, profileId: host.profileId });
+    for (const workspaceId of new Set(chats.map(chat => chat.workspaceId)))
+      if (!this.confirmed(`${hostId}/${workspaceId}`)) await this.openWorkspace(caller, hostId, workspaceId);
+    return chats.map(chat => ({ hostId, ...chat }));
+  }
+
+  /** Opened over a connection, not only known from what is saved here. */
+  private confirmed(key: string): boolean {
+    const known = this.opened.get(key);
+    return !!known && !known.saved;
   }
 
   private promptScope({ hostId, workspaceId, chatId }: DevicePromptChat): RemoteScope | null {
@@ -455,6 +472,7 @@ export class RemoteHostsService {
   /** What the window last confirmed of a chat. `seen` is the access it read it under: a page read under any other is refused. */
   async saveHistory(
     caller: RemoteHostsCaller, chat: DevicePromptChat, seen: { accessRevision: string; bindingGeneration: number }, page: SavedPage,
+    names?: SavedNames,
   ): Promise<RemoteCallResult> {
     const refused = this.refusal(caller);
     if (refused) return refused;
@@ -462,7 +480,8 @@ export class RemoteHostsService {
     if (!session || session.closed || !scope) return refuse("not-connected");
     if (scope.accessRevision !== seen.accessRevision || scope.bindingGeneration !== seen.bindingGeneration || !this.mayRead(scope)) return refuse("host-changed");
     try {
-      return await this.history.save(scope, page) ? { ok: true } : refuse("not-available");
+      const organizationId = this.organizations.get(chat.hostId);
+      return await this.history.save(scope, page, names && { ...names, ...(organizationId !== undefined && { organizationId }) }) ? { ok: true } : refuse("not-available");
     } catch {
       return refuse("unavailable");
     }
@@ -482,14 +501,62 @@ export class RemoteHostsService {
     }
   }
 
+  /** The chats that open without a connection, with what they were called. A message can then also be saved for one. */
+  async savedChats(caller: RemoteHostsCaller): Promise<RemoteCallResult> {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const { generation } = this, account = this.owner!.account;
+    try {
+      const chats = await this.history.list(scope => this.mayRead(scope));
+      const changed = this.refusal(caller);
+      if (changed || this.generation !== generation) return changed ?? refuse("host-changed");
+      for (const { scope: { hostId, workspaceId, repositoryId, bindingGeneration, accessRevision } } of chats) {
+        const key = `${hostId}/${workspaceId}`;
+        if (!this.sessions.has(hostId) && !this.opened.has(key)) this.opened.set(key, { account, repositoryId, bindingGeneration, accessRevision, saved: true });
+      }
+      this.watchExpiry();
+      return { ok: true, result: { chats: chats.map(({ scope: { hostId, workspaceId, chatId }, names }) => ({ hostId, workspaceId, chatId, ...names })) } };
+    } catch {
+      return refuse("unavailable");
+    }
+  }
+
+  private expired(hostId: string): boolean {
+    const until = this.history.openUntil(hostId), session = this.sessions.get(hostId);
+    if (until !== undefined && until <= this.now()) return true;
+    return (!session || session.closed) && this.current()?.status(hostId).reading?.cause === "directory-expired";
+  }
+
+  /** Publishes a limit once it passed. Looks at least every minute: a computer that slept has no other clock to go by. */
+  private watchExpiry(): void {
+    clearTimeout(this.expiry);
+    const hosts = (this.current()?.paired() ?? []).map(host => host.hostId), now = this.now();
+    if (hosts.some(hostId => this.expired(hostId) !== this.toldExpired.has(hostId))) return this.publish();
+    const next = Math.min(...hosts.map(hostId => this.history.openUntil(hostId) ?? Infinity).filter(until => until > now));
+    if (!Number.isFinite(next)) return;
+    this.expiry = setTimeout(() => this.watchExpiry(), Math.min(next - now, EXPIRY_CHECK_MS));
+    this.expiry.unref?.();
+  }
+
+  private async learnOrganization(hostId: string, kind: "personal" | "organization"): Promise<void> {
+    if (kind === "personal") return void this.organizations.set(hostId, null);
+    const { owner, generation } = this, host = this.current()?.paired().find(entry => entry.hostId === hostId);
+    if (!owner || !host || this.organizations.get(hostId)) return;
+    this.organizations.delete(hostId);
+    const organizationId = await this.deps.registrations?.organizationOf(host, { account: owner.account, session: owner.session }).catch(() => undefined);
+    if (!organizationId || this.generation !== generation) return;
+    this.organizations.set(hostId, organizationId);
+    this.publish();
+  }
+
   /** A saved page belongs to this pairing and its grant, and this host has not said since that it can't tell who may read it. */
   private mayRead({ hostId, repositoryId, deviceId, profileId, pairingId, grantEpoch }: RemoteScope): boolean {
     const controller = this.current(), host = controller?.paired().find(entry => entry.hostId === hostId);
-    if (!controller || !host || this.lapsed(hostId) || (this.localOnly && host.carrier !== "local")) return false;
+    if (!controller || !host || this.lapsed(hostId) || this.expired(hostId) || (this.localOnly && host.carrier !== "local")) return false;
     const { reading } = controller.status(hostId);
     return host.controllerId === deviceId && host.profileId === profileId && host.pairingAlias === pairingId && host.grant.grantEpoch === grantEpoch &&
       Object.hasOwn(host.grant.repositories, repositoryId) && host.grant.repositories[repositoryId]!.includes("read") &&
-      (this.sessions.has(hostId) || !reading || (!remoteHostStateBlocksExecution(reading.state) && reading.cause !== "directory-expired"));
+      (this.sessions.has(hostId) || !reading || !remoteHostStateBlocksExecution(reading.state));
   }
 
   /** The scope a chat has on its host now, or why the host refused. */
@@ -864,6 +931,8 @@ export class RemoteHostsService {
     this.localOnly = false;
     this.sessions.clear();
     this.draftStreams.clear();
+    this.organizations.clear();
+    clearTimeout(this.expiry);
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
     const pairings = [...this.pairings.values()];
     this.pairings.clear();
@@ -927,7 +996,10 @@ export class RemoteHostsService {
 
   private publish(): void {
     if (this.suspension) return;
-    this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts: this.views() });
+    const hosts = this.views();
+    this.toldExpired = new Set(hosts.filter(host => host.expired).map(host => host.hostId));
+    this.watchExpiry();
+    this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts });
   }
 
   private views(): RemoteHostView[] {
@@ -956,6 +1028,8 @@ export class RemoteHostsService {
         pairing: pairingRevision(host),
         ...(this.history.savesFor(host.hostId) && { savesHistory: true as const }),
         ...(this.history.prohibits(host.hostId) && { historyProhibited: true as const }),
+        ...(this.organizations.has(host.hostId) && { organizationId: this.organizations.get(host.hostId)! }),
+        ...(this.expired(host.hostId) && { expired: true as const }),
         ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
       };
     });
@@ -1138,6 +1212,7 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
+      if (!session.enrolled) this.organizations.set(hostId, null);
       this.draftStreams.set(hostId, stream);
       void session.ended.then(reading => {
         if (this.draftStreams.get(hostId) === stream && remoteHostStateBlocksExecution(reading.state))
@@ -1154,7 +1229,9 @@ export class RemoteHostsService {
       });
     }
     this.publish();
-    void this.prompts.connected(hostId);
+    // A message for a chat that was only known from what is saved here goes out under what the host says now.
+    const unconfirmed = [...this.opened].some(([key, known]) => known.saved && key.startsWith(`${hostId}/`));
+    void (unconfirmed ? this.promptChats(hostId).catch(() => {}).then(() => this.prompts.connected(hostId)) : this.prompts.connected(hostId));
     void this.checkHistory(hostId);
     return { ok: true };
   }
@@ -1170,9 +1247,12 @@ export class RemoteHostsService {
 
   private async accessMoved(hostId: string, access: Pick<RemoteAccessFrame, "changed" | "removed"> | RemoteAccessFrame): Promise<void> {
     if ("machine" in access) {
-      const prohibited = this.history.prohibits(hostId);
+      const before = [this.history.prohibits(hostId), this.organizations.get(hostId)];
       this.history.access(hostId, access);
-      if (prohibited !== this.history.prohibits(hostId)) this.publish();
+      // A computer nobody enrolled answers for no organization.
+      void this.learnOrganization(hostId, access.machine?.kind ?? "personal");
+      if (this.history.prohibits(hostId) !== before[0] || this.organizations.get(hostId) !== before[1]) this.publish();
+      else this.watchExpiry();
     }
     const { removed } = access, changed = access.changed.map(row => row.workspaceId);
     if (!changed.length && !removed.length) return;
