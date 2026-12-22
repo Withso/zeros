@@ -19,7 +19,7 @@ import { UpdateRefused, type PublishedVersion } from "../internal-service-update
 const code = ts.transpileModule(fs.readFileSync(new URL("../internal-installer.ts", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const load = createRequire(import.meta.url);
+const load = createRequire(new URL("../internal-installer.ts", import.meta.url));
 
 function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-lock" | "install-lock" | "none" |
     "full" | "partial" | "unexpected" | "indirect" | "unprotected" | "uninstall-partial") {
@@ -170,7 +170,16 @@ async function interrupted() {
   fs.writeFileSync(preload, `
     const fs = require("node:fs"), cp = require("node:child_process"), path = require("node:path");
     const stage = process.env.INTERRUPT;
-    const cut = where => { if (stage === where) process.kill(process.pid, "SIGKILL"); };
+    const cut = where => {
+      if (stage === where) process.kill(process.pid, "SIGKILL");
+      if (stage !== "hold-" + where || fs.existsSync("resume")) return;
+      fs.writeFileSync("held", where);
+      const deadline = Date.now() + 15000;
+      while (!fs.existsSync("resume")) {
+        if (Date.now() > deadline) throw Error("Updater not released");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    };
     const published = () => fs.existsSync("installation/build-2");
     if (stage === "remounted") for (const method of ["lstatSync", "statSync", "fstatSync"]) {
       const stat = fs[method];
@@ -218,11 +227,15 @@ async function interrupted() {
       if (verb === "health" && !active) process.exitCode = 3;
       fs.appendFileSync("events", path.basename(dir) + " " + verb + "\\n");
     }
-    module.exports = service;
+    module.exports = stage === "hold-dispatch" ? args => setImmediate(() => {
+      cut("dispatch");
+      service(args);
+    }) : service;
     const spawn = cp.spawnSync;
     let firstHealthy;
     cp.spawnSync = (file, args, options) => {
       const verb = args[3] === "service" ? args[4] : "health";
+      if (verb === "status") cut("inventory");
       if (verb === "stop") cut(published() ? "rollback" : "before");
       const result = spawn(file, args, options);
       if (verb === "stop") cut("between");
@@ -262,6 +275,86 @@ it.runIf(process.platform === "linux").each(["before", "between", "publishing", 
     expect(fixture.events()).toMatch(/b health/);
     expect(fixture.events()).not.toContain("off start");
   }, 30000);
+
+function launch(f: Awaited<ReturnType<typeof interrupted>>, stage: string, args: string[]) {
+  const child = spawn(process.execPath, ["--require", f.preload, f.launcher, ...args], {
+    cwd: f.home, timeout: 25000, env: { HOME: f.home, PATH: process.env.PATH, FIXTURE: f.preload,
+      INTERRUPT: stage, REJECT: stage === "hold-rollback" ? "1" : "" },
+  });
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk; });
+  const exit = new Promise<number | null>(done => child.on("close", done));
+  return { child, exit, output: () => output };
+}
+
+it.runIf(process.platform === "linux").each(
+  ["inventory", "before", "publishing", "health", "rollback"].flatMap(stage =>
+    ["stop", "disable"].map(verb => ({ stage, verb }))),
+)("honors an owner $verb during update at $stage", async ({ stage, verb }) => {
+  const f = await interrupted();
+  const update = launch(f, "hold-" + stage, ["update", f.source]);
+  const resume = join(f.home, "resume");
+  let ownerExit: Promise<number | null> | undefined;
+  try {
+    await expect.poll(() => fs.existsSync(join(f.home, "held")), { timeout: 5000 }).toBe(true);
+    const name = stage === "health" ? f.events().match(/([ab]) health/)![1]! : "a";
+    const owner = launch(f, "", ["host", "service", verb, "--profile", join(f.home, name)]);
+    ownerExit = owner.exit;
+    await expect.poll(() => owner.child.exitCode !== null || /waiting.*update/i.test(owner.output()), { timeout: 5000 }).toBe(true);
+    fs.writeFileSync(resume, "");
+    const [updated, stopped] = await Promise.all([update.exit, owner.exit]);
+    const rollback = stage === "rollback";
+    expect(stopped, owner.output()).toBe(0);
+    expect(updated, update.output()).toBe(rollback ? 1 : 0);
+    expect(fs.existsSync(join(f.root, "rejected-build"))).toBe(rollback);
+    expect(fs.existsSync(join(f.root, "build-2"))).toBe(!rollback);
+    expect(f.active()).toEqual([name === "a" ? "b" : "a"]);
+    expect(f.events().trim().split("\n").at(-1)).toBe(name + " " + verb);
+    expect(fs.existsSync(join(f.home, name, "service.json"))).toBe(verb !== "disable");
+    expect(owner.output().match(/waiting.*update/gi)).toHaveLength(1);
+  } finally {
+    if (!fs.existsSync(resume)) fs.writeFileSync(resume, "");
+    await Promise.all([update.exit, ownerExit]);
+  }
+}, 30000);
+
+it.runIf(process.platform === "linux")("leaves the update and registration alone on Ctrl-C while waiting to disable", async () => {
+  const f = await interrupted();
+  const update = launch(f, "hold-health", ["update", f.source]);
+  try {
+    await expect.poll(() => fs.existsSync(join(f.home, "held")), { timeout: 5000 }).toBe(true);
+    const events = f.events(), pending = fs.readFileSync(f.pending, "utf8");
+    const owner = launch(f, "", ["host", "service", "disable", "--profile", join(f.home, "a")]);
+    await expect.poll(() => owner.child.exitCode ?? /waiting.*update/i.test(owner.output()), { timeout: 5000 }).toBe(true);
+    owner.child.kill("SIGINT");
+    await owner.exit;
+    expect(owner.child.signalCode).toBe("SIGINT");
+    expect(f.events()).toBe(events);
+    expect(fs.readFileSync(f.pending, "utf8")).toBe(pending);
+    expect(fs.existsSync(join(f.home, "a", "service.json"))).toBe(true);
+  } finally {
+    fs.writeFileSync(join(f.home, "resume"), "");
+    await update.exit;
+  }
+  expect(update.child.exitCode).toBe(0);
+  expect(f.active()).toEqual(["a", "b"]);
+}, 30000);
+
+it.runIf(process.platform === "linux")("keeps another update out until an asynchronous service stop finishes", async () => {
+  const f = await interrupted();
+  const owner = launch(f, "hold-dispatch", ["host", "service", "stop", "--profile", join(f.home, "a")]);
+  try {
+    await expect.poll(() => fs.existsSync(join(f.home, "held")), { timeout: 5000 }).toBe(true);
+    expect(f.run()).toMatchObject({ status: 1, output: expect.stringMatching(/another update/i) });
+    expect(fs.existsSync(join(f.home, "events"))).toBe(false);
+  } finally {
+    fs.writeFileSync(join(f.home, "resume"), "");
+    await owner.exit;
+  }
+  expect(owner.child.exitCode).toBe(0);
+  expect(f.run().status).toBe(0);
+  expect(f.active()).toEqual(["b"]);
+}, 30000);
 
 it.runIf(process.platform === "linux")("keeps a deliberate stop after interruption while restoring the other service", async () => {
   const fixture = await interrupted();

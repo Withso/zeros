@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
+import { ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import { hostApprovalCode } from "../../src/engine/host/approval-args";
 import { acquireHostProfileLock, HostProfileBusyError } from "../../src/engine/host/profile-lock";
 import { readPrivateFile } from "../../src/engine/host/private-file";
@@ -596,6 +597,40 @@ function main(args: string[]) {
     return console.log("Installed internal host version", installFiles(dest!, source!));
   const root = dirname(__filename);
   if (__filename !== join(root, "zeros.cjs")) throw unavailable();
+  const stopping = (action === "host" || action === "mirror") && dest === "service" && (source === "stop" || source === "disable");
+  if (stopping || (action === "host" && dest === "stop")) return stopAfterUpdate(root, args);
+  return runInstalled(root, args);
+}
+
+// Publication needs install.lock. Wait outside it, then exclude another update through the asynchronous CLI's exit.
+async function stopAfterUpdate(root: string, args: string[]) {
+  const deadline = performance.now() + 10 * 60_000;
+  let waiting = false;
+  while (performance.now() < deadline) {
+    let owner;
+    try { owner = JSON.parse(read(join(root, UPDATE_LOCK)).toString()); } catch { /* Lock acquisition decides. */ }
+    if (owner && ownerAlive(owner)) {
+      // The updater itself runs service stop as a direct child while holding update.lock.
+      if (owner.pid === process.ppid && args[1] === "service" && args[2] === "stop") return runInstalled(root, args);
+    } else {
+      let release;
+      try { release = updateLock(root); } catch (error) {
+        if (!(error instanceof UpdateRefused)) throw error;
+      }
+      if (release) {
+        process.once("exit", release);
+        return runInstalled(root, args, true);
+      }
+    }
+    if (!waiting) console.error("Waiting for the host update or rollback to finish before stopping. Press Ctrl-C to cancel.");
+    waiting = true;
+    await pause(250);
+  }
+  throw new UpdateRefused("Timed out waiting for the host update. Check service status and retry the command.");
+}
+
+function runInstalled(root: string, args: string[], manualStop = false) {
+  const [action, dest] = args;
   const { lock, owned } = lockHostInstallation(root, false);
   let unlock: (() => void) | undefined;
   try {
@@ -603,18 +638,8 @@ function main(args: string[]) {
     const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
     if (action === "build-version" && args.length === 1) return console.log("Internal host version", latest);
-    const stopping = (action === "host" || action === "mirror") && dest === "service" && (source === "stop" || source === "disable");
-    if (stopping || (action === "host" && dest === "stop")) {
-      try {
-        if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) {
-          let parent;
-          try { parent = JSON.parse(read(join(root, UPDATE_LOCK)).toString()).pid; } catch { /* no active updater */ }
-          if (parent !== process.ppid) {
-            const release = updateLock(root);
-            try { recordServiceStop(root, args); } finally { release(); }
-          }
-        }
-      } catch {
+    if (manualStop) {
+      try { recordServiceStop(root, args); } catch {
         console.error("Could not record the manual stop. Continuing with the owner command. Check the interrupted update before restarting.");
       }
     }
