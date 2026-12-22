@@ -21,10 +21,15 @@ export const REMOTE_GITHUB_INTENT_AGE_MS = 5 * 60_000;
 /** The control plane revokes the token by then, whether or not the host used it. */
 export const REMOTE_GITHUB_TOKEN_MS = 10 * 60_000;
 
-/** `owner/name` as GitHub writes it. */
+/** `owner/name` as GitHub writes it. `owner/.github` is one. */
 export const RemoteGithubProjectSchema = z.string().max(140)
-  .regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/).refine(value => !/\.(?:git)?$/i.test(value));
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/).refine(value => !/\.(?:git)?$/i.test(value));
 
+/**
+ * `project` is the one the host names in `workspace.access`, and only after
+ * this device's person agreed to it for that repository on that host: a host
+ * could otherwise name any repository they can reach. A new name asks again.
+ */
 export const RemoteGithubIntentSchema = z.strictObject({
   format: z.literal(1), hostId: uuid, profileId: uuid,
   /** The operation it travels with. The control plane answers each one once. */
@@ -47,7 +52,10 @@ export const RemoteGithubRequestSchema = z.strictObject({
 export type RemoteGithubRequest = z.infer<typeof RemoteGithubRequestSchema>;
 
 /**
- * A refusal is the control plane's or GitHub's decision about this person. An
+ * A refusal is the control plane's or GitHub's decision about this person.
+ * `not-allowed`: a member without Push on this machine; the host answers
+ * `capability-not-granted`, since `not-a-member` makes an app delete what it
+ * saved. A personal machine has no projects, and its owner may always ask. An
  * outage, a rate limit or a repeated operation is an HTTP error instead, and
  * the host answers `github-unavailable`: it must never read as lost access.
  */
@@ -56,7 +64,7 @@ export const RemoteGithubReplySchema = z.discriminatedUnion('state', [
     state: z.literal('token'), token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/),
     expiresInMs: z.int().positive().max(REMOTE_GITHUB_TOKEN_MS),
   }),
-  z.strictObject({ state: z.literal('refused'), reason: z.enum(['not-a-member', 'github-app-required', 'repository-refused', 'device-clock-wrong']) }),
+  z.strictObject({ state: z.literal('refused'), reason: z.enum(['not-a-member', 'not-allowed', 'github-app-required', 'repository-refused', 'device-clock-wrong']) }),
 ]);
 export type RemoteGithubReply = z.infer<typeof RemoteGithubReplySchema>;
 

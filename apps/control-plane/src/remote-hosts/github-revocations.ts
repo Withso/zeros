@@ -36,6 +36,7 @@ export class GithubRevocations {
     // Lease work across replicas without holding a transaction across HTTP. A
     // restart during DELETE retries the same token after the lease expires.
     const due = await withSystemTx(this.pool, async tx => {
+      await tx.query("DELETE FROM remote_github_claims WHERE expires_at <= clock_timestamp()");
       await tx.query("DELETE FROM remote_github_access WHERE created_at < clock_timestamp()-interval '30 days'");
       return (await tx.query<Held>(`WITH due AS (
         SELECT claim FROM remote_github_revocations WHERE revoke_at <= clock_timestamp()

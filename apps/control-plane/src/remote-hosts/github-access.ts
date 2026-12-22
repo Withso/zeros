@@ -20,7 +20,7 @@ import {
 } from "./github-contract.js";
 import { GithubRevocations } from "./github-revocations.js";
 
-type Config = Pick<GithubBackendConfig, "apiBaseUrl" | "clientId" | "clientSecret">;
+type Config = Pick<GithubBackendConfig, "appId" | "apiBaseUrl" | "clientId" | "clientSecret">;
 type Connection = (userId: string, orgId: string | null) => Promise<{ accessToken: string; assertCurrent(): Promise<void> } | null>;
 type Refusal = Extract<RemoteGithubReply, { state: "refused" }>["reason"];
 const invalid = () => new HttpError(403, "invalid_proof", "Access was not signed for this computer");
@@ -80,18 +80,40 @@ export class RemoteGithubAccess {
   }
 
   private member(machineId: string, deviceKey: string) {
-    return withSystemTx(this.pool, async tx => (await tx.query<{ user_id: string; org_id: string | null }>(`
-      SELECT d.user_id,m.org_id FROM remote_machine_devices d
+    return withSystemTx(this.pool, async tx => (await tx.query<{ user_id: string; org_id: string | null; allowed: boolean }>(`
+      SELECT d.user_id, m.org_id, (m.owner_user_id=d.user_id OR EXISTS (
+        SELECT 1 FROM remote_machine_projects a
+          JOIN cloud_projects c ON c.id=a.project_id AND c.org_id=m.org_id AND c.level='organization'
+        WHERE a.machine_id=m.id AND a.user_id=d.user_id AND 'push-publish'=ANY(a.capabilities)
+      )) IS TRUE AS allowed FROM remote_machine_devices d
         JOIN remote_machines m ON m.id=d.machine_id AND m.released_at IS NULL
         JOIN remote_machine_people p ON p.machine_id=m.id AND p.user_id=d.user_id
         JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL AND u.auth_status='active'
       WHERE m.id=$1 AND d.device_key=$2 AND (m.owner_user_id=d.user_id OR EXISTS (
-        SELECT 1 FROM remote_machine_projects a
-          JOIN cloud_projects c ON c.id=a.project_id AND c.org_id=m.org_id AND c.level='organization'
-          JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL
-          JOIN organization_members om ON om.org_id=o.id AND om.user_id=d.user_id
-        WHERE a.machine_id=m.id AND a.user_id=d.user_id AND 'push-publish'=ANY(a.capabilities)
+        SELECT 1 FROM organizations o JOIN organization_members om ON om.org_id=o.id AND om.user_id=d.user_id
+        WHERE o.id=m.org_id AND o.deleted_at IS NULL
       ))`, [machineId,deviceKey])).rows[0]);
+  }
+
+  private async workflows(token: string, owner: string): Promise<boolean> {
+    for (let page = 1; page <= 100; page++) {
+      const response = await this.fetcher(this.config.apiBaseUrl + "/user/installations?per_page=100&page=" + page, {
+        headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json" },
+        redirect: "error", signal: AbortSignal.timeout(8_000),
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        throw unavailable();
+      }
+      const data = z.object({ total_count: z.int().nonnegative(), installations: z.array(z.object({
+        app_id: z.int(), account: z.object({ login: z.string() }).nullable(), permissions: z.object({ workflows: z.string().optional() }),
+      })) }).parse(await this.answer(response));
+      const installation = data.installations.find(row => row.app_id === this.config.appId &&
+        row.account?.login.toLowerCase() === owner.toLowerCase());
+      if (installation) return installation.permissions.workflows === "write";
+      if (page * 100 >= data.total_count) return false;
+    }
+    throw unavailable();
   }
 
   async access(signed: SignedText): Promise<RemoteGithubReply> {
@@ -105,10 +127,17 @@ export class RemoteGithubAccess {
     if (asked.hostId !== hostId || asked.profileId !== profileId) throw invalid();
     const claim = createHash("sha256").update(intent.deviceKey + "/" + asked.operationId).digest();
     const person = await this.member(machine.id, intent.deviceKey);
-    const claimed = await withSystemTx(this.pool, async tx => (await tx.query(`INSERT INTO remote_github_access
-      (claim,machine_id,user_id,result) VALUES ($1,$2,$3,'unavailable') ON CONFLICT DO NOTHING`, [claim,machine.id,person?.user_id ?? null])).rowCount);
+    const push = asked.use === "push";
+    const claimed = await withSystemTx(this.pool, async tx => {
+      const saved = await tx.query(`INSERT INTO remote_github_claims(claim,expires_at)
+        VALUES ($1,clock_timestamp() + $2::interval) ON CONFLICT DO NOTHING`, [claim,push ? "30 days" : "1 hour"]);
+      if (!saved.rowCount) return false;
+      if (push) await tx.query(`INSERT INTO remote_github_access (claim,machine_id,user_id,result)
+        VALUES ($1,$2,$3,'unavailable')`, [claim,machine.id,person?.user_id ?? null]);
+      return true;
+    });
     if (!claimed) throw new HttpError(409, "operation_used", "This operation was already answered");
-    const record = (result: Refusal | "issued") => withSystemTx(this.pool, async tx => {
+    const record = (result: Refusal | "issued") => push && withSystemTx(this.pool, async tx => {
       await tx.query("UPDATE remote_github_access SET result=$2 WHERE claim=$1", [claim,result]);
     });
     const refused = async (reason: Refusal): Promise<RemoteGithubReply> => {
@@ -117,9 +146,13 @@ export class RemoteGithubAccess {
     };
     if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
     if (!person) return refused("not-a-member");
+    if (!person.allowed) return refused("not-allowed");
     const github = await this.connection(person.user_id,person.org_id);
     if (!github) return refused("github-app-required");
-    const current = async () => (await this.member(machine.id,intent.deviceKey))?.user_id === person.user_id;
+    const changed = async () => {
+      const current = await this.member(machine.id,intent.deviceKey);
+      return current?.user_id !== person.user_id ? "not-a-member" : !current.allowed ? "not-allowed" : null;
+    };
     const inspect = async (token: string) => {
       const response = await this.fetcher(this.config.apiBaseUrl + "/repos/" + asked.project, {
         headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json" },
@@ -132,15 +165,18 @@ export class RemoteGithubAccess {
     };
     const repo = await inspect(github.accessToken);
     if (!repo) return refused("repository-refused");
-    await withSystemTx(this.pool, async tx => {
+    if (push) await withSystemTx(this.pool, async tx => {
       await tx.query("UPDATE remote_github_access SET repository_id=$2 WHERE claim=$1", [claim,repo]);
     });
-    await github.assertCurrent();
-    if (!await current()) return refused("not-a-member");
     const [target, name] = asked.project.split("/");
+    const workflows = push && await this.workflows(github.accessToken, target!);
+    await github.assertCurrent();
+    const before = await changed();
+    if (before) return refused(before);
+    if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
     const started = Date.now();
     const answer = await this.answer(await this.application("POST", { access_token: github.accessToken, target, repositories: [name],
-      permissions: { metadata: "read", contents: asked.use === "push" ? "write" : "read" } }));
+      permissions: { metadata: "read", contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) } }));
     if (answer === null) return refused("repository-refused");
     const { token, expires_at } = credential.parse(answer);
     if (token === github.accessToken) throw unavailable();
@@ -154,7 +190,8 @@ export class RemoteGithubAccess {
     }
     if (await inspect(token) !== repo) return refused("repository-refused");
     await github.assertCurrent();
-    if (!await current()) return refused("not-a-member");
+    const after = await changed();
+    if (after) return refused(after);
     const expiresInMs = Math.min(deadline, expires_at ? Date.parse(expires_at) : deadline) - Date.now();
     if (!(expiresInMs > 0)) throw unavailable();
     await record("issued");

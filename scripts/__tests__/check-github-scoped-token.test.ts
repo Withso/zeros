@@ -9,11 +9,19 @@ afterEach(() => { for (const server of servers.splice(0)) { server.close(); serv
 
 type Answer = { status: number; headers?: Record<string, string>; body?: unknown };
 /** GitHub, where the limited token is `scoped` and the person's own is `person`. */
-async function check(other: (who: "person" | "scoped") => Answer) {
+async function check(other: (who: "person" | "scoped") => Answer, workflows = false) {
+  let granted = false;
   let revoked = false;
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
+    if (request.url?.endsWith("/token/scoped")) {
+      let text = "";
+      for await (const part of request) text += part;
+      granted = JSON.parse(text).permissions.workflows === "write";
+    }
     const who = request.headers.authorization === "Bearer person" ? "person" as const : "scoped" as const;
-    const answer: Answer = request.url === "/repos/org/other" ? other(who)
+    const answer: Answer = request.url?.startsWith("/user/installations?") ?
+      { status: 200, body: { total_count: 1, installations: [{ app_id: 1, account: { login: "org" }, permissions: workflows ? { workflows: "write" } : {} }] } }
+      : request.url === "/repos/org/other" ? other(who)
       : request.url?.endsWith("/token/scoped") ? { status: 200, body: { token: "scoped", expires_at: null } }
       : request.method === "DELETE" ? { status: 204 } : request.url === "/repos/org/web" ? { status: revoked && who === "scoped" ? 401 : 200, body: {} } : { status: 401 };
     revoked ||= request.method === "DELETE";
@@ -26,7 +34,7 @@ async function check(other: (who: "person" | "scoped") => Answer) {
     env: { PATH: process.env.PATH, GITHUB_APP_CLIENT_ID: "app", GITHUB_APP_CLIENT_SECRET: "app-secret", GITHUB_USER_TOKEN: "person",
       GITHUB_REPOSITORY: "org/web", GITHUB_OTHER: "org/other", GITHUB_API_URL: origin, GITHUB_WEB_URL: origin },
   }, (_error, stdout) => resolve(stdout)));
-  return JSON.parse(output) as { ok: boolean; failed?: string; readsAnotherRepository?: boolean };
+  return { ...JSON.parse(output) as { ok: boolean; failed?: string; readsAnotherRepository?: boolean }, granted };
 }
 
 describe("the check of a one-repository token", () => {
@@ -53,4 +61,8 @@ describe("the check of a one-repository token", () => {
     expect(report.failed).toContain("GITHUB_OTHER");
     expect(report.readsAnotherRepository).toBeUndefined();
   });
+});
+
+it.each([true, false])("asks for workflow writes only when installed with that permission (%s)", async allowed => {
+  expect((await check(who => ({ status: who === "person" ? 200 : 404 }), allowed)).granted).toBe(allowed);
 });

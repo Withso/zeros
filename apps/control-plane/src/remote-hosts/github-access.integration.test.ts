@@ -12,7 +12,7 @@ const pair = () => {
 const id = randomUUID;
 const host = pair(), device = pair(), hostId = id(), profileId = id(), user = id(), machine = id(), org = id(), project = id();
 const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
-const config = { apiBaseUrl: "https://api.github.test", clientId: id(), clientSecret: id() };
+const config = { appId: 1234, apiBaseUrl: "https://api.github.test", clientId: id(), clientSecret: id() };
 const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 });
 const test = it.runIf(!!process.env.TEST_DATABASE_URL);
 beforeAll(async () => {
@@ -42,7 +42,7 @@ function request(use = "push", change = {}, signer = device, outer = host) {
 function setup() {
   const scoped = randomBytes(32).toString("hex"), account = randomBytes(32).toString("hex");
   const calls: unknown[] = [];
-  const state = { revoked: false, fail: 0, pat: false };
+  const state = { revoked: false, fail: 0, pat: false, workflows: false };
   const source = vi.fn(async () => state.pat ? null : { accessToken: account, assertCurrent: async () => {} });
   const fetcher: typeof fetch = async (url, init) => {
     if (init?.method === "DELETE") {
@@ -52,6 +52,10 @@ function setup() {
     if (state.fail === 200) return Response.json(null);
     if (state.fail === 408) throw new Error(scoped);
     if (state.fail) return Response.json({ message: "upstream " + scoped }, { status: state.fail, headers: state.fail === 403 ? { "retry-after": "1" } : {} });
+    if (String(url).includes("/user/installations?")) return Response.json({ total_count: 2, installations: [
+      { app_id: 1234, account: { login: "other" }, permissions: { workflows: "write" } },
+      { app_id: 1234, account: { login: "owner" }, permissions: state.workflows ? { workflows: "write" } : {} },
+    ] });
     if (String(url).endsWith("/repos/owner/web")) return Response.json({ id: 42, full_name: "owner/web" });
     if (!String(url).endsWith("/applications/" + config.clientId + "/token/scoped")) throw new Error("Unexpected request");
     const { access_token, ...body } = JSON.parse(String(init?.body));
@@ -71,8 +75,9 @@ test("checks both proofs, clock and membership before using the person's selecte
   for (const at of [Date.now()-310_000,Date.now()+310_000])
     expect(await (await f.send(request("push", { at }))).json()).toEqual({ state: "refused", reason: "device-clock-wrong" });
   await pool.query("UPDATE remote_machine_projects SET capabilities=ARRAY['read']");
-  expect(await (await f.send(request())).json()).toEqual({ state: "refused", reason: "not-a-member" });
+  const denied = await (await f.send(request())).json();
   await pool.query("UPDATE remote_machine_projects SET capabilities=ARRAY['read','push-publish']");
+  expect(denied).toEqual({ state: "refused", reason: "not-allowed" });
   expect(f.source).not.toHaveBeenCalled();
   f.state.pat = true;
   expect(await (await f.send(request())).json()).toEqual({ state: "refused", reason: "github-app-required" });
@@ -94,7 +99,11 @@ test("two replicas answer once, persist only ciphertext and retry revocation aft
   }
   expect(f.calls).toHaveLength(2);
   const rows = (await pool.query("SELECT * FROM remote_github_access JOIN remote_github_revocations USING (claim) WHERE result='issued'")).rows;
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(1);
+  const claims = (await pool.query("SELECT * FROM remote_github_claims WHERE expires_at <= now() + interval '1 hour'")).rows;
+  expect(claims).toHaveLength(1);
+  expect(Object.keys(claims[0]).sort()).toEqual(["claim","expires_at"]);
+  await pool.query("UPDATE remote_github_claims SET expires_at=now() WHERE expires_at <= now()+interval '1 hour'");
   expect(rows.every(r => r.repository_id === "42" && r.user_id === user && r.machine_id === machine && !r.ciphertext.includes(f.scoped))).toBe(true);
   expect([f.scoped,f.account,"owner/web"].some(value => JSON.stringify(rows).includes(value))).toBe(false);
   const count = async () => (await pool.query("SELECT 1 FROM remote_github_revocations")).rowCount;
@@ -103,6 +112,7 @@ test("two replicas answer once, persist only ciphertext and retry revocation aft
   await f.restart().revocations.sweep();
   expect((await pool.query("SELECT 1 FROM remote_github_access")).rowCount).toBe(0);
   expect(await count()).toBe(2);
+  expect((await pool.query("SELECT 1 FROM remote_github_claims WHERE expires_at <= now()")).rowCount).toBe(0);
   f.state.revoked = true;
   await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
   await f.restart().revocations.sweep();
@@ -123,4 +133,24 @@ test("only a clear refusal loses repository access, and a lost reply never allow
     expect(text.includes("repository-refused")).toBe(status === 404);
     expect((await f.send(body)).status).toBe(409);
   }
+});
+
+test("requests workflows only on a push where this App installation has write", async () => {
+  const f = setup();
+  f.state.workflows = true;
+  expect((await f.send(request())).status).toBe(200);
+  expect(f.calls[0]).toMatchObject({ permissions: { contents: "write", workflows: "write" } });
+  expect((await f.send(request("fetch"))).status).toBe(200);
+  expect(f.calls[1]).toEqual({ target: "owner", repositories: ["web"], permissions: { metadata: "read", contents: "read" } });
+});
+
+test("a personal machine needs no projects, but only its owner may ask", async () => {
+  const f = setup();
+  await pool.query("DELETE FROM remote_machine_people WHERE machine_id=$1",[machine]);
+  expect(await (await f.send(request())).json()).toEqual({ state: "refused", reason: "not-a-member" });
+  await pool.query("UPDATE remote_machines SET org_id=NULL, owner_user_id=$1, max_age_ms=NULL WHERE id=$2",[user,machine]);
+  await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES ($1,$2)",[machine,user]);
+  await pool.query("INSERT INTO remote_machine_devices(machine_id,user_id,device_key) VALUES ($1,$2,$3)",[machine,user,device.key]);
+  expect((await f.send(request("push"))).status).toBe(200);
+  expect(f.calls).toHaveLength(1);
 });
