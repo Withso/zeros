@@ -2454,3 +2454,251 @@ describe("account-bound host access", () => {
     expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
   });
 });
+
+describe("shared host turns", () => {
+  const second = { ...me, controllerId: uuid(5), grantEpoch: 3 };
+  const teammate = { ...me, controllerId: uuid(6) };
+  const senderId = uuid(7);
+  const ownerId = uuid(8);
+
+  async function sharedChat(script?: readonly FixtureStep[]) {
+    const devices = [me, second, other, teammate];
+    const accounts = new Map([[ME, senderId], [second.controllerId, senderId], [OTHER, ownerId], [teammate.controllerId, uuid(9)]]);
+    const grants = Object.fromEntries(devices.map(device => [device.controllerId,
+      grantFor(device.controllerId, { web: ALL }, { epoch: device.grantEpoch })]));
+    const directory: HostAccessDirectory = {
+      machine: { kind: "organization", id: uuid(10) },
+      member(controllerId, repositoryId) {
+        const accountId = accounts.get(controllerId);
+        if (!accountId || repositoryId !== "web") return;
+        return { accountId, epoch: grants[controllerId]!.epoch, projectId: uuid(11), otherWorkspaces: true,
+          trustedMachine: true, capabilities: ALL };
+      },
+      creatorAccount: id => id === ME ? senderId : undefined,
+      sharing: () => ({ projectId: uuid(11), ownerId, visibility: "project" }),
+    };
+    const host = setup(grants, undefined, script, directory);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const destination = ws(workspaceId);
+    const run = ({ input, params }: ReturnType<typeof request>) => host.adapter.operate(input.principal, input, params);
+    const send = (principal: RemotePrincipal, prompt: string) => request("AGENT_PROMPT", destination, { chatId, prompt }, principal);
+    const stop = (principal: RemotePrincipal, turnId: string) => run(request("AGENT_CANCEL", destination, { chatId, turnId }, principal));
+    const steer = (principal: RemotePrincipal, turnId: string) =>
+      run(request("AGENT_STEER", destination, { chatId, turnId, prompt: "change course" }, principal));
+    const start = vi.spyOn(host.port, "startTurn");
+    const prompts = () => start.mock.calls.map(([input]) => input.prompt);
+    const first = send(me, "first");
+    const result = await run(first);
+    if (!result.ok) throw new Error(result.reason);
+    const { turnId } = result.result as { turnId: string };
+    const finish = (id = turnId) => expect(host.port.provider.cancel(chatId, id)).toBe(true);
+    const answer = (principal: RemotePrincipal, kind: "permission" | "question") => {
+      const ask = host.events.find(({ event }) => event.kind === kind && event.turnId === turnId)?.event;
+      if (!ask || (ask.kind !== "permission" && ask.kind !== "question")) throw new Error("Missing request");
+      return host.adapter.answer(principal, {
+        principal, answer: { destination: { hostId: HOST, workspaceId }, turnId, kind,
+          requestId: ask.requestId, resolverEpoch: ask.resolverEpoch },
+        response: kind === "permission" ? { decision: "deny" } : { text: "heading" },
+      });
+    };
+    return { ...host, accounts, directory, workspaceId, chatId, destination, first, result, turnId,
+      run, send, stop, steer, start, prompts, finish, answer };
+  }
+
+  it("records and publishes the authenticated sender for a started prompt", async () => {
+    const host = await sharedChat();
+    const { workspaceId, chatId, turnId } = host;
+    const operationId = host.first.input.operationId;
+    const sender = { accountId: senderId, controllerId: ME, operationId };
+    expect.soft(host.result).toMatchObject({ result: { state: "started", turnId } });
+    expect.soft(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "message", workspaceId, chatId, turnId, operationId, sender, text: "first", state: "running",
+    }));
+    expect(host.transcript.window({ workspaceId, chatId, bindingGeneration: 1 }).entries[0])
+      .toMatchObject({ kind: "user", turnId, sender, text: "first" });
+  });
+
+  it("acknowledges both waiting sends before completion and runs them once in order after a lost reply", async () => {
+    const host = await sharedChat();
+    const next = host.send(other, "next");
+    const replies = vi.fn();
+    const waiting = Promise.all([host.run(next), host.run(host.send(second, "last"))]).then(replies);
+    await flush();
+    expect.soft(replies).toHaveBeenCalledWith([
+      { ok: true, result: { state: "queued", ahead: expect.any(Number) } },
+      { ok: true, result: { state: "queued", ahead: expect.any(Number) } },
+    ]);
+    expect.soft(await host.run(next)).toMatchObject({ ok: true, replayed: true, result: { state: "queued" } });
+    expect(host.prompts()).toEqual(["first"]);
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first", "next"]);
+    host.finish(host.start.mock.calls[1]![0].turnId);
+    await waiting;
+    await flush();
+    expect(host.prompts()).toEqual(["first", "next", "last"]);
+  });
+
+  it("refuses the 33rd waiting message without blocking a different chat", async () => {
+    const host = await sharedChat();
+    const waiting = Array.from({ length: 32 }, (_, index) => host.run(host.send(other, String(index))));
+    await flush();
+    const another = await createChat(host, host.workspaceId);
+    await startTurn(host, host.workspaceId, another, other);
+    expect(host.prompts()).toEqual(["first", "go"]);
+    const acknowledged = vi.fn();
+    void Promise.all(waiting).then(acknowledged);
+    const overflow = await host.run(host.send(other, "overflow"));
+    expect.soft(acknowledged).toHaveBeenCalledWith(Array.from({ length: 32 }, () =>
+      expect.objectContaining({ ok: true, result: expect.objectContaining({ state: "queued" }) })));
+    host.adapter.stopQueuedTurns();
+    await Promise.all(waiting);
+    expect(overflow).toMatchObject({ ok: false, error: { code: "queue-full" } });
+  });
+
+  it("recovers only the waiting prompt on a fresh provider and database connection", async () => {
+    const host = await sharedChat();
+    const next = host.send(other, "waiting");
+    void host.run(next);
+    await flush();
+    expect(host.ledger.get(next.input.operationId)).toBeDefined();
+    expect(host.prompts()).toEqual(["first"]);
+    host.db.close();
+    const sink: { adapter?: HostAdapter } = {};
+    const port = new FakePort(event => sink.adapter?.onAgentEvent(event));
+    port.workspaces = new Map(host.port.workspaces);
+    port.chats = new Map(host.port.chats);
+    const start = vi.spyOn(port, "startTurn");
+    const restarted = setup(host.grants, { dir: host.dir, port, sink }, undefined, host.directory);
+    await flush();
+    expect.soft(await restarted.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    expect(start.mock.calls.map(([input]) => input.prompt)).toEqual(["waiting"]);
+  });
+
+  it("drops only the removed member's message and starts the next eligible one", async () => {
+    const host = await sharedChat();
+    const removed = host.send(teammate, "removed");
+    const waiting = Promise.all([host.run(removed), host.run(host.send(other, "allowed"))]);
+    await flush();
+    host.accounts.delete(teammate.controllerId);
+    await host.adapter.endTurnsWithoutAccess(teammate.controllerId);
+    host.finish();
+    await waiting;
+    await flush();
+    expect(host.prompts()).toEqual(["first", "allowed"]);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "message", operationId: removed.input.operationId, state: "dropped", turnId: null,
+    }));
+  });
+
+  it("drops a queued message if the same controller now represents a different person", async () => {
+    const host = await sharedChat();
+    const waiting = host.run(host.send(other, "original sender"));
+    await flush();
+    host.accounts.set(OTHER, uuid(12));
+    host.finish();
+    await waiting;
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it.each([["sender's other device", second], ["workspace owner", other]] as const)(
+    "lets only the sender or owner remove work before dispatch (%s)", async (_, authorized) => {
+      const host = await sharedChat();
+      const next = host.send(me, "remove");
+      const waiting = host.run(next);
+      await flush();
+      const remove = (principal: RemotePrincipal) => host.run(request("AGENT_UNQUEUE", host.destination,
+        { chatId: host.chatId, operationId: next.input.operationId }, principal));
+      expect(await remove(teammate)).toMatchObject({ ok: false });
+      expect.soft(await remove(authorized)).toMatchObject({ ok: true });
+      host.finish();
+      await waiting;
+      await flush();
+      expect(host.prompts()).toEqual(["first"]);
+    });
+
+  it("refuses Stop after Run agent is withdrawn, even for a visible chat", async () => {
+    const host = await sharedChat();
+    host.grants[teammate.controllerId] = grantFor(teammate.controllerId, { web: ["read"] });
+    expect(await host.stop(teammate, host.turnId)).toMatchObject({ ok: false });
+    expect(host.port.calls).not.toContain("cancelTurn");
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+  });
+
+  it("allows a teammate with Run agent to stop exactly the named turn and take over", async () => {
+    const host = await sharedChat();
+    expect(await host.stop(teammate, host.turnId)).toMatchObject({ ok: true, result: { cancelled: true } });
+    const next = await startTurn(host, host.workspaceId, host.chatId, teammate);
+    expect(await host.stop(me, host.turnId)).toMatchObject({ ok: true, result: { cancelled: false } });
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+    expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries)
+      .toContainEqual(expect.objectContaining({ turnId: next, kind: "user", sender: expect.objectContaining({ accountId: host.accounts.get(teammate.controllerId) }) }));
+  });
+
+  it("lets the sender steer from a different grant without starting a second turn", async () => {
+    const host = await sharedChat();
+    expect(await host.steer(second, host.turnId)).toMatchObject({ ok: true, result: { state: "steered" } });
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it("queues a teammate's steer as their own message", async () => {
+    const host = await sharedChat();
+    expect(await host.steer(other, host.turnId)).toMatchObject({ ok: true, result: { state: "queued" } });
+    expect(host.prompts()).toEqual(["first"]);
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first", "change course"]);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "message", state: "running", text: "change course", sender: expect.objectContaining({ accountId: ownerId }),
+    }));
+  });
+
+  it("does not apply a late steer to the sender's next turn", async () => {
+    const host = await sharedChat();
+    host.finish();
+    const next = await startTurn(host, host.workspaceId, host.chatId);
+    const late = await host.steer(me, host.turnId);
+    expect(late).not.toMatchObject({ ok: false, reason: "not-available" });
+    expect(late).not.toMatchObject({ ok: true, result: { state: "steered" } });
+    host.finish(next);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "go"]);
+  });
+
+  it("offers pending requests and snapshots to the sender's other device only", async () => {
+    const host = await sharedChat();
+    const requests = [permissionOf(host, host.turnId)];
+    for (const principal of [other, second]) {
+      const expected = { ok: true, result: { requests: principal === second ? requests : [] } };
+      expect.soft(await host.adapter.pendingRequests(principal)).toMatchObject(expected);
+      const snapshot = await host.adapter.prepareSnapshot(principal);
+      if (!("capture" in snapshot)) throw new Error("Missing snapshot");
+      expect.soft(snapshot.capture()).toMatchObject(expected);
+    }
+  });
+
+  it.each(["permission", "question"] as const)("accepts one %s answer across devices and excludes the workspace owner", async kind => {
+    const host = await sharedChat([kind === "permission" ? { kind, title: "Allow?" } : { kind, prompt: "Which?" }]);
+    expect(await host.answer(other, kind)).toMatchObject({ ok: false, reason: "not-turn-owner" });
+    const gate = deferred();
+    host.port.hold.answer = gate.promise;
+    const response = host.answer(second, kind);
+    await flush();
+    const contender = host.answer(me, kind);
+    gate.release();
+    expect(await response).toEqual({ ok: true, result: { answered: true } });
+    expect(await contender).toMatchObject({ ok: false, reason: "wrong-request" });
+    expect(host.port.provider.received).toHaveLength(1);
+  });
+
+  it("rejects an answer from the original controller after an account change", async () => {
+    const host = await sharedChat();
+    host.accounts.set(ME, uuid(12));
+    expect(await host.answer(me, "permission")).toMatchObject({ ok: false });
+    expect(host.port.provider.received).toHaveLength(0);
+  });
+});
