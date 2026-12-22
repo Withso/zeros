@@ -254,7 +254,7 @@ Proposed periods. Nothing else about a self-hosted machine is kept, and no conte
 
 ## 13. What is built
 
-On `conductor/b-authority`. Nothing here reaches a person yet: no command enrolls a host, and the control plane's switch is off.
+On `conductor/b-authority`. The commands and the app are there, but the control plane's switch is off, so nobody can enroll a computer yet.
 
 ### Who may start a program
 
@@ -271,9 +271,22 @@ On `conductor/b-authority`. Nothing here reaches a person yet: no command enroll
 - **A full terminal needs both sides.** The directory alone would let the control plane give more than the host's owner did.
 - **"Can edit" is about now.** Files someone left before losing access stay.
 
+### Names in a shared repository
+
+A repository's worktrees share one set of branches, tags and stashes. On an organization's computer (`checkout.ts`, `workspace-refs.ts`):
+
+- **Branches a person is told of:** those made in workspaces they can see, those on the repository's remote, and the one open in its main folder. Tags and stashes only when made in a workspace they can see. The rest are left out before the list is cut to its limit.
+- **What a new workspace may start from:** the same branches, by plain name. A branch known only from the remote gives what was pushed, never newer commits on this computer. A tag, a commit id or a full ref is answered like a branch that doesn't exist.
+- **Any operation that starts from a branch** asks `branchStart`. `workspace.createFromBranch`, on the partner's branch, must too: refuse unless it returns `refs/heads/<branch>`.
+- **What this costs:** a branch or tag an agent made with Git itself isn't listed, even for its own person, unless it is open.
+
 ### Enrolling and people: routes
 
-Under `/v1/remote-hosts/machines`, signed in: list, enroll, read, change settings, release, set or remove a person, add or remove a device. `POST /host/v1/directory` is the host's own, signed with its key.
+Under `/v1/remote-hosts/machines`, signed in: list, enroll, read, change settings, release, set or remove a person, add or remove a device. `POST /v1/remote-hosts/directory` is the host's own, signed with its key.
+
+- **Limits:** a host that proved its key may ask 120 times a minute, whatever address it shares. An address may be refused 240 times a minute.
+- **A device's key** is only ever in a request's body, so request logs don't keep it.
+- **`410` from a Dev preview** whose lease is being renewed is a refusal like any other: the host asks again within five minutes.
 
 - **Proof:** a host and a device sign for one account and one purpose (`remote-machines.ts`). A proof is good for ten minutes.
 - **Leaving the organization** removes the person from its machines. Coming back gives nothing back.
@@ -289,6 +302,7 @@ On the host itself: `zeros host enroll`, `release`, `enrollment`, `people list|s
 - **Releasing** first ends every device's access, then forgets whose each workspace was, who it was shared with, its projects and the devices it listed. If Zeros can't be reached, `--this-computer-only` does the host's part.
 - **A workspace whose owner left, or made before the host was enrolled,** gets an owner with `workspaces assign`, only at the machine. `workspaces owners` lists each one's id, repository and owner, never its title, branch or files. Who else sees it stays, and the new owner's own limit doesn't stop it.
 - **Removing someone who wasn't trusted, or trusting them,** prints which workspaces they could change files in until then.
+- **Letting someone in who has no device** adds that a device removed here before must be paired again.
 
 ### What a device is told
 

@@ -1,28 +1,33 @@
 # Milestone B · coverage
 
-Read against `e92f7d6b6`. Every row is **open** until it names a commit and a run. Nothing leaves this file without the lead. The contract is in `B-contract.md`.
+First read against `e92f7d6b6`. Evidence is from `conductor/b-authority` at `c094b63ef`, which contains `b-integration` at `aa479eea2`. A row is **open** until it names a commit and a test. Nothing leaves this file without the lead. The contract is in `B-contract.md`.
+
+**How to read it**
+- **Closed** means shown on Linux with the host's real stores, transport and, where named, the installed host. Zeros and the sign-in service were imitated on loopback, except in the PostgreSQL suites.
+- **Partial** names what is still missing. **Astra 2** marks rows that agent fills in.
+- Host tests are in `apps/desktop/src/engine/host/__tests__/`, app tests in `apps/desktop/electron/remote-hosts/__tests__/`, server tests in `apps/control-plane/src/remote-hosts/`.
 
 **Caller, for every row:** the installed app's window command (`remote_hosts_operate`, `remote_hosts_read`, `remote_hosts_answer`), then the service, the paired controller, the host's transport and `HostAdapter`. A row says so when its caller is different. Tests that build a `HostAdapter` with a hand-made directory do not close a row.
 
 ## 1. What is wrong or missing today
 
-| # | Finding | How I know |
-|---|---|---|
-| F1 | No installed path passes `access`. A paired device with Read sees every workspace, chat and diff in the repository, including ones other people make later | `serve.ts:274`, `hostServeSteps`; the pairing notice says it |
-| F2 | The host never learns which account a device belongs to. The app sends a name | `pairing.ts`, `RemotePairRequestSchema` |
-| F3 | `permitsHostAccess` needs `member.epoch` to equal the grant's epoch, so each directory edit would cut devices off from their running work | `workspace-access.ts` |
-| F4 | `git.branches` and `git.listAllBranches` list every workspace's branch, whoever owns it. New ones are only numbered (`zeros/w-310`), but a branch a person or agent created or renamed says what the work is | `checkout.ts` `refs()`; reproduced with real Git across two worktrees |
-| F5 | `git.stashList` shows stashes made in any worktree, with their messages | Reproduced the same way |
-| F6 | `git.checkoutBranch` can open another person's branch once their worktree is gone, then `checkout.read` returns their files. While the worktree exists, only Git's own refusal prevents it | `engine-port.ts:838`; Git behavior reproduced |
-| F7 | Without a directory, a second prompt to a busy chat fails as "could not complete". With one, the request is held open until the running turn ends, so the app reports a send that is safely waiting as unknown | `agent-sessions.ts:362`, `adapter.ts` `takeSlot` |
-| F8 | The queue is only in memory. A restart loses it and leaves its receipts `unknown` | `adapter.ts` `waiting` |
-| F9 | Transcripts keep no sender, and a prompt is recorded but not published, so a teammate's open chat does not show it live | `transcript.ts`, `recordTranscript` |
-| F10 | Only the exact device that started a turn can stop it or answer it. The person's other device cannot, and no teammate can take over | `adapter.ts` `AGENT_CANCEL`, `authorizeRemoteAnswer` |
-| F11 | Commits use the checkout's configured name, so everyone commits as the same person | `CHECKOUT_REFUSALS`, `engine-port.ts:869` |
-| F12 | Anyone with Run agent, Edit and Terminal in one repository can change the provider login the whole machine uses | `adapter.ts` `AGENT_SIGN_IN` |
-| F13 | Agents run as the machine's own user. A command a person approves outside the provider sandbox can read other checkouts | `agent-sessions.ts`, `sandbox-paths.ts` |
-| F14 | Pushing works only when a development launch supplies one token for one workspace | `publish-branch.ts` |
-| F15 | A provider session stays open between turns, so an identity set for one sender would still be there for the next | `agent-sessions.ts` `openSession` |
+| # | Finding | How I know | Now | Test |
+|---|---|---|---|---|
+| F1 | No installed path passes `access`. A paired device with Read sees every workspace, chat and diff in the repository, including ones other people make later | `serve.ts:274`, `hostServeSteps`; the pairing notice says it | **Closed** `6def8ce8e`, `9fbc6283d` | `host-visibility` "answers every read and operation as one that never existed"; `installed-enrollment` |
+| F2 | The host never learns which account a device belongs to. The app sends a name | `pairing.ts`, `RemotePairRequestSchema` | **Closed** `22c4297b6`, `5e2bba8bf` | `machines.integration` "takes a device only from the person whose device proves its key"; `device-registration` "lets a newly paired device in with one Connect" |
+| F3 | `permitsHostAccess` needs `member.epoch` to equal the grant's epoch, so each directory edit would cut devices off from their running work | `workspace-access.ts` | **Closed** `6def8ce8e` | `host-directory` "moves no grant epoch, so a changed role leaves a running turn alone" |
+| F4 | `git.branches` and `git.listAllBranches` list every workspace's branch, whoever owns it. New ones are only numbered (`zeros/w-310`), but a branch a person or agent created or renamed says what the work is | `checkout.ts` `refs()`; reproduced with real Git across two worktrees | **Closed** `a8ad82c72`, `0265d6d34` | `host-names` "are absent for someone who can't see that work, not refused and not counted", "never change what a full list says" |
+| F5 | `git.stashList` shows stashes made in any worktree, with their messages | Reproduced the same way | **Closed** `a8ad82c72` | The same test, for stashes and tags |
+| F6 | `git.checkoutBranch` can open another person's branch once their worktree is gone, then `checkout.read` returns their files. While the worktree exists, only Git's own refusal prevents it | `engine-port.ts:838`; Git behavior reproduced | **Closed** `a8ad82c72`, `0265d6d34` | `host-names` "can't be opened by guessing", "is never someone else's private work, however it is named", "is only what was pushed", "is the branch that was named, not a hidden tag" |
+| F7 | Without a directory, a second prompt to a busy chat fails as "could not complete". With one, the request is held open until the running turn ends, so the app reports a send that is safely waiting as unknown | `agent-sessions.ts:362`, `adapter.ts` `takeSlot` | Astra 2 |  |
+| F8 | The queue is only in memory. A restart loses it and leaves its receipts `unknown` | `adapter.ts` `waiting` | Astra 2 |  |
+| F9 | Transcripts keep no sender, and a prompt is recorded but not published, so a teammate's open chat does not show it live | `transcript.ts`, `recordTranscript` | Astra 2 |  |
+| F10 | Only the exact device that started a turn can stop it or answer it. The person's other device cannot, and no teammate can take over | `adapter.ts` `AGENT_CANCEL`, `authorizeRemoteAnswer` | Astra 2 |  |
+| F11 | Commits use the checkout's configured name, so everyone commits as the same person | `CHECKOUT_REFUSALS`, `engine-port.ts:869` | Astra 2 |  |
+| F12 | Anyone with Run agent, Edit and Terminal in one repository can change the provider login the whole machine uses | `adapter.ts` `AGENT_SIGN_IN` | **Closed** `8764df4dd`, `bf502a6cd`; Astra 2 `e072fbbf0` ends one already open | `host-directory` "lets only an administrator change the agent sign-ins", "tells only an administrator when someone last signed an agent in" |
+| F13 | Agents run as the machine's own user. A command a person approves outside the provider sandbox can read other checkouts | `agent-sessions.ts`, `sandbox-paths.ts` | **Partial**: refused, not isolated (group 10) | `host-launches`; `launch-decision` "never gives a full shell to someone not trusted, or where someone not trusted can edit" |
+| F14 | Pushing works only when a development launch supplies one token for one workspace | `publish-branch.ts` | Astra 2 |  |
+| F15 | A provider session stays open between turns, so an identity set for one sender would still be there for the next | `agent-sessions.ts` `openSession` | Astra 2 |  |
 
 ## 2. Exits
 
@@ -46,6 +51,25 @@ Read against `e92f7d6b6`. Every row is **open** until it names a commit and a ru
 | **11-e** Cloud attribution, switch off by default | Two GitHub users through a real Cloud worker | Off: commits are byte for byte what they are today |
 | **23 (B)** Consent, authority, credentials | F12, F13, and secrets never in shells, transcripts, logs or directories | A teammate cannot use or replace a login that is not theirs |
 | **26 (B)** Two people, one workspace | Same-file edits, simultaneous sends, permission answers | An edit over a newer version is refused, both versions kept |
+
+### Evidence for the exits
+
+| Exit | State | Commit | Test | Counterexample shown |
+|---|---|---|---|---|
+| **09-a** | Closed on Linux. A real preview is open | `f5310094c`, `9fbc6283d`, `5e2bba8bf`, `c93e5d69b` | `installed-enrollment` (installed host: sign in, enroll, get its list, release, enroll again); `device-registration` "lets a newly paired device in with one Connect" | `directory` "is refused when anything in it, its key or its signature changed", "is refused for another host, profile or host key", "never goes back" |
+| **09-b** | Closed, with one change below | `6def8ce8e`, `bf502a6cd` | `host-visibility`, all four: 25 reads and 33 operations sent to a hidden workspace and to one that never existed | The answers are equal, Git never runs, no receipt is kept. A hidden workspace's chat id or commit in one's own workspace answers as an unknown one |
+| **09-c** | Closed on Linux | `6def8ce8e`, `bf502a6cd` | `host-removal` (5 ways: organization, device, project, only own work, no longer shared; during a chunked read and an upload); `host-directory` "is heard live no longer by someone %s" (same 5 ways, live events, old cursor, snapshot), "takes a removal while connected", "opens the separated terminal…" | Each within 2 seconds. Half an upload leaves no file. An earlier receipt is no way back. The owner's turn goes on |
+| **09-d** | Closed with simulated clocks. Real sleep is open | `f5310094c`, `c3b634938` | `directory-age` (all); `host-directory` "is over its limit at its first check after sleeping", "was off past its limit, or can't tell how long", "never runs out" (personal) | A clock set back never makes a list younger |
+| **09-e** | Closed on Linux | `8764df4dd`, `2abb46158`, `0265d6d34` | `host-directory` "goes to someone else only by its owner's word, once", "given away while its whole project sees it", "shared or given away with the reply lost"; `enrollment-cli` "a workspace whose owner is gone" | `owner-required`; a stale revision changes nothing |
+| **10-a** | Closed on Linux for the refusal. Mac and Windows native runs are open | `fe099a395`, `3b0e140d1` | `host-directory` "starts no agent or terminal for someone not trusted, and leaves them their files"; `launch-decision` table | `isolation-unavailable`; no provider start, no payer recorded |
+| **10-b** | Closed | `22c4297b6`, `d39dd18cd` | `machines.integration` "names people and what they may do, and nothing by itself", "ends every trust when the machine stops allowing it"; `enrollment-cli` "people are let in while it runs" | Someone who leaves and comes back is not trusted again |
+| **10-c** | Linux only. Mac and Windows stay refused | `3b0e140d1`, `901d055ed` | `terminal` "runs a real interactive Linux shell with only the granted checkout writable" (Bubblewrap 0.8.0 here); `host-directory` "opens the separated terminal for someone not trusted only where it is proved" | `isolation-unavailable` where nothing proved it. Fork bomb and full disk: **not tested** |
+| **10-d** | Closed | `a8ad82c72`, `0265d6d34` | `host-names`, all seven | Hidden names are left out. See "What the owner should know" |
+| **10-e** | Closed for what exists | `3b0e140d1`, `bf502a6cd` | `host-launches` "asks the one decision, and starts nothing it refuses": every operation, with the decision forced to no. A new operation does not compile until it is named there | A planted script: `launch-decision` refuses setup, run and MCP where someone not trusted can edit. **Hosts have no setup, run or MCP launch yet**, so that is the table only |
+| **23 (B)** | My share closed | `8764df4dd`, `bf502a6cd`, `3859d4c60` | F12; `host-outbound`; `github-access.integration` "keeps a repository's name in no table and no log" | A teammate can't start, read or replace a login |
+| **26 (B)** | Closed on Linux | `bf502a6cd` | `host-together`, both: two saves of one file at once, a commit after the other person staged. Astra 2: simultaneous sends and answers (`host-adapter` "shared host turns"); `shared-host-journey`, installed | The later save is refused, and the first version stays on disk |
+
+**09-b differs from what I first promised, please confirm.** I wrote "the same number of database queries". A hidden workspace takes a few more lookups by id than one that never existed, because the host has to find whose it is. Git doesn't run, nothing in the workspace is read, and ids are random. I would leave it.
 
 ## 3. Decisions
 
@@ -93,46 +117,99 @@ Each row is tested with: the owner, a teammate with access, a member without, a 
 | `git.fetch`, `git.push` | Publish, checked at GitHub now, as the sender | GitHub access gone; host replays an old signature; reply lost | H, J |
 | `repository.prepare`, `repository.cancelPrepare` | Organization machine: reuse only, in a project the person has | "Choose" naming a repository in another project | H |
 
+**Evidence.** Rows marked Astra 2 are that agent's, or shared; I only show who may ask.
+
+| Rows | State | Test and counterexample |
+|---|---|---|
+| Every row, for "a member without" | Closed `bf502a6cd` | `host-visibility` "answers every read and operation as one that never existed" |
+| Every read, for the owner and a teammate with access | Closed `bf502a6cd` | `host-visibility` "answers its owner and a teammate alike, and nobody once they are off the list". Not `PTY_LIST` and `agents.signIn`, which are only for the device that opened them |
+| Every row, for "a removed member" | Closed `bf502a6cd` | The same test: `not-a-member` for all 25 reads and 33 operations |
+| Every row, for a device from before `authority` | Closed `bf502a6cd`, `3859d4c60` | `host-directory` "answers a device that doesn't speak of people only that it must update"; `older-versions` with A's real app |
+| `workspace.list`, `workspace.get` | Closed | `host-visibility` "is no part of what the rest of the host says" |
+| `chats.*`, `messages.*` | Closed | `host-visibility` "gives nothing to its ids asked for in someone's own"; `host-adapter` "searches only current chats in this binding", "checks Read again after reading the transcript window" |
+| `checkout.list`, `checkout.read`, `checkout.upload` | Closed | `host-removal`, during a chunked read and an upload |
+| `git.status`, `git.diff`, counts | Closed | `host-adapter` "returns no stale result when the grant is revoked while a read waits on the engine" |
+| `git.show`, `git.blame`, `git.log` | Closed | `host-visibility`: a commit copied from a private workspace answers as an unknown one |
+| `git.branches`, `git.remoteBranches`, `git.listAllBranches`, `git.tagList`, `git.stashList`, `git.checkoutBranch` | Closed | `host-names` |
+| `git.createBranch`, `git.tagCreate` | Closed | `host-names`: a taken hidden name fails like any other failure. That it failed can still be guessed at |
+| `PTY_*` | Closed on Linux | `terminal` "isolates output and control by controller, grant and binding and stops on lost authority"; `host-directory` "opens the separated terminal…" |
+| `agents.list` | Closed `bf502a6cd` | `host-directory` "tells only an administrator when someone last signed an agent in". **It was open until now:** any member could see it |
+| `AGENT_SIGN_IN*`, `agents.signIn` | Closed | F12 |
+| `workspace.create` | Closed `0265d6d34` | `host-directory` "is not made or received past the number its owner may have" (two at once), "made just before the host died belongs to who asked for it"; `host-names` "a new workspace's base" |
+| `workspace.access`, `share`, `reassign` | Closed | `host-directory` "offers exactly what the host would then do"; 09-e |
+| `checkout.create`, `write`, `rename`, `delete`; `git.stage`, `unstage` | Closed | `host-together` |
+| `chats.upsert`, `AGENT_SET_*`, `AGENT_PROMPT`, `AGENT_UNQUEUE`, `AGENT_STEER`, `AGENT_CANCEL`, `git.commit`, `merge`, `continue`, `abort`, `fetch`, `push` | Astra 2 | Who may ask: the first four rows here |
+| `repository.prepare`, `cancelPrepare` | Closed | `host-repository-prepare` "clones nothing on a %s machine with an account directory", "asks once when several of the controller's checkouts match, naming no other" |
+
 **Not operations, checked the same way:**
 
-| Path | Rule | Counterexample |
-|---|---|---|
-| Live events, replay, `resume` | Checked at publish and again at each delivery | An old cursor after removal; events from before access was given |
-| `snapshot` | Checked at capture, after collection | Removal between the two |
-| `pending`, `answer` | The turn's sender, any of their devices | A teammate answers; the same person's two devices answer at once |
-| `status`, receipt replay | Visible now, own operation | Reading an old result after removal |
-| `session.capabilities`, `relay.recoveryPass`, re-entry invitation | No effect on access | A removed person's saved pass reconnects |
-| Attached desktop app | On an enrolled host, its account's rights only, not every repository | Another account signs in on that computer |
-| Direct, SSH and Relay | The same answers on all three | One route skips the directory |
+| Path | Rule | Counterexample | Evidence |
+|---|---|---|---|
+| Live events, replay, `resume` | Checked at publish and again at each delivery | An old cursor after removal; events from before access was given | Closed `6def8ce8e`, `bf502a6cd`. `host-directory` "is heard live no longer by someone %s"; `remote-host` "never buffers hidden events or replays a shared workspace after its owner makes it private" |
+| `snapshot` | Checked at capture, after collection | Removal between the two | Closed. `host-adapter` "rechecks snapshots, receipt replay and pending questions after owner and list changes" |
+| `pending`, `answer` | The turn's sender, any of their devices | A teammate answers; the same person's two devices answer at once | Astra 2. `host-adapter` "accepts one %s answer across devices", "rejects an answer from the original controller after an account change" |
+| `status`, receipt replay | Visible now, own operation | Reading an old result after removal | Closed `bf502a6cd`. `host-removal`: an earlier receipt and its status are refused after each kind of removal |
+| `session.capabilities`, `relay.recoveryPass`, re-entry invitation | No effect on access | A removed person's saved pass reconnects | Closed for the answer: whoever connects again hears `not-a-member` (`host-directory` "asks for a device it was not told of yet"). A Relay recovery pass of a removed person: **not tested by itself**, it opens the same session |
+| Attached desktop app | On an enrolled host, its account's rights only, not every repository | Another account signs in on that computer | Closed `bf502a6cd`. `host-directory` "gives the app on the computer itself only what its person may see" |
+| Direct, SSH and Relay | The same answers on all three | One route skips the directory | Direct and Relay: `shared-host-journey`, and Astra 2 `e9035002a`, `421322784`. The rules sit behind one transport class. SSH: **not tested** with a directory |
 
 **Control plane, called by the host or the signed-in app:**
 
-| Route | Counterexample |
-|---|---|
-| Enroll, unenroll | A member who is not an admin; a host already enrolled elsewhere |
-| Register a device, device statement | Someone else's key; a statement used on another host |
-| Fetch the directory | Another machine's key; a replayed request; a change during the wait |
-| What servers keep | A planted repository, workspace and chat name, searched for in every table and log after the journey |
-| Manage members, projects, trust | A member raises their own access; a deleted organization |
-| Push token | A signature for another repository, workspace, person or operation; used twice |
+| Route | Counterexample | Evidence |
+|---|---|---|
+| Enroll, unenroll | A member who is not an admin; a host already enrolled elsewhere | Closed `22c4297b6`, `9fbc6283d`. `machines.integration` "enrolls an organization's machine for its administrators only, once, by the host's own key", "tells a released machine that nobody may use it" |
+| Register a device, device statement | Someone else's key; a statement used on another host | Closed `22c4297b6`, `64a768850`. "takes a device only from the person whose device proves its key", "never takes back a device that was removed". There is no separate device statement |
+| Fetch the directory | Another machine's key; a replayed request; a change during the wait | Closed `22c4297b6`, `1228022a9`. "answers only the host that was enrolled, and only for its own question", "wakes a waiting host for a removal", "lets any number of computers behind one address ask". A replayed question gets an answer only its own host accepts (`directory`) |
+| What servers keep | A planted repository, workspace and chat name, searched for in every table and log after the journey | Closed `3859d4c60`. `host-outbound`: every request a host sends, searched for planted chat, branch, file and folder names. `github-access.integration` "keeps a repository's name in no table and no log": all tables and all output. **Railway, router and Cloudflare logs: not possible here** |
+| Manage members, projects, trust | A member raises their own access; a deleted organization | Closed `22c4297b6`, `d39dd18cd`. "names people and what they may do, and nothing by itself", "refuses an edit that would make the list too large to read". A deleted organization: **not tested** |
+| Push token | A signature for another repository, workspace, person or operation; used twice | Astra 2. `github-access.integration` |
 
 ## 5. What each exit must also survive
 
-| Case | How it is exercised |
-|---|---|
-| Lost access while connected | Every removal or role change in 09-c. Nothing in the product can suspend an account, so that is not tested, during each kind of work |
-| Two people or devices at once | Barriers in the host suites, then two real apps |
-| Lost reply | A's reply-dropping hook, on every new operation |
-| Asleep or off past its limit | Sleep, power off and a clock set back, each past the limit, with a turn running and messages waiting |
-| Crash and restart | Kill before and after each write; before and after a queued message starts; between receiving and saving a directory |
-| Older client | A's last app build against an enrolled and an unenrolled host |
-| Older host | The new app against A's last host: no `authority`, nothing new sent |
-| Rollback | Older engine on schema 21; unenroll, then the older engine; the Cloud switch off again mid-workspace |
-| Local unchanged | Personal and historical organization-local suites; no request leaves for a host |
-| Cloud attribution | Its switch stays off after B. The plan's proof needs delegated work, which is D's |
-| Cloud unchanged | Team-sharing, execution and API suites with the switch off |
-| iOS Cloud unchanged | Its Cloud contract suites; no protocol field it reads changes |
-| Bots unchanged | Bot suites; their owners' commits stay as today |
+| Case | State | Evidence |
+|---|---|---|
+| Lost access while connected | Closed on Linux | 09-c. Nothing in the product can suspend an account, so that is not tested |
+| Two people or devices at once | Closed on Linux | `host-together`; `host-directory` two creates at the limit; `shared-host-journey`: one installed host, two accounts, three devices |
+| Lost reply | Closed | `host-recovery`: 19 cases, direct and Relay. `host-directory` "shared or given away with the reply lost". `enrollment-cli` "also when the answer was lost". **Limit:** when giving a workspace away also ends the giver's own sight of it and that reply is lost, the app can't learn that it worked. It hears `unknown-workspace` |
+| Asleep or off past its limit | Simulated clocks only | 09-d. Real sleep and wake: native |
+| Crash and restart | Closed for workspaces and messages | `host-crash-recovery`; `host-directory` "made just before the host died"; `prompt-store` "survives SIGKILL on both sides of every row write and commit". A list is saved in one transaction. A kill between receiving and saving it: **not tested** |
+| Older client | Closed `3859d4c60` | `older-versions`, with A's app built from `65352d182`. **Host not enrolled:** pairs, creates, chats, prompts, stops as before. **Host enrolled:** it can't connect, changes nothing and keeps its pairing. It says the computer is unreachable, with the cause `update-required`, and does **not** say "Update Zeros" |
+| Older host | Closed `3859d4c60` | `older-versions`: this app against A's host works as before and sends it nothing new |
+| Rollback | Closed `3859d4c60` | `older-versions`: A's engine refuses the database at schema 21, enrolled or released, and leaves it unchanged. It opens the copy kept before the upgrade. **So releasing does not make the profile readable for A.** Going back means that copy, with the devices it had then |
+| Local, Cloud, iOS Cloud and Bots unchanged | Closed, commands below | B changes no file of the renderer, Cloud worker, iOS, web or Relay |
+| Cloud attribution | Astra 2 | Its switch stays off after B |
+
+Run the older release with `git worktree add --detach /tmp/a-src 65352d182` and `ZEROS_TEST_OLDER_CHECKOUT=/tmp/a-src`.
+
+### Unchanged products: what to run on the final commit
+
+```sh
+# Local, organization-local, Bots screens, client contract, iOS layout
+npx vitest run apps/desktop/src/engine/local-orchestration apps/desktop/src/engine/git apps/desktop/src/engine/workspace \
+  apps/desktop/src/renderer/features/bots apps/desktop/src/renderer/platform/__tests__/cloud-bots.test.ts \
+  apps/desktop/src/renderer/platform/__tests__/control-plane-contract.test.ts \
+  apps/desktop/src/renderer/shell/__tests__/bots-destination.test.ts \
+  scripts/__tests__/ios-repository-layout.test.ts scripts/__tests__/ios-design-foundations.test.ts
+
+# Cloud worker
+pnpm --filter @zeros/cloud-worker test
+
+# Cloud, iOS Cloud and Bots on PostgreSQL (TEST_DATABASE_URL set), from apps/control-plane
+node node_modules/vitest/vitest.mjs run src/cloud/bot src/ios-push
+node node_modules/vitest/vitest.mjs run src/cloud/team-sharing src/cloud/projects src/cloud/project-routes \
+  src/cloud/base-preparation.integration src/cloud/sweep-probe src/cloud/worker-config
+node node_modules/vitest/vitest.mjs run src/cloud/api src/cloud/execution
+
+# iOS app, macOS only
+swift test --package-path apps/ios
+```
+
+Run here at `901d055ed`: Bots and iOS push 108 passed, sharing and projects 423, Cloud API and creator identity 149, desktop 525 without `engine/git` and `engine/workspace`, worker contract and Bots 13. **Not run here:** `engine/git`, `engine/workspace`, the rest of `cloud/execution`, the whole worker suite, the iOS app.
+
+### What the owner should know
+
+- **Branches on an organization's computer:** people see branches from work they can see, branches on the remote, and the one open in the main folder. Tags, and branches an agent made itself, are left out even for the person whose agent made them, unless that branch is open.
+- **A new workspace** can start only from those. A branch known only from the remote starts from what was pushed.
 
 ## 6. Native checks, for the lead to run
 
@@ -156,6 +233,8 @@ I need from 409, before step 5: two staff accounts in one organization, one of t
 
 ## 8. Not tested or not claimed
 
-- Nothing in this file has been built or run, except the Git behavior in F4 to F6.
+- **macOS and Windows:** nothing of B has run there. Terminals for people who aren't trusted, and agents' refusal, need the native runs.
+- **A real Dev preview,** real accounts, real sleep and wake, and Railway, router and Cloudflare logs.
+- **GitHub access on a preview:** previews never get the App's secret. It stays with the fake-GitHub tests and the live token check.
 - A machine's own administrator can read everything on it. The design protects members from each other, not from the person who runs the machine.
 - An agent can still write another name into a commit it makes itself. The push is what is checked.
