@@ -1,4 +1,4 @@
-import { PendingPanelChange } from "../remote-unavailable";
+import { PendingPanelChange, panelFailure } from "../remote-unavailable";
 import { runSessionId, isRunSessionId } from "../../workspace-run-identity";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
@@ -545,6 +545,16 @@ describe("changes through a paired workspace", () => {
     may: { capabilities: ["read", "edit", "commit-local", "push-publish"], agents: true, share: false, terminal: "full", untrackedFiles: true } };
   const revisions = { "workspace.access": 2, "git.fetch": 2, "git.push": 2, "git.merge": 2, "git.discard": 1, "git.clean": 1, "git.diff": 2 };
   const read = (op: string) => op === "workspace.access" ? ok(access) : ok({ commits: [{ sha: head, subject: "A" }], truncated: false });
+  it("keeps an unknown refusal code in diagnostics and out of the person's message", () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(panelFailure("host-operation-failed").message).toBe("The other computer refused this action.");
+      expect(warning).toHaveBeenCalledWith(expect.any(String), "host-operation-failed");
+      panelFailure("raw details from a transport");
+      expect(warning).not.toHaveBeenCalledWith(expect.anything(), "raw details from a transport");
+    } finally { warning.mockRestore(); }
+  });
+
   it("checks a missing push reply by the host's operation id, never by repeating the push", async () => {
     const { commands } = setup(read, undefined, revisions);
     const send = vi.fn(async () => ({ ok: false, reason: "uncertain", operationId: TURN(1) }));
@@ -617,6 +627,30 @@ describe("changes through a paired workspace", () => {
     commands.checkStatus = vi.fn(async () => ok({ state: "unconfirmed" }));
     expect(await writeWorkspaceFile(key, path, text, { expectedContent: "" })).toMatchObject({ kind: "error", bytes: 0 });
     expect(commands.operate).toHaveBeenCalledOnce();
+  });
+
+  it("deletes only a reviewed new file, checking permission again without a split unstage", async () => {
+    const path = "- [café] file.txt", index = "e".repeat(64), patch = "new file mode 100644\n";
+    let allowed = true;
+    const { commands, bridge } = setup(op => op === "workspace.access" ? ok({ ...access, may: { ...access.may, untrackedFiles: allowed } }) :
+      op === "checkout.read" ? ok({ path, digest, encoding: "base64", base64: "Yg==", offset: 0, size: 1 }) :
+      ok({ files: [{ path, additions: 1, deletions: 0 }], patch, truncated: false }), undefined, { ...revisions, "git.clean": 2 });
+    commands.operate = vi.fn(async () => ok({ removed: [path] }));
+    const { discardReviewed, reviewUntracked } = await import("../remote-panel-actions");
+    const host = bridge.panelHost(key);
+    const remove = reviewUntracked(host, path, "observed", index);
+    allowed = false;
+    await expect(remove()).rejects.toThrow(/untracked files/i);
+    await expect(discardReviewed(host, path, patch, index, true)).rejects.toThrow(/untracked files/i);
+    expect(commands.operate).not.toHaveBeenCalled();
+    allowed = true;
+    await remove();
+    expect(commands.operate).toHaveBeenLastCalledWith(HOST, "git.clean", { kind: "workspace", ...target },
+      { paths: [path], expectedIndexFingerprint: index, expectedDigests: [createHash("sha256").update("observed").digest("hex")] });
+    await discardReviewed(host, path, patch, index, true);
+    expect(commands.operate).toHaveBeenLastCalledWith(HOST, "git.clean", { kind: "workspace", ...target },
+      { paths: [path], expectedIndexFingerprint: index, expectedDigests: [digest], staged: true });
+    expect(commands.operate).toHaveBeenCalledTimes(2);
   });
 
   it("refuses discard if the displayed patch moved and guards the digest and index on dispatch", async () => {

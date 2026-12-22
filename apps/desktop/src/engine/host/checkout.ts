@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
 import path from "node:path";
+import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
 import { operationInProgress } from "./checkout-merge";
@@ -194,9 +195,15 @@ export async function branchStart(root: string, shown: ShownNames, name: string)
 
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
-  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>, shown?: ShownNames,
+  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>, shown?: ShownNames, allowUntracked = false,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
+  const extras = async (file?: string) => {
+    if (!allowUntracked) return [];
+    const raw = await read("ls-files", "--others", "--exclude-standard", "-z", "--", ...(file ? [":(literal)" + file] : []));
+    return raw.split("\0").filter(name => name && !name.includes("\uFFFD") && checkoutPath.safeParse(name).success &&
+      !isSensitiveWorkspacePath(name, path.posix.normalize));
+  };
   const refs = async (namespace: "heads" | "remotes" | "tags", includeTargets = false) => {
     const hidden = shown && namespace !== "remotes";
     const raw = await read("for-each-ref", ...(hidden ? [] : ["--count=" + (MAX_ENTRIES + 1)]), "--sort=refname",
@@ -241,11 +248,11 @@ export async function readCheckout(
       // Each comparison has its own path set. A file added to the index
       // then deleted on disk belongs only to the staged and unstaged sets.
       const count = async (...args: string[]) => (await diff("--name-only", "--find-renames", ...args)).split("\0").filter(Boolean).length;
-      const [all, uncommitted, staged, unstaged] = await Promise.all([
-        count(base), count("HEAD"), count("--cached", "HEAD"), count(),
+      const [all, uncommitted, staged, unstaged, extra] = await Promise.all([
+        count(base), count("HEAD"), count("--cached", "HEAD"), count(), extras(),
       ]);
       if (before !== await gitIndexFingerprint(root)) throw new Error("Changed index");
-      return { all, uncommitted, staged, unstaged };
+      return { all: all + extra.length, uncommitted: uncommitted + extra.length, staged, unstaged: unstaged + extra.length };
     }
     case "git.show":
     case "git.blame": {
@@ -293,7 +300,8 @@ export async function readCheckout(
     }
     case "checkout.read": {
       const relative = request.params.path;
-      if (!(await trackedFiles(root, [relative], true)).includes(relative) || !current() || !regularPath(root, relative))
+      const tracked = (await trackedFiles(root, [relative], true)).includes(relative);
+      if ((!tracked && !(await extras(relative)).includes(relative)) || !current() || !regularPath(root, relative))
         throw new Error("Unavailable file");
       const full = path.join(root, relative);
       const fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -325,14 +333,17 @@ export async function readCheckout(
       const fingerprint = request.operation === "git.status" ? await gitIndexFingerprint(root) : null;
       const progress = request.operation === "git.status" && request.params.includeOperation ? await operationInProgress(root) : undefined;
       const changes = await read("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=all");
-      if (request.operation === "git.hasChanges") return { changed: changes !== "" };
+      if (request.operation === "git.hasChanges") return { changed: changes !== "" || (await extras()).length > 0 };
       const rows = changes.split("\0").filter(Boolean);
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
       const files = rows.slice(offset, offset + limit).map(row => ({
         path: row.slice(3), index: row[0], worktree: row[1],
       }));
+      const extra = request.params.includeUntracked && allowUntracked ? await extras() : undefined;
+      const start = Math.max(0, offset - rows.length);
       if (!fingerprint || fingerprint !== await gitIndexFingerprint(root)) throw new Error("Changed index");
-      return { indexFingerprint: fingerprint, files, truncated: offset + files.length < rows.length, ...(progress !== undefined && { operation: progress }) };
+      return { indexFingerprint: fingerprint, files, truncated: offset + limit < rows.length + (extra?.length ?? 0),
+        ...(extra && { untracked: extra.slice(start, start + limit - files.length) }), ...(progress !== undefined && { operation: progress }) };
     }
     case "git.stashList": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;

@@ -1,5 +1,5 @@
 import { showPendingChange } from "../../pr/pending-remote-change";
-import { discardReviewed, reviewedStatus } from "../../../platform/bridge/remote-panel-actions";
+import { discardReviewed, reviewedStatus, reviewUntracked } from "../../../platform/bridge/remote-panel-actions";
 // The shared model and building blocks behind the workbench Changes tab, plus
 // the Changes badge count. Scopes are All changes (the branch vs its base,
 // committed and uncommitted; the default), the uncommitted working tree, or one
@@ -868,19 +868,24 @@ export function useChangesModel({
               changedFilesFromDiffResult(scopeDiff),
               status,
             );
-            const remote = reviewedStatus.get(status);
-            if (remote?.index && scope.kind === "uncommitted") {
-              const index = remote.index;
-              for (const file of tracked) {
-                if (!file.patch || file.binary || file.isNewFile || (file.oldPath && file.oldPath !== file.path) || file.status === "renamed") continue;
-                file.discardRemote = () => discardReviewed(remote, file.path, file.patch, index);
+            const remote = scope.kind === "uncommitted" && reviewedStatus.get(status);
+            const index = status.indexFingerprint;
+            const includeUntracked = scope.kind === "uncommitted" || scope.kind === "unstaged";
+            const untracked = includeUntracked ? await buildUntrackedFiles(folder, status.untracked,
+              remote && index ? (path, text) => reviewUntracked(remote, path, text, index) : undefined) : [];
+            if (remote && index && (tracked.length || untracked.length)) {
+              const may = await remote.access().then(access => access.may, () => undefined);
+              const edit = may?.capabilities.includes("edit");
+              const clean = edit && may?.untrackedFiles && await remote.supports("git.clean", 2);
+              if (!clean) for (const file of untracked) delete file.discardRemote;
+              if (edit && await remote.supports("git.diff", 2) && await remote.supports("git.discard", 1)) {
+                for (const file of tracked) {
+                  if (!file.patch || file.binary || (file.isNewFile && !clean) ||
+                      (file.oldPath && file.oldPath !== file.path) || file.status === "renamed") continue;
+                  file.discardRemote = () => discardReviewed(remote, file.path, file.patch, index, file.isNewFile);
+                }
               }
             }
-            const includeUntracked =
-              scope.kind === "uncommitted" || scope.kind === "unstaged";
-            const untracked = includeUntracked
-              ? await buildUntrackedFiles(folder, status.untracked)
-              : [];
             const conflicted = buildConflictedFiles(status.conflicted);
             const flat = [...tracked, ...untracked].sort((a, b) =>
               compareChangedFilePaths(a.path, b.path),
@@ -1061,7 +1066,7 @@ export function useChangesModel({
     const live = sections
       .flatMap((section) => section.files)
       .find((file) => file.path === discardTarget.path);
-    if (discardTarget.discardRemote ? live?.patch !== discardTarget.patch : scope.kind !== "all" || live?.committed !== false) {
+    if (discardTarget.discardRemote ? !live?.discardRemote || live.patch !== discardTarget.patch || live.hash !== discardTarget.hash : scope.kind !== "all" || live?.committed !== false) {
       setDiscardTarget(null);
     }
   }, [active, discardTarget, loading, scope.kind, sections]);
@@ -1082,7 +1087,7 @@ export function useChangesModel({
           // No status hint — discardPath self-resolves from `git status`, so a
           // file the diff-vs-base parser labelled "added" but that's actually
           // committed (tracked) gets reverted, not silently skipped.
-          const outcome = file.discardRemote ? await file.discardRemote().then(() => "reverted" as const) : await discardPath(workspaceId, file.path, {
+          const outcome = file.discardRemote ? await file.discardRemote().then(() => file.isNewFile ? "removed" as const : "reverted" as const) : await discardPath(workspaceId, file.path, {
             expectedNew: file.isNewFile === true,
           });
           // Target the workspace where this async operation began. If the user

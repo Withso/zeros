@@ -10,7 +10,6 @@ import { panelFailure, remoteUnavailableError, remoteUnsupportedError } from "./
 export interface PanelActions extends PanelHost {
   access(): Promise<RemoteWorkspaceAccess>;
   change(operation: string, params: Record<string, unknown>): Promise<unknown>;
-  index?: string;
   publication: { project?: string; sha?: string | null };
 }
 
@@ -107,14 +106,32 @@ async function digest(text: string) {
 // Keep the index with the status the panel actually rendered, never the latest status of that folder.
 export const reviewedStatus = new WeakMap<object, PanelActions>();
 
-export async function discardReviewed(host: PanelActions, path: string, patch: string, expectedIndexFingerprint: string) {
-  if (!patch || !await host.supports("git.diff", 2) || !await host.supports("git.discard", 1)) throw remoteUnsupportedError("git.discard");
-  if (!(await host.access()).may.capabilities.includes("edit")) throw panelFailure("capability-not-granted");
+async function checkDiscard(host: PanelActions, kind: "tracked" | "staged" | "untracked") {
+  const { may } = await host.access();
+  if (!may.capabilities.includes("edit")) throw panelFailure("capability-not-granted");
+  if (kind !== "tracked" && !may.untrackedFiles) throw panelFailure("untracked-files-not-granted");
+  const operation = kind === "tracked" ? "git.discard" : "git.clean";
+  if (!await host.supports(operation, kind === "staged" ? 2 : 1)) throw remoteUnsupportedError(operation);
+}
+
+export function reviewUntracked(host: PanelActions, path: string, text: string, expectedIndexFingerprint: string) {
+  const observed = digest(text);
+  return async () => {
+    await checkDiscard(host, "untracked");
+    const params = checkoutWrites["git.clean"].parse({ paths: [path], expectedDigests: [await observed], expectedIndexFingerprint });
+    await host.change("git.clean", params);
+  };
+}
+
+export async function discardReviewed(host: PanelActions, path: string, patch: string, expectedIndexFingerprint: string, staged = false) {
+  if (!patch || !await host.supports("git.diff", 2)) throw remoteUnsupportedError("git.discard");
+  await checkDiscard(host, staged ? "staged" : "tracked");
   const deleted = /^deleted file mode /m.test(patch);
   const file = deleted ? null : await host.read<{ path: string; digest: string }>("checkout.read", { path, encoding: "base64", offset: 0, maxBytes: 1 });
   const current = await host.read<{ files: { path: string }[]; patch: string; truncated: boolean }>("git.diff", { path });
   if ((file && file.path !== path) || current.truncated || current.files.length !== 1 || current.files[0]?.path !== path || current.patch !== patch)
     throw new Error("This file changed. Review it again before discarding.");
-  const params = checkoutWrites["git.discard"].parse({ paths: [path], expectedDigests: [file?.digest ?? null], expectedIndexFingerprint });
-  await host.change("git.discard", params);
+  const op = staged ? "git.clean" : "git.discard";
+  const params = checkoutWrites[op].parse({ paths: [path], expectedDigests: [file?.digest ?? null], expectedIndexFingerprint, ...(staged && { staged }) });
+  await host.change(op, params);
 }

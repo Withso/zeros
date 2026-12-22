@@ -65,8 +65,14 @@ export async function changeReviewedFiles(
   if (request.operation === "git.clean") {
     if (!untracked()) throw new CheckoutRefused("untracked-files-not-granted");
     if (paths.some(name => isSensitiveWorkspacePath(name, path.posix.normalize))) return null;
-    const visible = new Set(await listFiles(root, ["--others", "--exclude-standard"], paths, false));
-    if (paths.some(name => !visible.has(name))) return null;
+    if (request.params.staged) {
+      const name = paths[0]!;
+      if (!(await trackedFiles(root, paths)).includes(name) ||
+          (await runGitRead(root, ["ls-tree", "-z", head, "--", ":(literal)" + name])).stdout) return null;
+    } else {
+      const visible = new Set(await listFiles(root, ["--others", "--exclude-standard"], paths, false));
+      if (paths.some(name => !visible.has(name))) return null;
+    }
   } else {
     const tracked = new Set(await trackedFiles(root, paths));
     const absent = paths.filter(name => !tracked.has(name));
@@ -89,7 +95,9 @@ export async function changeReviewedFiles(
   if (!current()) return null;
   const checked = () => beforeSpawn(current);
   if (request.operation === "git.clean") {
-    await clean({ workspaceId, paths, directories: false, confirm: true }, checked);
+    const relative = paths.map(name => name.startsWith("-") ? "./" + name : name);
+    if (request.params.staged) await discardFiles({ workspaceId, paths: relative }, checked);
+    else await clean({ workspaceId, paths: relative, directories: false, confirm: true }, checked);
     if (paths.some(name => existsSync(path.join(root, name)))) throw new CheckoutUncertain();
     return { removed: paths };
   }
