@@ -1,11 +1,13 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
+import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { PermissionCard } from "../agent/permission-card";
 import { QuestionCard } from "../agent/question-card";
+import { NOT_CONNECTED } from "./remote-chat-words";
+import { useRemoteComputerOffline } from "./remote-computer-expired";
 
 const NONE: Readonly<Record<string, RemoteHostPromptView>> = {};
 /** The longest answer a host takes. */
@@ -61,20 +63,21 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
       // Whatever became of it is in the chat, from the host itself.
       if (OVER.has(result.reason ?? "")) toast.info("That request is no longer waiting.", { id: `remote-answer-${requestId}` });
       else again("The other computer couldn't confirm your answer. Try again.");
-    }, () => again("Connect to that computer first."));
+    }, () => again(NOT_CONNECTED));
   }, [target]);
 
   const permission = prompt?.kind === "permission" ? prompt : null, question = prompt?.kind === "question" ? prompt : null;
   const permissionRequest = useMemo(() => permission && remotePermissionRequest(chatId, permission), [chatId, permission]);
   const questionCard = useMemo(() => question && questionRequest(chatId, question), [chatId, question]);
+  const disabledReason = useRemoteComputerOffline(target && remoteWorkspaceKey(target)) ? NOT_CONNECTED : undefined;
   // A hidden chat's card would still hear the keyboard.
   if (!surfaceActive) return null;
   if (permission && permissionRequest) return (
-    <PermissionCard key={permission.requestId} request={permissionRequest} onRespond={({ outcome }: RequestPermissionResponse) =>
+    <PermissionCard key={permission.requestId} request={permissionRequest} disabledReason={disabledReason} onRespond={({ outcome }: RequestPermissionResponse) =>
       answer(permission, { decision: outcome.outcome === "selected" && outcome.optionId === ALLOW ? "allow" : "deny" })} />
   );
   if (question && questionCard) return (
-    <QuestionCard key={question.requestId} request={questionCard} onRespond={({ outcome }: QuestionResponse) =>
+    <QuestionCard key={question.requestId} request={questionCard} disabledReason={disabledReason} onRespond={({ outcome }: QuestionResponse) =>
       answer(question, { text: outcome.outcome === "answered" ? outcome.answers[0]?.freeText ?? "" : "" })} />
   );
   return null;
