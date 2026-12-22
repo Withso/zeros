@@ -888,6 +888,13 @@ describe("what a session learns and delivers", () => {
     ["git.merge", { mode: "ff-only" }, { state: "diverged", sha: head }, true],
     ["git.continue", {}, { state: "merged", sha: merge }, true],
     ["git.continue", {}, stopped, true],
+    ["git.continue", { kind: "rebase" }, { state: "continued", sha: merge }, true],
+    ["git.continue", { kind: "revert" }, { state: "merged", sha: merge }, false],
+    ["git.rebase", {}, { state: "dirty", sha: target }, false],
+    ["git.cherryPick", {}, { state: "picked", sha: merge }, true],
+    ["git.revert", {}, { state: "picked", sha: merge }, false],
+    ["git.reset", { mode: "mixed" }, { sha: head }, false],
+    ["git.reset", { mode: "soft" }, { sha: target }, true],
     ["git.abort", { kind: "merge" }, { state: "aborted", kind: "merge", sha: head }, true],
     ["git.abort", { kind: "merge" }, { state: "aborted", kind: "revert", sha: head }, false],
   ] as const)("a %s reply to %j: %j", async (operation, change, reply, accepted) => {
@@ -904,7 +911,9 @@ describe("what a session learns and delivers", () => {
     const created = await session.operate("workspace.create", repoDestination("web"), {});
     const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
     const base: Record<string, unknown> = operation === "git.merge" ? { expectedHead: head, expectedTarget: target }
-      : { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index };
+      : operation === "git.continue" || operation === "git.abort"
+        ? { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index }
+        : { expectedHead: head, expectedTarget: target, expectedIndexFingerprint: index };
     const params = { ...base, ...change };
     expect((await session.operate(operation, dest, params)).ok).toBe(accepted);
     expect(session.closed).toBe(!accepted);

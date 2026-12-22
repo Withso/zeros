@@ -8,7 +8,7 @@ import {
   applyRemoteStream, RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema,
   type RemoteHostContent, type RemoteTranscriptEntry,
 } from "./remote-host-stream";
-import { answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
+import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
@@ -449,7 +449,8 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!request.success) throw new RemoteRefusedError("invalid-params");
     const deliver = await this.prepareRead(operation, target.hostId, { kind: "workspace", ...target }, request.data);
     const reply = deliver();
-    if ((operation === "git.stashList" && (!("stashes" in reply) || !answersStashPage(request.data, reply))) ||
+    if (((operation === "git.branches" || operation === "git.tagList") && !answersRefList(request.data, reply)) ||
+        (operation === "git.stashList" && (!("stashes" in reply) || !answersStashPage(request.data, reply))) ||
         ("path" in request.data && (!("path" in reply) || reply.path !== request.data.path)) ||
         ("sha" in request.data && (!("sha" in reply) || reply.sha !== request.data.sha)))
       throw new RemoteRefusedError("invalid-response");

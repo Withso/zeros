@@ -1050,7 +1050,7 @@ function managedRepositoryDirectory(
 
 /** Host creation (automation off) only runs inside a host profile, and its
  * checkout must physically sit in the profile's workspace root. */
-function hostContainment(workspacePath: string): void {
+export function hostContainment(workspacePath: string): void {
   if (!hostWorkspacesRoot())
     throw new GitError({ code: "VALIDATION_FAILED", message: "createWorkspace: automation off is for a host profile only" });
   try {
@@ -3029,6 +3029,8 @@ function assertNoRegisteredNestedOwner(ws: Workspace): void {
   });
 }
 
+type DetachedCheckout = { rebasingFrom: string } | { detached: true };
+
 /** Verify both halves of linked-worktree ownership:
  *
  *  1. the parent repository still registers this exact path + branch; and
@@ -3038,9 +3040,10 @@ function assertNoRegisteredNestedOwner(ws: Workspace): void {
  * Registration alone is insufficient: Finder/another tool can remove the
  * checkout without pruning `$GIT_COMMON_DIR/worktrees/*`, then place an
  * unrelated repository at the same human-readable path. */
-async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
+async function managedCheckoutIdentityMatches(ws: Workspace, detached?: DetachedCheckout): Promise<boolean> {
+  const rebasingFrom = detached && "rebasingFrom" in detached ? detached.rebasingFrom : undefined;
   const registeredBranch = await readManagedWorktreeRegistration(ws);
-  if (registeredBranch !== ws.branch) return false;
+  if (registeredBranch !== (detached ? null : ws.branch)) return false;
   // Every linked checkout has its own `.git` indirection. Its absence proves
   // the registered path is stale without needing to run Git in a parent repo.
   if (!existsSync(path.join(ws.path, ".git"))) return false;
@@ -3066,7 +3069,8 @@ async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
     return (
       actualTop === expectedTop &&
       actualCommon === expectedCommon &&
-      branch.stdout.trim() === ws.branch
+      branch.stdout.trim() === (detached ? "" : ws.branch) &&
+      (!rebasingFrom || (await runGit(ws.path, ["rev-parse", "--verify", "refs/heads/" + ws.branch])).stdout.trim() === rebasingFrom)
     );
   } catch (cause) {
     throw new GitError({
@@ -3086,7 +3090,7 @@ async function managedCheckoutIdentityMatches(ws: Workspace): Promise<boolean> {
 export async function workspaceOwnsManagedCheckout(
   workspaceId: string,
   // After a switch, Git must prove the new branch before we can publish it to SQLite.
-  switchedTo?: string,
+  switchedTo?: string | DetachedCheckout,
 ): Promise<boolean> {
   const ws = getWorkspace(workspaceId);
   if (
@@ -3099,6 +3103,7 @@ export async function workspaceOwnsManagedCheckout(
   // Abort the service-side process reaper before it can kill terminals/agents
   // owned by a more-specific nested project.
   assertNoRegisteredNestedOwner(ws);
+  if (typeof switchedTo === "object") return managedCheckoutIdentityMatches(ws, switchedTo);
   return managedCheckoutIdentityMatches(switchedTo === undefined ? ws : { ...ws, branch: switchedTo });
 }
 

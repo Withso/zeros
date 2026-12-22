@@ -7,7 +7,8 @@ import {
 } from '../remote-host';
 import { RemoteGrantSummarySchema } from '../remote-pairing';
 import { RemoteSessionCapabilitySchema } from '../remote-agents';
-import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema, RepositoryPrepareResultSchema } from '../remote-repositories';
+import { REMOTE_OPERATION_REVISIONS } from '../remote-operation-catalog';
+import { REPOSITORY_PREPARE_FAILURES, RepositoryPrepareV2ParamsSchema, RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema, RepositoryPrepareResultSchema } from '../remote-repositories';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OPERATION = uuid(4), WS = uuid(5);
@@ -123,4 +124,17 @@ describe('repository preparation payloads', () => {
   it('is announced by name', () => {
     expect(RemoteSessionCapabilitySchema.options).toContain('repository-preparation');
   });
+});
+
+it('distinguishes a second clone from selecting a checkout and never accepts SSH trust settings', () => {
+  expect(REMOTE_OPERATION_REVISIONS['repository.prepare']).toBe(2);
+  expect(RepositoryPrepareParamsSchema.parse(params)).toEqual(params);
+  const second = { source: 'git@git.example:org/web', cloneAgain: true };
+  expect(RepositoryPrepareParamsSchema.safeParse(second).success).toBe(false);
+  expect(RepositoryPrepareV2ParamsSchema.parse(params)).toEqual(params);
+  expect(RepositoryPrepareV2ParamsSchema.parse(second)).toEqual(second);
+  for (const extra of [{ repositoryId: 'web' }, { cloneAgain: false }, { keyFile: 'a' }, { hostKey: 'a' }, { acceptUnknown: true }])
+    expect(RepositoryPrepareV2ParamsSchema.safeParse({ ...second, ...extra }).success).toBe(false);
+  expect(REPOSITORY_PREPARE_FAILURES).toHaveProperty('repository-ssh-key-missing');
+  expect(REPOSITORY_PREPARE_FAILURES).toHaveProperty('repository-ssh-host-unknown');
 });

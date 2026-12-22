@@ -26,7 +26,7 @@ export interface ResetOptions {
   confirm?: boolean;
 }
 
-export async function reset(opts: ResetOptions): Promise<void> {
+export async function reset(opts: ResetOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   const { mode, ref } = validateGitReset(opts, invalid);
   const target =
@@ -41,7 +41,7 @@ export async function reset(opts: ResetOptions): Promise<void> {
           rejectAnyDirtyDesign: true,
         })
       : ref;
-  await runGit(ws.path, gitResetArgs(mode, target));
+  await runGit(ws.path, gitResetArgs(mode, target), { beforeSpawn });
 }
 
 // ── discard (restore working tree) ───────────────────────
@@ -57,7 +57,7 @@ export interface DiscardOptions {
  *  staged-and-edited files in one shot — the "Discard changes" affordance in
  *  the Changes tab. New files (untracked / staged-add) are not in HEAD, so
  *  they're deleted via clean() instead of restored here. */
-export async function discardFiles(opts: DiscardOptions): Promise<void> {
+export async function discardFiles(opts: DiscardOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   const paths = requirePaths(opts.paths, "discard");
   await runGit(ws.path, [
@@ -66,7 +66,7 @@ export async function discardFiles(opts: DiscardOptions): Promise<void> {
     "--worktree",
     "--",
     ...paths.map((candidate) => `:(literal)${candidate}`),
-  ]);
+  ], { beforeSpawn });
 }
 
 // ── restore from a source ref ────────────────────────────
@@ -80,9 +80,9 @@ export interface RestoreFromOptions {
   staged?: boolean;
 }
 
-export async function restoreFrom(opts: RestoreFromOptions): Promise<void> {
+export async function restoreFrom(opts: RestoreFromOptions, beforeSpawn?: () => void): Promise<void> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
-  await runGit(ws.path, gitRestoreArgs(opts, invalid));
+  await runGit(ws.path, gitRestoreArgs(opts, invalid), { beforeSpawn });
 }
 
 // ── clean ────────────────────────────────────────────────
@@ -101,7 +101,7 @@ export interface CleanResult {
   removed: string[];
 }
 
-export async function clean(opts: CleanOptions): Promise<CleanResult> {
+export async function clean(opts: CleanOptions, beforeSpawn?: () => void): Promise<CleanResult> {
   const ws = await resolveRepoForGitOp(opts.workspaceId);
   if (opts.confirm !== true) {
     throw new GitError({
@@ -119,7 +119,7 @@ export async function clean(opts: CleanOptions): Promise<CleanResult> {
       ),
     );
   }
-  const { stdout } = await runGit(ws.path, args);
+  const { stdout } = await runGit(ws.path, args, { beforeSpawn });
   // `git clean -f` prints "Removing <path>" per entry.
   const removed = stdout
     .split("\n")

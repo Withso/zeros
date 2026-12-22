@@ -11,7 +11,7 @@ import { z } from 'zod';
 export const REMOTE_OPERATION_CATALOG_READ = 'session.operations';
 
 const distinct = (values: readonly unknown[]) => new Set(values).size === values.length;
-export const RemoteOperationNameSchema = z.string().max(64).regex(/^[A-Za-z][A-Za-z_]*(?:\.[A-Za-z]+)?$/);
+export const RemoteOperationNameSchema = z.string().max(64).regex(/^(?:[A-Za-z][A-Za-z_]*(?:\.[A-Za-z]+)?|mcp\.gateway\.status)$/);
 
 /**
  * Why an operation can't run here, decided before a receipt or an effect.
@@ -44,6 +44,8 @@ export type OperationCatalog = z.infer<typeof OperationCatalogSchema>;
 
 /** Revisions above 1. The revision goes no further than the check before sending: no request, and so no receipt digest, carries it. */
 export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object.freeze({
+  /** `cloneAgain` asks for a separate checkout even when the host has a match. */
+  'repository.prepare': 2,
   /** `includeUntracked`. */
   'git.merge': 2,
   /** Rebase, cherry-pick and revert as well as merge. */

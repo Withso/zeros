@@ -68,6 +68,9 @@ it("revalidates a private host checkout through creation, a fixture edit and dif
     writeFileSync(join(checkout, "README.md"), subject);
     git("-C", checkout, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "stash", "push", "-m", subject);
   }
+  expect(await stashes()).toEqual({ stashes: [], truncated: false });
+  for (const sha of execFileSync("git", ["stash", "list", "--format=%H"], { cwd: repo, encoding: "utf8" }).trim().split("\n"))
+    repositories.refs.record(reservation, "stash", sha);
   const stash = (index: number, text: string) => {
     const ref = "stash@{" + index + "}";
     const sha = execFileSync("git", ["rev-parse", ref], { cwd: repo, encoding: "utf8" }).trim();

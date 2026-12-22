@@ -27,6 +27,12 @@ export const RepositoryPrepareParamsSchema = z.object({
   repositoryId: repositoryId.optional(),
 }).strict();
 
+// Revision 1 must keep refusing cloneAgain until the host implements a second checkout.
+export const RepositoryPrepareV2ParamsSchema = z.union([
+  RepositoryPrepareParamsSchema,
+  z.strictObject({ source: RepositorySourceSchema, cloneAgain: z.literal(true) }),
+]);
+
 export const RepositoryPrepareResultSchema = z.discriminatedUnion('state', [
   z.object({
     state: z.literal('ready'), repositoryId, origin: z.enum(['existing', 'cloned']),
@@ -49,6 +55,8 @@ export const RepositoryCancelPrepareResultSchema = z.object({ cancelled: z.boole
 /** Why a preparation ended without a repository, as a failed operation's error code. Nothing was kept. */
 export const REPOSITORY_PREPARE_FAILURES = {
   'repository-source-not-allowed': "This host's owner has not allowed that repository address.",
+  'repository-ssh-key-missing': "The owner of this personal machine hasn't selected a key for SSH clones.",
+  'repository-ssh-host-unknown': "The host's owner needs to verify this Git server's SSH host key on the host.",
   'repository-ssh-not-supported': "This host can't clone over SSH. Use the repository's HTTPS address, or ask the host's owner to clone it there and approve the folder.",
   'repository-credentials-required': "That repository needs a sign-in this host doesn't have. The host's owner can add one to the host's own Git configuration.",
   'repository-not-available': "The host couldn't find that repository, or it moved to another address.",

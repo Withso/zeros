@@ -82,6 +82,11 @@ export class HostRepositories {
     return made;
   }
 
+  permitsUntracked(controllerId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM host_device_consents
+      WHERE controller_id = ? AND consent = 'untracked-files' AND wording = 1`).get(controllerId);
+  }
+
   /** The host profile these approvals belong to. */
   get profileRoot(): string { return this.protect.profileRoot; }
 
