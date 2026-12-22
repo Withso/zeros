@@ -66,6 +66,22 @@ database("Creator commit identity and acting-person Git authority", () => {
     expect(response.status).toBe(200);
   };
 
+  it("switches commit attribution to the sender and back while preserving the turn's acting person", async () => {
+    const boot = await ready();
+    expect(boot.config).toMatchObject({ gitIdentitySource: "creator", gitIdentity: creatorIdentity });
+    f.setActorCommits(true);
+    const enabled = await config();
+    expect(enabled).toMatchObject({ gitIdentitySource: "actor", gitIdentity: null, loginRevision: boot.config.loginRevision });
+    const turn = await f.dispatch(f.prompt(), f.viewer);
+    const lease = await f.worker("turn-lease", turn.lease, { features: features() });
+    expect(lease.status).toBe(200);
+    const actor = CloudV2TurnLeaseSchema.parse(await lease.json());
+    expect(actor.userId).toBe(f.viewer.id);
+    expect(actor.gitIdentity).toEqual(actorIdentity);
+    f.setActorCommits(false);
+    expect(await config()).toMatchObject({ gitIdentitySource: "creator", gitIdentity: creatorIdentity });
+  });
+
   it("sends the stored Creator identity in config and a separate bootstrap person name", async () => {
     const boot = await ready();
     expect(boot.config).toMatchObject({ gitIdentitySource: "creator", gitIdentity: creatorIdentity });

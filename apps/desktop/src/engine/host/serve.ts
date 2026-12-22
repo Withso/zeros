@@ -10,6 +10,7 @@ import { DesktopAttachment } from "./desktop-attachment";
 import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { HostEnrollments } from "./enrollment";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
 import { HostDirectory } from "./host-directory";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
@@ -58,7 +59,7 @@ export interface HostServeProfile {
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
   port?: HostEnginePort;
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns">>;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "recoverPrompts">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
   /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
@@ -154,6 +155,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     services = steps.composeServices(profile);
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
+    services.adapter.recoverPrompts?.();
     services.directoryRequests?.start();
     step("admit-controllers");
     transportStarted = true;
@@ -331,14 +333,15 @@ export function composeHostServices(
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
-    transcript: new HostTranscript(db, now),
+    transcript: new HostTranscript(db, now, directory ? new SqliteTranscriptSenders(db) : undefined),
+    promptStore: directory ? new SqlitePromptStore(db) : undefined,
     fixtureEdits: new HostFixtureEdits(db, now),
     ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });
   const transport = sink.transport = new RemoteHostTransport({
     hostId: options.hostId, profileId: options.profileId, bootId: profile.bootId,
     runtimeDir: profile.layout.runtimeDir,
-    authority: controllerAuthority(controllers),
+    authority: controllerAuthority(controllers), directory: directory ?? undefined,
     adapter,
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),
     binding: workspaceId => bindings.get(workspaceId),

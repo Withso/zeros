@@ -488,6 +488,39 @@ describe("remote host transport: events", () => {
     }
   });
 
+  it("offers a live permission to another device of the sender and rechecks its account on replay", async () => {
+    const accounts = new Map<string, string>();
+    const h = await host({ access: {
+      machine: { kind: "organization", id: "org" },
+      member: id => ({ accountId: accounts.get(id)!, projectId: "project", epoch: h.controllers.grant(id)!.epoch,
+        trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
+      refusal: () => null,
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+      sharing: () => ({ owner: uuid(41), projectId: "project", visibility: "project", sharedWith: [],
+        creator: { accountId: uuid(41), device: null } }),
+    } });
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const b = h.controllers.issue({ repositories: { web: FULL } });
+    h.controllers.regrant(b.controllerId, { repositories: { web: FULL } });
+    accounts.set(a.controllerId, uuid(41));
+    accounts.set(b.controllerId, uuid(41));
+    const A = await admit(h, a.controllerId, a.secret);
+    const B = await admit(h, b.controllerId, b.secret);
+    await B.client.call("resume", {});
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.text(turn.turnId, "before");
+    h.port.permission(turn.turnId);
+    await B.client.call("pending", {});
+    const live = B.client.events();
+    expect(live.map(frame => frame.event.kind)).toEqual(["text", "permission"]);
+    await B.client.close();
+    accounts.set(b.controllerId, uuid(42));
+    const reconnect = await admit(h, b.controllerId, b.secret);
+    expect(await reconnect.client.call("resume", { bootId: h.bootId, cursor: live[0]!.cursor }))
+      .toMatchObject({ ok: true, result: { replayed: 0 } });
+    expect(reconnect.client.events()).toEqual([]);
+  });
+
   it("never buffers hidden events or replays a shared workspace after its owner makes it private", async () => {
     let visibility: "project" | "private" = "project";
     let owner = "";

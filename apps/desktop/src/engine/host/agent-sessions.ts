@@ -1,3 +1,5 @@
+import { gitActorEnvironment } from "../git/host-git-environment";
+import { sameGitActor, type HostGitActor } from "./git-actor";
 import { createHash } from "node:crypto";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -9,6 +11,7 @@ import type { ProviderBinding } from "@zeros/protocol/identities";
 import {
   remoteDecisionOption, RemoteAgentModelSchema, RemoteAgentUpdateSchema, type RemoteAgentModel, type RemoteAgentUpdate,
 } from "@zeros/protocol/remote-agents";
+import type { HostSender } from "./prompt-queue";
 import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
 import { remoteToolUpdate } from "./agent-updates";
@@ -89,6 +92,8 @@ export interface HostSessionGateway {
   /** The provider's account-level metadata, its model list included, read without starting it. */
   currentAgentInitialize(agentId: string): Promise<InitializeResponse | null>;
   prompt(agentId: string, sessionId: string, prompt: ContentBlock[], turnId?: string): Promise<{ stopReason: StopReason }>;
+  steer?(agentId: string, sessionId: string, prompt: ContentBlock[], current: () => boolean):
+    Promise<import("@zeros/protocol/messages").SteerOutcome | void>;
   cancel(agentId: string, sessionId: string): Promise<void>;
   endSession(agentId: string, sessionId: string, opts?: { failClosed?: boolean }): Promise<void>;
   answerPermission(permissionId: string, response: RequestPermissionResponse): boolean;
@@ -230,6 +235,8 @@ interface Turn {
   provider: HostSessionProvider;
   /** The checkout the session runs in, shown as `.` in its prompts. */
   cwd: string;
+  sender?: HostSender;
+  choice?: HostPromptChoice;
   controllerId?: string;
   authorize: () => boolean;
   abort: AbortController;
@@ -264,6 +271,7 @@ function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undef
 }
 
 type OpenSession = {
+  gitActor?: HostGitActor | null;
   runtime: HostAgentRuntime;
   provider: HostSessionProvider; sessionId: string; nativeWorkspaceId: string;
   /** Ends the session once it has had no turn for `HOST_IDLE_SESSION_MS`. */
@@ -291,8 +299,14 @@ type Pending =
   | { turnId: string; chatId: string; kind: "permission"; options: PermissionOption[]; planExit: boolean }
   | { turnId: string; kind: "question"; request: QuestionRequest };
 
+export type HostPromptChoice = ReturnType<HostChatChoices["get"]>;
+export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ended";
+
 export type HostSessionStart = {
+  gitActor?: HostGitActor | null;
   chatId: string; turnId: string; provider: HostSessionProvider; cwd: string; nativeWorkspaceId: string; prompt: string;
+  sender?: HostSender;
+  choice?: HostPromptChoice;
   controllerId?: string; authorize: () => boolean;
 };
 
@@ -358,7 +372,9 @@ export class HostAgentSessions {
    * failure there ends the turn with a fixed message.
    */
   start(input: HostSessionStart): boolean {
-    const { chatId, turnId, provider, controllerId } = input;
+    const { chatId, turnId, provider } = input;
+    const controllerId = input.sender?.controllerId ?? input.controllerId;
+    if (input.controllerId && input.controllerId !== controllerId) return false;
     if (this.stopped || this.turns.has(chatId) || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
     if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
       return false;
@@ -366,7 +382,8 @@ export class HostAgentSessions {
     if (!selected || !authorized(input.authorize)) return false;
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
-      chatId, turnId, provider, cwd: input.cwd, ...(controllerId ? { controllerId } : {}),
+      chatId, turnId, provider, cwd: input.cwd, controllerId,
+      sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice },
       // Runtime changes cancel preparation only. Access checks continue through the running turn.
       authorize: () => input.authorize() && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       abort: new AbortController(), ended: Promise.resolve(), finished: false,
@@ -379,6 +396,22 @@ export class HostAgentSessions {
       for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
     });
     return true;
+  }
+
+  async steer(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome> {
+    const turn = this.turns.get(chatId);
+    if (!turn || turn.turnId !== turnId) return "turn-ended";
+    const current = () => this.turns.get(chatId) === turn && !turn.finished && this.allowed(turn) && authorized(authorize);
+    if (!current()) return "turn-ended";
+    if (!turn.sessionId || !this.gateway?.steer) return "queued";
+    try {
+      const outcome = await this.gateway.steer(turn.provider, turn.sessionId, [{ type: "text", text: prompt }], current);
+      if (outcome === "queued") return current() ? "queued" : "turn-ended";
+      return outcome === "interrupted" ? "interrupted" : "steered";
+    } catch {
+      // The provider may have consumed the text before losing its reply.
+      return "interrupted";
+    }
   }
 
   /** Cancels exactly this turn of the chat. False when it isn't running or is already ending. */
@@ -874,7 +907,9 @@ export class HostAgentSessions {
     const existing = this.sessions.get(turn.chatId);
     if (existing) {
       this.sessions.delete(turn.chatId);
-      if (existing.provider === turn.provider && existing.nativeWorkspaceId === input.nativeWorkspaceId && sameRuntime(existing.runtime, runtime)) {
+      // A provider process inherits Git identity on launch and can outlive the sender's turn.
+      if (sameGitActor(existing.gitActor, input.gitActor) && existing.provider === turn.provider &&
+          existing.nativeWorkspaceId === input.nativeWorkspaceId && sameRuntime(existing.runtime, runtime)) {
         if (existing.idle) clearTimeout(existing.idle);
         existing.idle = undefined;
         this.sessions.set(turn.chatId, existing);
@@ -903,6 +938,7 @@ export class HostAgentSessions {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        ...gitActorEnvironment(input.gitActor),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
       },
@@ -960,7 +996,7 @@ export class HostAgentSessions {
     // Only a new session reports its default: a resumed one reports the model it was given.
     if (model === "option" && fresh && bound) this.keepSessionDefault(turn.chatId, bound.resumeId, reported?.current ?? null);
     const session: OpenSession = {
-      provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId,
+      provider: turn.provider, runtime, sessionId, nativeWorkspaceId: input.nativeWorkspaceId, gitActor: input.gitActor,
       // What the provider reports it runs on and in; else what it was opened with.
       modelId: reported?.current ?? choice.modelId,
       ...(model === "option" ? { models: reported?.listed.map(entry => entry.value) ?? null, resumeId: bound?.resumeId } : {}),
@@ -976,7 +1012,7 @@ export class HostAgentSessions {
     this.sessions.set(turn.chatId, session);
     // The provider's own list decides too: a mode it doesn't offer this session ends in its ask mode.
     if (choice.modeId && offered && !offered.includes(choice.modeId)) {
-      this.resetChoice(turn.chatId, choice, "mode");
+      this.resetChoice(turn, choice, "mode");
       choice.modeId = askMode(turn.provider);
     }
     this.checkModel(turn, choice, session);
@@ -998,20 +1034,20 @@ export class HostAgentSessions {
     const choice: Choice = { modeId: askMode(turn.provider), modelId: null, notices: [] };
     let saved: { modeId: string | null; modelId: string | null } = { modeId: null, modelId: null };
     try {
-      saved = this.choices?.get(turn.chatId) ?? saved;
+      saved = turn.choice ?? this.choices?.get(turn.chatId) ?? saved;
     } catch {
       // Unreadable: the ask mode and the provider's default model.
     }
     this.requireAccess(turn);
     if (saved.modeId !== null) {
       if (modeChoosable(turn.provider, saved.modeId)) choice.modeId = saved.modeId;
-      else this.resetChoice(turn.chatId, choice, "mode");
+      else this.resetChoice(turn, choice, "mode");
     }
     if (saved.modelId !== null) {
       const listed = await this.models(turn.provider);
       this.requireAccess(turn);
       if (listed?.some(model => model.id === saved.modelId)) choice.modelId = saved.modelId;
-      else if (listed) this.resetChoice(turn.chatId, choice, "model");
+      else if (listed) this.resetChoice(turn, choice, "model");
       else if (PROVIDER_SESSIONS[turn.provider].model === "option") choice.modelId = saved.modelId;
       // Not listed yet since the host started: kept for when it is, and said once until then.
       else if (!this.unlisted.has(turn.chatId)) {
@@ -1025,7 +1061,7 @@ export class HostAgentSessions {
   /** Drops a chosen model the chat's own session doesn't offer, for a provider whose sessions list their own models. */
   private checkModel(turn: Turn, choice: Choice, session: OpenSession): void {
     if (session.models === undefined || choice.modelId === null || session.models?.includes(choice.modelId)) return;
-    this.resetChoice(turn.chatId, choice, "model");
+    this.resetChoice(turn, choice, "model");
     choice.modelId = null;
   }
 
@@ -1041,10 +1077,10 @@ export class HostAgentSessions {
   }
 
   /** Forgets a choice the chat can't use, so its turns say so once. */
-  private resetChoice(chatId: string, choice: Choice, kind: "mode" | "model"): void {
+  private resetChoice(turn: Turn, choice: Choice, kind: "mode" | "model"): void {
     choice.notices.push(kind === "mode" ? HOST_MODE_RESET_TEXT : HOST_MODEL_RESET_TEXT);
     try {
-      this.choices?.set(chatId, kind === "mode" ? { modeId: null } : { modelId: null });
+      if (!turn.choice) this.choices?.set(turn.chatId, kind === "mode" ? { modeId: null } : { modelId: null });
     } catch {
       // Checked again, and replaced again, next turn.
     }

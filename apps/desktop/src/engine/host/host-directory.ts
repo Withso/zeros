@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
+import { withImmediate } from "./host-db";
+import type { RemoteAccessFrame, RemoteAuthorityRefusal, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import {
   REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_FORMATS, RemoteDirectoryReplySchema,
   type RemoteDirectory, type RemoteSignedText,
@@ -92,11 +93,11 @@ export class HostDirectory implements HostAccessDirectory {
   member(controllerId: string, repositoryId: string): HostMember | undefined {
     const person = this.person(controllerId);
     if (person && this.held?.machine.kind === "personal")
-      return { accountId: person.accountId, projectId: null, otherWorkspaces: true, trustedMachine: true, capabilities: EVERYTHING };
+      return { accountId: person.accountId, git: person.git, projectId: null, otherWorkspaces: true, trustedMachine: true, capabilities: EVERYTHING };
     const projectId = this.projectOf(repositoryId);
     const project = projectId && person?.projects.find(row => row.projectId === projectId);
     return person && project ? {
-      accountId: person.accountId, projectId, otherWorkspaces: project.otherWorkspaces,
+      accountId: person.accountId, git: person.git, projectId, otherWorkspaces: project.otherWorkspaces,
       trustedMachine: person.trusted, capabilities: project.capabilities,
     } : undefined;
   }
@@ -109,6 +110,65 @@ export class HostDirectory implements HostAccessDirectory {
       "SELECT account_id FROM remote_workspace_shares WHERE workspace_id = ?").all(binding.workspaceId) as { account_id: string }[]).map(share => share.account_id);
     return { projectId, owner: row.owner_account, visibility: row.visibility, sharedWith,
       creator: { accountId: row.creator_account, device: row.creator_controller } };
+  }
+
+  frame(controllerId: string): RemoteAccessFrame {
+    const person = !this.refusal(controllerId) && this.person(controllerId);
+    const machine = this.held?.machine;
+    return {
+      type: "access", account: person ? { accountId: person.accountId, name: person.name } : null,
+      machine: machine ? { kind: machine.kind, offlineHistory: machine.offlineHistory } : null,
+      expiresInMs: this.held?.maxAgeMs == null ? null : Math.max(0, Math.floor(this.held.maxAgeMs - this.age.now())),
+      changed: [], removed: [],
+    };
+  }
+
+  view(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteWorkspaceAccess["may"]["capabilities"]): RemoteWorkspaceAccess {
+    const db = this.deps.db;
+    const { workspaceId } = binding;
+    const actor = this.person(controllerId)!;
+    const sharing = this.sharing(binding)!;
+    const row = db.prepare("SELECT owner_revision, revision FROM remote_workspace_access WHERE workspace_id = ?")
+      .get(workspaceId) as { owner_revision: number; revision: number };
+    const person = (accountId: string) => ({ accountId, name: db.prepare<[string], { name: string }>(
+      "SELECT name FROM host_people WHERE account_id = ?").get(accountId)?.name ?? null });
+    const owner = sharing.owner === actor.accountId;
+    const project = actor.projects.find(p => p.projectId === sharing.projectId);
+    const since = db.prepare("SELECT since FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?")
+      .get(workspaceId, actor.accountId);
+    const may = {
+      capabilities, share: owner && !!project, agents: capabilities.includes("run-agent"),
+      terminal: !capabilities.includes("terminal") ? "none" as const : actor.fullTerminal ? "full" as const : "isolated" as const,
+      untrackedFiles: capabilities.includes("edit"),
+    };
+    const accessRevision = createHash("sha256").update(canonicalRemoteJson([
+      workspaceId, binding.generation, actor.accountId, project?.revision ?? null, may, owner ? row.owner_revision : since ?? row.revision,
+    ])).digest("hex");
+    return { workspaceId, accessRevision, may, sharing: {
+      projectId: sharing.projectId, creator: person(sharing.creator.accountId), owner: person(sharing.owner), ownerRevision: row.owner_revision,
+      visibility: sharing.visibility, sharedWith: sharing.sharedWith.map(person), revision: row.revision,
+    } };
+  }
+
+  share(controllerId: string, binding: RemoteWorkspaceBinding, change: Parameters<NonNullable<HostAccessDirectory["share"]>>[2]): RemoteAuthorityRefusal | null {
+    const db = this.deps.db;
+    const { workspaceId } = binding;
+    const failure = withImmediate(db, () => {
+      const sharing = this.sharing(binding);
+      if (!sharing || this.refusal(controllerId) || this.person(controllerId)?.accountId !== sharing.owner) return "owner-required";
+      if (!sharing.projectId || change.accounts.some(id => id === sharing.owner ||
+          !this.held?.members.some(m => m.accountId === id && m.projects.some(p =>
+            p.projectId === sharing.projectId && p.otherWorkspaces && p.capabilities.includes("read"))))) return "access-changed";
+      if (!db.prepare("UPDATE remote_workspace_access SET visibility = ?, revision = revision + 1 WHERE workspace_id = ? AND revision = ?")
+        .run(change.visibility, workspaceId, change.expectedRevision).changes) return "access-changed";
+      for (const id of sharing.sharedWith) if (!change.accounts.includes(id))
+        db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(workspaceId, id);
+      for (const id of change.accounts) if (!sharing.sharedWith.includes(id))
+        db.prepare("INSERT INTO remote_workspace_shares VALUES (?, ?, ?)").run(workspaceId, id, change.expectedRevision + 1);
+      return null;
+    });
+    if (!failure) this.onChange(this.deps.devices.activeControllerIds());
+    return failure;
   }
 
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities"> {

@@ -69,9 +69,9 @@ async function checkout() {
   const nativeWorkspaceId = port.allocateNativeWorkspaceId("merge");
   await port.createWorkspace({ operationId: randomUUID(), workspaceId, nativeWorkspaceId, repositoryId: "web" });
   const path = getWorkspaceById(nativeWorkspaceId)!.path;
-  const change = async (operation: string, params: Record<string, unknown>) => {
+  const change = async (operation: string, params: Record<string, unknown>, actor?: { accountId: string; githubUserId: string; name: string; email: string }) => {
     const parsed = checkoutWrites[operation as keyof typeof checkoutWrites].parse(params);
-    const result = await port.changeCheckout(nativeWorkspaceId, "web", { operation, params: parsed } as never, () => true, scope);
+    const result = await port.changeCheckout(nativeWorkspaceId, "web", { operation, params: parsed } as never, () => true, { ...scope, gitActor: actor });
     if (result !== null) checkoutWriteResults[operation as keyof typeof checkoutWriteResults].parse(result);
     return result as Record<string, unknown> | null;
   };
@@ -107,6 +107,21 @@ async function checkout() {
   }>;
   return { folder, repo, path, git, base, workspaceId, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
 }
+
+it("commits as each initiator without changing the checkout or earlier commits", async () => {
+  const c = await checkout();
+  const actors = ["One", "Two"].map((name, index) => ({ name, accountId: randomUUID(), githubUserId: String(index + 1),
+    email: name.toLowerCase() + "@users.noreply.github.com" }));
+  for (const actor of actors) {
+    writeFileSync(join(c.path, "README.md"), actor.name);
+    await c.change("git.stage", { paths: ["README.md"] });
+    const expectedIndexFingerprint = (await c.status()).indexFingerprint;
+    await c.change("git.commit", { message: actor.name, expectedIndexFingerprint }, actor);
+  }
+  expect(c.git(c.path, "log", "-2", "--format=%an %ae %cn %ce").split("\n")).toEqual(
+    actors.reverse().map(({ name, email }) => [name, email, name, email].join(" ")));
+  expect(c.git(c.path, "config", "user.name")).toBe("Fixture");
+}, windowsTimeout(30_000));
 
 it("stops a diverged merge at its conflicts, shows each side, and records the reviewed resolution", async () => {
   const c = await checkout();

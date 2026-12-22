@@ -1,6 +1,7 @@
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
+import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
@@ -58,11 +59,16 @@ export type HostSignInProvider = z.infer<typeof HostSignInProviderSchema>;
 /** The providers a controller can sign in to through a link and code their own login gives, with no terminal. */
 export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
+const promptParams = z.strictObject({
+  chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1),
+  modeId: z.enum(HOST_MODE_IDS).nullable().optional(), modelId: modelId.nullable().optional(),
+});
 const EmptyParams = z.object({}).strict();
 
 export const HOST_OPERATION_PARAMS = {
   ...checkoutWrites,
   ...terminalChanges,
+  "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.create": z.object({
     baseBranch: branchName.optional(),
     prompt: text(32_000).optional(),
@@ -71,7 +77,10 @@ export const HOST_OPERATION_PARAMS = {
   "chats.upsert": z.object({
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
-  AGENT_PROMPT: z.object({ chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1) }).strict(),
+  AGENT_PROMPT: promptParams,
+  AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
+  AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
+  AGENT_STEER: promptParams.extend({ turnId: uuid }),
   AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),
@@ -97,12 +106,14 @@ export const HOST_READ_PARAMS = {
     promptTarget: z.strictObject({ chatId: uuid, bindingGeneration: z.int().positive().optional() }).optional(),
     historyTarget: z.strictObject({ bindingGeneration: z.int().positive(), chatIds: historyChatIds }).optional(),
   }).refine(input => !input.promptTarget || !input.historyTarget),
+  "workspace.access": EmptyParams,
   "workspace.list": EmptyParams,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,
   /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
   "agents.signIn": RemoteAgentSignInReadParamsSchema,
   "chats.list": EmptyParams,
+  "chats.queue": z.strictObject({ chatId: uuid }),
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),
   "chats.summariesForFolder": z.strictObject({ excludeChatId: uuid.optional() }),
   "messages.search": RemoteMessageSearchParamsSchema,
