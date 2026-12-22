@@ -9,7 +9,7 @@ import { assets, environment, execute, here, prepared, revisions } from "./build
 import { chatIds, marker, navigation } from "./history.mjs";
 import { engine, memory, otherApps, power, quiet, removeAttachment } from "./machine.mjs";
 import { floors, rounds, schedule } from "./summary.mjs";
-import { argumentsFor, cleanupReserveMs, hardStopMs, runTrials } from "./runner.mjs";
+import { argumentsFor, cleanupReserveMs, hardStopMs, known, runTrials } from "./runner.mjs";
 import { assemble, loadSession } from "./session.mjs";
 
 const timeout = 45_000;
@@ -25,8 +25,8 @@ const report = {
   method: { rounds, excludedWarmupsPerBuild: 1, idleMs: 60_000, finalIdleMs: 300_000, hardStopMs, entries: 2500, chats: 10,
     cold: "Fresh app, engine and profile per launch. OS file caches are not cleared.",
     startMs: "Launch request to focused window, input and confirmed landing transcript",
-    openMs: "First click on the 2,500-entry chat to its destination frame",
-    switchMs: "Median of ten tab clicks to destination frames, returning to the long chat",
+    openMs: "Choosing the 2,500-entry chat in the header menu, until its newest message is on screen",
+    switchMs: "Median of ten such choices, returning to the long chat",
     idleMiB: "Sum of resident memory across the app and engine process trees after 60 idle seconds, each PID once. Shared pages may count more than once.",
     fiveMinuteMiB: "One descriptive observation at five minutes on each default build’s final round.",
     fixture: "Synthetic history written directly to an isolated database per migration set. Only synthetic navigation and quit preferences are seeded.",
@@ -129,13 +129,16 @@ function trial(session, program, driver, turn) {
     if (realpathSync(actual[0]) !== data || realpathSync(actual[1]) !== join(data, "electron")) throw new Error("Profile mismatch");
     pid = engine(data, independent);
     const appPid = app.process().pid;
+    // A workspace's chats open from its header. The menu is opened first, so only the choice is timed.
     const switchTo = async index => {
       signal.throwIfAborted();
-      const click = await driver.measureSwitch(page, { kind: "chat", id: chatIds[index] }, timeout);
-      if (click.status !== "observed" || !Number.isFinite(click.clickToDestinationFrameMs) || click.clickToDestinationFrameMs < 0)
-        throw new Error("Missing destination frame");
+      await page.locator("[data-session-crumb]").first().click({ timeout });
+      const row = page.locator(`[data-session-row="${chatIds[index]}"]`);
+      await row.waitFor({ timeout });
+      const from = performance.now();
+      await row.click({ timeout });
       await witness(page, index);
-      return click.clickToDestinationFrameMs;
+      return performance.now() - from;
     };
     stage("open long chat");
     partial.openMs = await switchTo(1);
@@ -223,8 +226,9 @@ try {
       if (report.ok) delete report.partial;
     }
   }
-} catch {
+} catch (error) {
   report.ok = false;
+  report.problem ??= known(error);
   if (signal.aborted) stage("interrupted");
 } finally {
   awake?.kill();
