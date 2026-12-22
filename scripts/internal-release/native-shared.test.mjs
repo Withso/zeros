@@ -251,11 +251,35 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, insta
     expect(result(await remove(run.running(first).find(entry => entry.turnId === removed.turnId).operationId))).toEqual({ removed: false });
     expect(result(await second.read("chats.queue", dest, { chatId })).waiting).toEqual([]);
     mark("lateActions");
+    const waiting = await other.operate("AGENT_PROMPT", dest, { chatId, prompt: "revoked while waiting" });
+    const eligible = await first.operate("AGENT_PROMPT", dest, { chatId, prompt: "still allowed" });
+    for (const reply of [waiting, eligible]) expect(reply).toMatchObject({ ok: true, result: { state: "queued" } });
+    expect(result(await second.read("chats.queue", dest, { chatId })).waiting).toMatchObject([
+      { sender: { accountId: other.accountId, operationId: waiting.operationId } },
+      { sender: { accountId: firstId, operationId: eligible.operationId } },
+    ]);
+    const calls = host.model.seen.context.length;
     plane.publish({ members: [members[0]] });
     await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === removed.turnId && e.stopReason === "cancelled"), limit).toBe(true);
     expect((await other.answer(pending)).ok).toBe(false);
     expect((await other.read("workspace.list")).ok).toBe(false);
     mark("removal");
+    const messages = id => first.events().filter(e => e.kind === "message" && e.operationId === id);
+    await expect.poll(() => messages(waiting.operationId).map(e => e.state), limit).toEqual(["queued", "dropped"]);
+    const next = () => run.running(first).find(e => e.operationId === eligible.operationId);
+    await expect.poll(next, limit).toMatchObject({ sender: { accountId: firstId } });
+    await expect.poll(() => second.events().some(e => e.kind === "permission" && e.turnId === next().turnId), limit).toBe(true);
+    await run.stop(next().turnId);
+    await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === next().turnId), limit).toBe(true);
+    expect(messages(waiting.operationId).map(e => e.state)).toEqual(["queued", "dropped"]);
+    expect(messages(eligible.operationId).map(e => e.state)).toEqual(["queued", "running"]);
+    expect(result(await first.read("chats.queue", dest, { chatId })).waiting).toEqual([]);
+    const entries = result(await second.read("messages.window", dest, { chatId })).entries;
+    const users = entries.filter(entry => entry.kind === "user");
+    expect(users.some(row => row.sender?.operationId === waiting.operationId)).toBe(false);
+    expect(users.filter(row => row.sender?.operationId === eligible.operationId)).toHaveLength(1);
+    expect(host.model.seen.context).toHaveLength(calls + 1);
+    mark("waitingRemoval");
   } finally {
     let failed = false;
     for (const device of devices) try { device.close(); } catch { failed = true; }
