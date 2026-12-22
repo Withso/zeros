@@ -257,7 +257,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "workspaceRevision" | "operationCatalog">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */

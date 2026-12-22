@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import type { RemoteChatEvent } from "../remote-transcripts";
 import { setRemoteRouter } from "../remote-router";
 import { bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
@@ -85,6 +86,13 @@ function setup() {
     bridge.apply({ kind: "event", hostId: HOST, stream: STREAM(stream), seq: sent, order: { bootId: BOOT, sequence: sent + 1 },
       event: { workspaceId: WS, chatId, turnId: TURN(turn), ...body } });
   };
+  /** What a host with `authority` says of a person's message. It records the prompt in the step that gives it to an agent. */
+  const message = (turn: number | null, value: string, state: "queued" | "running" | "dropped") => {
+    const sender = { accountId: null, controllerId: id(6, 3), operationId: id(7, 1), name: null };
+    if (state === "running") record(turn!, { kind: "user", text: value });
+    bridge["transcripts"].receive(HOST, { kind: "message", workspaceId: WS, chatId: CHAT, operationId: sender.operationId, turnId: turn === null ? null : TURN(turn), sender, text: value, state } as RemoteChatEvent);
+  };
+  const paused = (value: unknown) => bridge["transcripts"].receive(HOST, { kind: "queue", workspaceId: WS, chatId: CHAT, paused: value } as RemoteChatEvent);
   /** Holds every answer back until the returned function is called; the host has read it already. */
   const slow = () => {
     let release!: () => void;
@@ -98,7 +106,7 @@ function setup() {
     sync();
     return show(chatId);
   };
-  return { bridge, client, read, resync, sync, record, say, slow, show, afresh };
+  return { bridge, client, read, resync, sync, record, say, message, paused, slow, show, afresh };
 }
 const text = (value: string) => ({ kind: "text", text: value });
 const chunk = (messageId: string, value: string) => ({ kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId, text: value } });
@@ -240,6 +248,59 @@ it("shows the prompt of a turn another device started, from one read of what is 
   host.say(2, done);
   expect((await host.show()).at(-1)).toMatchObject({ text: "Sure, done" });
   expect(host.read).toHaveBeenCalledOnce();
+});
+
+it("shows a message as it starts, without a read, and nothing for one that waits", async () => {
+  const host = setup();
+  host.message(1, "first", "running");
+  host.say(1, text("Sure"));
+  await host.show();
+  host.message(null, "second", "queued");
+  host.message(null, "third", "queued");
+  host.paused({ reason: "away" });
+  host.paused(null);
+  host.message(null, "third", "dropped");
+  expect(content(await host.show())).toEqual([{ id: `${prefix}1`, text: "first" }, { id: `${prefix}2`, text: "Sure" }]);
+  host.message(1, "and quickly", "running");
+  host.say(1, text("On it"));
+  host.say(1, done);
+  host.message(2, "second", "running");
+  expect((await host.show()).at(-1)).toMatchObject({ role: "user", id: `${prefix}6`, text: "second" });
+  host.say(2, text("Done"));
+  const live = await host.show();
+  expect(host.read).toHaveBeenCalledOnce();
+  expect(content(live)).toEqual(content(await host.afresh()));
+  expect(content(live).map(row => row.text)).toEqual(["first", "Sure", "and quickly", "On it", "second", "Done"]);
+});
+
+it("places a message that starts while the history is being read", async () => {
+  const host = setup();
+  host.message(1, "first", "running");
+  const release = host.slow();
+  const early = host.show();
+  await vi.waitFor(() => expect(host.read).toHaveBeenCalled());
+  host.message(null, "second", "queued");
+  host.say(1, text("Sure"));
+  host.message(1, "and quickly", "running");
+  host.say(1, done);
+  host.message(2, "second", "running");
+  host.say(2, text("Done"));
+  release();
+  await early;
+  const live = await host.show();
+  expect(host.read).toHaveBeenCalledOnce();
+  expect(content(live)).toEqual(content(await host.afresh()));
+});
+
+it("reads the history when a turn ended without saying so", async () => {
+  const host = setup();
+  host.message(1, "first", "running");
+  await host.show();
+  host.record(1, { kind: "done", stopReason: "interrupted" });
+  host.message(2, "second", "running");
+  host.say(2, text("Done"));
+  expect(content(await host.show())).toEqual([{ id: `${prefix}1`, text: "first" }, { id: `${prefix}3`, text: "second" }, { id: `${prefix}4`, text: "Done" }]);
+  expect(host.read).toHaveBeenCalledTimes(2);
 });
 
 it("reads the history again after a gap, a new snapshot or a change of access, but not after a replay", async () => {
