@@ -39,6 +39,7 @@ const REFUSALS: Record<string, string> = {
 };
 
 export const CHATS_OFFLINE = "Offline. Connect to see its chats.";
+export const FILES_OFFLINE = "Offline. Connect to see its files.";
 export const NOT_CONNECTED = "Connect to that computer first.";
 export const TOO_LONG = "That message is too long to send to another computer.";
 export const DEFAULT_MODEL = "Default model";

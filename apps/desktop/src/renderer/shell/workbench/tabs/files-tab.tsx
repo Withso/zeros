@@ -41,6 +41,8 @@ import { selectActiveFolder, useWorkspaceDispatch, useWorkspaceStore } from "@/r
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
+import { FILES_OFFLINE } from "@/renderer/features/remote-hosts/remote-chat-words";
+import { useRemoteComputerOffline } from "@/renderer/features/remote-hosts/remote-computer-expired";
 import { useGitRefreshKey } from "../../use-git-refresh-key";
 import { useOpenFileInWorkbench } from "../use-open-file";
 import { createFilesTab, type WorkbenchTab } from "../tab-model";
@@ -89,6 +91,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
   scope,
 }: TabBodyProps) {
   const cwd = useTabOwnerFolder();
+  const offline = useRemoteComputerOffline(cwd);
   // The git target for the Diff view: a real worktree diffs by its id; the
   // read-only Local-main trunk diffs by its repoRoot (matches useSourceTarget).
   const { workspace, project } = useActiveWorkspace();
@@ -346,6 +349,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
                   <EmptyState icon={File}>No files in this workspace</EmptyState>
                 ) : undefined
               }
+              unreadState={offline ? <EmptyState icon={File}>{FILES_OFFLINE}</EmptyState> : undefined}
               initialSelectedPath={tab.filePath}
               selectedPath={treeSelectionMirrorTarget(active, tab.filePath)}
               scrollMemoryKey={JSON.stringify([
