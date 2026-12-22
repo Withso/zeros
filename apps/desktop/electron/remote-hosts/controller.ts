@@ -1509,6 +1509,7 @@ export class RemoteHostController {
           ? { state: "unreachable" as const, cause: started.reason } : reading;
         return this.settle(hostId, settled, generation);
       }
+      this.outlive(hostId, session.principal);
       // Published only now, caught up: nothing hands out a session still syncing.
       this.sessions.set(hostId, session);
       void session.ended.then(reading => {
@@ -1626,6 +1627,19 @@ export class RemoteHostController {
       } catch {
         // Kept for the next settle.
       }
+    }
+  }
+
+  /**
+   * @internal A new grant epoch is a new principal: the host answers no
+   * status, and takes no retry, for a send made under an earlier one. Such a
+   * send reads "may have run", so its owner can put it away. What the host
+   * already said it can't tell stays as it said it.
+   */
+  outlive(hostId: string, principal: RemotePrincipal): void {
+    for (const send of this.uncertain.values()) {
+      if (send.hostId === hostId && send.request && send.request.principal.grantEpoch !== principal.grantEpoch &&
+          send.status !== "unknown" && send.status !== "outcome-unknown") send.status = "may-have-run";
     }
   }
 
