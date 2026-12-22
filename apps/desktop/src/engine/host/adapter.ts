@@ -532,6 +532,8 @@ export class HostAdapter {
     });
   }
 
+  get supportsAuthority(): boolean { return !!this.prompts; }
+
   recoverPrompts(): void {
     this.prompts?.recover();
   }
@@ -2178,7 +2180,7 @@ export class HostAdapter {
     // A saved turn can be stopped while its provider is still opening.
     if (!turn && active?.turnId !== turnId) return { cancelled: false };
     const origin = turn ?? active!;
-    if ((turn && !this.matchesTurn(turn, workspaceId, chatId, target)) || (!this.deps.access &&
+    if ((turn && !this.matchesTurn(turn, workspaceId, chatId, target)) || ((!authority || !this.prompts) && !this.deps.access &&
         (origin.sender.controllerId !== session.controllerId || origin.grantEpoch !== session.grantEpoch)))
       throw new HostFailure("turn-not-owned");
     if (active?.turnId === turnId) this.prompts?.pause(active, this.sender(session, target.repositoryId, operationId));
