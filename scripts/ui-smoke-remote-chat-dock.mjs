@@ -75,6 +75,19 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(back).toHaveCount(0);
   check("A message that came back can be sent again as a new one", (await calls()).slice(-2).join() === "save: Refused by the computer,dismiss");
 
+  await box.fill("Keep going");
+  await drive("ask");
+  const approval = page.locator("[data-permission-card]");
+  await expect(approval).toContainText("pnpm test");
+  await shot("approval");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await expect(approval).toBeVisible();
+  check("Sending a message never answers the approval above it", (await calls()).at(-1) === "save: Keep going");
+  await approval.getByRole("button", { name: /Approve once/ }).click();
+  await expect(approval).toHaveCount(0);
+  check("The approval is answered by its own button", (await calls()).at(-1) === 'answer: {"decision":"allow"}');
+
   await page.goto(`${harnessBase}/harness-remote-chat-dock.html?light`);
   await expect(card).toContainText("Paused by Priya");
   await shot("light");

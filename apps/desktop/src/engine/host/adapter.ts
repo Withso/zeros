@@ -55,7 +55,7 @@ import { WorkspaceLimitReached } from "./host-directory";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
-  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, sessionResponses, type SessionCommand, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
+  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, sessionResponses, type SessionCommand, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName, isHostSessionProvider,
 } from "./operation-params";
 import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
@@ -1758,13 +1758,14 @@ export class HostAdapter {
     }
     if (operation === "chats.queue") {
       if (!this.prompts) return refuse("not-available");
-      const { chatId } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
+      const { chatId, includeChoice } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
       if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
       const current = this.finalCheck(session, "read", target, binding.workspaceId);
       if (!current.ok) return refuse(current.reason);
       const queue = this.prompts.view({ chatId, workspaceId: binding.workspaceId, target });
       const after = this.finalCheck(session, "read", target, binding.workspaceId);
-      return after.ok ? { ok: true, result: queue } : refuse(after.reason);
+      const choice = includeChoice && this.deps.port.setChatMode && isHostSessionProvider(this.deps.port.chatProvider?.(chatId)) && this.deps.port.chatChoice?.(chatId);
+      return after.ok ? { ok: true, result: { ...queue, ...(choice && { choice }) } } : refuse(after.reason);
     }
     if (operation === "messages.window") {
       const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
@@ -2392,6 +2393,7 @@ export class HostAdapter {
       }
       if (saved === "invalid") throw new HostFailure("agent-choice-invalid");
       if (saved !== "saved") throw new HostFailure("agent-choice-unavailable");
+      this.prompts?.announce({ workspaceId, chatId, target });
       return result;
     }
     const { chatId, turnId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;

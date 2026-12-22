@@ -63,6 +63,7 @@ const commands = {
       ...there.mine.filter(item => item.state === "waiting").map(({ operationId, text }) => ({ sender: { ...by(DEVICE, "Arun"), operationId }, text, cut: false })),
     ],
   }),
+  answer: async (_host: string, _answer: unknown, response: unknown) => { there.calls.push(`answer: ${JSON.stringify(response)}`); return ok(); },
   operate: async (_host: string, operation: string) => {
     there.calls.push(operation);
     if (operation === "AGENT_CANCEL") there.paused = { reason: "stopped", by: by(DEVICE, "Arun") };
@@ -82,6 +83,16 @@ const fixture = {
   away() { there.paused = { reason: "away" }; bridge.queues.changed(HOST); },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
+  ask() {
+    const at = { workspaceId: WORKSPACE, chatId: CHAT, turnId: TURN };
+    bridge.apply({
+      kind: "sync", hostId: HOST, stream: id(20), seq: 0, mode: "resynced",
+      snapshot: {
+        order: { bootId: id(21), sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+      },
+      requests: [{ ...at, kind: "permission", requestId: id(22), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "Run command: pnpm test" }],
+    });
+  },
   drop() { there.failed = [{ operationId: id(12), text: "Refused by the computer" }]; bridge.apply({ kind: "prompts", ...chat, ...view() }); },
   sent() { there.mine = []; bridge.apply({ kind: "prompts", ...chat, ...view() }); },
 };

@@ -18,6 +18,18 @@ The command builds and installs one signed standalone release in a temporary hom
 
 Share only the single JSON line. A successful run has `ok`, `cleaned` and every value under `checks` set to true. A false check failed or was never reached. `checks.terminal` verifies that an untrusted member gets no terminal, on any system. The runner stops the test after 13 minutes to leave time for cleanup.
 
+## Installed host operations on macOS, Windows or Linux
+
+Use the same prerequisites and disposable account as the shared-host check above. Set `ZEROS_TEST_OPENCODE_ARCHIVE` to the absolute path of the matching pinned archive for an offline run. Otherwise the test invokes the existing pinned OpenCode installer. Run from the checkout root.
+
+```sh
+node scripts/internal-release/native-c.mjs
+```
+
+This builds a signed standalone release and runs it through the application service over a loopback Relay. The fixture owns the checkout, Git server, peers and signed personal directory. It records the two devices’ full-terminal and untracked-file consent in the disposable profile while the host is stopped. It runs real OpenCode with a local scripted model and approves only the expected fixture commands. The test kills its own host during a script, checks the captured process tree, restarts the host and checks the original run ID.
+
+Share only the single JSON line. A successful run has `ok: true`, `cleaned: true` and every entry in `checks` true. A false entry failed or was not reached. The separate `ssh` field is true only after an unknown key was refused and a clone succeeded against a temporary loopback OpenSSH server. It says `"not available"` when the system server binary is missing. The runner never enables an OS service or changes account SSH settings. An installed server that fails to start or clone fails the run. The controller stops the run after 13 minutes to leave time for cleanup.
+
 ## Ubuntu
 
 **This requests a real reboot.** Run the controller from a separate machine. Provide a preconfigured SSH alias for an administrator with noninteractive sudo and a pinned host key, a different unprivileged disposable account with no sessions, the guest checkout and Node executable, and the expected guest machine ID. The guest needs systemd, loginctl, a writable user manager and the [Linux terminal prerequisites](../../apps/desktop/src/engine/host/terminal-proof.md). The checkout and builder must be available to the test user after reboot.
