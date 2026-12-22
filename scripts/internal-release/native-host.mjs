@@ -100,25 +100,24 @@ function build() {
   const release = (version, dest, extra) => run(process.execPath, ["scripts/build-internal-release.mjs", version, dest, ...extra], 0,
     { input: key.export({ type: "pkcs8", format: "pem" }) });
   release("1", first, ["--standalone"]);
-  if (!windows) {
-    release("2", second, []);
-    // A validly signed candidate whose service refuses startup exercises the real rollback.
-    mkdirSync(third);
-    const payload = JSON.parse(json(join(second, "release.json")).payload);
-    payload[3] = 3;
-    for (const file of payload[4]) {
-      const original = readFileSync(join(second, file.name));
-      const refuse = 'if (process.argv.slice(2,5).join(" ") === "host service start") process.exit(1);\n';
-      const bytes = file.name === "zeros.cjs" ? Buffer.from(original.toString().replace(/^#![^\n]*\n/, line => line + refuse)) : original;
-      writeFileSync(join(third, file.name), bytes);
-      file.bytes = bytes.length;
-      file.digest = createHash("sha256").update(bytes).digest("hex");
-    }
-    const text = JSON.stringify(payload);
-    writeFileSync(join(third, "release.json"), JSON.stringify({ payload: text, signature: sign(null, Buffer.from(text), key).toString("base64url") }));
-    assert.equal(JSON.parse(run(process.execPath, [join(third, "zeros.cjs"), "host", "doctor", "--json"])).git, true);
-    run(process.execPath, [join(third, "zeros.cjs"), "host", "service", "start"], 1);
+  release("2", second, []);
+  // A validly signed candidate whose service refuses startup exercises the real rollback.
+  mkdirSync(third);
+  const payload = JSON.parse(json(join(second, "release.json")).payload);
+  payload[3] = 3;
+  for (const file of payload[4]) {
+    const original = readFileSync(join(second, file.name));
+    const refuse = 'if (process.argv[2] === "host" && process.argv[3] === "service" && ["start", "run"].includes(process.argv[4])) { process.exitCode = 73; return; }\n';
+    const bytes = file.name === "zeros.cjs" ? Buffer.from(original.toString().replace(/^#![^\n]*\n/, line => line + refuse)) : original;
+    writeFileSync(join(third, file.name), bytes);
+    file.bytes = bytes.length;
+    file.digest = createHash("sha256").update(bytes).digest("hex");
   }
+  const text = JSON.stringify(payload);
+  writeFileSync(join(third, "release.json"), JSON.stringify({ payload: text, signature: sign(null, Buffer.from(text), key).toString("base64url") }));
+  assert.equal(JSON.parse(run(process.execPath, [join(third, "zeros.cjs"), "host", "doctor", "--json"])).git, true);
+  for (const [verb, ...flags] of [["start"], ["run"], ["run", "--detached"]])
+    run(process.execPath, ["--no-global-search-paths", join(third, "zeros.cjs"), "host", "service", verb, "--profile", profile, ...flags], 73);
   return first;
 }
 
@@ -145,21 +144,24 @@ function initialCheckout() {
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture");
 }
 
+export async function connect(controller, hostId) {
+  let last;
+  try {
+    return await wait(async () => {
+      last = await controller.connect(hostId);
+      if (!last.ok && last.reading.state !== "unreachable") requireSuccess(last);
+      return last.ok && last.session;
+    });
+  } catch (error) {
+    if (!(error instanceof Refused) && last && !last.ok) requireSuccess(last);
+    throw error;
+  }
+}
+
 export async function terminal(controller, hostId, checkout) {
-  let session;
   try {
     mark("connect");
-    let last;
-    try {
-      session = await wait(async () => {
-        last = await controller.connect(hostId);
-        if (!last.ok && last.reading.state !== "unreachable") requireSuccess(last);
-        return last.ok && last.session;
-      });
-    } catch (error) {
-      if (!(error instanceof Refused) && last && !last.ok) requireSuccess(last);
-      throw error;
-    }
+    const session = await connect(controller, hostId);
     mark("workspace");
     const created = await session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
     requireSuccess(created);
@@ -177,6 +179,7 @@ export async function terminal(controller, hostId, checkout) {
     mark("terminal close");
     requireSuccess(await session.operate("PTY_KILL", dest, { terminalId }));
     await wait(async () => requireSuccess(await session.read("PTY_LIST", dest)).result?.terminals?.length === 0);
+    return { workspaceId: dest.workspaceId, bootId: session.bootId };
   } finally { controller.shutdown(); }
 }
 
@@ -254,8 +257,9 @@ export async function prepare(enableRelay) {
   }
   const enable = origin => host("service", "enable", ...(windows ? ["--relay", origin] : []), ...(mac ? [] : ["--terminal"]));
   mark("enable");
+  let reconnect;
   if (windows) {
-    await enableRelay({ work, repo, profile, script, secret, enable, serving, terminal });
+    reconnect = await enableRelay({ work, repo, profile, script, secret, enable, serving, terminal });
     summary.terminal = true;
   } else enable();
   mark("service ready");
@@ -263,19 +267,18 @@ export async function prepare(enableRelay) {
   save(record);
   summary.service = true;
   summary.label = "build.zeros.host." + record.before.profileId;
+  return reconnect;
 }
 
-export async function verify(record = json(state)) {
+export async function verify(record = json(state), reconnect) {
   checkOwner(record);
   mark("restored host");
   const before = phase === "same-session" ? record.before : await serving(record.before);
   if (windows) {
     mark("relay reentry");
-    await wait(() => host("invite", "--reentry").includes("invitation"));
+    await reconnect(before);
     summary.relay = true;
-    return;
-  }
-  if (mac) {
+  } else if (mac) {
     mark("external power assertion");
     assert.match(run("/usr/bin/pmset", ["-g", "batt"]), /AC Power/);
     const child = await wait(() => run("/usr/bin/pgrep", ["-P", String(before.pid), "-x", "caffeinate"]).split("\n")[0]);
@@ -287,18 +290,26 @@ export async function verify(record = json(state)) {
     await localTerminal(before);
     summary.terminal = true;
   }
+  const update = (folder, expected) => run(windows ? ps : launcher,
+    [...(windows ? [...prefix, launcher] : []), "update", join(work, folder)], expected);
   mark("service update");
-  run(launcher, ["update", join(work, "second")]);
+  update("second", 0);
   mark("updated host");
   const second = await serving(before);
   assert.match(cli("build-version"), /version 2$/);
+  if (windows) { mark("updated relay"); await reconnect(second); }
   summary.updated = true;
   mark("rollback");
-  run(launcher, ["update", join(work, "third")], 1);
+  assert.match(update("third", 1), /did not start \(exit 73\)/);
   assert.equal(json(join(install, "rejected-build")).version, 3);
   assert.match(cli("build-version"), /version 2$/);
   mark("restored version");
-  await serving(second);
+  const restored = await serving(second);
+  if (windows) {
+    assert.equal(new Set([record.before, before, second, restored].map(host => host.bootId)).size, 4);
+    mark("rollback relay");
+    await reconnect(restored);
+  }
   summary.rolledBack = true;
 }
 

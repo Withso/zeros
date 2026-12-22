@@ -1,6 +1,6 @@
 param([switch]$DisposableWindows, [string]$SessionDriver)
 $ErrorActionPreference = 'Stop'
-$report = [ordered]@{ platform = 'windows'; ok = $false; step = 'arguments' }
+$report = [ordered]@{ platform = 'windows'; ok = $false; step = 'arguments'; updated = $false; rolledBack = $false }
 $user = $null
 $child = $null
 $profile = $null
@@ -38,6 +38,8 @@ function Get-TestFailure {
     foreach ($line in $stream.Result -split '\r?\n') {
       if ($line -cmatch '^ZEROS_NATIVE_STEP=([a-z ]{1,40})$' -and $steps -ccontains $Matches[1]) {
         $report.lastStep = $Matches[1]
+        if ($report.lastStep -eq 'rollback') { $report.updated = $true }
+        if ($report.lastStep -eq 'cleanup') { $report.rolledBack = $true }
       } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,240})$') {
         # The host's reason for refusing the test's own folder, already without its path.
         $report.detail = $Matches[1]
@@ -128,7 +130,7 @@ try {
   $report.step = 'verify restored host'
   [IO.File]::WriteAllText("$signal.returned", 'yes')
   if (!$child.WaitForExit(300000) -or $child.ExitCode -ne 0) { throw 'relay' }
-  $report.relay = $true
+  $report.relay = $report.updated = $report.rolledBack = $true
   $report.step = 'complete'
   $report.ok = $true
 } catch { $report.ok = $false }
