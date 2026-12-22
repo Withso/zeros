@@ -1,3 +1,4 @@
+import { githubDeclined } from "../../../../shared/remote-github-confirmation";
 import { REMOTE_SCRIPT_FAILURES } from "@zeros/protocol/remote-scripts";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 
@@ -37,7 +38,11 @@ export class RemoteRefusedError extends Error {
   }
 }
 
+/** The person answered the system's own GitHub question with Cancel. */
+export class GithubDeclined extends Error {}
+
 export function panelFailure(reason: string) {
+  if (reason === githubDeclined.code) return new GithubDeclined(githubDeclined.message);
   if (Object.hasOwn(REMOTE_SCRIPT_FAILURES, reason)) return new Error(REMOTE_SCRIPT_FAILURES[reason as keyof typeof REMOTE_SCRIPT_FAILURES]);
   if (Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason))
     return new Error(REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]);

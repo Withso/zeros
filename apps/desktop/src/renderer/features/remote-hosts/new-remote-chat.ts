@@ -3,7 +3,10 @@ import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
 import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
-import { confirmNewRemoteChat } from "../../state/remote-new-chats";
+import { confirmNewRemoteChat, newRemoteChoice } from "../../state/remote-new-chats";
+import type { ChatThread } from "../../state/store";
+import type { Action } from "../../state/workspace-store";
+import { fallbackChatTitle } from "../agent/chat-title";
 import { agentFamily } from "../agent/model-catalog";
 import { getDefaultAgentId } from "../settings/default-agent";
 
@@ -31,4 +34,12 @@ export async function createRemoteChat(id: string, agentId: string, title: strin
   if (modeId !== null) await change("AGENT_SET_MODE", { chatId: chat.id, modeId });
   if (modelId !== null) await change("AGENT_SET_MODEL", { chatId: chat.id, modelId });
   confirmNewRemoteChat(id);
+}
+
+/** A new chat's first message: its computer gets the chat, named by that message, before the message itself. */
+export async function startRemoteChat({ id, title: before }: Pick<ChatThread, "id" | "title">, provider: string, text: string, dispatch: (action: Action) => void): Promise<void> {
+  dispatch({ type: "UPDATE_CHAT_SETTINGS", id, updates: { agentId: provider } });
+  const title = fallbackChatTitle(text);
+  await createRemoteChat(id, provider, title, newRemoteChoice(id));
+  if (title) dispatch({ type: "UPDATE_CHAT_TITLE_IF", id, title, expectedTitle: before });
 }

@@ -38,6 +38,7 @@ const REFUSALS: Record<string, string> = {
   uncertain: "No answer came back. The message may have been sent.",
 };
 
+export const WORKSPACES_OFFLINE = "Offline. Connect to see its workspaces.";
 export const CHATS_OFFLINE = "Offline. Connect to see its chats.";
 export const FILES_OFFLINE = "Offline. Connect to see its files.";
 export const NOT_CONNECTED = "Connect to that computer first.";

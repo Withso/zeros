@@ -7,7 +7,7 @@ const other = "22222222-2222-4222-8222-222222222222";
 const machine = { hostId: id, pairing: "first", name: "Studio", connected: true };
 const key = remoteWorkspaceKey({ hostId: id, workspaceId: other });
 const row = { key, pairing: "first", label: "boston", updatedAt: 42, mayShare: false, github: "Acme/Web" as string | null, repository: { key: `${id}:web`, name: "web" } };
-const source = { accountId: "me", organizationId: null, rows: [row], onOpen: () => {} };
+const source = { accountId: "me", organizationId: null, rows: [row], unlisted: false, onOpen: () => {} };
 const projects = [{ id: "other", originUrl: "https://github.com/acme/web-old.git" }, { id: "project", originUrl: "git@github.com:acme/web.git" }, { id: "second", originUrl: "https://github.com/acme/web" }];
 
 it("matches the qualified host and current pairing even with duplicate names", () => {

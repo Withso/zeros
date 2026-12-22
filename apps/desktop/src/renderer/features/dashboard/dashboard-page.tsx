@@ -12,6 +12,7 @@ import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
+import { useRemoteMachines } from "../remote-hosts/remote-workspaces-sync";
 import { DashboardAgentStatusMark, useDashboardAgentStatus } from "./dashboard-agent-status";
 import type { SidebarRowStatus } from "../../shell/sidebar-workspace-row-meta";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
@@ -189,6 +190,7 @@ const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
 const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
 
 export function DashboardPage() {
+  const paired = useRemoteMachines().length > 0;
   const { projects } = useOrganizationProjects();
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
@@ -550,6 +552,7 @@ export function DashboardPage() {
       )}
       {count === 0 ? (
         <DashboardEmptyState
+          paired={paired}
           archive={preferences.archive}
           includesArchives={preferences.archive !== "active"}
           archivesComplete={archiveCompleteForOwner}

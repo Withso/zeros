@@ -5,12 +5,16 @@ import { useInternalFeatureActive } from "../../features/settings/internal-featu
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import type { PanelActions } from "../../platform/bridge/remote-panel-actions";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { panelFailure, REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
+import { GithubDeclined, panelFailure, REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { gitPull, gitPush, type Workspace } from "../../platform/git";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
-import { useWorkspaceStore } from "../../state/store";
-import { useIsNewRemoteChat } from "../../state/remote-new-chats";
+import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
+import { newRemoteChoice, useIsNewRemoteChat } from "../../state/remote-new-chats";
+import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
+import { agentForNewChat, readyAgents, startRemoteChat } from "../../features/remote-hosts/new-remote-chat";
+import { useRemoteAgents } from "../../features/remote-hosts/remote-chat-controls";
+import { noAgentReady, refusalText } from "../../features/remote-hosts/remote-chat-words";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkspaceBranchLabel, renameCheckedOutBranch, useCheckedOutBranch } from "../conversation/workspace-branch-label";
@@ -42,9 +46,10 @@ async function readCheckout(host: PanelActions): Promise<Checkout> {
   const [{ github, may }, push, fetch, merge, rename, { changed }, status, { commits }, counts] = await Promise.all([
     host.access(), host.supports("git.push", 2), host.supports("git.fetch", 2), host.supports("git.merge", 2),
     host.supports("git.renameBranch", 1), host.read<{ changed: boolean }>("git.hasChanges"),
-    host.read<{ operation?: unknown; files: { index: string; worktree: string }[] }>("git.status", { includeOperation: true }),
-    host.read<{ commits: { sha: string }[] }>("git.log", { limit: 1 }),
-    host.read<{ all: number }>("git.changeCounts"),
+    host.read<{ operation?: unknown; files: { index: string; worktree: string }[] }>("git.status", { includeOperation: true }).catch(() => ({ operation: undefined, files: [] })),
+    host.read<{ commits: { sha: string }[] }>("git.log", { limit: 1 }).catch(() => ({ commits: [] })),
+    // Too many to count is more than none: Push asks GitHub first, and then has nothing to send.
+    host.read<{ all: number }>("git.changeCounts").catch(() => ({ all: 1 })),
   ]);
   const { publication } = host, known = !!github && publication.project === github;
   // Until this computer has asked GitHub, a branch with work of its own counts as unpublished.
@@ -73,16 +78,23 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
     useCallback(listener => live && chat && queues ? queues.subscribe(chat, listener) : () => {}, [live, chat, queues]),
     () => !!chat && !!queues?.view(chat)?.turnId, () => false,
   );
+  // An unsent chat gets its agent as its message box would choose it.
+  const thread = useWorkspaceStore(s => isNew ? s.chats.find(row => row.id === chat) : undefined);
+  const hostId = (chat && parseRemoteScopedId(chat)?.hostId) ?? "", agents = useRemoteAgents(live && isNew ? hostId : null);
+  const starter = isNew ? agentForNewChat(readyAgents(agents), thread?.agentId ?? null) : null;
+  const dispatch = useWorkspaceDispatch(), sessions = useOptionalAgentSessions();
   const claimed = useWorkspaceGitActionClaim(id);
   const refresh = useGitRefreshKey(path, id, !!live);
   const checked = useCheckedOutBranch(path, id, !!live && !hover);
   const [checkout, setCheckout] = useState<Checkout & { scope: typeof scope }>();
   useEffect(() => {
     if (!live || !bridge) return;
-    let current = true;
-    // A read that fails changes nothing: the last known action stays, and other access makes it wait for the next answer.
-    void Promise.resolve().then(() => readCheckout(bridge.panelHost(id))).then(next => { if (current) setCheckout({ ...next, scope }); }, () => {});
-    return () => { current = false; };
+    let current = true, tries = 0, timer: ReturnType<typeof setTimeout> | undefined;
+    // A read that fails changes nothing: the last known action stays, and it is asked for again a few times.
+    const read = () => void Promise.resolve().then(() => readCheckout(bridge.panelHost(id))).then(next => { if (current) setCheckout({ ...next, scope }); },
+      () => { if (current && ++tries < 4) timer = setTimeout(read, 2_000); });
+    read();
+    return () => { current = false; clearTimeout(timer); };
   }, [live, bridge, id, scope, refresh, working]);
   if (!enabled) return null;
   const access = live && checkout?.scope === scope ? checkout : null;
@@ -96,11 +108,12 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
     if (working) return AGENT_WORKING_REASON;
     if (!access) return undefined;
     if (action === "resolve" || action === "commit")
-      return !access.commit ? "This device needs permission to commit and run an agent." : !chat ? REMOTE_UNSUPPORTED_MESSAGE : undefined;
+      return !access.commit ? "This device needs permission to commit and run an agent." : !chat ? REMOTE_UNSUPPORTED_MESSAGE
+        : isNew && agents && !starter ? noAgentReady(bridge?.host(hostId)?.name ?? "that computer") : undefined;
     if (!access.publish) return "This computer needs a GitHub repository and permission to publish.";
     if (action === "pull") return !access.pull ? panelFailure("capability-not-granted").message : !access.merge ? REMOTE_UNSUPPORTED_MESSAGE : undefined;
   };
-  const reason = refusal(), unavailable = !access || !!reason;
+  const reason = refusal(), unavailable = !access || !!reason || (isNew && !starter && (action === "commit" || action === "resolve"));
   const send = async () => {
     if (unavailable || !action || !bridge || bridge.accessKey(id) !== scope || !bridge.connected(id)) return;
     const prompt = action === "commit" ? "commit-and-push" : action === "resolve" ? "resolve" : null;
@@ -110,14 +123,18 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
       if (prompt) {
         const parsed = chat && parseRemoteScopedId(chat);
         if (!chat || !parsed || remoteWorkspaceKey(parsed) !== id) return;
-        await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(),
-          text: buildActionPrompt(prompt, { baseBranch: workspace.baseBranch, commitOnly: true })!,
-          ...bridge.queues.view(chat)?.choice });
+        const text = buildActionPrompt(prompt, { baseBranch: workspace.baseBranch, commitOnly: true })!;
+        const choice = isNew ? newRemoteChoice(chat) : bridge.queues.view(chat)?.choice;
+        if (isNew && thread && starter) {
+          await startRemoteChat(thread, starter.provider, text, dispatch);
+          void sessions?.hydrateChat(chat).catch(() => {});
+        }
+        await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(), text, ...choice });
       } else if (action === "push") await gitPush({ workspaceId: id });
       else await gitPull({ workspaceId: id });
     } catch (error) {
-      if (showPendingChange(error, id, action === "pull" ? "Pull" : "Push")) return;
-      toast.error(error instanceof Error ? error.message : REMOTE_UNSUPPORTED_MESSAGE);
+      if (error instanceof GithubDeclined || showPendingChange(error, id, action === "pull" ? "Pull" : "Push")) return;
+      toast.error(error instanceof RemoteRefusedError ? refusalText(error.reason) : error instanceof Error ? error.message : REMOTE_UNSUPPORTED_MESSAGE);
     } finally {
       releaseWorkspaceGitAction(claim);
       triggerGitRefresh(id);
@@ -132,6 +149,6 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
       <Tooltip label={reason}>
         <Button loading={claimed?.kind === action} aria-disabled={unavailable || undefined} onClick={() => void send()}><control.Icon />{control.label}</Button>
       </Tooltip>
-    ) : <UnavailableCreatePrButton reason={offline ?? REMOTE_UNSUPPORTED_MESSAGE} />}
+    ) : (checkout || offline) && <UnavailableCreatePrButton reason={offline ?? REMOTE_UNSUPPORTED_MESSAGE} />}
   </>;
 }
