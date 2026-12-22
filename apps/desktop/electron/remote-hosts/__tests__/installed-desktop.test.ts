@@ -99,7 +99,8 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
         const { link } = await completeHostedSignIn({ ...account, authorizeUrl: (await opened())!, proxyUrl: proxy.url });
         await app!.evaluate(({ app }, url) => { app.emit("open-url", { preventDefault() {} }, url); }, link);
       } finally { await proxy.close(); }
-      await win!.getByText("Home", { exact: true }).first().waitFor({ timeout: 90_000 });
+      // A new account has no workspaces yet, so there is no Home to open.
+      await win!.getByText("My workspaces").first().waitFor({ timeout: 90_000 });
     },
     /** Remote is an internal feature: its switch is a stored preference, and main still checks the account's role. */
     async turnOnRemote() {

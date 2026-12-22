@@ -50,7 +50,11 @@ export function reserveMacProfile({ data, project, env }) {
       const current = lstatSync(path, { bigint: true });
       assert(current.isDirectory() && current.dev === identity.dev && current.ino === identity.ino);
     }
-    for (const { path } of owned) rmSync(path, { recursive: true });
+    for (const { path } of owned) {
+      // Managed agent runtimes are installed read-only.
+      execFileSync("chmod", ["-R", "u+w", path], { stdio: "ignore" });
+      rmSync(path, { recursive: true });
+    }
   };
   try {
     for (const path of [data, dirname(project), join(home, "zeros-dev-_installed." + slug), join(home, "Library", "Logs", name)]) {

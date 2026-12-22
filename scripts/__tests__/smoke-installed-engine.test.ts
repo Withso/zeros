@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +89,10 @@ describe("installed Mac engine rehearsal", () => {
     expect(existsSync(fixture.data)).toBe(true);
     expect(() => reserveMacProfile(fixture)).toThrow();
     expect(existsSync(fixture.data)).toBe(true);
+    const runtime = join(fixture.data, "runtime");
+    mkdirSync(runtime);
+    writeFileSync(join(runtime, "agent"), "installed");
+    chmodSync(runtime, 0o500);
     release();
     expect(existsSync(fixture.data)).toBe(false);
     expect(readFileSync(join(keep, "old"), "utf8")).toBe("existing");
