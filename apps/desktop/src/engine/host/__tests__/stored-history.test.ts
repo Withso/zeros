@@ -164,3 +164,44 @@ it("sends screenshot labels and project-relative edits from the same tool projec
   expect(rows[1]?.message).toMatchObject({ content: [{ type: "diff", path: "readme", newText: "new" }], locations: [{ path: "readme" }] });
   expect(JSON.stringify(rows)).not.toContain("private");
 });
+
+it("follows a ten-minute turn once per second without resetting, even after a lost reply", () => {
+  vi.useFakeTimers();
+  const { history, events } = connect();
+  let since = tail(history.page(scope, ask, allowed)).cursor;
+  for (let second = 1; second <= 600; second++) {
+    const text = String(second);
+    write(row("answer", { text }));
+    vi.advanceTimersByTime(1000);
+    const change = history.changes(scope, { chatId, since }, allowed);
+    if (!change || "reset" in change) throw new Error("Lost the turn at second " + second);
+    expect(change.rows).toMatchObject([{ msgId: "answer", message: { text } }]);
+    if (second === 550) expect(history.changes(scope, { chatId, since }, allowed)).toEqual(change);
+    since = change.cursor;
+  }
+  expect(events).toHaveLength(600);
+});
+
+it("shortens private paths in errors, subagent notes and mode changes", () => {
+  const { history } = connect();
+  const note = "Could not read /Users/dev/.claude/settings.json in /Users/dev/notes/src";
+  const shown = "Could not read ~/.claude/settings.json in ./src";
+  write(row("error", { kind: "error_notice", severity: "warning", message: note, recoverable: true }),
+    row("sub", { kind: "subagent", marker: "end", subagentId: "s", parentToolId: "t", description: note, summary: note }),
+    row("mode", { kind: "mode_switch", axis: "phase", from: "plan", to: "build", source: "agent", reason: note }));
+  const { rows } = tail(history.page(scope, ask, allowed));
+  expect(rows.map(r => r.message)).toMatchObject([{ message: shown }, { description: shown, summary: shown }, { reason: shown }]);
+});
+
+it("cleans one invalid attachment label or location without losing the rest of the message", () => {
+  const { history } = connect();
+  const toolCallId = "call/" + "x".repeat(200);
+  write(row("shot", { role: "user", attachments: [{ name: "Notes 12:30.png", kind: "image", mimeType: "image/png" }] }),
+    row("edit", { kind: "tool", title: "Edit", toolCallId, status: "completed", updatedAt: 102,
+      locations: [{ path: "../private" }, { path: "readme" }] }));
+  const { rows } = tail(history.page(scope, ask, allowed));
+  expect(rows.map(r => r.message)).toMatchObject([
+    { text: "shot", attachments: [{ name: "Notes 12_30.png", kind: "image" }] },
+    { title: "Edit", toolCallId, locations: [{ path: "readme" }] },
+  ]);
+});

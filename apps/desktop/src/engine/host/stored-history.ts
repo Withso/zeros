@@ -135,7 +135,8 @@ export class StoredChatHistory {
       const start = since === watch.cursor ? watch.changes.length : watch.changes.findIndex(change => change.before === since);
       if (start < 0) return { chatId, reset: true };
       const rows: RemoteHistoryRow[] = [];
-      const changed = watch.changes.slice(start);
+      watch.changes.splice(0, start);
+      const changed = [...watch.changes];
       const last = new Map(changed.map(({ msgId }, i) => [msgId, i]));
       const get = db.prepare(fields + "msg_id = ?");
       let left = budget, cursor = watch.cursor;

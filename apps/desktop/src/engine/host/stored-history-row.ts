@@ -3,30 +3,33 @@ import { REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES, RemoteToolKindSchema } from "@zeros/
 import { RemoteHistoryRowSchema, type RemoteHistoryMessage, type RemoteHistoryRow } from "@zeros/protocol/remote-history";
 import type { PersistedMessageRow } from "../db/messages";
 import { clipped, remoteToolUpdate, type HostPathRoots } from "./agent-updates";
+import { bounded, hostPathProjector } from "./permission-text";
 import type { CredentialTripwire } from "./credential-tripwire";
 
 export type HistoryProtection = Pick<CredentialTripwire, "refresh" | "scan">;
 
 function display(m: AgentMessage, roots: HostPathRoots): RemoteHistoryMessage {
   const turnId = m.turnId;
+  const note = (value: string) => clipped(hostPathProjector(roots)(value), 4096);
   switch (m.kind) {
     case "text":
       return { kind: m.kind, turnId, role: m.role, text: m.redacted || m.retracted ? "" : m.text,
-        attachments: m.redacted || m.retracted ? undefined : m.attachments?.map(({ name, kind }) => ({
-          kind, name: name.split(/[\\/]/).at(-1) || "Attachment",
+        attachments: m.redacted || m.retracted ? undefined : m.attachments?.slice(0, 64).map(({ name, kind }) => ({
+          kind, name: bounded(name.split(/[\\/]/).at(-1)?.replace(/[:\p{Cc}]/gu, "_") || "Attachment", 1024),
         })),
         phase: m.phase, display: m.display, updatedAt: m.updatedAt, durationMs: m.durationMs,
         steeredTurnId: m.steeredTurnId, redacted: m.redacted, retracted: m.retracted, parentToolId: m.parentToolId };
     case "thinking":
       return { kind: m.kind, turnId, text: m.redacted ? "" : m.text, redacted: m.redacted, durationMs: m.durationMs };
     case "tool": {
-      const live = remoteToolUpdate({ sessionUpdate: "tool_call", toolCallId: m.toolCallId, title: m.title,
+      // Live events have shorter ids. Only use their display fields and retain the original id for history.
+      const live = remoteToolUpdate({ sessionUpdate: "tool_call", toolCallId: m.toolCallId.slice(0, 128), title: m.title,
         kind: RemoteToolKindSchema.safeParse(m.toolKind).data, status: m.status,
         locations: m.locations, content: m.resultRetracted ? undefined : m.content, rawInput: m.rawInput,
       }, roots, { running: m.status === "pending" || m.status === "in_progress" });
       if (live?.sessionUpdate !== "tool_call") return { kind: "omitted", turnId };
       const stamp = m.resultRetracted ? null : readQuestionStamp(m.rawOutput);
-      return { kind: m.kind, turnId, title: live.title, toolCallId: live.toolCallId, toolKind: live.kind,
+      return { kind: m.kind, turnId, title: live.title, toolCallId: m.toolCallId, toolKind: live.kind,
         status: m.status, display: m.display, parentToolId: m.parentToolId, updatedAt: m.updatedAt, settledAt: m.settledAt,
         locations: live.locations?.filter(item => !item.path.startsWith("~/") && !/^[a-z][a-z0-9+.-]*:/i.test(item.path)),
         content: live.content?.filter(item => item.type === "text" || (!item.path.startsWith("~/") && !/^[a-z][a-z0-9+.-]*:/i.test(item.path))), todos: live.todos,
@@ -34,12 +37,12 @@ function display(m: AgentMessage, roots: HostPathRoots): RemoteHistoryMessage {
           answers: stamp.answers?.map(({ prompt, value }) => ({ prompt, value })) } : undefined };
     }
     case "mode_switch":
-      return { kind: m.kind, turnId, axis: m.axis, from: m.from, to: m.to, source: m.source, reason: m.reason };
+      return { kind: m.kind, turnId, axis: m.axis, from: m.from, to: m.to, source: m.source, reason: m.reason && note(m.reason) };
     case "subagent":
       return { kind: m.kind, turnId, marker: m.marker, subagentId: m.subagentId, parentToolId: m.parentToolId,
-        description: m.description, summary: m.summary };
+        description: m.description && note(m.description), summary: m.summary && note(m.summary) };
     case "error_notice":
-      return { kind: m.kind, turnId, severity: m.severity, message: m.message, recoverable: m.recoverable };
+      return { kind: m.kind, turnId, severity: m.severity, message: note(m.message), recoverable: m.recoverable };
     default: return { kind: "omitted", turnId };
   }
 }
