@@ -220,6 +220,16 @@ describe("a workspace whose access changed on a connected computer", () => {
   });
 });
 
+it("shows a computer's rows under its organization once that is known", async () => {
+  const { instance } = bridge({ commands: commands({ read: vi.fn(async () => ({ ok: true, result: hostRead("workspace.list", 1) })) }) }), seen = vi.fn();
+  onTestFinished(instance.rows.subscribe(seen));
+  await vi.waitFor(() => expect(instance.rows.view()).toMatchObject([{ organizationId: undefined }]));
+  seen.mockClear();
+  instance.apply({ kind: "hosts", enabled: true, hosts: [{ ...hostView(), organizationId: "org_1" }] });
+  expect(instance.rows.view()).toMatchObject([{ organizationId: "org_1" }]);
+  expect(seen).toHaveBeenCalled();
+});
+
 describe("a chat kept on this device", () => {
   const read = { type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: chatKey, limit: 200 } };
   const saved = { method: "history", messages: [{ id: "0", role: "user", text: "asked" }, { id: "1", role: "agent", text: "answered" }], before: null, shown: [{ msgId: "m1", createdAt: 5 }, { msgId: "m2", createdAt: 6 }] };

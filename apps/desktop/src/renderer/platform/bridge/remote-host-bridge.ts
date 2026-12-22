@@ -640,7 +640,9 @@ export class RemoteHostBridge implements RemoteRouter {
       this.unfollow(hostId);
       this.recovering.delete(hostId);
     }
-    const saves = [...this.hosts.values()].some(host => next.get(host.hostId)?.savesHistory !== host.savesHistory);
+    // Neither is part of the access, and either can come later.
+    const rowsMoved = [...this.hosts.values()].some(host =>
+      next.get(host.hostId)?.savesHistory !== host.savesHistory || next.get(host.hostId)?.organizationId !== host.organizationId);
     this.enabled = message.enabled;
     this.hosts = next;
     this.deps.hostsChanged?.(next.values());
@@ -653,7 +655,7 @@ export class RemoteHostBridge implements RemoteRouter {
       else this.agentLists.forget(hostId);
     }
     for (const hostId of back) this.reread(hostId);
-    if (changed.length || saves) this.rows.hostsChanged(changed);
+    if (changed.length || rowsMoved) this.rows.hostsChanged(changed);
   }
 
   /** This gate-on period ended: nothing more is sent or handed back. */
