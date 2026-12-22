@@ -35,6 +35,7 @@ import {
   useLiveWorkspaces,
   useProjects,
 } from "../../state/use-projects";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { readOnlyWorkspaceForFolder } from "../../state/workspace-history";
 import { useCloudNoCreatorLookup, useCloudReaderLookup } from "../../state/cloud-workspace-creators";
 import { TeamSharingReadOnlyBar } from "../team-sharing-read-only-bar";
@@ -182,7 +183,8 @@ export function ChatDeck({
         if (!chat) return null;
         const historyWorkspace = historyOwners.get(chat.id);
         const reader = !historyWorkspace && isReaderFolder(chat.folder);
-        const readOnly = !!historyWorkspace || reader;
+        // Sending to a paired host goes through its own queue, which the composer does not use yet.
+        const readOnly = !!historyWorkspace || reader || isRemoteDestinationValue(chat.folder);
         const layoutFolder = historyWorkspace?.path ?? chat.folder;
         const layout = layoutsByFolder[layoutFolder] ?? DEFAULT_PANE_LAYOUT;
         const paneId = paneForChat(layout, chat.id);

@@ -66,7 +66,9 @@ import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspac
 import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership, remoteUnavailableError } from "../../platform/bridge/cloud-runtime-wire";
-import { executionIdentities, isRemoteSession, refuseRemoteSession, slotIdentities } from "./remote-session";
+import { executionIdentities, isRemoteSession, readsFromHost, refuseRemoteSession, slotIdentities } from "./remote-session";
+import { remoteFolderForChatId } from "../../state/remote-destination";
+import { remoteRouter } from "../../platform/bridge/remote-router";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
@@ -5969,7 +5971,8 @@ export function AgentSessionsProvider({
       // A remote conversation has no Local transcript, policy slice or queue
       // journal to read. Hydration is passive (open, hover, focus), so it
       // ends quietly; the user-facing refusal belongs to explicit actions.
-      if (isRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return Promise.resolve();
+      const remote = isRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]));
+      if (remote && !readsFromHost(chatId)) return Promise.resolve();
       const existingRequest = hydrateInFlightRef.current.get(chatId);
       if (existingRequest) return existingRequest;
       // Same self-identity guard as reconcileChatMessages above.
@@ -5977,7 +5980,7 @@ export function AgentSessionsProvider({
       // eslint-disable-next-line prefer-const
       request = (async () => {
         // Refresh the device-local policy slice alongside message hydration.
-        void getStore().hydrateChatPolicies(chatId);
+        if (!remote) void getStore().hydrateChatPolicies(chatId);
 
         const slot = getStore().sessions[chatId];
         const cache = transcriptCacheFor(chatId, slot?.cwd);
@@ -5988,7 +5991,7 @@ export function AgentSessionsProvider({
         // blindly trusting the in-memory snapshot, so re-opening shows the latest.
         // Local Personal or organization-local: never a cloud-scoped id or a
         // slot bound to a cloud workspace.
-        const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
+        const localChat = !remote && !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
         const rereads = transcriptRereadsRef.current;
         if (!localChat && rereads.waiting(chatId)) {
           if (!options?.retry) return;
@@ -6055,7 +6058,7 @@ export function AgentSessionsProvider({
         // and mid-respawn requests reject. Park the chat and let the
         // connected-edge drain retry, instead
         // of committing a blank transcript that nothing ever repairs.
-        if (!bridge || (!parseCloudScopedId(chatId) && bridge.status !== "connected")) {
+        if (!bridge || (remote ? !remoteRouter()?.connected(chatId) : !parseCloudScopedId(chatId) && bridge.status !== "connected")) {
           pendingHydratesRef.current.add(chatId);
           return;
         }
@@ -6285,7 +6288,7 @@ export function AgentSessionsProvider({
           resetConversationContext(id);
           continue;
         }
-        if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
+        if (parseCloudScopedId(id) || remoteFolderForChatId(id)) pendingHydratesRef.current.nudge(id);
         if (cloud && catchUp && cloudCatchUpRef.current) {
           // A reconnect may have lost live updates: a streaming chat on screen repairs from the worker's window.
           transcriptRereadsRef.current.streamGap(id);
