@@ -11,7 +11,7 @@ import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir, works
 import { hostDeviceSigner, type HostKeyStore } from "../device-key-store";
 import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
-import { askDirectoryAt, type DirectoryProblem } from "../directory-requests";
+import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type DirectoryProblem } from "../directory-requests";
 import { openHostStateDb } from "../host-db";
 import { HostDirectory } from "../host-directory";
 import { composeHostServices, serveHost, type ComposedHostServices, type HostServeProfile } from "../serve";
@@ -364,6 +364,23 @@ describe("an answer", () => {
     expect(directory.take(answer(question.nonce), question)).toEqual({ ok: false, reason: "wrong-host" });
     expect(directory.refusal("phone")).toBe("directory-required");
   });
+});
+
+it("asks at least every five minutes while it is refused, so a removal is not an hour late afterwards", async () => {
+  vi.useFakeTimers();
+  try {
+    let asked = 0, refused = true;
+    const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
+      async () => { asked++; if (refused) throw new DirectoryNotAnswered(403); return {}; }, { random: () => 1 });
+    requests.start();
+    await vi.advanceTimersByTimeAsync(2 * HOUR);
+    refused = false;
+    const before = asked;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(asked).toBeGreaterThan(before);
+    expect(before).toBeLessThan(40);
+    await requests.stop();
+  } finally { vi.useRealTimers(); }
 });
 
 describe("a personal machine", () => {
