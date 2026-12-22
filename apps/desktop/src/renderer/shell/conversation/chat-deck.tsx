@@ -254,7 +254,7 @@ export function ChatDeck({
                 ) : reader ? (
                   <TeamSharingReadOnlyBar folder={chat.folder} surfaceActive={isActive} />
                 ) : remote && remoteActive ? (
-                  <RemoteChatDock key={chat.id} chatId={chat.id} surfaceActive={isActive} />
+                  <RemoteChatDock key={chat.id} chat={chat} surfaceActive={isActive} />
                 ) : null
               }
             />

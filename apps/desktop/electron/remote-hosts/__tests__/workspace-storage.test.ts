@@ -94,10 +94,11 @@ describe("device prompt queue", () => {
   it("edits in order, durably cancels and claims once across competing clients and restart", async () => {
     const { queue, open } = fixture();
     const next = { operationId: randomUUID(), text: "second" };
-    const edited = { ...draft, text: "edited" };
-    await queue.putUnsent(remote, draft);
+    // An edit names no mode or model, and keeps the ones it was written with.
+    const edited = { ...draft, text: "edited", modeId: "plan", modelId: null };
+    await queue.putUnsent(remote, { ...draft, modeId: "plan", modelId: null });
     await queue.putUnsent(remote, next);
-    await queue.putUnsent(remote, edited);
+    await queue.putUnsent(remote, { ...draft, text: "edited" });
     expect(await open().queue.list(remote)).toEqual([{ ...edited, state: "unsent" }, { ...next, state: "unsent" }]);
     expect(await queue.claimUnsent(remote, next.operationId)).toBeNull();
     expect(await queue.cancelUnsent(remote, draft.operationId)).toBe(true);

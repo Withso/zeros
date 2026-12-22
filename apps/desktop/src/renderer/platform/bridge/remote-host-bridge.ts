@@ -19,6 +19,7 @@ import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
+import { RemoteAgentLists } from "./remote-agent-lists";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { RemoteTranscripts, type RemoteChatEvent } from "./remote-transcripts";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
@@ -67,7 +68,7 @@ export type RemoteHostsMessage =
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
 
-type CallResult = { ok: boolean; started?: false; reason?: string; result?: unknown; operationId?: string };
+type CallResult = { ok: boolean; started?: false; reason?: string; error?: { code: string; message: string }; result?: unknown; operationId?: string };
 
 /** A status lookup's receipt states: whether the host claimed, finished or failed the send, never what it returned. */
 const RECEIPT_STATES = new Set(["unconfirmed", "accepted", "unknown", "outcome-unknown", "succeeded", "failed"]);
@@ -87,6 +88,9 @@ const minimalOutcome = (result: CallResult): CallResult => {
     ...(typeof state === "string" && RECEIPT_STATES.has(state) ? { result: { state } } : {}),
   };
 };
+
+/** A change the host itself refused ends as `failed`, with why beside it. */
+const refusedBy = ({ reason, error }: CallResult) => new RemoteRefusedError(reason === "failed" ? error?.code ?? reason : reason ?? "refused");
 
 /** The main-process commands, by literal name (the preload allowlist reads these call sites). */
 export interface RemoteHostCommands {
@@ -312,6 +316,10 @@ export class RemoteHostBridge implements RemoteRouter {
 
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
+  readonly agentLists = new RemoteAgentLists({
+    connected: hostId => this.live() && !!this.hosts.get(hostId)?.connected,
+    read: hostId => this.agents(hostId, { models: true }),
+  });
   readonly queues = new RemoteChatQueues({
     hostOf: chatKey => chatTarget(chatKey).target.hostId,
     connected: hostId => this.live() && !!this.hosts.get(hostId)?.connected,
@@ -325,13 +333,15 @@ export class RemoteHostBridge implements RemoteRouter {
     },
     waiting: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
-      const queue = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target }, { chatId }))();
+      const asked = await this.connection(target).supports("chats.queue", 2);
+      const queue = (await this.prepareRead("chats.queue", target.hostId, { kind: "workspace", ...target },
+        { chatId, ...("supported" in asked && asked.supported && { includeChoice: true }) }))();
       return queue.chatId === chatId ? queue : null;
     },
     resume: async chatKey => {
       const { target, chatId } = chatTarget(chatKey);
       const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_RESUME_QUEUE", { chatId });
-      if (!answer.ok) throw new RemoteRefusedError(answer.reason ?? "refused");
+      if (!answer.ok) throw refusedBy(answer);
       return answer.result;
     },
     turn: chatKey => {
@@ -344,7 +354,12 @@ export class RemoteHostBridge implements RemoteRouter {
     stop: async (chatKey, turnId) => {
       const { target, chatId } = chatTarget(chatKey);
       const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_CANCEL", { chatId, turnId });
-      if (!answer.ok) throw new RemoteRefusedError(answer.reason ?? "refused");
+      if (!answer.ok) throw refusedBy(answer);
+    },
+    choose: async (chatKey, change) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "modeId" in change ? "AGENT_SET_MODE" : "AGENT_SET_MODEL", { chatId, ...change });
+      if (!answer.ok) throw refusedBy(answer);
     },
   });
 
@@ -450,7 +465,11 @@ export class RemoteHostBridge implements RemoteRouter {
     notifyRemoteRouter();
     promptsMoved();
     for (const hostId of changed) this.terminals.accessChanged(hostId, next.has(hostId));
-    for (const hostId of changed) this.queues.changed(hostId);
+    for (const hostId of changed) {
+      this.queues.changed(hostId);
+      if (next.has(hostId)) this.agentLists.changed(hostId);
+      else this.agentLists.forget(hostId);
+    }
     for (const hostId of back) this.reread(hostId);
   }
 

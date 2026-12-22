@@ -123,6 +123,41 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("what a chat's next message runs with", () => {
+  const announced = (revision: number) => async () => ({ ok: true, result: { operations: [["chats.queue", revision], ["AGENT_SET_MODE", 1], ["AGENT_SET_MODEL", 1]]
+    .map(([operation, revision]) => ({ operation, revision, state: "available" })) } });
+  const answers = (operation: string, params: Record<string, unknown> = {}) => operation === "chats.queue"
+    ? { chatId: CHAT, paused: null, waiting: [], ...(params.includeChoice ? { choice: { modeId: null, modelId: null } } : {}) } : hostRead(operation, 1, params);
+  const setup = (revision: number) => {
+    const read = vi.fn(async (_host: string, operation: string, _to?: unknown, params?: Record<string, unknown>) => ({ ok: true, result: answers(operation, params) }));
+    const operate = vi.fn(async (_host: string, _operation: string, _to: unknown, _params: Record<string, unknown>): Promise<Awaited<ReturnType<RemoteHostCommands["operate"]>>> => ({ ok: true }));
+    const prompts = async () => ({ ok: true, result: { prompts: [], failed: [], deviceId: CHAT } });
+    const { instance } = bridge({ commands: commands({ operations: announced(revision), read, operate, prompts }) });
+    return { instance, operate, reads: () => read.mock.calls.filter(([, operation]) => operation === "chats.queue").map(call => call[3]) };
+  };
+
+  it("is asked for only where the host announces it", async () => {
+    const before = setup(1), now = setup(2);
+    for (const { instance } of [before, now]) instance.queues.subscribe(chatKey, () => {});
+    await vi.waitFor(() => expect(now.instance.queues.view(chatKey)?.choice).toEqual({ modeId: null, modelId: null }));
+    await vi.waitFor(() => expect(before.reads()).toEqual([{ chatId: CHAT }]));
+    expect(now.reads()).toEqual([{ chatId: CHAT, includeChoice: true }]);
+    expect(before.instance.queues.view(chatKey)?.choice).toBeUndefined();
+  });
+
+  it("is changed in that workspace, and a refusal keeps its reason", async () => {
+    const { instance, operate } = setup(2);
+    instance.queues.subscribe(chatKey, () => {});
+    await vi.waitFor(() => expect(instance.queues.view(chatKey)?.choice).toBeDefined());
+    const sent = () => operate.mock.calls.map(([host, operation, , params]) => [host, operation, params]);
+    await instance.queues.choose(chatKey, { modeId: "plan" });
+    await instance.queues.choose(chatKey, { modelId: null });
+    expect(sent()).toEqual([[HOST_A, "AGENT_SET_MODE", { chatId: CHAT, modeId: "plan" }], [HOST_A, "AGENT_SET_MODEL", { chatId: CHAT, modelId: null }]]);
+    operate.mockResolvedValueOnce({ ok: false, reason: "failed", error: { code: "agent-choice-invalid", message: "No" }, operationId: CHAT });
+    await expect(instance.queues.choose(chatKey, { modeId: "default" })).rejects.toMatchObject({ reason: "agent-choice-invalid" });
+  });
+});
+
 describe("the one remote workspace a request names", () => {
   it("is the same in every identity, or the request is refused", () => {
     expect(remoteRequestTarget(getWorkspace)).toMatchObject({ hostId: HOST_A, workspaceId: WS });

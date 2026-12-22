@@ -20,6 +20,9 @@ export type RemotePromptAction =
   | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null }
   | { do: "cancel" | "retry" | "dismiss"; operationId: string };
 
+/** The permission mode and model a chat's next message runs with. Null: the host's own default. */
+export type RemoteChatChoice = NonNullable<RemoteChatQueue["choice"]>;
+
 export interface RemoteQueuedMessage {
   operationId: string;
   text: string;
@@ -45,6 +48,8 @@ export interface RemoteQueueView {
   pausedHere: boolean;
   /** The turn that runs there. */
   turnId: string | null;
+  /** As last known, with what was chosen here since. Undefined where there is nothing to choose. */
+  choice?: RemoteChatChoice;
 }
 
 interface Chat {
@@ -53,6 +58,10 @@ interface Chat {
   device?: DevicePrompts;
   host?: RemoteChatQueue;
   turnId: string | null;
+  choice?: RemoteChatChoice;
+  /** Chosen here, and not yet saved there. */
+  wanted: Partial<RemoteChatChoice>;
+  choosing: boolean;
   view?: RemoteQueueView;
   reading?: Promise<void>;
   again: boolean;
@@ -78,12 +87,13 @@ export class RemoteChatQueues {
     /** The turn the window's stream shows as running. */
     turn(chatKey: string): string | null;
     stop(chatKey: string, turnId: string): Promise<unknown>;
+    choose(chatKey: string, change: Partial<RemoteChatChoice>): Promise<unknown>;
   }) {}
 
   subscribe(chatKey: string, listener: () => void): () => void {
     let chat = this.chats.get(chatKey);
     if (!chat) {
-      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey) };
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false };
       this.chats.set(chatKey, chat);
       void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
@@ -123,6 +133,37 @@ export class RemoteChatQueues {
     void this.read(chatKey, chat);
   }
 
+  /** Saves the mode or model for the chat's next message. Of several made quickly, only the last is sent. */
+  async choose(chatKey: string, change: Partial<RemoteChatChoice>): Promise<void> {
+    const chat = this.chats.get(chatKey);
+    if (!chat?.choice || !this.deps.connected(chat.hostId)) return;
+    this.show(chat, { wanted: { ...chat.wanted, ...change } });
+    if (chat.choosing) return;
+    chat.choosing = true;
+    const failures: unknown[] = [];
+    for (;;) {
+      const [next] = Object.entries(chat.wanted) as [keyof RemoteChatChoice, string | null][];
+      if (!next) break;
+      const [kind, value] = next;
+      let saved = false;
+      try {
+        await this.deps.choose(chatKey, { [kind]: value });
+        saved = true;
+      } catch (error) {
+        failures.push(error);
+      }
+      const { [kind]: newest, ...rest } = chat.wanted;
+      this.show(chat, {
+        wanted: newest === value ? rest : chat.wanted,
+        ...(saved && chat.choice && { choice: { ...chat.choice, [kind]: value } }),
+      });
+      // Also discards a read that began before this was saved.
+      void this.read(chatKey, chat);
+    }
+    chat.choosing = false;
+    if (failures.length) throw failures[0];
+  }
+
   /** What main says this device keeps. */
   device(chatKey: string, value: unknown): void {
     const device = DevicePromptsSchema.safeParse(value);
@@ -160,15 +201,17 @@ export class RemoteChatQueues {
       while (chat.again) {
         chat.again = false;
         const host = await this.deps.waiting(chatKey).catch(() => null);
-        if (!chat.again && this.deps.connected(chat.hostId)) this.show(chat, { host: host ?? undefined });
+        if (!chat.again && this.deps.connected(chat.hostId)) this.show(chat, { host: host ?? undefined, choice: host?.choice });
       }
     })().finally(() => { chat.reading = undefined; });
   }
 
-  private show(chat: Chat, change: Pick<Chat, "device"> | Pick<Chat, "host"> | Pick<Chat, "turnId">): void {
+  private show(chat: Chat, change: Partial<Pick<Chat, "device" | "host" | "turnId" | "choice" | "wanted">>): void {
     Object.assign(chat, change);
     if (!chat.device) return;
-    const view = merge(chat.device, chat.host, chat.turnId);
+    const view: RemoteQueueView = {
+      ...merge(chat.device, chat.host, chat.turnId), ...(chat.choice && { choice: { ...chat.choice, ...chat.wanted } }),
+    };
     if (JSON.stringify(view) === JSON.stringify(chat.view)) return;
     chat.view = view;
     for (const listener of [...chat.listeners]) listener();

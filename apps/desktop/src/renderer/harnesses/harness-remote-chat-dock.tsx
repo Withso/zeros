@@ -3,18 +3,20 @@ import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 import { createRoot } from "react-dom/client";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
+import type { RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
-import type { RemotePromptAction } from "../platform/bridge/remote-chat-queues";
+import type { RemoteChatChoice, RemotePromptAction } from "../platform/bridge/remote-chat-queues";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../platform/bridge/remote-router";
+import type { ChatThread } from "../state/store";
 import { Toaster } from "../shared/ui/primitives/elements";
 
 const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
 const [HOST, WORKSPACE, CHAT, DEVICE, TURN, PRIYA] = [1, 2, 3, 4, 5, 6].map(id) as [string, string, string, string, string, string];
 const chat = { hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT };
-type Saved = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting" };
+type Saved = { operationId: string; text: string; state: "unsent" | "uncertain" | "waiting"; modeId?: string | null; modelId?: string | null };
 const by = (controllerId: string, name: string | null) => ({ accountId: id(100), controllerId, name });
 
 const there = {
@@ -23,6 +25,8 @@ const there = {
   hers: [{ operationId: id(10), text: "Add tests for the retry" }],
   mine: [{ operationId: id(11), text: "Then update the changelog", state: "waiting" }] as Saved[],
   failed: [] as { operationId: string; text: string }[],
+  refuseChoice: false,
+  choice: { modeId: null, modelId: "opus" } as RemoteChatChoice,
   calls: [] as string[],
 };
 const view = () => ({ prompts: there.mine, failed: there.failed, deviceId: DEVICE });
@@ -32,7 +36,7 @@ const hosts = (): RemoteHostView[] => [{
 }];
 
 function act(action: RemotePromptAction) {
-  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}` : ""}`);
+  there.calls.push(`${action.do}${"text" in action ? `: ${action.text}${action.modeId === undefined ? "" : ` (${action.modeId}, ${action.modelId})`}` : ""}`);
   if (action.do === "save") {
     const saved = there.mine.find(item => item.operationId === action.operationId);
     if (saved) saved.text = action.text;
@@ -45,6 +49,16 @@ function act(action: RemotePromptAction) {
   return view();
 }
 
+const agents: RemoteAgentsList = {
+  checkedAt: 1,
+  agents: [{
+    provider: "claude", installed: { version: "2.1.0", supported: true }, runtime: { source: "installed", version: "2.1.0", supported: true },
+    signIn: "signed-in", allowed: true, unavailable: [],
+    models: [{ id: "opus", name: "Opus 5.6" }, { id: "sonnet", name: "Sonnet 5.6" }],
+    permissionModes: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
+  }],
+};
+
 const ok = async (result?: unknown) => ({ ok: true, result });
 const commands = {
   list: async () => ({ enabled: true, hosts: hosts() }),
@@ -53,19 +67,28 @@ const commands = {
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
   } }),
   operations: async () => ok({
-    operations: ["chats.queue", "AGENT_CANCEL", "AGENT_RESUME_QUEUE"].map(operation => ({ operation, revision: 1, state: "available" })),
+    operations: ["chats.queue", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL"].map(operation => ({
+      operation, revision: operation === "chats.queue" ? 2 : 1, state: "available",
+    })),
   }),
   prompts: async (_chat: unknown, action: RemotePromptAction) => ok(act(action)),
-  read: async () => ok({
-    chatId: CHAT, paused: there.paused,
+  read: async (_host: string, operation: string) => ok(operation === "agents.list" ? agents : {
+    chatId: CHAT, choice: there.choice, paused: there.paused,
     waiting: [
       ...there.hers.map(({ operationId, text }) => ({ sender: { ...by(PRIYA, "Priya"), operationId }, text, cut: false })),
       ...there.mine.filter(item => item.state === "waiting").map(({ operationId, text }) => ({ sender: { ...by(DEVICE, "Arun"), operationId }, text, cut: false })),
     ],
   }),
   answer: async (_host: string, _answer: unknown, response: unknown) => { there.calls.push(`answer: ${JSON.stringify(response)}`); return ok(); },
-  operate: async (_host: string, operation: string) => {
-    there.calls.push(operation);
+  operate: async (_host: string, operation: string, _to: unknown, params: { modeId?: string; modelId?: string | null }) => {
+    const { modeId, modelId } = params;
+    const chosen = operation === "AGENT_SET_MODE" ? { modeId } : operation === "AGENT_SET_MODEL" ? { modelId } : null;
+    there.calls.push(chosen ? `${operation}: ${JSON.stringify(chosen)}` : operation);
+    if (chosen && there.refuseChoice) return { ok: false, reason: "failed", error: { code: "agent-choice-invalid", message: "" }, operationId: id(30) };
+    if (chosen) {
+      Object.assign(there.choice, chosen);
+      return ok({ ...chosen, appliesTo: "next-turn" });
+    }
     if (operation === "AGENT_CANCEL") there.paused = { reason: "stopped", by: by(DEVICE, "Arun") };
     if (operation === "AGENT_RESUME_QUEUE") there.paused = null;
     return ok(operation === "AGENT_RESUME_QUEUE" ? { resumed: true } : { cancelled: true });
@@ -93,16 +116,20 @@ const fixture = {
       requests: [{ ...at, kind: "permission", requestId: id(22), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "Run command: pnpm test" }],
     });
   },
+  refuse(refused: boolean) { there.refuseChoice = refused; },
+  empty() { there.hers = []; there.mine = []; there.paused = null; bridge.queues.event(chatKey, { kind: "queue" }); bridge.apply({ kind: "prompts", ...chat, ...view() }); },
+  elsewhere() { there.choice = { modeId: "plan", modelId: null }; bridge.queues.event(chatKey, { kind: "queue" }); },
   drop() { there.failed = [{ operationId: id(12), text: "Refused by the computer" }]; bridge.apply({ kind: "prompts", ...chat, ...view() }); },
   sent() { there.mine = []; bridge.apply({ kind: "prompts", ...chat, ...view() }); },
 };
+const thread = { id: chatKey, folder: remoteWorkspaceKey(chat), agentId: "claude", title: "" } as ChatThread;
 declare global { interface Window { remoteDock: typeof fixture } }
 window.remoteDock = fixture;
 if (new URLSearchParams(location.search).has("light")) document.documentElement.dataset.theme = "light";
 
 createRoot(document.getElementById("root")!).render(
   <div data-zeros-root="" className="bg-bg1 flex h-screen flex-col justify-end">
-    <RemoteChatDock chatId={chatKey} surfaceActive />
+    <RemoteChatDock chat={thread} surfaceActive />
     <Toaster />
   </div>,
 );

@@ -17,11 +17,13 @@ export interface AgentSessionOptionsProps {
   pending?: boolean;
 }
 
-function SessionOptionsMenu({ label, title, disabled, trigger, children }: {
+function SessionOptionsMenu({ label, title, disabled, trigger, onOpen, onCloseFocus, children }: {
   label: string;
   title?: string;
   disabled?: boolean;
   trigger: ReactNode;
+  onOpen?: () => void;
+  onCloseFocus?: () => void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -30,11 +32,11 @@ function SessionOptionsMenu({ label, title, disabled, trigger, children }: {
     if ((concealed || disabled) && open) setOpen(false);
   }, [concealed, disabled, open]);
   return (
-    <DropdownMenu open={open && !concealed && !disabled} onOpenChange={setOpen}>
+    <DropdownMenu open={open && !concealed && !disabled} onOpenChange={next => { if (next) onOpen?.(); setOpen(next); }}>
       <DropdownMenuTrigger asChild>
         <Button type="button" variant="ghost" disabled={disabled} aria-label={label} title={title}>{trigger}</Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top">{children}</DropdownMenuContent>
+      <DropdownMenuContent align="start" side="top" onCloseAutoFocus={onCloseFocus && (event => { event.preventDefault(); onCloseFocus(); })}>{children}</DropdownMenuContent>
     </DropdownMenu>
   );
 }
@@ -51,12 +53,17 @@ function Choices({ option, onChange }: { option: SelectSessionOption; onChange: 
   );
 }
 
-export function AgentSessionOptionPill({ option, label = option.name, icon: Icon, iconOnly, onChange, pending }: {
+export function AgentSessionOptionPill({ option, label = option.name, icon: Icon, logo, iconOnly, onChange, onOpen, onCloseFocus, pending }: {
   option: SelectSessionOption;
   label?: string;
   icon?: LucideIcon;
+  /** The agent's own mark, in place of an icon. */
+  logo?: ReactNode;
   iconOnly?: boolean;
   onChange: ChangeSessionOption;
+  onOpen?: () => void;
+  /** Gives the keyboard back to the composer. */
+  onCloseFocus?: () => void;
   pending?: boolean;
 }) {
   const currentValueLabel = sessionOptionLabel(option);
@@ -65,7 +72,10 @@ export function AgentSessionOptionPill({ option, label = option.name, icon: Icon
       label={`${label}: ${currentValueLabel}`}
       title={iconOnly ? currentValueLabel : option.description}
       disabled={pending || !option.options.length}
+      onOpen={onOpen}
+      onCloseFocus={onCloseFocus}
       trigger={<>
+        {logo}
         {Icon && <Icon aria-hidden="true" />}
         {!iconOnly && <><span className="max-w-32 truncate">{currentValueLabel}</span><ChevronDown aria-hidden="true" /></>}
       </>}

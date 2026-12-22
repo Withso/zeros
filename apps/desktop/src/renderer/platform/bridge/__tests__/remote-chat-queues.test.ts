@@ -1,25 +1,26 @@
 import { expect, it, vi } from "vitest";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
-import { RemoteChatQueues, type RemotePromptAction } from "../remote-chat-queues";
+import { RemoteChatQueues, type RemoteChatChoice, type RemotePromptAction } from "../remote-chat-queues";
 
 const HOST = "host-1", CHAT = "chat-1", DEVICE = "device-1";
 const id = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
 const person = (n: number, name: string | null) => ({ accountId: id(100 + n), controllerId: id(200 + n), operationId: id(n), name });
 const own = (n: number, state: "unsent" | "uncertain" | "waiting") => ({ operationId: id(n), text: `mine ${n}`, state });
 
-type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null };
+type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null; choice?: RemoteChatChoice };
 function setup(change: Partial<There> = {}, hasQueue = true) {
   const at: There = { connected: true, prompts: [], waiting: [], paused: null, turn: null, ...change };
   const prompts = vi.fn(async (_chat: string, _action: RemotePromptAction): Promise<unknown> => ({ prompts: at.prompts, failed: [], deviceId: DEVICE }));
-  const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused }));
+  const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused, ...(at.choice && { choice: at.choice }) }));
   const resume = vi.fn(async (): Promise<unknown> => { at.paused = null; return { resumed: true }; });
   const stop = vi.fn(async (_chat: string, _turn: string) => { at.paused = { reason: "stopped", by: { accountId: null, controllerId: DEVICE, name: null } }; });
-  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, resume, turn: () => at.turn, stop });
+  const choose = vi.fn(async (_chat: string, change: Partial<RemoteChatChoice>) => { at.choice = { ...at.choice!, ...change }; });
+  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, resume, turn: () => at.turn, stop, choose });
   const listener = vi.fn();
   const leave = queues.subscribe(CHAT, listener);
   const shown = () => queues.view(CHAT)?.messages.map(message => `${message.text} (${message.sender ? message.sender.name : "me"}, ${message.state})`);
   const settled = () => vi.waitFor(() => expect(queues.view(CHAT)).toBeDefined());
-  return { at, prompts, waiting, resume, stop, queues, listener, leave, shown, settled };
+  return { at, prompts, waiting, resume, stop, choose, queues, listener, leave, shown, settled };
 }
 
 it("shows what waits there in its order, this device's own with its whole text, and what is still only here after it", async () => {
@@ -104,4 +105,56 @@ it("knows the running turn from its first event to its last, and stops that one"
   w.at.connected = false;
   w.queues.changed(HOST);
   expect(w.queues.view(CHAT)!.turnId).toBeNull();
+});
+
+const DEFAULTS: RemoteChatChoice = { modeId: null, modelId: null };
+
+it("shows a chosen mode at once, sends only the last of several, and keeps what the host then says", async () => {
+  const w = setup({ choice: DEFAULTS });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.choice).toEqual(DEFAULTS));
+  let answer!: () => void;
+  w.choose.mockImplementationOnce(() => new Promise<void>(resolve => { answer = resolve; }));
+  const first = w.queues.choose(CHAT, { modeId: "plan" });
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null });
+  void w.queues.choose(CHAT, { modeId: "default" });
+  void w.queues.choose(CHAT, { modeId: "plan" });
+  void w.queues.choose(CHAT, { modeId: "default" });
+  void w.queues.choose(CHAT, { modelId: "opus" });
+  // Another device's message makes the host be read while the choice is on its way.
+  w.queues.event(CHAT, { kind: "message", state: "queued" });
+  await w.queues["chats"].get(CHAT)!.reading;
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "default", modelId: "opus" });
+  answer();
+  await first;
+  expect(w.choose.mock.calls).toEqual([[CHAT, { modeId: "plan" }], [CHAT, { modeId: "default" }], [CHAT, { modelId: "opus" }]]);
+  await vi.waitFor(() => expect(w.queues["chats"].get(CHAT)!.reading).toBeUndefined());
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "default", modelId: "opus" });
+  w.at.choice = { modeId: "plan", modelId: null };
+  w.queues.event(CHAT, { kind: "queue" });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null }));
+});
+
+it("goes back to what the host has when it refuses a choice, or its answer is lost", async () => {
+  const w = setup({ choice: DEFAULTS });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.choice).toEqual(DEFAULTS));
+  w.choose.mockRejectedValueOnce(new Error("refused"));
+  await expect(w.queues.choose(CHAT, { modelId: "gone" })).rejects.toThrow("refused");
+  expect(w.queues.view(CHAT)!.choice).toEqual(DEFAULTS);
+  w.choose.mockImplementationOnce(async (_chat, change) => { w.at.choice = { ...DEFAULTS, ...change }; throw new Error("no answer"); });
+  await expect(w.queues.choose(CHAT, { modeId: "plan" })).rejects.toThrow("no answer");
+  await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null }));
+});
+
+it("keeps the last known choice without a connection, and offers none where the host names none", async () => {
+  const w = setup({ choice: { modeId: "plan", modelId: null } });
+  await vi.waitFor(() => expect(w.queues.view(CHAT)?.choice).toBeDefined());
+  w.at.connected = false;
+  w.queues.changed(HOST);
+  expect(w.queues.view(CHAT)!.choice).toEqual({ modeId: "plan", modelId: null });
+  await expect(w.queues.choose(CHAT, { modeId: "default" })).resolves.toBeUndefined();
+  expect(w.choose).not.toHaveBeenCalled();
+  w.at.connected = true;
+  w.at.choice = undefined;
+  w.queues.changed(HOST);
+  await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toBeUndefined());
 });
