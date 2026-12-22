@@ -33,7 +33,12 @@ const report = {
     floors },
   warmups: [], samples: [],
 };
-const stage = name => { report.stage = name; };
+// The final stage can be "deadline": what ran until then is on stderr and in `last`.
+const stage = name => {
+  if (name !== "deadline") report.last = name;
+  report.stage = name;
+  process.stderr.write(`[mac-speed] ${Math.round(performance.now() / 1000)}s ${report.current ? `${report.current.round}/${report.current.id} ` : ""}${name}\n`);
+};
 
 async function bounded(work, ms) {
   let timer;
@@ -94,6 +99,7 @@ function trial(session, program, driver, turn) {
       ZEROS_DATA_DIR: data, ZEROS_WORKSPACES_DIR: join(folder, "workspaces"), ZEROS_USER_SETTINGS_DIR: join(folder, "settings"),
       ...(independent ? { ZEROS_INDEPENDENT_ENGINE: "1" } : {}),
     };
+    stage("seed navigation");
     await execute(program.binPath, [join(here, "seed-window.cjs")], program.cwd,
       { ...env, ZEROS_SPEED_NAVIGATION: JSON.stringify(navigation(repo)) }, signal);
     stage("power and quiet desktop");
@@ -106,12 +112,14 @@ function trial(session, program, driver, turn) {
       args: [program.cwd, "--zeros-transcript-paint-benchmark"], env, timeout });
     app = await launching;
     signal.throwIfAborted();
+    stage("first window");
     const page = await app.firstWindow({ timeout });
     stage("usable window");
     await witness(page, 0);
     const startMs = performance.now() - start;
     signal.throwIfAborted();
     const partial = report.partial = { startMs };
+    stage("profile check");
     const actual = await app.evaluate(({ app }) => [app.getPath("userData"), app.getPath("sessionData")]);
     if (realpathSync(actual[0]) !== data || realpathSync(actual[1]) !== join(data, "electron")) throw new Error("Profile mismatch");
     pid = engine(data, independent);
