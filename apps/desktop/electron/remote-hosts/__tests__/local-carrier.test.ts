@@ -109,6 +109,16 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
         expect(openLocalHost(profileId)).toBeNull();
       }
       unlinkSync(service);
+      // A damaged or half-written record belongs to no running host, so it cannot hide this one.
+      for (const text of ["", "{", record.slice(0, 40), JSON.stringify({ ...JSON.parse(record), version: 2 })]) {
+        const damaged = join(dir, "0".repeat(64) + ".json");
+        writeFileSync(damaged, text, { mode: 0o600 });
+        expect(discoverLocalProfile(), JSON.stringify(text.slice(0, 12))).toBe(profileId);
+        unlinkSync(damaged);
+      }
+      writeFileSync(join(dir, "f".repeat(64) + ".json"), record, { mode: 0o600 });
+      expect(discoverLocalProfile()).toBe(profileId);
+      unlinkSync(join(dir, "f".repeat(64) + ".json"));
       const second = join(home, "second");
       const secondWriter = claimProfile(join(second, "data"), "host");
       try {

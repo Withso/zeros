@@ -13,6 +13,12 @@ const registration = z.strictObject({
 const fileName = (root: string) => createHash("sha256").update(root).digest("hex") + ".json";
 const MAX_BYTES = 32 * 1024;
 
+function parseRegistration(text: string): z.infer<typeof registration> | null {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return null; }
+  return registration.safeParse(value).data ?? null;
+}
+
 function directory(create: boolean): string | null {
   const home = homedir();
   const base = join(home, ".zeros-host");
@@ -54,9 +60,12 @@ export function runningDirectHosts(requested?: string) {
     if (!name.endsWith(".json")) continue;
     const text = readPrivateFile(dir, name, MAX_BYTES);
     if (text === null) continue;
-    const entry = registration.parse(JSON.parse(text));
+    // The name is the hash of the profile root, and a host replaces its record
+    // atomically: one that does not match its name cannot be a running host's.
+    const entry = parseRegistration(text);
+    if (!entry || fileName(entry.profileRoot) !== name) continue;
     const layout = hostProfileLayout(entry.profileRoot);
-    if (layout.root !== entry.profileRoot || fileName(layout.root) !== name) throw new Error("Invalid host registration.");
+    if (layout.root !== entry.profileRoot) throw new Error("Invalid host registration.");
     if (requested && requested !== entry.profileId) continue;
     assertHostProfilePathsSafe(layout);
     // A crash can leave the locator behind. A different writer in the same folder cannot inherit it.
