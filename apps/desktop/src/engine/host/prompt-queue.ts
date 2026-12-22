@@ -1,8 +1,9 @@
+import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
 import type { HostPromptChoice } from "./agent-sessions";
 
-type Actor = { accountId: string | null; controllerId: string };
-export type HostSender = Actor & { operationId: string };
+export type HostSender = Pick<RemoteSender, "accountId" | "controllerId" | "operationId">;
+type Actor = Omit<HostSender, "operationId">;
 export type PromptChat = {
   workspaceId: string;
   chatId: string;
@@ -95,10 +96,11 @@ export class HostPromptQueue {
     return true;
   }
 
-  remove(input: PromptChat, id: string, actor: Actor, owner: boolean): boolean {
+  remove(input: PromptChat, id: string, actor: Actor, owner: boolean): boolean | "denied" {
     const chat = this.chats.get(promptQueueKey(input));
     const message = chat?.waiting.find(item => item.sender.operationId === id);
-    if (!chat || !message || (!owner && !sameSender(message.sender, actor))) return false;
+    if (!chat || !message) return false;
+    if (!owner && !sameSender(message.sender, actor)) return "denied";
     this.save({ ...chat, waiting: chat.waiting.filter(item => item !== message) },
       [{ message, state: "dropped", turnId: null }]);
     return true;

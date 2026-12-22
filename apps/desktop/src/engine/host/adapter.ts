@@ -1,3 +1,4 @@
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
@@ -348,7 +349,7 @@ export interface HostAdapterDeps {
 
 /** Fixed, path-free error text for stored outcomes. */
 const FAILURES = {
-  "queue-full": "This chat already has 32 waiting messages.",
+  "queue-full": REMOTE_AUTHORITY_REFUSALS["queue-full"],
   "chat-not-in-workspace": "That chat belongs to another workspace.",
   "chat-unavailable": "That chat id can't be used in this workspace.",
   "turn-not-owned": "That turn belongs to another controller or workspace.",
@@ -509,34 +510,6 @@ export class HostAdapter {
     this.prompts?.recover();
   }
 
-  async resumePrompts(session: RemotePrincipal, workspaceId: string, chatId: string): Promise<boolean> {
-    return this.changeWaiting(session, workspaceId, chatId);
-  }
-
-  async removeQueuedPrompt(session: RemotePrincipal, workspaceId: string, chatId: string, operationId: string): Promise<boolean> {
-    if (!uuid.safeParse(operationId).success) return false;
-    return this.changeWaiting(session, workspaceId, chatId, operationId);
-  }
-
-  private async changeWaiting(session: RemotePrincipal, workspaceId: string, chatId: string, remove?: string) {
-    if (!this.prompts || this.queueClosed || !uuid.safeParse(workspaceId).success || !uuid.safeParse(chatId).success ||
-        session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return false;
-    const binding = this.visibleBinding(session, workspaceId);
-    if (!binding) return false;
-    const target = workspaceTarget(binding);
-    const { controllerId } = session;
-    const accountId = this.deps.access?.member(controllerId, target.repositoryId)?.accountId ?? null;
-    if (!this.finalCheck(session, "run-agent", target, workspaceId).ok ||
-        await this.deps.port.chatWorkspace(chatId) !== target.nativeWorkspaceId || this.queueClosed ||
-        !this.recheck(session, "run-agent", target, workspaceId).ok ||
-        !this.finalCheck(session, "read", target, workspaceId).ok ||
-        !this.accountCurrent({ controllerId, accountId }, target.repositoryId)) return false;
-    const chat = { workspaceId, chatId, target };
-    if (remove === undefined) return this.prompts.resume(chat);
-    const owner = !!accountId && this.deps.access?.sharing(binding)?.ownerId === accountId;
-    return this.prompts.remove(chat, remove, { controllerId, accountId }, owner);
-  }
-
   private sender(session: RemotePrincipal, repositoryId: string, operationId: string): HostSender {
     const { controllerId } = session;
     const accountId = this.deps.access?.member(controllerId, repositoryId)?.accountId ?? null;
@@ -677,7 +650,8 @@ export class HostAdapter {
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
 
-    if (!this.prompts && (request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
+    if (!this.prompts && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
+        request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
         ("modeId" in checked.data || "modelId" in checked.data)))) return refuse("not-available");
     if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
@@ -1868,6 +1842,22 @@ export class HostAdapter {
       if (claim.status === "foreign") throw new HostFailure("chat-not-in-workspace");
       if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
       return { chat: chatResult(claim.chat) };
+    }
+    if (operation === "AGENT_UNQUEUE" || operation === "AGENT_RESUME_QUEUE") {
+      const { chatId } = params as { chatId: string };
+      const sender = this.sender(session, target.repositoryId, operationId);
+      await this.requireChatIn(chatId, native);
+      this.assertAccess(session, "run-agent", target, workspaceId);
+      this.assertAccess(session, "read", target, workspaceId);
+      if (!this.prompts || this.queueClosed) throw new HostFailure("host-operation-failed");
+      if (!this.accountCurrent(sender, target.repositoryId)) throw new AccessChanged("identity-changed");
+      const chat = { workspaceId, chatId, target };
+      if (operation === "AGENT_RESUME_QUEUE") return { resumed: this.prompts.resume(chat) };
+      const binding = this.visibleBinding(session, workspaceId);
+      const owner = !!binding && !!sender.accountId && this.deps.access?.sharing(binding)?.ownerId === sender.accountId;
+      const removed = this.prompts.remove(chat, (params as { operationId: string }).operationId, sender, owner);
+      if (removed === "denied") throw new HostFailure("turn-not-owned");
+      return { removed };
     }
     if (operation === "AGENT_STEER" || operation === "AGENT_PROMPT") {
       const { chatId, prompt, modeId, modelId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;

@@ -21,7 +21,7 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
-import { promptStore, transcriptSenders } from "../../host/__tests__/prompt-store";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
@@ -336,8 +336,8 @@ export async function startHarness(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
-    transcript: new HostTranscript(db, now, options.sharedTurns ? transcriptSenders(db) : undefined),
-    promptStore: options.sharedTurns ? promptStore(db) : undefined,
+    transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
+    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined,
     ...(options.access ? { access: options.access } : {}),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });

@@ -24,7 +24,7 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixtu
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
-import { promptStore, transcriptSenders } from "./prompt-store";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import type { HostAccessDirectory } from "../workspace-access";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -226,11 +226,11 @@ function setup(
   const events: Array<{ scope: RemoteEventScope; event: RemoteHostEvent }> = [];
   const sink: { adapter?: HostAdapter } = reuse?.sink ?? {};
   const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event), script);
-  const transcript = new HostTranscript(db, () => NOW, queue ? transcriptSenders(db) : undefined);
+  const transcript = new HostTranscript(db, () => NOW, queue ? new SqliteTranscriptSenders(db) : undefined);
   const edits = new HostFixtureEdits(db, () => NOW);
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
-    promptStore: queue ? promptStore(db) : undefined,
+    promptStore: queue ? new SqlitePromptStore(db) : undefined,
     hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
@@ -268,7 +268,7 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_UNQUEUE", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
       "agents.list", "agents.signIn", "chats.list", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
@@ -2702,7 +2702,8 @@ describe("shared host turns", () => {
       const remove = (principal: RemotePrincipal) => host.run(request("AGENT_UNQUEUE", host.destination,
         { chatId: host.chatId, operationId: next.input.operationId }, principal));
       expect(await remove(teammate)).toMatchObject({ ok: false });
-      expect.soft(await remove(authorized)).toMatchObject({ ok: true });
+      expect(await remove(authorized)).toMatchObject({ ok: true, result: { removed: true } });
+      expect(await remove(authorized)).toMatchObject({ ok: true, result: { removed: false } });
       host.finish();
       await waiting;
       await flush();
@@ -2731,10 +2732,10 @@ describe("shared host turns", () => {
     await host.run(pending);
     await host.stop(me, host.turnId);
     await flush();
-    const resume = (session: RemotePrincipal) => host.adapter.resumePrompts(session, host.workspaceId, host.chatId);
-    expect(await resume({ ...other, grantEpoch: 2 })).toBe(false);
+    const resume = (session: RemotePrincipal) => host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, session));
+    expect(await resume({ ...other, grantEpoch: 2 })).toMatchObject({ ok: false });
     expect(host.prompts()).toEqual(["first"]);
-    expect(await resume(other)).toBe(true);
+    expect(await resume(other)).toMatchObject({ ok: true, result: { resumed: true } });
     await flush();
     expect(host.prompts()).toEqual(["first", "waiting"]);
   });
@@ -2745,9 +2746,9 @@ describe("shared host turns", () => {
     await host.run(next);
     host.directory.sharing = () => ({ ownerId: host.accounts.get(teammate.controllerId)!, projectId: uuid(11), visibility: "project" });
     const remove = (session: RemotePrincipal) =>
-      host.adapter.removeQueuedPrompt(session, host.workspaceId, host.chatId, next.input.operationId);
-    expect(await remove(other)).toBe(false);
-    expect(await remove(teammate)).toBe(true);
+      host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: next.input.operationId }, session));
+    expect(await remove(other)).toMatchObject({ ok: false });
+    expect(await remove(teammate)).toMatchObject({ ok: true, result: { removed: true } });
     expect(await host.adapter.status(me, next.input, next.params)).toMatchObject({ ok: true, result: { state: "dropped" } });
     host.finish();
     await flush();

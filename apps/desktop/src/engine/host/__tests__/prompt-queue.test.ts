@@ -90,7 +90,7 @@ describe("host prompt queue", () => {
       queue.send(first);
       queue.send(next);
       const id = next.sender.operationId;
-      expect(queue.remove(first, id, sender("other"), false)).toBe(false);
+      expect(queue.remove(first, id, sender("other"), false)).toBe("denied");
       const actor = sender(owner ? "owner" : "a", "another");
       expect(queue.remove(first, id, actor, owner)).toBe(true);
       expect(queue.remove(first, id, actor, owner)).toBe(false);

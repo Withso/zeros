@@ -1,6 +1,7 @@
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
+import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
@@ -76,6 +77,8 @@ export const HOST_OPERATION_PARAMS = {
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
   AGENT_PROMPT: promptParams,
+  AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
+  AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
   AGENT_STEER: promptParams.extend({ turnId: uuid }),
   AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
