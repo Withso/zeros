@@ -36,6 +36,8 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
     { command: `printf %s ${EDIT} > README.md`, lines: 0 },
     { command: "", lines: 1 },
     { command: "git add README.md && git commit -m Walk", lines: 0 },
+    { command: "", lines: 1 },
+    { command: "printf again > notes.md", lines: 0 },
   ]);
   onTestFinished(() => model.close());
   const login = randomBytes(24).toString("hex"), unlock: [string, string] = ["Host unlock phrase", host.phrase], signIn: [string, string] = ["CLI unlock phrase", login];
@@ -248,8 +250,11 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     const back = page.getByRole("button", { name: "Back", exact: true });
     if (await back.isVisible()) await back.click();
     await page.getByText("My workspaces").first().waitFor({ timeout: 10_000 });
+    // Though its organization doesn't let chats be saved.
+    await page.getByRole("button", { name: /^Open workspace zeros\/w-1, / }).first().waitFor({ timeout: 10_000 });
     const shown = await sidebar();
-    if (!shown.includes("zeros/w-1") && !shown.includes("First")) throw new Error(`Its row is gone: ${shown}`);
+    await row().click();
+    await page.getByText("Offline. Connect to see its chats.", { exact: true }).waitFor({ timeout: 10_000 });
     return shown;
   });
   await step("connect again from Machines", async () => {
@@ -333,10 +338,12 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   void main;
 
   // ── 410: what a person sees first in its workspace ──
-  const readCommand = commands.remote_hosts_read!, files: string[] = [];
-  commands.remote_hosts_read = ((args: { operation: string; params: { path?: string } }) => {
+  const readCommand = commands.remote_hosts_read!, files: string[] = [], refused: string[] = [];
+  commands.remote_hosts_read = (async (args: { operation: string; params: { path?: string } }) => {
     if (args.operation === "checkout.read") files.push(args.params.path ?? "");
-    return readCommand(args as never);
+    const answer = await readCommand(args as never) as { ok: boolean; reason?: string };
+    if (!answer.ok) refused.push(`${args.operation}: ${answer.reason}`);
+    return answer;
   }) as typeof readCommand;
   // The chat before this one stays in the page, hidden.
   const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
@@ -373,18 +380,23 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await agent.click();
     const offered = await page.getByRole("menuitemradio").allInnerTexts();
     await page.keyboard.press("Escape");
+    if (refused.length) throw new Error(`The host refused ${refused.join(", ")}`);
     await box().fill(promptFor("allow"));
     await box().press("Enter");
     const card = page.locator("[data-permission-card]");
     await card.waitFor({ timeout: 60_000 });
+    await inView(promptFor("allow")).waitFor({ timeout: 10_000 });
+    if (await page.locator("[data-turn-footer-actions]").filter({ visible: true }).count()) throw new Error("It looks finished while it waits");
+    await page.locator("[data-workspace-header]").getByText(promptFor("allow"), { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 5_000 });
     await card.getByRole("button", { name: /Approve once/ }).click();
     await answered();
+    await page.locator("[data-turn-footer-actions]").filter({ visible: true }).first().waitFor({ timeout: 10_000 });
     return `Offered: ${offered.join(", ")}`;
   });
-  await step("save chats for offline reading, and read one after a restart", async () => {
+  await step("allow saved chats, and read one after a restart", async () => {
     await settings();
     await page.getByText("Machines", { exact: true }).first().click();
-    await page.getByRole("switch", { name: "Save chats for offline reading" }).click();
+    // On unless the person turned it off. Only its organization has to allow it.
     await page.getByRole("switch", { name: "Save chats for offline reading", checked: true }).waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: /online/i }).first().click();
     await page.getByRole("switch", { name: "Offline chats" }).click();
@@ -402,6 +414,17 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByRole("button", { name: "Back", exact: true }).click({ timeout: 20_000 });
     await first().click({ timeout: 20_000 });
     await answered();
+  });
+  await step("be asked before switching it off deletes them", async () => {
+    await settings();
+    await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByRole("switch", { name: "Save chats for offline reading" }).click();
+    await page.getByRole("dialog", { name: "Stop saving chats?" }).getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("switch", { name: "Save chats for offline reading", checked: false }).waitFor({ timeout: 10_000 });
+    await page.getByText("Saved chats", { exact: true }).waitFor({ state: "hidden", timeout: 10_000 });
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    // What it is named stays, and so does who may open it.
+    await first().waitFor({ timeout: 10_000 });
   });
 }
 
@@ -459,11 +482,10 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
   await step("connect again, and have the one workspace with its message", async () => {
     await machine("Connect", "Online");
     // Done before Create is back on screen, the app offers to open it. Done after, it opens it.
-    const open = page.getByRole("button", { name: "Open", exact: true });
-    await expect.poll(async () => await open.isVisible() || !await create.isVisible(), { timeout: 20_000 }).toBe(true);
-    if (await create.isVisible()) await open.click();
-    await create.waitFor({ state: "hidden" });
-    await page.locator("[data-checkpoint-id]").getByText("Kept through a lost answer", { exact: true }).waitFor({ timeout: 20_000 });
+    const open = page.getByRole("button", { name: "Open", exact: true }), message = page.locator("[data-checkpoint-id]").getByText("Kept through a lost answer", { exact: true });
+    await expect.poll(async () => await open.isVisible() || await message.isVisible(), { timeout: 20_000 }).toBe(true);
+    if (!await message.isVisible()) await open.click();
+    await message.waitFor({ timeout: 20_000 });
     const made = await workspaces() - before;
     if (made !== 1) throw new Error(`${made} workspaces made, asked ${asked} times`);
     return `asked ${asked} times`;
