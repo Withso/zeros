@@ -69,6 +69,22 @@ it.each([...Object.keys(MAC_REFUSALS) as MacRefusal[], null])("leaves the switch
   error.mockRestore();
 });
 
+it("goes back and says the update failed when the switch itself did", async () => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  state.invoke.mockImplementation(async (_command: string, { action }: { action: string }) => {
+    if (action === "enable") throw new Error("Remote access unavailable");
+    return off;
+  });
+  const close = await mount();
+  const toggle = document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(error.mock.calls).toEqual([["Couldn’t update remote access for this Mac."]]);
+  expect(state.invoke).not.toHaveBeenCalledWith("remote_hosts_mac_access", { action: "outcome" });
+  await close();
+  error.mockRestore();
+});
+
 it("says nothing about a Mac that was already on", async () => {
   state.invoke.mockResolvedValue({ ...off, enabled: true });
   const close = await mount();

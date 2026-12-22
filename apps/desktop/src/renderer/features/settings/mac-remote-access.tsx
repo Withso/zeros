@@ -48,7 +48,7 @@ export function MacRemoteAccess({ active }: { active: boolean }) {
       if (action.action === "enable" && next?.enabled) void sayWhyNotReachable();
       if (latest.current === turn) setView(next);
     } catch {
-      if (latest.current === turn) toast.error(MAC_REFUSALS.other);
+      if (latest.current === turn) toast.error("Couldn’t update remote access for this Mac.");
     } finally { if (latest.current === turn) setBusy(false); }
   };
   const all = view.selection === "all";

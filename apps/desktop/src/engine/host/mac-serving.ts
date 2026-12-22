@@ -25,6 +25,8 @@ type Options = {
 };
 
 const machines = "/v1/remote-hosts/machines";
+/** Without any answer for this long, whoever turned remote access on is told that this Mac isn't reachable yet. */
+const SILENT_MS = 30_000;
 
 /**
  * Gives this Mac's Relay room back, once it serves nothing any more. The
@@ -85,6 +87,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
     return ingress;
   };
   try {
+    unregister = registerMacHost(data, identity, "other");
     tripwire.addHostKeys(keys);
     tripwire.useRuntime(runtimeDir);
     const enrolled = new HostDirectoryStore(db).read();
@@ -106,6 +109,9 @@ export async function startMacServing(options: Options, connect = openMacConnect
     const ready = new Promise<void>((yes, no) => { accept = yes; reject = no; });
     let settle!: (reason: MacRefusal | null) => void;
     const outcome = new Promise<MacRefusal | null>(resolve => { settle = resolve; });
+    const silent = setTimeout(() => settle("other"), SILENT_MS);
+    silent.unref();
+    void outcome.then(() => clearTimeout(silent));
     const connector = connect({
       signal, origin, directoryOrigin: base, saved,
       ready: accept,
