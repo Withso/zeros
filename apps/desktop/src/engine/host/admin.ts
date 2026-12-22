@@ -61,6 +61,7 @@ export interface RelayPairingAdmin {
    * only a device this host already knows, with its existing grant.
    */
   invite(mode: "pair" | "reentry"): Promise<unknown>;
+  inviting(invitationId: string): boolean;
   review(): RelayOffer | undefined;
   /** Only for the device waiting with a confirmed request. A code that does not match refuses it, as at the terminal. */
   approve(pairingId: string, code: string, input: DeviceApproval):

@@ -166,9 +166,9 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     deleteBranch: z.boolean(), discardChanges: z.boolean(),
   }).strict(),
   z.object({ ...envelope, op: z.literal("relay.invite"), mode: z.enum(["pair", "reentry"]).optional() }).strict(),
-  z.object({ ...envelope, op: z.literal("relay.review") }).strict(),
+  z.object({ ...envelope, op: z.literal("relay.review"), invitationId: encoded(16).optional() }).strict(),
   z.object({
-    ...envelope, op: z.literal("relay.approve"), pairingId: uuid, code: z.string().min(6).max(7),
+    ...envelope, op: z.literal("relay.approve"), organizationMachine: uuid.optional(), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
     preparation: RemotePreparationSchema.optional(),
     ownWorkspaces: z.literal(true).optional(),
@@ -587,13 +587,15 @@ export class HostAdminChannel {
           return { ok: true, invitation };
         }
         case "relay.review":
+          if (request.invitationId && !this.deps.admin.relay?.inviting(request.invitationId)) return { ok: false, reason: "not-available" };
           return this.deps.admin.relay ? { ok: true, offer: this.deps.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
         case "relay.approve": {
           if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
-          const { pairingId, code, repositories, preparation, expiresAt, ownWorkspaces } = request;
+          const { pairingId, code, repositories, preparation, expiresAt, ownWorkspaces, organizationMachine } = request;
           const paired = this.deps.admin.relay.approve(pairingId, code, mac ? {
             repositories: Object.fromEntries(mac.map(repository => [repository, ["read", "run-agent"]])),
           } : {
+            ...(organizationMachine && { organizationMachine }),
             repositories, ...(preparation && { preparation }), ...(expiresAt === undefined ? {} : { expiresAt }), ...(ownWorkspaces && { ownWorkspaces }),
           });
           if (paired === "outdated-controller") return { ok: false, reason: paired };

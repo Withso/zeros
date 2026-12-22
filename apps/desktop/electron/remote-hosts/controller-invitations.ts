@@ -212,8 +212,9 @@ export class DevRelayInvitations {
     const { hostId, profileId, hostKey, controllerKey, label, pairingAlias } = record;
     const { roomId, pass, invitationId, secret } = invite;
     const pin = { hostId, profileId, hostKey };
+    let cancelling = false;
     const opts = { enabled, ...relayTarget(this.options), roomId, certificate: invite.certificate, pin, pass, signal,
-      mayAct: () => current() && !input.signal?.aborted };
+      mayAct: () => current() && (cancelling || !input.signal?.aborted) };
     opts.certificate = await latestRelayCertificate(opts);
     const reader = new PairReader();
     const link = await openDevRelay(opts, reader.receive);
@@ -253,6 +254,8 @@ export class DevRelayInvitations {
             const yes = choice && !input.signal?.aborted;
             const decide = (action: "confirm" | "cancel") => {
               check(current() && !link.closed);
+              // Explicit Cancel must still reach the host. Losing the owning window or account always ends the connection.
+              cancelling = action === "cancel";
               relaySend(link, respondToOffer(pin, signer, transcript, first, action, Date.now()).frame);
             };
             decide(yes ? "confirm" : "cancel");

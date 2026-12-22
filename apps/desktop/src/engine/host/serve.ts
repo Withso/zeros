@@ -306,7 +306,9 @@ export function composeHostServices(
   const db = profile.hostDb;
   const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
+  let directory: HostDirectory | null = null;
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
+    directory: () => directory,
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
     derived: controllerId => attachment?.derived(controllerId),
     retired: repositoryId => repositories.isRetired(repositoryId),
@@ -320,7 +322,7 @@ export function composeHostServices(
   }) : null;
   // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
   repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
-  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
+  directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
     isolatedTerminal: () => port.terminalIsolation ?? "none" }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");

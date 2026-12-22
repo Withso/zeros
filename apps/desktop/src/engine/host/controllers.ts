@@ -1,4 +1,6 @@
 import type Database from "better-sqlite3";
+import { z } from "zod";
+import type { HostDirectory } from "./host-directory";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   RemoteGrantSchema,
@@ -59,6 +61,7 @@ export interface ControllerAuthority {
 }
 
 export interface DeviceApproval {
+  organizationMachine?: string;
   repositories: RemoteGrant["repositories"];
   /** Lets the device bring repositories to this host, from these sources only. */
   preparation?: RemotePreparation;
@@ -115,7 +118,13 @@ function credentialHash(hostId: string, profileId: string, controllerId: string,
 /** Compared against when no controller matches, so an unknown id costs the same as a wrong secret. */
 const DECOY = createHash("sha256").update("zeros.remote.controller-credential.decoy").digest();
 
+// A paired organization device starts with no repository or preparation. Earlier
+// hosts reject that shape. Releasing the directory first revokes every device.
+const directoryGrant = z.strictObject(RemoteGrantSchema.shape);
+type OrganizationDirectory = () => Pick<HostDirectory, "acceptsOrganization" | "organizationProjects"> | null;
+
 export class HostControllers implements ControllerAuthority {
+  private readonly directory?: OrganizationDirectory;
   private readonly wanted = new Map<string, DeviceConsent>();
   private readonly listeners = new Set<(controllerId: string) => void>();
   private readonly now: () => number;
@@ -130,6 +139,7 @@ export class HostControllers implements ControllerAuthority {
     private readonly identity: { hostId: string; profileId: string },
     deps: {
       now?: () => number; newId?: () => string; newSecret?: () => string;
+      directory?: OrganizationDirectory;
       /** Whether a repository is approved and not retired; a grant may only name such repositories. */
       repositoryActive?: (repositoryId: string) => boolean;
       /** Whether the owner retired a repository for good, whatever grants still name it. */
@@ -138,6 +148,7 @@ export class HostControllers implements ControllerAuthority {
       derived?: (controllerId: string) => RemoteGrant["repositories"] | undefined;
     } = {},
   ) {
+    this.directory = deps.directory;
     this.derived = deps.derived ?? (() => undefined);
     this.retired = deps.retired ?? (() => false);
     this.repositoryActive = deps.repositoryActive ?? (() => true);
@@ -179,10 +190,13 @@ export class HostControllers implements ControllerAuthority {
     if (!RemoteDeviceNameSchema.safeParse(input.displayName).success) throw new HostControllerError("That is not a device name.");
     if (input.takesEmptyGrant === false && !Object.keys(input.repositories).length) throw new OutdatedControllerError(input.displayName);
     const controllerId = this.newId();
+    const organization = input.organizationMachine;
+    if (organization !== undefined && (input.takesEmptyGrant !== true || input.preparation || Object.keys(input.repositories).length ||
+      !this.directory?.()?.acceptsOrganization(organization))) throw new HostControllerError("This organization approval is no longer available.");
     const grant = this.checked({
       ...this.identity, controllerId, epoch: 1, repositories: input.repositories, preparation: input.preparation, issuedAt: this.now(),
       ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-    });
+    }, organization !== undefined);
     withImmediate(this.db, () => {
       if (this.db.prepare("SELECT 1 FROM host_controllers WHERE device_key = ?").get(input.deviceKey))
         throw new HostControllerError("That device key is already registered. Re-pairing needs a fresh device key.");
@@ -467,18 +481,22 @@ export class HostControllers implements ControllerAuthority {
       return undefined;
     }
     const paired = repositories;
-    if (derived) {
+    const organization = row.credential_kind === "device" && row.repositories === "{}" && row.preparation === null;
+    if (organization) {
+      if (derived && row.revoked_at === null && (row.expires_at === null || row.expires_at > this.now()))
+        repositories = this.directory?.()?.organizationProjects(row.controller_id) ?? {};
+    } else if (derived) {
       if (preparation) repositories = { ...repositories, ...this.preparedAccess(row, preparation) };
       repositories = { ...repositories, ...this.derived(row.controller_id) };
     }
-    const parsed = RemoteGrantSchema.safeParse({
+    const parsed = (organization ? directoryGrant : RemoteGrantSchema).safeParse({
       hostId: row.host_id, profileId: row.profile_id, controllerId: row.controller_id, epoch: row.grant_epoch,
       repositories, ...(preparation ? { preparation } : {}), issuedAt: row.issued_at,
       ...(row.expires_at === null ? {} : { expiresAt: row.expires_at }),
       ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
     });
     if (!parsed.success) return undefined;
-    if (derived && row.device_key && row.revoked_at === null && (row.expires_at === null || row.expires_at > this.now())) {
+    if (!organization && derived && row.device_key && row.revoked_at === null && (row.expires_at === null || row.expires_at > this.now())) {
       const extra = personalAccess(this.db, { ...parsed.data, repositories: paired }, row.device_key);
       if (extra) {
         parsed.data.repositories = { ...extra.repositories, ...parsed.data.repositories };
@@ -499,9 +517,9 @@ export class HostControllers implements ControllerAuthority {
       throw new HostControllerError("That grant expired while it was being approved. Choose a lifetime that ends in the future.");
   }
 
-  private checked(grant: Record<string, unknown>): RemoteGrant {
+  private checked(grant: Record<string, unknown>, organization = false): RemoteGrant {
     const clean = Object.fromEntries(Object.entries(grant).filter(([, value]) => value !== undefined));
-    const parsed = RemoteGrantSchema.safeParse(clean);
+    const parsed = (organization ? directoryGrant : RemoteGrantSchema).safeParse(clean);
     if (!parsed.success) throw new HostControllerError("That grant is not valid: name at least one repository, each with at least one capability.");
     // A grant that has already lapsed would be recorded and reported as
     // approved while admitting nothing; refuse it before anything is written.
