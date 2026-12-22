@@ -35,6 +35,8 @@ export interface HostAdmin {
   allowPreparation(controllerId: string, preparation: RemotePreparation): RemoteGrant;
   /** Ends the access it gave with it. A controller left with nothing is revoked. */
   withdrawPreparation(controllerId: string): RemoteGrant | undefined;
+  /** This computer's half of a full terminal for one device (full-terminal.ts). */
+  setFullTerminal(controllerId: string, allowed: boolean): void;
   /** Pairings waiting for the owner; empty when device admission is off. */
   pendingPairings(): PairingView[];
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
@@ -66,7 +68,7 @@ export interface RelayPairingAdmin {
 }
 
 export function createHostAdmin(stores: {
-  controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation"> & Partial<Pick<HostControllers, "personalProjects">>;
+  controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation" | "setFullTerminal"> & Partial<Pick<HostControllers, "personalProjects">>;
   repositories: Pick<HostRepositories, "approve" | "retire" | "list" | "confirmGithub" | "suggestedGithub"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> & Partial<Pick<HostRepositoryPreparations, "cloneKey">> };
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
@@ -94,6 +96,7 @@ export function createHostAdmin(stores: {
     },
     allowPreparation: (controllerId, preparation) => controllers.allowPreparation(controllerId, preparation),
     withdrawPreparation: controllerId => controllers.withdrawPreparation(controllerId),
+    setFullTerminal: (controllerId, allowed) => controllers.setFullTerminal(controllerId, allowed),
     pendingPairings: () => pairings?.pending() ?? [],
     approvePairing: (pairingId, input) => pairings ? pairings.approve(pairingId, input) : { ok: false, reason: "unknown" },
     refusePairing: pairingId => pairings?.refuse(pairingId) ?? false,

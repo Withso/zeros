@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   REMOTE_AUTHORITY_REFUSALS, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptResultSchema, RemotePromptStatusSchema,
   RemoteQueueEventSchema, RemoteSteerResultSchema,
-  RemoteWorkspaceAccessSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+  RemoteShareCandidatesSchema, RemoteWorkspaceAccessParamsSchema, RemoteWorkspaceAccessSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from '../remote-authority';
 import { acceptedSessionCapabilities, RemoteSessionCapabilitySchema } from '../remote-agents';
+import { REMOTE_OPERATION_REVISIONS } from '../remote-operation-catalog';
 import { remoteOperationCapability, remoteOperationDestination } from '../remote-host';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -32,6 +33,16 @@ describe('people on a host', () => {
     expect([share('shared', []), share('private', [uuid(1)]), share('shared', [uuid(1), uuid(1)]), share('everyone', [])]).toEqual([false, false, false, false]);
     const reassign = (toAccountId: string) => ok(RemoteWorkspaceReassignParamsSchema, { toAccountId, expectedOwnerAccountId: uuid(1), expectedOwnerRevision: 1 });
     expect([reassign(uuid(2)), reassign(uuid(1))]).toEqual([true, false]);
+  });
+
+  it('names who a workspace could be shared with by name alone, and only when asked', () => {
+    const candidates = { project: 'Zeros', people: [{ accountId: uuid(1), name: 'Priya' }], cut: false };
+    expect(ok(RemoteShareCandidatesSchema, candidates)).toBe(true);
+    for (const extra of [{ email: 'p@example.invalid' }, { role: 'admin' }, { trusted: true }])
+      expect(ok(RemoteShareCandidatesSchema, { ...candidates, people: [{ ...candidates.people[0], ...extra }] })).toBe(false);
+    expect(ok(RemoteShareCandidatesSchema, { ...candidates, people: Array.from({ length: 201 }, (_, n) => ({ accountId: uuid(n), name: null })) })).toBe(false);
+    expect([{}, { candidates: true }, { candidates: false }, { people: true }].map(value => ok(RemoteWorkspaceAccessParamsSchema, value))).toEqual([true, true, false, false]);
+    expect(REMOTE_OPERATION_REVISIONS['workspace.access']).toBe(2);
   });
 
   it('says what became of a message, and never a turn it did not have', () => {
