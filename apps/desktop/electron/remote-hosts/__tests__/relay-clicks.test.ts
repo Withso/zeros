@@ -3,7 +3,7 @@
 // OpenCode, the local staging Relay and Zeros' computer routes over a test
 // PostgreSQL. The app's window runs in a browser over main's own service.
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -26,7 +26,7 @@ type Clicked = { note: string; saved: string; committed: boolean; repositoryUnto
 type Summary = { name: string; ok: boolean; step: string; reason?: string; room: string; released?: boolean; signedOut: boolean; cleaned: boolean; clicked: Clicked | null };
 
 it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS === "1" && !!DATABASE)("uses three other machines by clicks", async () => {
-  const relay = await localRelay({ minutes: 20, answering: false }), preview = await livePreview(relay.issuer, LEASE, DATABASE!);
+  const relay = await localRelay({ minutes: 14, answering: false }), preview = await livePreview(relay.issuer, LEASE, DATABASE!);
   onTestFinished(() => preview.close());
   const root = mkdtempSync(join(realpathSync("/tmp"), "zclicks-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -40,7 +40,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS ===
     out: line => { const code = /enter ([A-Z]{4}-[A-Z]{4})/.exec(line)?.[1]; if (code) preview.approve(code, "a"); } })).toBe(0);
   const main = peer({ home: appHome, lease: LEASE, login, account: preview.people.a.id, relay: relay.origin, ask: async (...question) => { githubQuestionText(...question); return true; } });
   onTestFinished(() => main.close());
-  const { page } = await appWindow({ main, preview, lease: LEASE });
+  const { page } = await appWindow({ main, preview, lease: LEASE, personal: randomUUID() });
   await turnOnRemote(page);
 
   let moving = true;

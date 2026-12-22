@@ -85,7 +85,7 @@ export async function clickJourney(page: Page, names: readonly string[], options
     });
   }
 
-  const open = async ({ machine }: ClickOutcome) => { await clicks.leave(); await clicks.row(machine, TITLE).click(); };
+  const open = async ({ machine }: ClickOutcome) => { await clicks.leave(); await clicks.row(machine, TITLE).click(); await clicks.chat(promptFor("allow")).waitFor({ timeout: 15_000 }); };
   const typeThere = async (host: ClickOutcome, line: string) => { await open(host); const terminal = await clicks.terminal(); await terminal.type(line); };
   for (const host of hosts) {
     await step(host, "create a workspace with its first message", async () => { await clicks.createOn(host.machine); await clicks.create(promptFor("allow")); });

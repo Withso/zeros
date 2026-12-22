@@ -18,7 +18,6 @@ export function machineClicks(page: Page) {
   const panel = (type: string) => seen(page.locator(`[data-workbench-frame=${type}]`));
   const chat = (text: string) => seen(page.locator("[data-checkpoint-id]").getByText(text, { exact: true }));
   const appears = (locator: Locator, timeout: number) => locator.waitFor({ timeout }).then(() => true, () => false);
-  const list = () => page.locator("section[aria-label=Machines]").or(page.getByRole("region", { name: "Machines" })).first();
   /** One machine's line in Settings, by its own menu. */
   const line = (machine: string) => page.getByRole("button", { name: `More actions for ${machine}`, exact: true }).locator("xpath=ancestor::*[contains(., 'Online') or contains(., 'Offline')][1]");
   const row = (machine: string, title: string) => page.getByRole("button", { name: `Open workspace ${title}, ${machine}`, exact: true });
@@ -152,7 +151,7 @@ export function machineClicks(page: Page) {
       await button("Start Run").click();
       await seen(page.getByText(output)).waitFor({ timeout: 20_000 });
       await button(/^Stop Run/).click();
-      await button("Start Run").waitFor({ timeout: 20_000 });
+      await seen(page.getByText("Last run was stopped before it finished.")).waitFor({ timeout: 20_000 });
     },
   };
   return clicks;

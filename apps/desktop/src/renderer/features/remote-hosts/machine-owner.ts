@@ -1,3 +1,4 @@
+import type { OrganizationSummary } from "../team/control-plane";
 import { getActiveOrganizationIdSnapshot, getActiveOrganizationSnapshot } from "../team/team-store";
 
 /**
@@ -9,6 +10,11 @@ import { getActiveOrganizationIdSnapshot, getActiveOrganizationSnapshot } from "
 export function machineShownHere(owner: string | null | undefined, chosen = getActiveOrganizationIdSnapshot()): boolean {
   if (owner !== null) return owner !== undefined && owner === chosen;
   const organization = getActiveOrganizationSnapshot();
+  return organization ? machineShownUnder(owner, organization) : chosen === null;
+}
+
+/** The same for an organization that isn't, or is no longer, the one chosen. */
+export function machineShownUnder(owner: string | null | undefined, organization: Pick<OrganizationSummary, "id" | "isPersonal" | "isDefault">): boolean {
   // Someone else's Personal can be listed here too, and is not this person's.
-  return organization ? organization.isPersonal && organization.isDefault !== false : chosen === null;
+  return owner === null ? organization.isPersonal && organization.isDefault !== false : owner === organization.id;
 }

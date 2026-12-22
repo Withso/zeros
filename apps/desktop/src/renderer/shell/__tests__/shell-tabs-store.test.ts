@@ -19,7 +19,7 @@ const stubStore = new Map<string, string>();
 import { setActiveOrganizationSelection } from "../../features/team/active-team";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { leaveSettingsInShellTab } from "../shell-tabs-actions";
-import { connectShellTabs, getShellTabs, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
+import { connectShellTabs, getShellTabs, openNewShellTab, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
 import { SHELL_TABS_STORAGE_PREFIX } from "../shell-tabs-storage";
 import type { SidebarHistoryScope } from "../sidebar-navigation-history";
 
@@ -96,4 +96,30 @@ it("leaves Settings to the store when the tab opened Settings itself", () => {
   dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
   // The store's own origin keeps the chat, repository and organization checks.
   expect(leaveSettingsInShellTab()).toBe(false);
+});
+
+it("keeps another computer's tabs through an organization switch, and never saves them", async () => {
+  const { publishRemoteProject, forgetRemoteProject } = await import("../../state/remote-workspace-catalog");
+  const key = (last: string) => `remote://aaaaaaaa-1111-4111-8111-111111111111/22222222-2222-4222-8222-22222222222${last}`;
+  const open = (folder: string) => dispatch({ type: "OPEN_WORKSPACE", folder, repoRoot: folder, chatId: null });
+  for (const last of ["1", "2"]) publishRemoteProject(key(last), "web");
+  stubStore.clear(); resetShellTabsForTests();
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  open(key("1"));
+  openNewShellTab(); open(key("2"));
+  const folders = () => getShellTabs().tabs.map(({ destination }) => destination.kind === "workspace" ? destination.folder : destination.kind);
+  expect(folders()).toEqual([key("1"), key("2")]);
+  const active = getShellTabs().activeId;
+  setActiveOrganizationSelection("org-c", false); dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" }); vi.runAllTimers();
+  expect(folders()).toEqual(["dashboard"]);
+  setActiveOrganizationSelection(null, null); open(key("2")); vi.runAllTimers();
+  expect(folders()).toEqual([key("1"), key("2")]);
+  expect(getShellTabs().activeId).toBe(active);
+  expect(JSON.stringify([...stubStore])).not.toContain("remote://");
+  // Forgotten while the other organization was shown: its tab doesn't come back.
+  setActiveOrganizationSelection("org-c", false); dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" }); vi.runAllTimers();
+  forgetRemoteProject(key("1"));
+  setActiveOrganizationSelection(null, null); open(key("2")); vi.runAllTimers();
+  expect(folders()).toEqual([key("2")]);
+  forgetRemoteProject(key("2"));
 });

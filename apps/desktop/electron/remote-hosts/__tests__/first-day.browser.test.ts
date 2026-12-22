@@ -417,6 +417,10 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await first().click({ timeout: 20_000 });
     await answered();
   });
+  await step("read why its changes aren't shown while it is off", async () => {
+    await page.getByText("Changes", { exact: true }).filter({ visible: true }).first().click();
+    await page.locator("[data-workbench-frame=changes]").getByText("Offline. Connect to see its changes.", { exact: true }).waitFor({ timeout: 20_000 });
+  });
   await step("be asked before switching it off deletes them", async () => {
     await settings();
     await page.getByText("Machines", { exact: true }).first().click();
