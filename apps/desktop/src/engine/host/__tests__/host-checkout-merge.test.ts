@@ -6,6 +6,7 @@ import { workspaceOwnsManagedCheckout } from "../../git/worktree";
 import { getWorkspaceById } from "../../git/state";
 import { RealHostEnginePort } from "../engine-port";
 import { checkout } from "./host-checkout-fixture";
+import { gitHost } from "./host-git-fixture";
 import { windowsTimeout } from "./profile-fixtures";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -683,3 +684,43 @@ it("joins only the enrolled workspace's own fetched ref without a launch publish
   expect(await merge(c.workspaceId, true)).toEqual({ state: "merged", sha: target });
   expect(c.head()).toBe(target);
 });
+
+async function enrolledChange(operation: string, personal = false) {
+  const accountId = randomUUID(), projectId = personal ? null : randomUUID();
+  const identity = { name: "Contributor", email: "contributor@example.invalid", githubUserId: "42" };
+  let linked = false;
+  const { c, run } = await gitHost({
+    machine: personal ? { kind: "personal", id: accountId } : { kind: "organization", id: randomUUID() }, refusal: () => null,
+    member: () => ({ accountId, projectId, otherWorkspaces: true, trustedMachine: true,
+      capabilities: ["read", "edit", "commit-local"], git: linked ? identity : null }),
+    sharing: () => ({ projectId, owner: accountId, creator: { accountId, device: null }, visibility: "private", sharedWith: [] }),
+    launchFacts: () => { throw new Error("Unexpected launch"); },
+  });
+  const ours = c.commitIn(c.path, { "ours.txt": "ours" }, "ours");
+  const target = operation === "git.revert" ? ours : c.publish({ "theirs.txt": "theirs" });
+  const params = await review(c, target);
+  return { c, run, params, ours, link: (value: boolean) => { linked = value; } };
+}
+
+const sequencedCommits = ["git.cherryPick", "git.rebase", "git.revert"];
+it.each(sequencedCommits)("requires the enrolled Git sender before %s and records that committer", async operation => {
+  const { c, run, params, ours, link } = await enrolledChange(operation);
+  const dispatch = vi.spyOn(c.port, "changeCheckout");
+  expect(await run(operation, params)).toMatchObject({ ok: false, error: { code: "git-actor-missing" } });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(c.head()).toBe(ours);
+  expect((await c.status()).indexFingerprint).toBe(params.expectedIndexFingerprint);
+  link(true);
+  expect(await run(operation, params)).toMatchObject({ ok: true });
+  expect(c.head()).not.toBe(ours);
+  expect(c.git(c.path, "log", "-1", "--format=%cn <%ce>")).toBe("Contributor <contributor@example.invalid>");
+  expect(c.git(c.path, "config", "user.name")).toBe("Fixture");
+  link(false);
+  expect(dispatch.mock.calls[0]![3]()).toBe(false);
+}, windowsTimeout(60_000));
+
+it.each(sequencedCommits)("keeps checkout authorship on a personal machine for %s", async operation => {
+  const { c, run, params } = await enrolledChange(operation, true);
+  expect(await run(operation, params)).toMatchObject({ ok: true });
+  expect(c.git(c.path, "log", "-1", "--format=%cn <%ce>")).toBe("Fixture <test@example.invalid>");
+}, windowsTimeout(60_000));

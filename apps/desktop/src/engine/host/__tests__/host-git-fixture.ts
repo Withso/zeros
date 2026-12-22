@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { canonicalRemoteOperationInput, RemoteGrantSchema } from "@zeros/protocol/remote-host";
 import { HostAdapter } from "../adapter";
+import type { HostAccessDirectory } from "../workspace-access";
 import { HostWorkspaceBindings } from "../bindings";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { checkout } from "./host-checkout-fixture";
 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-export async function gitHost() {
+export async function gitHost(access?: HostAccessDirectory) {
   const c = await checkout({ publishing: false });
   const { hostId, profileId, controllerId, workspaceId } = c.scope;
   const first = { hostId, profileId, controllerId, grantEpoch: 1 };
@@ -25,7 +26,7 @@ export async function gitHost() {
   function connect() {
     const ledger = new HostReceiptLedger(c.host.hostDb, c.host.bootId);
     const adapter = new HostAdapter({
-      hostId, profileId, ledger, port: c.port, bindings: new HostWorkspaceBindings(c.host.hostDb), digest,
+      hostId, profileId, ledger, access, port: c.port, bindings: new HostWorkspaceBindings(c.host.hostDb), digest,
       grant: id => RemoteGrantSchema.parse({ hostId, profileId, controllerId: id, epoch: 1, issuedAt: 1,
         repositories: { web: ["read", "edit", "commit-local", "create-workspace", "run-agent", "terminal"] } }),
       publish: () => {},

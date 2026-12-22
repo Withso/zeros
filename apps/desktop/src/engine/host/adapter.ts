@@ -1990,7 +1990,8 @@ export class HostAdapter {
       const switching = checkoutSwitches.has(operation);
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
       const sender = this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId;
-      const writesCommit = operation === "git.commit" || operation === "git.merge" || operation === "git.continue";
+      const writesCommit = operation === "git.commit" || operation === "git.merge" || operation === "git.continue" ||
+        operation === "git.cherryPick" || operation === "git.revert" || operation === "git.rebase";
       const actor = writesCommit ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       if (actor === null) throw new HostFailure("git-actor-missing");
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
