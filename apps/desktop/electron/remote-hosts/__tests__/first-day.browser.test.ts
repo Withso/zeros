@@ -32,11 +32,9 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   // ── At the other computer ──
   const host = await installedDirectHost({ localModel: true, env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
   onTestFinished(() => host.cleanup());
-  const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, [
-    { command: `printf %s ${EDIT} > README.md`, lines: 0 },
-    { command: "", lines: 1 },
-    { command: "git add README.md && git commit -m Walk", lines: 0 },
-  ]);
+  const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, message =>
+    message.includes(promptFor("allow")) ? { command: `printf %s ${EDIT} > README.md`, lines: 0 }
+      : message.includes("Commit all changes.") ? { command: "git add README.md && git commit -m Walk", lines: 0 } : { command: "", lines: 1 });
   onTestFinished(() => model.close());
   const login = randomBytes(24).toString("hex"), unlock: [string, string] = ["Host unlock phrase", host.phrase], signIn: [string, string] = ["CLI unlock phrase", login];
   const open = new Set<ReturnType<typeof spawn>>();
@@ -109,10 +107,9 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   };
   await walk({ page, step, terminal, host, commands, main, preview });
   console.log(`[walk] ${JSON.stringify(found)}`);
-  const start = found.findIndex(item => item.step === "return to the workspace");
-  const actions = found.slice(start, found.findIndex(item => item.step === "cut the connection during a create"));
-  expect(actions).toHaveLength(8);
-  expect(actions.filter(item => !item.ok).map(item => item.step)).toEqual([]);
+  // No message for another computer goes to Zeros, not even to name its chat.
+  expect(preview.asked.filter(({ path, body }) => path === "/v1/chat-titles" || body.includes(promptFor("allow"))).map(({ path }) => path)).toEqual([]);
+  expect(found.filter(item => !item.ok).map(item => `${item.step}: ${item.note}`)).toEqual([]);
 }, 15 * 60_000);
 
 interface Day {
@@ -171,13 +168,15 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByRole("button", { name: "Run on" }).click();
     await page.getByRole("menuitem").last().click();
     await page.locator("[data-remote-create]").waitFor();
-    await page.getByRole("button", { name: "Agent", exact: true }).getByText("OpenCode").last().waitFor();
+    await page.getByRole("button", { name: /^Model: OpenCode/ }).waitFor();
     return (await page.locator("[data-remote-create]").innerText()).replace(/\s*\n\s*/g, " | ");
   });
   await step("write the first message and create", async () => {
     await page.getByRole("textbox", { name: "Prompt" }).fill(promptFor("allow"));
     await page.locator("[data-remote-create]").getByRole("button", { name: "Create", exact: true }).click();
     await page.locator("[data-permission-card]").waitFor({ timeout: 60_000 });
+    // As on this Mac, the workspace takes the name of its first chat, and the chat the words of its first message.
+    await page.getByRole("button", { name: `Open workspace ${promptFor("allow")}, ` }).waitFor({ timeout: 10_000 });
     return sidebar();
   });
   const { rows } = await page.evaluate(`(async () => {
@@ -249,7 +248,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     if (await back.isVisible()) await back.click();
     await page.getByText("My workspaces").first().waitFor({ timeout: 10_000 });
     const shown = await sidebar();
-    if (!shown.includes("zeros/w-1") && !shown.includes("First")) throw new Error(`Its row is gone: ${shown}`);
+    if (!shown.includes(promptFor("allow"))) throw new Error(`Its row is gone: ${shown}`);
     return shown;
   });
   await step("connect again from Machines", async () => {
@@ -340,7 +339,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   }) as typeof readCommand;
   // The chat before this one stays in the page, hidden.
   const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
-  const first = () => page.getByRole("button", { name: /^Open workspace zeros\/w-1, / }).first();
+  const first = () => page.getByRole("button", { name: `Open workspace ${promptFor("allow")}, ` }).first();
   const answered = async () => {
     await inView("Finished").waitFor({ timeout: 40_000 });
     const [question, answer] = [await inView(promptFor("allow")).boundingBox(), await inView("Finished").boundingBox()];
@@ -424,6 +423,7 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     if (!reply.result) throw new Error(`No list: ${JSON.stringify(reply).slice(0, 200)}`);
     return reply.result.workspaces.length;
   };
+  const TEXT = "Kept through a lost answer";
   let before = 0, asked = 0;
   await step("cut the connection during a create", async () => {
     await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -431,9 +431,9 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     await openCreate();
     await page.getByRole("button", { name: "Run on" }).click();
     await page.getByRole("menuitem").last().click();
-    await create.getByRole("button", { name: "Agent", exact: true }).getByText("OpenCode").last().waitFor();
+    await create.getByRole("button", { name: /^Model: OpenCode/ }).waitFor();
     await page.evaluate('document.documentElement.dataset.theme = "light"');
-    await prompt.fill("Kept through a lost answer");
+    await prompt.fill(TEXT);
     await page.screenshot({ path: join(SHOTS, "create-light.png") });
     const operate = commands.remote_hosts_operate!;
     commands.remote_hosts_operate = async args => {
@@ -445,8 +445,8 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
       return reply;
     };
     await create.getByRole("button", { name: "Create", exact: true }).click();
-    await create.getByText(/^Waiting for .* It may have made the workspace\.$/).waitFor({ timeout: 20_000 });
-    if (await prompt.inputValue() !== "Kept through a lost answer") throw new Error("The text is gone");
+    await page.getByText(/^Waiting for .* It may have made the workspace\.$/).waitFor({ timeout: 20_000 });
+    if (await prompt.inputValue() !== TEXT) throw new Error("The text is gone");
   });
   await step("see that an offline computer can't be chosen", async () => {
     await page.getByRole("button", { name: "Run on" }).click();
@@ -458,12 +458,19 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
   });
   await step("connect again, and have the one workspace with its message", async () => {
     await machine("Connect", "Online");
-    // Done before Create is back on screen, the app offers to open it. Done after, it opens it.
-    const open = page.getByRole("button", { name: "Open", exact: true });
-    await expect.poll(async () => await open.isVisible() || !await create.isVisible(), { timeout: 20_000 }).toBe(true);
-    if (await create.isVisible()) await open.click();
-    await create.waitFor({ state: "hidden" });
-    await page.locator("[data-checkpoint-id]").getByText("Kept through a lost answer", { exact: true }).waitFor({ timeout: 20_000 });
+    // Done before Create is back on screen, the app offers to open it. Done after, it opens it. Until then Create keeps the text.
+    const open = page.getByRole("button", { name: "Open", exact: true }), sent = page.locator("[data-checkpoint-id]").getByText(TEXT, { exact: true });
+    for (const end = Date.now() + 20_000; !await sent.isVisible() && !await open.isVisible(); await page.waitForTimeout(50)) {
+      const kept = await create.isVisible() && await prompt.inputValue() === TEXT;
+      // It may have been delivered between these looks.
+      if (!kept && !await sent.isVisible() && !await open.isVisible()) {
+        await page.waitForTimeout(500);
+        if (!await sent.isVisible() && !await open.isVisible()) throw new Error(await create.isVisible() ? "Create lost the text" : "Create is set to another place, without the text");
+      }
+      if (Date.now() > end) throw new Error("It never went on");
+    }
+    if (!await sent.isVisible()) await open.click();
+    await sent.waitFor({ timeout: 20_000 });
     const made = await workspaces() - before;
     if (made !== 1) throw new Error(`${made} workspaces made, asked ${asked} times`);
     return `asked ${asked} times`;

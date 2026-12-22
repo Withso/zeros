@@ -29,7 +29,7 @@ function computer() {
     "chats.upsert": ({ params }) => ({ ok: true, operationId: "op-2", result: { chat: params.chat } }),
   };
   const bridge = {
-    host: () => host, rows: { subscribe: () => () => {}, view: () => rows },
+    host: () => host, rows: { subscribe: () => () => {}, view: () => rows, refresh: vi.fn(async () => {}) },
     agentLists: { subscribe: () => () => {}, view: () => list, refresh: async () => {} }, agents: async () => list,
     queues: { drafts: new Map<string, string>(), act: vi.fn(async (_key: string, action: unknown) => { saved.push(action); }) },
     checkout: vi.fn(async () => ({ local: { names: ["main", "topic"], truncated: false }, remote: { names: ["origin/HEAD", "origin/main", "origin/next"], truncated: false } })),
@@ -117,8 +117,8 @@ it("follows a lost answer up by its own id, never makes a second workspace, and 
   await click("Create");
   expect(said()).toContain("No answer came back.");
   expect(c.sent()).toEqual(["workspace.create"]);
+  // What it said before is not true any more.
   await c.connect(false);
-  await click("Create");
   expect(said()).toContain("Waiting for studio.");
   c.statuses.push({ ok: true, result: { state: "succeeded", result: { workspaceId: WORKSPACE } } });
   let answer!: () => void;
@@ -246,6 +246,8 @@ it("names the chat from its first message as this Mac does when no service can, 
   await write("Fix the login redirect, see https://example.test/?token=secret");
   await click("Create");
   expect(c.calls[1]!.params.chat).toMatchObject({ title: "Fix the login redirect, see" });
+  // The list was read before the chat had a name.
+  expect(c.bridge.rows.refresh).toHaveBeenCalledExactlyOnceWith(HOST);
   await click("Create");
   expect(c.calls.filter(call => call.operation === "chats.upsert")[1]!.params.chat).not.toHaveProperty("title");
 });

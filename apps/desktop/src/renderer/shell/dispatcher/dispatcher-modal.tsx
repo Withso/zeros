@@ -166,11 +166,20 @@ export function DispatcherPage(props: DispatcherPageProps) {
   const { active, initialProjectId } = props;
   const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects(), organizationId = useActiveOrganization() && getActiveOrganizationIdSnapshot();
   const [pairing, setPairing] = useState(() => initialProjectId ? null : lastCreateMachine());
-  const choose = (next: string | null) => { rememberCreateMachine(next); setPairing(next); };
+  const dispatch = useWorkspaceDispatch();
+  const choose = (next: string | null) => {
+    rememberCreateMachine(next);
+    setPairing(next);
+    // Create comes back to the computer, not to the repository it was opened from.
+    if (next && initialProjectId) dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
+  };
   // A repository chosen in the sidebar is on this Mac or in Cloud.
   const routed = useRef(initialProjectId);
   useLayoutEffect(() => {
-    if (initialProjectId && routed.current !== initialProjectId) choose(null);
+    if (initialProjectId && routed.current !== initialProjectId) {
+      rememberCreateMachine(null);
+      setPairing(null);
+    }
     routed.current = initialProjectId;
   }, [initialProjectId]);
   if (paused) return <main className="p-8"><CloudWorkspacePausedNotice /></main>;

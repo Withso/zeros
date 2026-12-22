@@ -18,7 +18,9 @@ import { remoteDraftKey, RemoteCreateDrafts, type RemoteDraftScope } from "./rem
 export type CreateScope = RemoteDraftScope & { repositoryId: string };
 interface First { scope: CreateScope; text: string; choice: Partial<RemoteChatChoice>; /** Leaves the message in the chat, unsent. */ hold: boolean }
 
-const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First>(), waiting = new Set<RemoteCreateFlow>();
+const creates = new RemoteCreates(), firsts = new WeakMap<RemoteCreateFlow, First>();
+/** With whether its computer was connected when the person was last told. */
+const waiting = new Map<RemoteCreateFlow, boolean>();
 export const createDrafts = new RemoteCreateDrafts();
 const listeners = new Set<() => void>();
 let shown: string | null = null, version = 0;
@@ -41,7 +43,7 @@ export const createFor = (scope: RemoteDraftScope) => creates.latest(scope);
 export function retainCreates(hostIds: ReadonlySet<string>): void {
   creates.retainHosts(hostIds);
   createDrafts.retainHosts(hostIds);
-  for (const flow of waiting) if (flow.snapshot().phase === "stopped") waiting.delete(flow);
+  for (const flow of waiting.keys()) if (flow.snapshot().phase === "stopped") waiting.delete(flow);
   changed();
 }
 export function retainCreateAccount(account: string): void {
@@ -72,15 +74,16 @@ export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<F
   void settle(flow, flow.run());
 }
 
+const connectedTo = (flow: RemoteCreateFlow) => !!activeRemoteHostBridge()?.host(flow.snapshot().input.hostId)?.connected;
 /** A lost answer is asked for by its own id at once, and again whenever the computer comes back. */
 async function settle(flow: RemoteCreateFlow, work: Promise<unknown>, ask = true): Promise<void> {
   await work.catch(() => undefined);
-  const { phase, input } = flow.snapshot();
+  const { phase } = flow.snapshot();
   waiting.delete(flow);
   if (phase === "done") return deliver(flow);
   if (phase !== "waiting") return tell(flow);
-  if (ask && activeRemoteHostBridge()?.host(input.hostId)?.connected) return settle(flow, flow.recover(), false);
-  waiting.add(flow);
+  if (ask && connectedTo(flow)) return settle(flow, flow.recover(), false);
+  waiting.set(flow, connectedTo(flow));
   tell(flow);
 }
 
@@ -110,15 +113,16 @@ export function tell(flow: RemoteCreateFlow): void {
   if (trouble) toast.error(trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
   changed();
 }
-const online = new Set<string>();
 onRemoteRouterChange(() => {
-  const bridge = activeRemoteHostBridge();
-  for (const flow of waiting) {
-    const { hostId } = flow.snapshot().input, connected = !!bridge?.host(hostId)?.connected;
-    if (connected && !online.has(hostId)) void settle(flow, flow.recover(), false);
-  }
-  for (const { input: { hostId } } of creates.list()) {
-    if (bridge?.host(hostId)?.connected) online.add(hostId); else online.delete(hostId);
+  for (const [flow, before] of [...waiting]) {
+    const connected = connectedTo(flow);
+    if (connected === before) continue;
+    waiting.set(flow, connected);
+    if (!connected) tell(flow);
+    else {
+      toast.dismiss(toastOf(flow));
+      void settle(flow, flow.recover(), false);
+    }
   }
 });
 
@@ -147,6 +151,8 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   const { workspaceId, input: { hostId, chatId } } = flow.snapshot(), { scope, text, choice, hold } = firsts.get(flow)!;
   const bridge = activeRemoteHostBridge(), target = { hostId, workspaceId: workspaceId! };
   if (!bridge) return;
+  // Its computer has named the workspace after the chat since the list was read.
+  if (flow.snapshot().input.title) void bridge.rows.refresh(hostId);
   const chatKey = remoteScopedId(target, chatId), destination = { kind: "workspace" as const, ...target };
   // The chat keeps the choice for what follows. The first message carries it too, in case this is lost.
   for (const [operation, change] of [["AGENT_SET_MODE", { modeId: choice.modeId }], ["AGENT_SET_MODEL", { modelId: choice.modelId }]] as const)
