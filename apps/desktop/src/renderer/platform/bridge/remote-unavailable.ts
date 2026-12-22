@@ -8,9 +8,17 @@ export function isRemoteUnavailableError(error: unknown): boolean {
   return !!error && typeof error === "object" && (error as { code?: unknown }).code === "REMOTE_UNAVAILABLE";
 }
 
+export const REMOTE_UNSUPPORTED_MESSAGE = "This isn't available in a workspace on another computer yet.";
+
 /** The host offers no such thing, so nothing was sent to it. */
 export function remoteUnsupportedError(operation: string): Error {
-  return Object.assign(new Error("This isn't available in a workspace on another computer yet."), { code: "REMOTE_UNSUPPORTED", operation });
+  return Object.assign(new Error(REMOTE_UNSUPPORTED_MESSAGE), { code: "REMOTE_UNSUPPORTED", operation });
+}
+
+/** Also from a reader that kept only the message. */
+export function isRemoteUnsupported(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "REMOTE_UNSUPPORTED") return true;
+  return (error instanceof Error ? error.message : error) === REMOTE_UNSUPPORTED_MESSAGE;
 }
 
 /** The host answered with part of what was asked for. Showing it would hide the rest. */

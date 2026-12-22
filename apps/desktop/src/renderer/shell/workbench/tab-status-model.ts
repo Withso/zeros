@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { isRemoteUnsupported, REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
 import {
   CLOUD_RUNTIME_ACCESS_ERRORS,
   CloudRuntimeAccessError,
@@ -486,6 +487,11 @@ interface StatusSource extends WorkbenchSource {
 const CLOUD_UNAVAILABLE = /\b(?:is not|isn't|are not|aren't) available in cloud workspaces\b/i;
 const CLOUD_UNAVAILABLE_NOTICE: WorkbenchNotice = { tone: "neutral", message: "This isn't available in cloud workspaces yet." };
 
+const REMOTE_UNAVAILABLE_NOTICE: WorkbenchNotice = { tone: "neutral", message: REMOTE_UNSUPPORTED_MESSAGE };
+
+/** Neither the cloud worker nor a paired computer offers it: Retry can't change that. */
+export const isUnavailableHere = (error: unknown): boolean => isCloudUnavailable(error) || isRemoteUnsupported(error);
+
 export function isCloudUnavailable(error: unknown): boolean {
   if (!error) return false;
   if (typeof error === "object" && (error as { code?: unknown }).code === "CLOUD_V2_UNSUPPORTED") return true;
@@ -553,10 +559,11 @@ export class WorkbenchStatusSources {
     };
   };
   update(id: string, reported: WorkbenchSource): void {
-    // An unavailable cloud feature is absent beside other content, and a
-    // neutral note when it is the tab's own read.
-    const source: WorkbenchSource = isCloudUnavailable(reported.error)
-      ? { ...reported, error: undefined, ...(reported.primary && !reported.hasContent ? { notice: reported.notice ?? CLOUD_UNAVAILABLE_NOTICE } : {}) }
+    // A feature this workspace doesn't have yet is absent beside other content,
+    // and a neutral note when it is the tab's own read.
+    const source: WorkbenchSource = isUnavailableHere(reported.error)
+      ? { ...reported, error: undefined, ...(reported.primary && !reported.hasContent
+        ? { notice: reported.notice ?? (isRemoteUnsupported(reported.error) ? REMOTE_UNAVAILABLE_NOTICE : CLOUD_UNAVAILABLE_NOTICE) } : {}) }
       : reported;
     const previous = this.sources.get(id);
     const error = source.error || (source.pending ? previous?.error : null);
