@@ -14,7 +14,7 @@ const none = () => NONE;
 
 /** The sidebar's rows for the organization shown now. Undefined with no computer paired: then nothing is read and nothing there changes. */
 export function useMachineWorkspaceList(activeKey: string | undefined, onOpen: (key: string) => void): MachineWorkspaceList | undefined {
-  const machines = useRemoteMachines(), paired = machines.length > 0, accountId = useMyUserId();
+  const paired = useRemoteMachines().length > 0, accountId = useMyUserId();
   const organizationId = useSyncExternalStore(subscribeOrganizationSnapshots, getActiveOrganizationIdSnapshot, getActiveOrganizationIdSnapshot);
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, activeRemoteHostBridge);
   const source = paired && accountId ? bridge?.rows : undefined;
@@ -25,9 +25,5 @@ export function useMachineWorkspaceList(activeKey: string | undefined, onOpen: (
     key, pairing, github, label: title || branch, updatedAt: updatedAt || null, mayShare: !!access?.visibility && access.owner?.accountId === accountId,
     repository: { key: `${hostId}:${repository.repositoryId}`, name: repository.name },
   })), [accountId, listed, organizationId]);
-  const unlisted = useSyncExternalStore(subscribe, () => !!source && machines.some(({ hostId, connected }) => {
-    const owner = bridge?.host(hostId)?.organizationId;
-    return !connected && source.gaveList(hostId) === false && (owner === undefined || machineShownHere(owner));
-  }), () => false);
-  return useMemo(() => source && accountId ? { accountId, organizationId, rows, unlisted, activeKey, onOpen } : undefined, [source, accountId, organizationId, rows, unlisted, activeKey, onOpen]);
+  return useMemo(() => source && accountId ? { accountId, organizationId, rows, activeKey, onOpen } : undefined, [source, accountId, organizationId, rows, activeKey, onOpen]);
 }
