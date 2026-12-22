@@ -282,10 +282,16 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByText("README.md").first().waitFor({ timeout: 10_000 });
   });
   await step("open a terminal", async () => {
-    await page.getByRole("button", { name: /New tab|Open tab|Add/ }).last().click();
-    await page.getByRole("menuitem", { name: /Terminal/ }).or(page.getByText("Terminal", { exact: true })).first().click();
-    await page.waitForTimeout(2500);
-    return (await page.locator("body").innerText()).slice(-200).replace(/\n/g, " | ");
+    // The tools' own "+", beside Files, Changes and Agents.
+    const plus = page.getByRole("button", { name: /tab|tool/i }).filter({ has: page.locator("svg.lucide-plus") }).last();
+    await plus.click({ timeout: 5_000 });
+    const choices = (await page.getByRole("menuitem").or(page.getByRole("option")).allInnerTexts()).join(", ").replace(/\n/g, " ");
+    const terminal = page.getByRole("menuitem", { name: /Terminal/ }).or(page.getByRole("option", { name: /Terminal/ })).first();
+    try { await terminal.click({ timeout: 4_000 }); } catch { await page.keyboard.press("Escape"); throw new Error(`Offered: ${choices || "nothing"}`); }
+    await page.locator(".xterm").first().waitFor({ timeout: 10_000 });
+    await page.keyboard.type("cat README.md");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1500);
   });
   await step("share it", async () => {
     await row().click({ button: "right" });
@@ -313,15 +319,20 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   });
   await step("disconnect", async () => {
     await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByRole("button", { name: "Add machine" }).waitFor();
     await page.getByRole("button", { name: /^More actions for/ }).click();
     await page.getByRole("menuitem", { name: "Disconnect" }).click();
-    await page.getByText("Offline", { exact: true }).first().waitFor({ timeout: 10_000 });
+    await page.getByRole("region", { name: "Machines" }).or(page.locator("section[aria-label=Machines]")).first().getByText("Offline", { exact: true }).waitFor({ timeout: 10_000 });
   });
   await step("reopen the app, and find the workspace again", async () => {
     await page.reload({ timeout: 60_000 });
-    await page.getByText("My workspaces").first().waitFor({ timeout: 60_000 });
-    await page.waitForTimeout(2500);
-    return sidebar();
+    await page.waitForTimeout(6000);
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    if (await back.isVisible()) await back.click();
+    await page.getByText("My workspaces").first().waitFor({ timeout: 10_000 });
+    const shown = await sidebar();
+    if (!shown.includes("zeros/w-1") && !shown.includes("First")) throw new Error(`Its row is gone: ${shown}`);
+    return shown;
   });
   await step("connect again from Machines", async () => {
     await settings();
