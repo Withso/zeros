@@ -99,16 +99,16 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       await win.exposeFunction("recordRemote", (event: RemoteHostsEvent) => { events.push(event); });
       await listen();
     },
-    async quit() {
-      await app!.evaluate(({ dialog }) => {
+    async quit(choice = "Keep in Background") {
+      await app!.evaluate(({ dialog }, choice) => {
         const show = dialog.showMessageBox.bind(dialog);
         dialog.showMessageBox = (async (...args: Parameters<typeof show>) => {
           const buttons = args.at(-1) as { buttons?: string[] };
-          const index = buttons.buttons?.indexOf("Keep in Background") ?? -1;
+          const index = buttons.buttons?.indexOf(choice) ?? -1;
           if (index < 0 || !buttons.buttons?.includes("Quit Completely")) return show(...args);
           return { response: index, checkboxChecked: false };
         }) as typeof dialog.showMessageBox;
-      });
+      }, choice);
       const child = app!.process();
       const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
       await app!.close();
@@ -446,7 +446,14 @@ it.runIf(twoMacs === "serve")("serves this Mac's own work to another Mac", async
       const chatId = await createPersonalChat(page, root, stage, model.openCode);
       await expect.poll(() => Object.values(Object.assign(model.storedChat, localChatConditions(data, root, chatId))).every(Boolean), { timeout: 60_000 }).toBe(true);
       await serveThisMac({ page, data, app: bundle!, owner, chatId, model, stage, localWorkspace: await storedWorkspace(data, chatId),
-        files: handover(process.env.ZEROS_TEST_HANDOVER!), login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin) });
+        files: handover(process.env.ZEROS_TEST_HANDOVER!),
+        async reopen() {
+          await app.quit("Quit Completely");
+          await app.launch();
+          await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
+          return app.window;
+        },
+        login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin) });
     }, model);
   } finally { await model.close(); }
   stage("complete");

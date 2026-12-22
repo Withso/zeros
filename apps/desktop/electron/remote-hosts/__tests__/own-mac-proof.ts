@@ -68,6 +68,11 @@ export async function localModel() {
   const sent = step("Change remotely"), typed = step("Change locally"), slow = "Talk slowly " + randomUUID();
   /** Asked from this Mac while the other one can't reach it, and from the other one once it can again. */
   const away = { ask: "While away " + randomUUID(), reply: "Written meanwhile " + randomUUID() }, returned = { ask: "Once back " + randomUUID(), reply: "Together again " + randomUUID() };
+  /** Asked from this Mac once it can be reached again after a restart, and then from the other one. */
+  const rounds = ["Reopened", "Restarted"].map(name => ({
+    here: { ask: `${name} here ` + randomUUID(), reply: `${name} seen ` + randomUUID() },
+    there: { ask: `${name} there ` + randomUUID(), reply: `${name} answered ` + randomUUID() },
+  }));
   const talk = { started: false, ended: false };
   let seen = 0;
   const server = createServer(async (req, res) => {
@@ -103,7 +108,7 @@ export async function localModel() {
         }
         return void res.end("data: [DONE]\n\n");
       }
-      const said = tools?.length ? [{ ask: local, reply: again }, away, returned].find(({ ask }) => last.includes(ask))?.reply : undefined;
+      const said = tools?.length ? [{ ask: local, reply: again }, away, returned, ...rounds.flatMap(({ here, there }) => [here, there])].find(({ ask }) => last.includes(ask))?.reply : undefined;
       const content = remote ? reply : said ?? "Local proof";
       res.writeHead(200, { "content-type": "text/event-stream" });
       say({ role: "assistant", content });
@@ -121,7 +126,7 @@ export async function localModel() {
     provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
       options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
   };
-  return { prompt, reply, local, again, sent, typed, away, returned, slow, talk, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
+  return { prompt, reply, local, again, sent, typed, away, returned, rounds, slow, talk, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
     env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }

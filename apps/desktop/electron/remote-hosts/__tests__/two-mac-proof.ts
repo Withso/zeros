@@ -11,49 +11,68 @@ import { pause, type Handover } from "./relay-journey-handover";
 
 const timeout = 20_000, minutes = 60_000;
 /** Written by the Mac that serves: its line, and what its scripted model answers to. */
-export interface Shared { line: string; computer: string; asks: Pick<Model, "prompt" | "reply" | "sent" | "typed" | "away" | "returned"> }
+export interface Shared { line: string; computer: string; asks: Pick<Model, "prompt" | "reply" | "sent" | "typed" | "away" | "returned" | "rounds"> }
 
-export async function serveThisMac({ page, data, app, owner, localWorkspace, chatId, model, files, login, stage }: {
+export async function serveThisMac({ data, app, localWorkspace, chatId, model, files, login, reopen, stage, ...start }: {
   page: Page; data: string; app: string; owner: ReturnType<typeof packagedWriter>; localWorkspace: string; chatId: string;
   model: Model; files: Handover; login(): Promise<boolean>; stage(step: string): void;
+  /** Quits the app and its engine, and opens it again. */
+  reopen(): Promise<Page>;
 }) {
+  let { page, owner } = start;
   const engine = realpathSync(join(app, "Contents", "Resources", "zeros-engine"));
-  const toggle = page.getByRole("switch", exact("Remote access"));
-  const local = page.locator(`[data-workspace-tab][data-workspace-id="${localWorkspace}"]`);
-  const editor = page.locator('[data-composer-ask] [contenteditable="true"]:visible');
+  const toggle = () => page.getByRole("switch", exact("Remote access"));
+  const local = () => page.locator(`[data-workspace-tab][data-workspace-id="${localWorkspace}"]`);
+  const served = () => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId);
   const type = async (text: string) => {
-    await editor.click({ timeout });
+    await page.locator('[data-composer-ask] [contenteditable="true"]:visible').click({ timeout });
     await page.keyboard.insertText(text);
     await page.keyboard.press("Enter");
   };
   await showMachines(page);
-  if (await toggle.isChecked() || connector(owner.pid, engine)) throw new Error("Expected a fresh profile");
+  if (await toggle().isChecked() || connector(owner.pid, engine)) throw new Error("Expected a fresh profile");
   const on = async () => {
-    await toggle.click({ timeout });
-    await until(() => toggle.isChecked(), 150_000);
+    await toggle().click({ timeout });
+    await until(() => toggle().isChecked(), 150_000);
   };
   const off = async () => {
     await showMachines(page);
-    if (await toggle.isChecked()) await toggle.click({ timeout });
-    await until(async () => !await toggle.isChecked() && !await login());
+    if (await toggle().isChecked()) await toggle().click({ timeout });
+    await until(async () => !await toggle().isChecked() && !await login());
+  };
+  /** A new engine serves, nobody touched the switch, and both Macs go on in the chat. */
+  const reachable = async ({ here, there }: Model["rounds"][number]) => {
+    const { bootId } = owner;
+    await until(() => {
+      try { owner = packagedWriter(data, app); } catch { return false; }
+      return owner.bootId !== bootId;
+    }, 3 * minutes);
+    await until(served, 5 * minutes);
+    await showMachines(page);
+    if (!await toggle().isChecked() || !await login()) throw new Error("The switch went off");
+    await back(page);
+    await local().click({ timeout });
+    await type(here.ask);
+    await visibleOnce(page, here.reply);
+    await page.getByText(there.reply, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 4 * minutes });
   };
   try {
     stage("confirm");
     await on();
     stage("waiting");
-    await until(() => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId), 15 * minutes);
+    await until(served, 15 * minutes);
     stage("invite");
     const term = terminalInvite(engine);
     try {
-      const { prompt, reply, sent, typed, away, returned } = model;
-      files.write("shared.json", { line: await term.line(), computer: hostname().slice(0, 64), asks: { prompt, reply, sent, typed, away, returned } } satisfies Shared);
+      const { prompt, reply, sent, typed, away, returned, rounds } = model;
+      files.write("shared.json", { line: await term.line(), computer: hostname().slice(0, 64), asks: { prompt, reply, sent, typed, away, returned, rounds } } satisfies Shared);
       const { code } = await files.take<{ code: string }>("code.json", AbortSignal.timeout(4 * minutes));
       await term.type(code);
       await term.ended();
     } finally { term.close(); }
     stage("paired");
     await back(page);
-    await local.click({ timeout });
+    await local().click({ timeout });
     if (await visibleLocalChat(page) !== chatId) throw new Error("Different Local chat selected");
     await page.getByText(model.sent.done, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 3 * minutes });
     stage("received");
@@ -65,13 +84,13 @@ export async function serveThisMac({ page, data, app, owner, localWorkspace, cha
     await type(model.typed.ask);
     await page.getByText(model.typed.done, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 2 * minutes });
     stage("answered");
-    // Time for the other Mac to see the answer before this one goes.
+    // Time for the other Mac to see the answer before this one goes, here and below.
     await pause(10_000, AbortSignal.timeout(minutes));
     // The other Mac has the chat open, and loses this one while the chat goes on here.
     await off();
     stage("away");
     await back(page);
-    await local.click({ timeout });
+    await local().click({ timeout });
     await type(model.away.ask);
     await visibleOnce(page, model.away.reply);
     await pause(30_000, AbortSignal.timeout(minutes));
@@ -80,9 +99,17 @@ export async function serveThisMac({ page, data, app, owner, localWorkspace, cha
     stage("confirm-again");
     await on();
     await back(page);
-    await local.click({ timeout });
+    await local().click({ timeout });
     await page.getByText(model.returned.reply, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 4 * minutes });
     stage("returned");
+    await pause(10_000, AbortSignal.timeout(minutes));
+    page = await reopen();
+    await reachable(model.rounds[0]!);
+    stage("reopened");
+    await pause(10_000, AbortSignal.timeout(minutes));
+    process.kill(owner.pid, "SIGKILL");
+    await reachable(model.rounds[1]!);
+    stage("restarted");
     await pause(10_000, AbortSignal.timeout(minutes));
   } catch (error) {
     await off().catch(() => {});
@@ -91,7 +118,7 @@ export async function serveThisMac({ page, data, app, owner, localWorkspace, cha
   await off();
   stage("off");
   await back(page);
-  await local.click({ timeout });
+  await local().click({ timeout });
   await type(model.local);
   await visibleOnce(page, model.again);
   if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Writer changed");
@@ -149,6 +176,15 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
   stage("back");
   await send(asks.returned.ask);
   await visibleOnce(page, asks.returned.reply);
+  for (const { here, there } of asks.rounds) {
+    stage("gone");
+    await offline.waitFor({ timeout: 3 * minutes });
+    stage("back-by-itself");
+    await shown(here.reply).waitFor({ timeout: 10 * minutes });
+    await send(there.ask);
+    await visibleOnce(page, there.reply);
+    if (await offline.isVisible()) throw new Error("It still says Offline");
+  }
   stage("offline");
   await offline.waitFor({ timeout: 90_000 });
   await visibleOnce(page, asks.reply);
