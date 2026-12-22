@@ -150,7 +150,10 @@ export function localOwnerClaim(client: TransportClient) {
   return ownerClaims.get(client);
 }
 
+export type OwnerQueueAction = "stop" | "send" | "end";
+
 export interface LocalEnginePorts extends LocalOrchestrationPorts {
+  ownerQueue?(localId: string, action: OwnerQueueAction): void;
   startTurn(input: LocalStartTurnInput, claim?: OwnerClaim): Promise<LocalStartTurnOutcome>;
   /** For tests and diagnostics: workspaces whose setup state is still awaited. */
   readonly awaitingSetup: ReadonlyMap<string, boolean>;

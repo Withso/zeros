@@ -189,6 +189,27 @@ it("admits only the same account and current personal placement, retaining the c
   expect(await mac.listChats(a.id)).toEqual([]);
 });
 
+it("maps Local busy and Stop to the same public chat and detaches on shutdown", async () => {
+  const { MacEnginePort } = await import("../mac-engine-port");
+  const a = local("a"), owner = randomUUID();
+  let busy = true;
+  const ports = {
+    liveChat: (id: string) => ({ activeTurn: id === a.chat.id && busy ? { turnId: "local" } : null }),
+  } as unknown as import("../../local-orchestration/engine-ports").LocalEnginePorts;
+  const mac = new MacEnginePort({ accountId: owner, currentAccount: () => owner, projects: () => "all",
+    ports, tripwire: new CredentialTripwire(), emit: vi.fn() });
+  const [chat] = await mac.listChats(a.id);
+  const listener = vi.fn(), detach = mac.macOwner.observe(listener);
+  expect(mac.macOwner.busy(chat!.chatId)).toBe(true);
+  ports.ownerQueue!(a.chat.id, "stop");
+  busy = false;
+  ports.ownerQueue!(a.chat.id, "end");
+  expect(mac.macOwner.busy(chat!.chatId)).toBe(false);
+  expect(listener.mock.calls).toEqual([[chat!.chatId, "stop"], [chat!.chatId, "end"]]);
+  detach();
+  expect(ports.ownerQueue).toBeUndefined();
+});
+
 it("checks one project directly and indexes aliases once for recovery and unknown ids", async () => {
   const { MacEnginePort } = await import("../mac-engine-port");
   const a = local("a"), b = local("b"), owner = randomUUID();

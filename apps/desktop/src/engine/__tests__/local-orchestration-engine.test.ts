@@ -228,6 +228,8 @@ describe("Zeros Local CLI in the engine", () => {
     state.conversationExecution.set("p", "exec-p");
     vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
     recordHumanStop("p");
+    const queue = vi.fn();
+    state.localOrchestration!.ports.ownerQueue = queue;
     const { client } = renderer();
     state.router.register(client);
     await state.handleMessage(
@@ -245,6 +247,7 @@ describe("Zeros Local CLI in the engine", () => {
     );
     expect(localSharesForChats(["p"])).toEqual([expect.objectContaining({ holderChatId: "p", kind: "chat", targetId: "x" })]);
     expect(isHumanStopped("p")).toBe(false);
+    expect(queue.mock.calls).toEqual([["p", "send"], ["p", "end"]]);
   });
 
   it("does not share a link from replay or expanded context in a human prompt", async () => {
@@ -287,7 +290,10 @@ describe("Zeros Local CLI in the engine", () => {
     state.conversationExecution.set("c", "exec-c");
     state.activePromptContexts.set("exec-c", { turnId: "t" } as never);
     vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
+    const queue = vi.fn();
+    state.localOrchestration!.ports.ownerQueue = queue;
     await state.localOrchestration!.ports.cancelTurn("c");
+    expect(queue).not.toHaveBeenCalled();
     expect(isHumanStopped("c")).toBe(false);
     const { client } = renderer();
     await state.handleMessage(
@@ -295,10 +301,13 @@ describe("Zeros Local CLI in the engine", () => {
       client,
     );
     expect(isHumanStopped("c")).toBe(true);
+    expect(queue).toHaveBeenCalledExactlyOnceWith("c", "stop");
   });
 
   it("records the user's Stop while the provider is still starting, not a cleanup close", async () => {
     const { state, repo } = setup(31_106);
+    const queue = vi.fn();
+    state.localOrchestration!.ports.ownerQueue = queue;
     upsertChat(chatRow("warming", repo));
     upsertChat(chatRow("closing", repo));
     const { client } = renderer();
@@ -312,6 +321,7 @@ describe("Zeros Local CLI in the engine", () => {
       client,
     );
     expect(isHumanStopped("warming")).toBe(true);
+    expect(queue).toHaveBeenCalledExactlyOnceWith("warming", "stop");
   });
 
   it("tells every renderer which agent answered a card, once", () => {

@@ -51,7 +51,25 @@ export class MacEnginePort extends MacWorkspaces {
 
   constructor(private readonly options: Options) {
     super(() => options.accountId && options.currentAccount() === options.accountId ? options.projects() : null, options.tripwire);
-    this.macOwner = { accountId: options.accountId, current: (repo, binding) => this.current(repo, binding) };
+    this.macOwner = {
+      accountId: options.accountId, current: (repo, binding) => this.current(repo, binding),
+      busy: id => {
+        const chat = this.chat(id);
+        return !chat || !!options.ports.liveChat(chat.id).activeTurn;
+      },
+      observe: listener => {
+        const observe: NonNullable<LocalEnginePorts["ownerQueue"]> = (local, event) => {
+          try {
+            const id = this.idForLocalChat(local);
+            if (id) listener(id, event);
+          } catch {
+            // A failed ledger write must never prevent Local from stopping.
+          }
+        };
+        options.ports.ownerQueue = observe;
+        return () => { if (options.ports.ownerQueue === observe) delete options.ports.ownerQueue; };
+      },
+    };
   }
 
   private current(repo: string, binding?: RemoteWorkspaceBinding) {

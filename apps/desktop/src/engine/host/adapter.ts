@@ -110,7 +110,12 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
   /** Only the engine that owns a desktop profile supplies this. A grant never selects the placement. */
-  readonly macOwner?: { accountId: string; current(repositoryId: string, binding?: RemoteWorkspaceBinding): boolean };
+  readonly macOwner?: {
+    accountId: string;
+    current(repositoryId: string, binding?: RemoteWorkspaceBinding): boolean;
+    busy(chatId: string): boolean;
+    observe(listener: (chatId: string, event: "stop" | "send" | "end") => void): () => void;
+  };
   openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
   scriptCheckout?(native: string, repository: string, start: boolean): Promise<{ cwd: string; current(): boolean } | null>;
   /** Whom its workspace terminals may serve. Absent: it has none. */
@@ -518,6 +523,8 @@ export class HostAdapter {
   private readonly slots = new Map<string, string>();
   private readonly waiting = new Map<string, Array<(start: boolean) => void>>();
   private queueClosed = false;
+  private detachOwner?: () => void;
+  private readonly localPriority = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly turns = new Map<string, Turn>();
   private readonly pending = new Map<string, Pending>();
   private readonly starting = new Map<string, Array<() => void>>();
@@ -561,7 +568,8 @@ export class HostAdapter {
         hostId: deps.hostId, profileId: deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
       }, { kind: "queue", workspaceId, chatId, paused }, { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: 0 }),
       allowed: message => this.directoryPending(message.sender.controllerId) ? "waiting" : this.promptAllowed(message),
-      available: message => ![...this.turns.values()].some(turn => turn.chatId === message.chatId),
+      available: ({ chatId }) => !this.localPriority.has(chatId) && !deps.port.macOwner?.busy(chatId) &&
+        ![...this.turns.values()].some(turn => turn.chatId === chatId),
       start: async (message, dispatch) => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
           this.originalPrincipal(message), message.workspaceId, "run-agent", message, dispatch);
@@ -576,6 +584,21 @@ export class HostAdapter {
   get supportsAuthority(): boolean { return !!this.prompts; }
 
   recoverPrompts(): void {
+    const mac = this.deps.port.macOwner;
+    if (mac && this.prompts && !this.detachOwner) this.detachOwner = mac.observe((chatId, event) => {
+      if (this.queueClosed) return;
+      if (event !== "end") {
+        this.prompts?.ownerAction(chatId, event, { accountId: mac.accountId, controllerId: this.deps.hostId });
+        return;
+      }
+      // The window owns attachments and automatic actions. Give it first
+      // claim after either side finishes, even if it never answers.
+      clearTimeout(this.localPriority.get(chatId));
+      this.localPriority.set(chatId, setTimeout(() => {
+        this.localPriority.delete(chatId);
+        this.prompts?.recheck();
+      }, 2000).unref());
+    });
     this.prompts?.recover();
   }
 
@@ -2050,6 +2073,9 @@ export class HostAdapter {
   stopQueuedTurns(): void {
     this.deps.port.stopPreparations?.();
     this.queueClosed = true;
+    this.detachOwner?.();
+    for (const timeout of this.localPriority.values()) clearTimeout(timeout);
+    this.localPriority.clear();
     this.prompts?.close();
     for (const waiting of this.waiting.values()) for (const resume of waiting) resume(false);
     this.waiting.clear();

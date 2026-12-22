@@ -3020,12 +3020,61 @@ describe("shared host turns", () => {
     expect(host.ledger.get(prompt.input.operationId)).toBeUndefined();
   });
 
+  it.each(["stop", "end", "another Local turn"] as const)("queues behind Local and respects its first claim and Stop (%s)", async action => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    let busy = true;
+    let notify!: (chatId: string, event: "stop" | "end" | "send") => void;
+    const detach = vi.fn();
+    const owner: NonNullable<HostEnginePort["macOwner"]> = {
+      accountId: senderId, current: () => true, busy: () => busy,
+      observe: listener => { notify = listener; return detach; },
+    };
+    Object.assign(host.port, { macOwner: owner });
+    host.directory.machine = { kind: "personal", id: senderId };
+    host.directory.member = () => ({ accountId: senderId, projectId: null, trustedMachine: true,
+      otherWorkspaces: true, capabilities: COMMAND });
+    host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null },
+      visibility: "private", sharedWith: [] });
+    host.adapter.recoverPrompts();
+    const result = await host.run(host.send(me, "waiting"));
+    expect(result).toMatchObject({ ok: true, result: { state: "queued" } });
+    expect(host.prompts()).toEqual(["first"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      if (action === "stop") notify(host.chatId, "stop");
+      busy = false;
+      notify(host.chatId, "end");
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(host.prompts()).toEqual(["first"]);
+      if (action === "another Local turn") busy = true;
+      await vi.advanceTimersByTimeAsync(1);
+      if (action !== "end") {
+        expect(host.prompts()).toEqual(["first"]);
+        if (action === "stop") {
+          expect(host.events.some(({ event }) => event.kind === "queue" && event.paused?.reason === "stopped")).toBe(true);
+          const resume = request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId });
+          expect(await host.run(resume)).toMatchObject({ ok: true, result: { resumed: true } });
+        } else {
+          busy = false;
+          notify(host.chatId, "end");
+          await vi.advanceTimersByTimeAsync(2000);
+        }
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.prompts()).toEqual(["first", "waiting"]);
+      host.adapter.stopQueuedTurns();
+      expect(detach).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("restricts the app engine to the personal owner's chat operations even with an overbroad device grant", async () => {
     const host = await sharedChat();
     host.finish();
     await flush();
     let selected = true;
-    Object.assign(host.port, { macOwner: { accountId: senderId, current: () => selected }, requiresCommandAccess: true,
+    Object.assign(host.port, { macOwner: { accountId: senderId, current: () => selected, busy: () => false }, requiresCommandAccess: true,
       chatChoice: () => ({ modeId: "plan", modelId: null }) });
     const launch = host.send(me, "hello");
     expect(await host.run(launch)).toMatchObject({ ok: false });

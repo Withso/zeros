@@ -6165,7 +6165,7 @@ export class ZerosEngine {
           // Stop pressed while the provider was still starting: the user's
           // Stop, exactly as AGENT_CANCEL records it for a running turn.
           if (msg.userStop === true && msg.chatId && !isLocalOrchestrationReceiver(client)) {
-            this.localOrchestration?.service.onHumanStop(msg.chatId);
+            this.localStopChat(msg.chatId);
           }
           const candidateExecutionIds = new Set<string>();
           if (requestedExecutionId) {
@@ -9410,6 +9410,7 @@ export class ZerosEngine {
     const chatId = this.sessionChat.get(executionId);
     if (!local || !chatId) return;
     const owner = localOwnerClaim(client);
+    if (!isLocalOrchestrationReceiver(client)) local.ports.ownerQueue?.(chatId, "send");
     local.service.onUserMessagePersisted({
       chatId,
       messageId,
@@ -9423,7 +9424,12 @@ export class ZerosEngine {
 
   private localHumanStop(executionId: string): void {
     const chatId = this.sessionChat.get(executionId);
-    if (chatId) this.localOrchestration?.service.onHumanStop(chatId);
+    if (chatId) this.localStopChat(chatId);
+  }
+
+  private localStopChat(chatId: string) {
+    this.localOrchestration?.ports.ownerQueue?.(chatId, "stop");
+    this.localOrchestration?.service.onHumanStop(chatId);
   }
 
   /** The settle event's answerer when a Local CLI agent answered the card. */
@@ -9473,6 +9479,7 @@ export class ZerosEngine {
       local.service.onChatChanged(chatId);
       return;
     }
+    local.ports.ownerQueue?.(chatId, "end");
     // After the prompt handler has released the turn, so a note for a
     // follower that just went idle can start its next turn.
     setImmediate(() =>
