@@ -19,7 +19,13 @@ const controls = [
   ["data-remote-chat-dock", "Remote chat"], ["create-workspace-title", "Create a workspace"],
   ["data-composer-ask", "Local composer"], ["data-app-rail", "App rail"],
 ] as const;
+/** What `host invite` can answer instead of an invitation. Its output itself never leaves here: it may hold one. */
+export const INVITE_WORDS = [
+  "Choose the Zeros app with", "Expected host invite", "The host could not issue an invitation", "This computer needs to reach Zeros",
+  "hasn't reached Zeros for too long", "Pairing refused", "Pairing cancelled or expired", "Check that the Relay host is online", "it said nothing known",
+];
 const known = new Set([
+  ...INVITE_WORDS.map(words => "Invitation unavailable: " + words),
   "OpenCode is unavailable in Create", "GitHub publishing is not off", "Local project not selected", "No Local chat selected", "Different Local chat selected",
   "Missing Local service owner", "The packaged engine is not the sole Local writer", "Step unavailable",
   "Invitation unavailable", "Missing confirmation", "Pairing refused", "Duplicate message", "Expected a fresh profile",

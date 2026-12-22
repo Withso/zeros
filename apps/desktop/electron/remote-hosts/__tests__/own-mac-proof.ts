@@ -6,6 +6,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { INVITE_WORDS } from "./own-mac-diagnostics";
 import type { Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
@@ -164,20 +165,23 @@ export async function storedWorkspace(data: string, chatId: string) {
 async function invite(page: Page, engine: string) {
   // script supplies the real terminal required by host invite. /dev/null
   // discards its transcript. The invitation is never a command argument.
-  const term = spawn("/usr/bin/script", ["-q", "/dev/null", engine, "host", "invite", "--app"], {
-    cwd: "/", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TERM: "dumb", ZEROS_CHANNEL: "dev" },
+  // Node's pipes are sockets, which macOS's script refuses. cat hands it a real pipe.
+  const term = spawn("/bin/sh", ["-c", '/bin/cat | /usr/bin/script -q /dev/null "$@"', "sh", engine, "host", "invite", "--app"], {
+    detached: true, cwd: "/", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TERM: "dumb", ZEROS_CHANNEL: "dev" },
     stdio: ["pipe", "pipe", "ignore"],
   });
   term.stdin.on("error", () => {});
   const done = once(term, "close").then(([code]) => code === 0, () => false);
   try {
+    let said = "";
+    term.stdout.on("data", (chunk: Buffer) => { said = (said + chunk.toString("utf8")).slice(-4096); });
     const received = waitForInvitation(term.stdout).catch(() => null);
     await page.getByRole("button", exact("Add machine")).click({ timeout });
     const dialog = page.getByRole("dialog");
     const field = dialog.getByRole("textbox", exact("Invitation"));
     const fill = async () => {
       const line = await received;
-      if (!line) throw new Error("Invitation unavailable");
+      if (!line) throw new Error("Invitation unavailable: " + (INVITE_WORDS.find(words => said.includes(words)) ?? "it said nothing known"));
       await field.fill(line, { timeout });
     };
     await fill();
@@ -198,7 +202,7 @@ async function invite(page: Page, engine: string) {
     if (!await done) throw new Error("Pairing refused");
   } finally {
     term.stdin.end();
-    if (term.exitCode === null) term.kill("SIGTERM");
+    if (term.exitCode === null && term.pid) try { process.kill(-term.pid, "SIGTERM"); } catch { /* It ended meanwhile. */ }
     term.stdout.destroy();
   }
 }
