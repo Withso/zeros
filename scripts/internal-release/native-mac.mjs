@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { isAbsolute } from "node:path";
+
+const [confirmation, driver] = process.argv.slice(2);
+const id = randomUUID();
+const report = { platform: "mac", ok: false, step: "arguments" };
+let cleanup = false;
+function run(verb) {
+  const result = driver
+    ? spawnSync(driver, [verb, id], { timeout: 900000, encoding: "utf8" })
+    : spawnSync(process.execPath, ["--import", "tsx", "scripts/internal-release/native-host.mjs", verb, id],
+      { timeout: 900000, encoding: "utf8" });
+  assert.equal(result.status, 0);
+  const data = JSON.parse(result.stdout);
+  assert.equal(data.ok, true);
+  return data;
+}
+try {
+  assert.equal(confirmation, "--disposable-mac");
+  if (driver) assert.ok(isAbsolute(driver));
+  else assert.ok(process.platform === "darwin" && process.getuid() !== 0);
+  report.step = "prepare";
+  cleanup = true;
+  const prepared = run("prepare");
+  assert.equal(prepared.storage, "keychain");
+  report.bootstrap = prepared.bootstrap;
+  report.launchAgent = prepared.service;
+  report.signIn = "unverified";
+  if (driver) {
+    report.step = "login cycle";
+    const cycle = run("cycle");
+    assert.ok(cycle.beforeSession && cycle.afterSession && cycle.beforeSession !== cycle.afterSession);
+    report.signIn = "changed";
+  }
+  report.step = "power and update";
+  const verified = run(driver ? "verify" : "same-session");
+  report.power = verified.power;
+  report.updated = verified.updated;
+  report.rolledBack = verified.rolledBack;
+  report.ok = true;
+  report.step = "complete";
+} catch { report.ok = false; }
+finally {
+  if (cleanup) {
+    try { run("cleanup"); report.cleaned = true; } catch { report.cleaned = report.ok = false; }
+  }
+  console.log(JSON.stringify(report));
+  if (!report.ok) process.exitCode = 1;
+}

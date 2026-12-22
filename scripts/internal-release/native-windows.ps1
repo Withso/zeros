@@ -1,0 +1,126 @@
+param([switch]$DisposableWindows, [string]$SessionDriver)
+$ErrorActionPreference = 'Stop'
+$report = [ordered]@{ platform = 'windows'; ok = $false; step = 'arguments' }
+$user = $null
+$child = $null
+$profile = $null
+$id = [guid]::NewGuid().ToString()
+$name = 'zeros' + $id.Substring(0,8)
+$login = "$env:COMPUTERNAME\$name"
+
+function Wait-Batch([scriptblock]$Check, [int]$Seconds = 120) {
+  $until = [DateTime]::UtcNow.AddSeconds($Seconds)
+  do {
+    if (& $Check) { return }
+    Start-Sleep -Seconds 1
+  } while ([DateTime]::UtcNow -lt $until)
+  throw 'timeout'
+}
+function Get-Desktop {
+  @(Get-Process -Name explorer -IncludeUserName -ErrorAction SilentlyContinue |
+    Where-Object { $_.UserName -ieq $login } | Select-Object -ExpandProperty SessionId -Unique)
+}
+function Invoke-Cycle([string]$Action) {
+  # Only the lab's interactive driver can establish a desktop. Keep the new credential in memory.
+  $null = & $SessionDriver -Action $Action -Credential $credential
+  if ($Action -eq 'SignIn') { Wait-Batch { @(Get-Desktop).Count -eq 1 } }
+  else { Wait-Batch { @(Get-Desktop).Count -eq 0 } }
+}
+function Owned-Task {
+  Get-ScheduledTask -ErrorAction Stop | Where-Object {
+    $_.TaskName -match '^build\.zeros\.host\.[a-f0-9-]{36}$' -and
+    $_.Principal.UserId -in @($name, $login, $user.SID.Value)
+  }
+}
+try {
+  if (!$DisposableWindows -or !$SessionDriver -or ![IO.Path]::IsPathRooted($SessionDriver) -or
+      !(Test-Path -LiteralPath $SessionDriver -PathType Leaf) -or ![Environment]::Is64BitProcess) { throw 'driver' }
+  $node = (Get-Command node.exe -CommandType Application).Source
+  $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+  $test = Join-Path $root 'node_modules\vitest\vitest.mjs'
+  if (!(Test-Path -LiteralPath $test)) { throw 'checkout' }
+  $report.step = 'standard user'
+  $bytes = [byte[]]::new(24)
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $password = ConvertTo-SecureString ('Aa2!' + [Convert]::ToBase64String($bytes)) -AsPlainText -Force
+  [Array]::Clear($bytes,0,$bytes.Length)
+  $user = New-LocalUser -Name $name -Password $password -AccountExpires (Get-Date).AddHours(2)
+  $credential = [PSCredential]::new($login, $password)
+  $group = Get-LocalGroup -SID 'S-1-5-32-545'
+  if (!(Get-LocalGroupMember $group | Where-Object SID -eq $user.SID)) { Add-LocalGroupMember $group -Member $user }
+  if (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object SID -eq $user.SID) { throw 'elevated' }
+  $report.step = 'first interactive login'
+  Invoke-Cycle 'SignIn'
+  $profile = (Get-CimInstance Win32_UserProfile | Where-Object SID -eq $user.SID.Value).LocalPath
+  if (!$profile -or $profile -eq $env:USERPROFILE) { throw 'wrong profile' }
+  $report.step = 'bootstrap, DPAPI, Relay and terminal'
+  $signal = Join-Path $profile ".session-$id"
+  $start = [Diagnostics.ProcessStartInfo]::new($node, '"'+$test+'" run --configLoader runner --config scripts/internal-release/native.config.mjs')
+  $start.WorkingDirectory = $root
+  $start.UseShellExecute = $false
+  $start.UserName = $name
+  $start.Domain = $env:COMPUTERNAME
+  $start.Password = $password
+  $start.LoadUserProfile = $true
+  $start.RedirectStandardOutput = $start.RedirectStandardError = $true
+  $start.EnvironmentVariables.Clear()
+  foreach ($key in 'SystemRoot','WINDIR','ComSpec','PATHEXT','ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData','PROCESSOR_ARCHITECTURE','COMPUTERNAME','PATH') {
+    $value = [Environment]::GetEnvironmentVariable($key, 'Machine')
+    if (!$value) { $value = [Environment]::GetEnvironmentVariable($key) }
+    if ($value) { $start.EnvironmentVariables[$key] = $value }
+  }
+  $start.EnvironmentVariables['PATH'] = (Split-Path $node) + ';' + $start.EnvironmentVariables['PATH']
+  $start.EnvironmentVariables['USERPROFILE'] = $profile
+  $start.EnvironmentVariables['HOME'] = $profile
+  $start.EnvironmentVariables['USERNAME'] = $name
+  $start.EnvironmentVariables['USERDOMAIN'] = $env:COMPUTERNAME
+  $start.EnvironmentVariables['APPDATA'] = "$profile\AppData\Roaming"
+  $start.EnvironmentVariables['LOCALAPPDATA'] = "$profile\AppData\Local"
+  $start.EnvironmentVariables['TEMP'] = "$profile\AppData\Local\Temp"
+  $start.EnvironmentVariables['TMP'] = $start.EnvironmentVariables['TEMP']
+  $start.EnvironmentVariables['ZEROS_BATCH_ID'] = $id
+  $child = [Diagnostics.Process]::Start($start)
+  $out = $child.StandardOutput.ReadToEndAsync()
+  $err = $child.StandardError.ReadToEndAsync()
+  Wait-Batch { $child.HasExited -or [IO.File]::Exists("$signal.ready") } 720
+  if ($child.HasExited -or $child.SessionId -eq (Get-Desktop)) { throw 'session owner' }
+  $task = @(Owned-Task)
+  if ($task.Count -ne 1 -or $task[0].TaskName -ne [IO.File]::ReadAllText("$signal.ready")) { throw 'task' }
+  $last = ($task[0] | Get-ScheduledTaskInfo).LastRunTime
+  $report.bootstrap = $report.terminal = $report.standardUser = $true
+  $report.step = 'sign out and back in'
+  Invoke-Cycle 'SignOut'
+  Invoke-Cycle 'SignIn'
+  Wait-Batch { ($task[0] | Get-ScheduledTaskInfo).LastRunTime -gt $last }
+  $report.logonTask = $true
+  [IO.File]::WriteAllText("$signal.returned", 'yes')
+  if (!$child.WaitForExit(300000) -or $child.ExitCode -ne 0) { throw 'relay' }
+  $report.relay = $true
+  $report.step = 'complete'
+  $report.ok = $true
+} catch { $report.ok = $false }
+finally {
+  if ($user) {
+    $clean = $true
+    try {
+      if ($child -and !$child.HasExited) {
+        if ($signal) { [IO.File]::WriteAllText("$signal.returned", 'cleanup') }
+        if (!$child.WaitForExit(120000)) { $child.Kill(); $clean = $false }
+      }
+      foreach ($task in @(Owned-Task)) {
+        $task | Stop-ScheduledTask
+        $task | Unregister-ScheduledTask -Confirm:$false
+      }
+    } catch { $clean = $false }
+    try { if (@(Get-Desktop).Count) { Invoke-Cycle 'SignOut' } } catch { $clean = $false }
+    try {
+      Wait-Batch { !(Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $user.SID.Value -and $_.Loaded }) }
+      Get-CimInstance Win32_UserProfile | Where-Object SID -eq $user.SID.Value | Remove-CimInstance
+    } catch { $clean = $false }
+    try { Remove-LocalUser -SID $user.SID } catch { $clean = $false }
+    $report.cleaned = $clean
+    if (!$clean) { $report.ok = $false }
+  }
+  [Console]::WriteLine(($report | ConvertTo-Json -Compress))
+}
+if (!$report.ok) { exit 1 }
