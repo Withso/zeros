@@ -18,13 +18,13 @@ import {
   REMOTE_GITHUB_INTENT_AGE_MS, REMOTE_GITHUB_TOKEN_MS, RemoteGithubIntentSchema, RemoteGithubRequestSchema,
   remoteGithubSigned, type RemoteGithubReply,
 } from "./github-contract.js";
+import { cloudGithubUnavailableReason } from "../cloud/github-failure.js";
 import { GithubRevocations } from "./github-revocations.js";
 
 type Config = Pick<GithubBackendConfig, "appId" | "apiBaseUrl" | "clientId" | "clientSecret">;
 type Connection = (userId: string, orgId: string | null) => Promise<{ accessToken: string; assertCurrent(): Promise<void> } | null>;
 type Refusal = Extract<RemoteGithubReply, { state: "refused" }>["reason"];
 const invalid = () => new HttpError(403, "invalid_proof", "Access was not signed for this computer");
-const SIGN_IN = new Set(["github_connection_required", "github_authorization_expired", "github_authorization_required", "github_reconnect_required"]);
 const signIn = () => new HttpError(401, "github_authorization_required", "Connect the GitHub App again.");
 const unavailable = () => new Error("GitHub unavailable");
 const route = "/v1/remote-hosts/github-access";
@@ -180,8 +180,13 @@ export class RemoteGithubAccess {
       if (before) return refused(before);
       if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
       const started = Date.now();
-      const answer = await this.answer(await this.application("POST", { access_token: github.accessToken, target, repositories: [name],
-        permissions: { metadata: "read", contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) } }));
+      const scoped = await this.application("POST", { access_token: github.accessToken, target, repositories: [name],
+        permissions: { metadata: "read", contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) } });
+      if (scoped.status === 401) {
+        await scoped.body?.cancel();
+        throw unavailable();
+      }
+      const answer = await this.answer(scoped);
       if (answer === null) return refused("repository-refused");
       const { token, expires_at } = credential.parse(answer);
       if (token === github.accessToken) throw unavailable();
@@ -204,8 +209,18 @@ export class RemoteGithubAccess {
       await record("issued");
       return { state: "token", token, expiresInMs };
     } catch (error) {
-      if (error instanceof HttpError && SIGN_IN.has(error.code)) return refused("github-app-required");
-      throw unavailable();
+      switch (cloudGithubUnavailableReason(error)) {
+        case "connection-required":
+        case "connection-expired":
+        case "installation-required":
+          return refused("github-app-required");
+        case "installation-suspended":
+        case "access-denied":
+        case "sso-required":
+          return refused("repository-refused");
+        default:
+          throw unavailable();
+      }
     }
   }
 }
