@@ -50,6 +50,7 @@ const USAGE = `Usage:
   zeros host repositories approve <repository-id> <folder> [owner/name] --profile <dir>
   zeros host repositories github <repository-id> <owner/name> --profile <dir>
   zeros host repositories retire <repository-id> --profile <dir>
+  zeros host clone-key (set <file> | show | clear) --profile <dir>
   zeros host preparation show --profile <dir> [--json]
   zeros host preparation folder (<folder> | --none) --profile <dir>
   zeros host preparation allow <controller-id> --source <address>... --grant <capability,...> --profile <dir>
@@ -71,6 +72,7 @@ type Command =
   | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string; github?: string }
   | { kind: "repositories-github"; profile: string; repositoryId: string; project: string }
   | { kind: "repositories-retire"; profile: string; repositoryId: string }
+  | { kind: "clone-key"; profile: string; file?: string | null }
   | { kind: "preparation-show"; profile: string; json: boolean }
   | { kind: "preparation-folder"; profile: string; folder: string | null }
   | { kind: "preparation-allow"; profile: string; controllerId: string; preparation: RemotePreparation }
@@ -119,6 +121,11 @@ export function parseHostArgs(args: readonly string[]): Command {
     if (profile === undefined) throw new UsageError("--profile is required.");
     return path.resolve(profile);
   };
+  if (verb === "clone-key" && !json && !none && !sources.length && !grant && !rest.length) {
+    if (sub === "set" && target) return { kind: "clone-key", profile: needProfile(), file: path.resolve(target) };
+    if (!target && (sub === "show" || sub === "clear"))
+      return { kind: "clone-key", profile: needProfile(), ...(sub === "clear" && { file: null }) };
+  }
   if (verb === "preparation" && (json ? sub === "show" : true)) {
     const plain = !sources.length && grant === undefined;
     if (sub === "show" && !target && plain && !none) return { kind: "preparation-show", profile: needProfile(), json };
@@ -249,6 +256,15 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return await repositoriesGithub(command.profile, command.repositoryId, command.project, io);
       case "repositories-retire":
         return await repositoriesRetire(command.profile, command.repositoryId, io);
+      case "clone-key": {
+        const result = await withRepositories(command.profile,
+          dir => callHostAdmin(dir, { op: "clone-key", file: command.file }), repositories => repositories.preparations.cloneKey(command.file));
+        if ("online" in result && (!result.online.ok || !("cloneKeySet" in result.online)))
+          throw new Error(!result.online.ok && result.online.message || "This host cannot manage a clone key.");
+        const selected = "offline" in result ? result.offline : "cloneKeySet" in result.online && result.online.cloneKeySet;
+        io.out(selected ? "An SSH clone key is selected." : "No SSH clone key is selected.");
+        return HOST_CLI_EXIT.ok;
+      }
       case "preparation-show":
         return await preparationShow(command.profile, command.json, io);
       case "preparation-folder":

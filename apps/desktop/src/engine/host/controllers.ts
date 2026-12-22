@@ -10,6 +10,7 @@ import {
 } from "@zeros/protocol/remote-host";
 import { RemoteDeviceKeySchema, RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
+import { personalHost } from "./clone-key";
 import { coversSource, parseAllowedSource } from "./repository-source";
 
 /**
@@ -462,11 +463,14 @@ export class HostControllers implements ControllerAuthority {
     const parsed = RemotePreparationSchema.safeParse(input);
     if (!parsed.success) throw new HostControllerError("Name 1 to 32 addresses, and at least one capability for what is brought from them.");
     const preparation = parsed.data;
-    const refused = preparation.sources.findIndex(source => !parseAllowedSource(source));
+    const refused = preparation.sources.findIndex(source => {
+      const address = parseAllowedSource(source);
+      return !address || (address.kind === "ssh" && !personalHost(this.db));
+    });
     // Never repeated back: it can hold a credential.
     if (refused >= 0)
       throw new HostControllerError(`Address ${refused + 1} is not one repositories can be brought from. ` +
-        "Use https://<server>/<path> or file:///<folder>, with no sign-in in it.");
+        "Use HTTPS or a file URL, or grant an SSH address on an enrolled personal machine.");
     if (!preparation.capabilities.includes("create-workspace"))
       throw new HostControllerError("Bringing repositories needs create-workspace among the capabilities it gives.");
     if (preparation.capabilities.includes("run-agent") && !preparation.capabilities.includes("read"))

@@ -10,10 +10,27 @@ import { within } from "./profile";
  */
 export type RepositorySource =
   | { kind: "web"; scheme: "https" | "http"; host: string; segments: string[]; url: string }
+  | { kind: "ssh"; scheme: "ssh"; host: string; relative: boolean; segments: string[]; url: string }
   | { kind: "file"; path: string; url: string };
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
-const SCP = /^(?:[A-Za-z0-9._-]+@)?(?!(?:https?|file|ftp|git):)[A-Za-z0-9][A-Za-z0-9.-]+:(?![:/\\])/;
+// A scp path is relative to the login's home. ssh:// paths start at the server root.
+function sshSource(text: string): RepositorySource | null {
+  if (!/^[\x21-\x7e]+$/.test(text)) return null;
+  const absolute = /^ssh:\/\/([^@/]+)@([^:/]+)(?::([0-9]+))?\/(.*)$/i.exec(text);
+  const scp = /^([^@/]+)@([^:/]+):([^/].*)$/.exec(text);
+  const user = absolute?.[1] ?? scp?.[1], host = absolute?.[2] ?? scp?.[2];
+  const port = Number(absolute?.[3] ?? 22);
+  const path = (absolute?.[4] ?? scp?.[3])?.replace(/\/$/, "");
+  if (!user || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(user) || !host || host.length > 253 ||
+      !host.split(".").every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part)) ||
+      !(port >= 1 && port <= 65535) || !path) return null;
+  const segments = path.split("/");
+  if (!segments.every(part => /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(part) && part !== "." && part !== "..")) return null;
+  const address = user + "@" + host.toLowerCase();
+  return { kind: "ssh", scheme: "ssh", host: address + ":" + port, relative: !!scp, segments,
+    url: scp ? address + ":" + path : "ssh://" + address + ":" + port + "/" + path };
+}
 
 /** Decoded path segments, or null when any could mean something other than one plain name. */
 function segmentsOf(pathname: string): string[] | null {
@@ -29,8 +46,8 @@ function segmentsOf(pathname: string): string[] | null {
   return segments;
 }
 
-function parse(text: string, platform: NodeJS.Platform): RepositorySource | { kind: "ssh" } | null {
-  if (/^(?:ssh|git\+ssh|ssh\+git):\/\//i.test(text) || SCP.test(text)) return { kind: "ssh" };
+function parse(text: string, platform: NodeJS.Platform): RepositorySource | null {
+  if (!/^(?:https?|file):/i.test(text)) return sshSource(text);
   // Read before URL parsing, which would resolve `..` and turn `\` into `/`.
   const raw = /^(https?|file):\/\/([^/?#\\]*)(\/[^?#|\\]*)?$/i.exec(text);
   if (!raw || !/^[\x21-\x7e]+$/.test(text)) return null;
@@ -56,7 +73,7 @@ function parse(text: string, platform: NodeJS.Platform): RepositorySource | { ki
 }
 
 /** Null for anything this host never clones from: another transport, a credential, or a path that isn't plain. */
-export function parseRepositorySource(text: string, platform: NodeJS.Platform = process.platform): RepositorySource | { kind: "ssh" } | null {
+export function parseRepositorySource(text: string, platform: NodeJS.Platform = process.platform): RepositorySource | null {
   const source = parse(text, platform);
   return source?.kind === "web" && !source.segments.length ? null : source;
 }
@@ -77,8 +94,7 @@ export function originSource(origin: string): RepositorySource | null {
 
 /** An owner's entry: one repository, or a folder, organization or server whose repositories are all allowed. */
 export function parseAllowedSource(text: string, platform: NodeJS.Platform = process.platform): RepositorySource | null {
-  const source = parse(text, platform);
-  return source?.kind === "ssh" ? null : source;
+  return parse(text, platform);
 }
 
 const withoutGit = (name: string) => name.length > 4 && name.endsWith(".git") ? name.slice(0, -4) : name;
@@ -118,10 +134,11 @@ export function coversSource(entries: readonly RepositorySource[], source: Repos
     const folder = realFolder(source.path) ?? source.path;
     return entries.some(entry => entry.kind === "file" && within(folder, realFolder(entry.path) ?? entry.path));
   }
-  const wanted = plainLast(source.segments);
+  const wanted = source.kind === "ssh" ? source.segments : plainLast(source.segments);
   return entries.some(entry => {
-    if (entry.kind !== "web" || entry.scheme !== source.scheme || entry.host !== source.host) return false;
-    const allowed = plainLast(entry.segments);
+    if (entry.kind === "file" || entry.scheme !== source.scheme || entry.host !== source.host) return false;
+    if (entry.kind === "ssh" && (source.kind !== "ssh" || entry.relative !== source.relative)) return false;
+    const allowed = entry.kind === "ssh" ? entry.segments : plainLast(entry.segments);
     return allowed.length <= wanted.length && allowed.every((part, index) => part === wanted[index]);
   });
 }
@@ -132,6 +149,7 @@ export function sameSource(a: RepositorySource, b: RepositorySource): boolean {
 
 /** One spelling for every address of the same repository. */
 export function sourceKey(source: RepositorySource): string {
+  if (source.kind === "ssh") return JSON.stringify([source.scheme, source.host, source.relative, ...source.segments]);
   if (source.kind === "web") return JSON.stringify([source.scheme, source.host, ...plainLast(source.segments)]);
   const folder = realFolder(source.path) ?? source.path;
   return JSON.stringify(["file", /^[a-z]:\\/i.test(folder) ? folder.toLowerCase() : folder]);
@@ -139,7 +157,7 @@ export function sourceKey(source: RepositorySource): string {
 
 /** The repository's own name, made safe for a folder and a repository id on every platform. */
 export function sourceName(source: RepositorySource): string {
-  const last = source.kind === "web" ? source.segments.at(-1)! : source.path.split(/[/\\]/).at(-1)!;
+  const last = source.kind !== "file" ? source.segments.at(-1)! : source.path.split(/[/\\]/).at(-1)!;
   const name = withoutGit(last).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64).replace(/[^A-Za-z0-9]+$/, "");
   return name || "repository";
 }

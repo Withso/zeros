@@ -134,9 +134,22 @@ zeros host preparation withdraw <controller-id> --profile <host-directory>
 
 The folder must exist, belong to this account with no one else able to write to it, and be outside the host profile and every desktop profile. On Windows an ordinary folder takes its access from its parent, so name one that doesn't exist yet: the command makes it private to this account. `zeros host preparation show` reports it, and `folder --none` stops offering preparation. Once a folder is set, `zeros host pair` and `zeros host pairing review` ask for the same addresses and capabilities, so a host with no approved repository can pair. A device on an older version of Zeros can't take that pairing: it is refused, and the terminal says to update Zeros there or approve a repository first.
 
-An address allows itself and everything below it, compared by server, port and whole path parts: `https://git.example/org` doesn't allow `https://git.example/org-evil`. A `file:///<folder>` address needs its own `--source`. Plain HTTP works only for this computer. The host doesn't clone over SSH: clone such a repository by hand and approve its folder with `zeros host repositories approve`.
+An address allows itself and everything below it, compared by server, port and whole path parts: `https://git.example/org` doesn't allow `https://git.example/org-evil`. A `file:///<folder>` address needs its own `--source`. Plain HTTP works only for this computer. An organization machine reuses approved checkouts only. An enrolled personal machine can also clone over SSH when its owner selects a key and grants an SSH source.
 
-The host reuses a checkout the device may already start workspaces in when its `origin` is the same address, or the same host and path over SSH as `git@<server>:<path>`, and asks the device once when several match. Otherwise it clones into a new folder named after the repository. The clone follows no redirect and runs no hook, template or submodule. It signs in only with what the host profile's own Git configuration holds, `state/git-home/gitconfig` in the profile: name a credential helper there by its absolute path, and a proxy if the host needs one. It never uses the account's own Git configuration, keychain settings, environment or agent. A shallow or empty repository is refused, and so is a `file://` folder whose repository is somewhere else, such as a linked worktree.
+The host reuses a checkout the device may already work in and asks once when several match. An explicit request for another copy creates a separate folder where cloning is allowed. An HTTPS address can also match an existing checkout with a corresponding SSH origin. The clone follows no redirect and runs no hook, template or submodule. For HTTPS, put any credential helper or proxy in the profile’s own `state/git-home/gitconfig`. A shallow or empty repository is refused, as is a `file://` folder whose repository is somewhere else, such as a linked worktree.
+
+On an enrolled personal machine, run these commands on the host. Verify the Git server’s host key independently and add it to the host account’s `~/.ssh/known_hosts` first. Unknown or changed keys stop the clone.
+
+```sh
+zeros host clone-key set <key-file> --profile <host-directory>
+zeros host clone-key show --profile <host-directory>
+zeros host preparation allow <controller-id> --source git@git.example:org/web.git --grant read,create-workspace --profile <host-directory>
+zeros host clone-key clear --profile <host-directory>
+```
+
+The host stores the file path. `show` reports only whether a key is selected. Clearing it stops SSH clones in progress and leaves the key file alone. For an encrypted key, load it into an SSH agent available to the host process before cloning. Zeros never prompts for the passphrase. A background service might have no access to the agent in your login session.
+
+Grant the exact SSH account, server and path prefix. An SSH URL such as `ssh://git@git.example:2222/org/web.git` uses an absolute path. The relative path in `git@git.example:org/web.git` needs a separate grant. SSH clones ignore SSH configuration aliases and Git URL rewrites.
 
 The device then has the `--grant` capabilities in what it brought. `zeros host grants list` marks those repositories and shows the permission. Allowing other addresses or capabilities takes effect at once, on the connection the device has, and disturbs none of its work: it keeps everything it brought from an address still allowed. Withdrawing the permission, no longer allowing an address, or revoking the device ends that access, its agents there and a clone still running, and nothing of an unfinished clone is kept. Finished clones stay on disk and stay approved for the owner to grant or retire.
 
