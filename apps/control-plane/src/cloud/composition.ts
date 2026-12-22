@@ -318,8 +318,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     sharedBaseSeen.set(name, { at: Date.now(), present });
     return present;
   };
-  const previewBotHomes = !!preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id
-    && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
+  const verifiedPreview = preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id ? preview : undefined;
+  const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
     { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
@@ -501,7 +501,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
           "SELECT * FROM cloud_v2_workspaces WHERE id=$1", [context.workspace_id])).rows[0];
         if (!row) throw new HttpError(409, "actor_changed", "Execution workspace changed");
         const workspace = cloudV2WorkspaceFromRow(row);
-        const gitIdentity = await storedGitIdentity(tx, { organizationId: context.org_id, userId: context.user_id! });
+        const gitIdentity = await github.connections.store.gitAuthor({ organizationId: context.org_id, userId: context.user_id! },
+          tx, v2.actorCommits ? verifiedPreview : undefined);
         const environment = context.kind === "client" ? undefined : await environments.resolveExecution(workspace, context.user_id!, context.id, tx);
         // A workspace of several repositories: each repository's servers, together, with the account each signs in with.
         const mcpTurn = context.kind === "turn" && mcp ? await resolveWorkspaceMcpTurn(mcp.store, tx, workspace, context.user_id!,

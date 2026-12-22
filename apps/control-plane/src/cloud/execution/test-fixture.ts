@@ -20,7 +20,7 @@ import { teamSharingFixture } from "../team-sharing/test-fixture.js";
 import { executionIntentAuthority } from "./authority.js";
 
 export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: boolean; lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; botsEnabled?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
-  preview?: { promptDelivery: boolean };
+  preview?: { promptDelivery: boolean }; deploymentChannel?: Config["deploymentChannel"];
   authorityRevisionCache?: "off" | "shadow" | "on";
   /** The LISTEN session's own pool, so a suite can end that session alone (others share the test database). */
   listenerPool?: pg.Pool;
@@ -38,7 +38,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   vi.stubGlobal("fetch", seed.fetcher);
   const preview = options.preview && { kind: "preview" as const, slot: "zd-1", id: "ab12cd34", lease: "0123456789ab", commit: "a".repeat(40) };
   const config = {
-    github: null, deploymentChannel: preview ? "development" : "alpha", ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}), inviteLinkBase: "https://app.example.test/invite",
+    github: null, deploymentChannel: options.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}), inviteLinkBase: "https://app.example.test/invite",
     cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] },
     cloudV2: { boat: preview ? { preview: { id: preview.id, proof: "c".repeat(64) } } : { apiKey: "synthetic-boat-credential" },
       apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: options.preview?.promptDelivery ?? true,
