@@ -11,8 +11,6 @@ export interface ListedHost {
   pairingId: string;
   organizationId?: string | null;
   enrolled: boolean;
-  /** False: only the repository's name is kept of each. */
-  names: boolean;
   /** Whether the connection still lets this device see the workspace. */
   shows(workspace: SavedWorkspace): boolean;
 }
@@ -20,8 +18,6 @@ export interface ListedHost {
 type Limit = NonNullable<SavedWorkspaces["limit"]>;
 /** More than the time a message takes. */
 const SAME_END_MS = 10_000;
-
-const unnamed = (row: SavedWorkspace): SavedWorkspace => ({ ...row, name: row.repository.name });
 
 /**
  * The names of the workspaces each paired computer last confirmed, so the
@@ -74,7 +70,7 @@ export class SavedWorkspaceLists {
       const { pairingId, organizationId = before?.pairingId === now.pairingId ? before.organizationId : undefined, enrolled } = now, limit = this.kept(hostId);
       return {
         pairingId, enrolled, ...(organizationId !== undefined && { organizationId }), ...(limit && { limit }),
-        workspaces: workspaces.filter(row => now.shows(row)).map(now.names ? row => row : unnamed),
+        workspaces: workspaces.filter(row => now.shows(row)),
       };
     });
   }
@@ -100,11 +96,6 @@ export class SavedWorkspaceLists {
   async outside(hostId: string, projects: readonly string[]): Promise<string[]> {
     const accountId = this.deps.account(), list = accountId === undefined ? undefined : (await this.deps.store()?.list(accountId))?.find(entry => entry.hostId === hostId);
     return list?.workspaces.filter(({ projectId }) => !projectId || !projects.includes(projectId)).map(row => row.workspaceId) ?? [];
-  }
-
-  /** Its organization forbids what a name could say of a chat. */
-  async withoutNames(hostId: string): Promise<void> {
-    await this.edit(hostId, rows => rows.map(unnamed));
   }
 
   organization(hostId: string, organizationId: string | null): Promise<void> {

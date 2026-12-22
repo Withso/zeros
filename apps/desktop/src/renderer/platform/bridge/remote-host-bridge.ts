@@ -653,8 +653,8 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     // None is part of the access, and each can come later.
     const rowsMoved = [...this.hosts.values()].some(host => {
-      const { savesHistory, historyProhibited, organizationId, unconfirmed } = next.get(host.hostId) ?? {};
-      return savesHistory !== host.savesHistory || historyProhibited !== host.historyProhibited || organizationId !== host.organizationId || unconfirmed !== host.unconfirmed;
+      const { savesHistory, organizationId, unconfirmed } = next.get(host.hostId) ?? {};
+      return savesHistory !== host.savesHistory || organizationId !== host.organizationId || unconfirmed !== host.unconfirmed;
     });
     this.enabled = message.enabled;
     this.hosts = next;

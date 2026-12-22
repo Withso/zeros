@@ -317,9 +317,6 @@ const codeOf = (view: PairCodeView): RemotePairingCode => ({
   instruction: view.instruction,
 });
 
-/** Whether workspaces keep their names where an organization forbids saving chats. A name often comes from the first message. */
-const NAMES_WHERE_CHATS_ARE_FORBIDDEN: boolean = false;
-
 /** The grant this device has there covers reading it. */
 const mayList = ({ grant: { repositories } }: PairedHost, repositoryId: string) =>
   Object.hasOwn(repositories, repositoryId) && repositories[repositoryId]!.includes("read");
@@ -576,15 +573,13 @@ export class RemoteHostsService {
     if (refused) return refused;
     const session = this.sessions.get(hostId), controller = this.current(), { generation } = this;
     if (!session || !controller) return refuse("not-connected");
-    // The window sends them again once this is known.
-    if (!this.history.decided(hostId)) return refuse("not-available");
     try {
       await this.names.save(hostId, workspaces, () => {
         const host = controller.paired().find(entry => entry.hostId === hostId);
         if (!host || this.generation !== generation || this.sessions.get(hostId) !== session) return;
         const organizationId = this.organizations.get(hostId);
         return {
-          pairingId: host.pairingAlias, enrolled: session.enrolled, names: this.keepsNames(hostId), ...(organizationId !== undefined && { organizationId }),
+          pairingId: host.pairingAlias, enrolled: session.enrolled, ...(organizationId !== undefined && { organizationId }),
           shows: ({ workspaceId, repository: { repositoryId } }) => controller.repositoryOf(hostId, workspaceId) === repositoryId && mayList(host, repositoryId),
         };
       });
@@ -592,10 +587,6 @@ export class RemoteHostsService {
     } catch {
       return refuse("unavailable");
     }
-  }
-
-  private keepsNames(hostId: string): boolean {
-    return NAMES_WHERE_CHATS_ARE_FORBIDDEN || !this.history.prohibits(hostId);
   }
 
   /** Neither the computer nor Zeros said within its limit that this person may use it: not even the names show. */
@@ -1457,13 +1448,12 @@ export class RemoteHostsService {
 
   private async accessMoved(hostId: string, access: Pick<RemoteAccessFrame, "changed" | "removed"> | RemoteAccessFrame): Promise<void> {
     if ("machine" in access) {
-      const said = () => JSON.stringify([this.history.decided(hostId), this.history.prohibits(hostId), this.organizations.get(hostId) ?? null]), before = said();
+      const before = [this.history.prohibits(hostId), this.organizations.get(hostId)];
       this.history.access(hostId, access);
       void this.names.answered(hostId, this.now(), access.machine?.kind === "organization" ? access.expiresInMs : null).catch(() => {});
-      if (!this.keepsNames(hostId)) void this.names.withoutNames(hostId);
       // A computer nobody enrolled answers for no organization.
       void this.learnOrganization(hostId, access.machine?.kind ?? "personal");
-      if (said() !== before) this.publish();
+      if (this.history.prohibits(hostId) !== before[0] || this.organizations.get(hostId) !== before[1]) this.publish();
       else this.watchExpiry();
     }
     const { removed } = access, changed: string[] = [], listed: string[] = [];

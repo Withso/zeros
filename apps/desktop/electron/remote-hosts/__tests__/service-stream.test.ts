@@ -510,18 +510,15 @@ describe("chats kept on this device", () => {
     const shown = async (service: RemoteHostsService) => (await service.savedWorkspaces(OWNER)).result as { hosts: { hostId: string; organizationId?: string | null; workspaces: { workspaceId: string }[] }[] };
     const save = ({ service }: World, ...workspaces: ReturnType<typeof listed>[]) => service.saveWorkspaces(OWNER, HOST, workspaces);
 
-    it("are there after a restart before any connection, also with saving off, as their repositories only where an organization forbids chats", async () => {
+    it("are there after a restart before any connection, also with saving off and where an organization forbids it", async () => {
       const world = await kept({ shared: "enrolled", registrations: registrations(uuid(77)) }), { service, update, tell, chat } = world;
       await until(() => service.hosts(OWNER).hosts[0]!.organizationId === uuid(77), "the organization");
       service.keepHistory(OWNER, false);
-      await save(world, listed(chat.workspaceId, "From a first message"));
-      expect((await shown(service)).hosts[0]!.workspaces).toEqual([listed(chat.workspaceId, "From a first message")]);
       await update(permissions, { ...allowed, offlineHistory: "prohibited" });
       tell();
       await until(() => !!service.hosts(OWNER).hosts[0]!.historyProhibited, "the organization's rule");
-      const row = listed(chat.workspaceId, "website");
-      await expect.poll(async () => (await shown(service)).hosts[0]!.workspaces).toEqual([row]);
-      expect(await save(world, listed(chat.workspaceId, "From a first message"), listed(uuid(96)), { ...row, repository: { repositoryId: "other", name: "web" } })).toEqual({ ok: true });
+      const row = listed(chat.workspaceId, "From a first message");
+      expect(await save(world, row, listed(uuid(96)), { ...row, repository: { repositoryId: "other", name: "web" } })).toEqual({ ok: true });
       service.disconnect(OWNER, HOST);
       expect(await save(world, row)).toEqual({ ok: false, reason: "not-connected" });
       const { restarted } = await restart(world, uuid(34));
