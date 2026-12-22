@@ -55,6 +55,7 @@ export function cloneSshEnvironment(file: string): NodeJS.ProcessEnv {
   return {
     GIT_SSH_COMMAND: command.map(quoteSetupArgument).join(" "), GIT_SSH_VARIANT: "ssh",
     GIT_CONFIG_GLOBAL: windows ? "NUL" : "/dev/null",
+    ...(windows && process.env.ProgramData && { ProgramData: process.env.ProgramData }),
     ...(process.env.SSH_AUTH_SOCK && { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK }),
   };
 }
