@@ -177,7 +177,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   busyForUpdate?(): boolean;
   /**
@@ -2377,6 +2377,10 @@ export class HostAdapter {
             this.deps.transcript!.append({ ...identity, kind: "user", text: prompt, sender });
           })),
           mayRunCommand: () => commandAtStart && commandAllowed(),
+          canReadWorkspace: id => {
+            const binding = this.trustedBinding(id);
+            return !!binding && this.finalCheck(session, "read", workspaceTarget(binding), id).ok;
+          },
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;

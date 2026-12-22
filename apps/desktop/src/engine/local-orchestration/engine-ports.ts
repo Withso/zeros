@@ -139,6 +139,7 @@ async function gitOut(cwd: string, args: string[]): Promise<string | null> {
 export interface OwnerClaim {
   current(): boolean;
   dispatch(): boolean;
+  allowsLink?(nativeWorkspaceId: string, localChatId?: string): boolean;
   settled?(state: "completed" | "cancelled" | "failed"): void;
 }
 

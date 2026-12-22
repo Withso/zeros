@@ -60,10 +60,6 @@ export class MacEnginePort extends MacWorkspaces {
     return item?.workspaceId === binding.workspaceId && item.repositoryId === repo && binding.repositoryId === repo;
   }
 
-  repositoryApproved(repo: string) {
-    return this.bindings().some(item => item.repositoryId === repo);
-  }
-
   private chat(chatId: string) {
     const native = this.workspaceFor(chatId);
     return native ? this.resolve(native, chatId) : null;
@@ -143,6 +139,13 @@ export class MacEnginePort extends MacWorkspaces {
       text: input.prompt, turnId: operation, env: this.environment(chat, input.choice ? input.choice.modelId : chat.model),
     }, {
       current,
+      allowsLink: (workspaceId, localId) => {
+        const linked = this.selectedWorkspace(workspaceId);
+        if (!linked || !current() || !input.canReadWorkspace?.(linked.workspaceId)) return false;
+        if (localId === undefined) return true;
+        const target = getChat(localId);
+        return !!target && !target.archived && target.kind !== "terminal" && target.folder === linked.workspace.path;
+      },
       dispatch: () => {
         if (openZerosDb().prepare("SELECT 1 FROM chat_messages WHERE chat_id = ? AND msg_id = ?").get(chat.id, operation)) return false;
         if (!dispatch()) return false;

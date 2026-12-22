@@ -9409,13 +9409,15 @@ export class ZerosEngine {
     const local = this.localOrchestration;
     const chatId = this.sessionChat.get(executionId);
     if (!local || !chatId) return;
+    const owner = localOwnerClaim(client);
     local.service.onUserMessagePersisted({
       chatId,
       messageId,
       // Replay and attachment expansion are provider context, not a share
       // written by the human. Match the displayed message we just persisted.
       text: bubble?.displayText ?? prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"),
-      human: !isLocalOrchestrationReceiver(client) || !!localOwnerClaim(client),
+      human: !isLocalOrchestrationReceiver(client) || !!owner,
+      allowsLink: owner ? owner.claim.allowsLink ?? (() => false) : undefined,
     });
   }
 

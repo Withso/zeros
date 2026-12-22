@@ -355,6 +355,9 @@ describe("Local CLI visibility", () => {
     // Numbered links resolve as references, and a pasted one shares its target.
     expect(ok<{ id: string }>(await call(parent, "link", { target: "zeros-dev://local/w/12?session=s" })).id).toBe("s");
     expect(code(await call(parent, "workspace.status", { workspace: "zeros-dev://local/w/13" }))).toBe("NOT_FOUND");
+    service.onUserMessagePersisted({ chatId: "p", messageId: "remote", text: "zeros-dev://local/w/13", human: true,
+      allowsLink: id => id === "ws_a" });
+    expect(code(await call(parent, "workspace.status", { workspace: "zeros-dev://local/w/13" }))).toBe("NOT_FOUND");
     service.onUserMessagePersisted({ chatId: "p", messageId: "m-num", text: "Look at zeros-dev://local/w/13.", human: true });
     expect(ok<{ workspace: { workspaceId: string } }>(
       await call(parent, "workspace.status", { workspace: "zeros-dev://local/w/13" }),

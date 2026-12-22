@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { homedir } from "node:os";
-import { getChat, listChatsForFolder, resolveWorkspaceIdForFolder, type ChatRow } from "../db/chats";
+import { openZerosDb } from "../db";
+import { getChat, listChatsForFolder, type ChatRow } from "../db/chats";
 import { projectForRoot } from "../db/projects";
-import { getWorkspaceById, getWorkspaceLifecycle, listRemoteRestrictedWorkspaceIds, listWorkspaces } from "../git/state";
+import { getWorkspaceById, getWorkspaceByPath } from "../git/state";
 import type { Workspace } from "../git/types";
 import type { HostEnginePort } from "./adapter";
 import { hostPathProjector } from "./permission-text";
@@ -29,6 +30,7 @@ function publicId(workspaceId: string, chatId: string) {
 type Shared = { workspace: Workspace; repositoryId: string; workspaceId: string; nativeWorkspaceId: string };
 
 export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "listChats" | "chatWorkspace" | "openHistory"> {
+  private indexed = false;
   private readonly aliases = new Map<string, { native: string; local: string }>();
 
   constructor(private readonly selection: () => ProjectSelection | null, private readonly tripwire: HistoryProtection) {}
@@ -37,24 +39,37 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
     return this.shared(getWorkspaceById(native));
   }
 
-  private shared(workspace: Workspace | null, selected = this.selection(), restricted = listRemoteRestrictedWorkspaceIds()): Shared | null {
+  private projects(repositoryId?: string) {
+    const selected = this.selection();
+    if (!selected || (repositoryId && selected !== "all" && !selected.has(repositoryId))) return [];
+    const rows = openZerosDb().prepare(`
+      SELECT w.id AS nativeWorkspaceId, w.canonical_id AS workspaceId, r.canonical_id AS repositoryId
+        FROM repos r JOIN workspaces w ON w.repo_root = r.root_path
+       WHERE r.hidden = 0 AND w.archived_at IS NULL AND w.placement = 'local'
+         AND w.organization_id IS NULL AND w.canonical_id IS NOT NULL AND w.kind <> 'design'
+         AND NOT EXISTS (SELECT 1 FROM remote_restricted_workspaces WHERE workspace_id = w.id)
+         AND NOT EXISTS (SELECT 1 FROM workspace_lifecycle_journal WHERE workspace_id = w.id)
+         ${repositoryId === undefined ? "" : "AND r.canonical_id = ? LIMIT 1"}`
+    ).all(...(repositoryId === undefined ? [] : [repositoryId])) as Omit<Shared, "workspace">[];
+    return selected === "all" ? rows : rows.filter(row => selected.has(row.repositoryId));
+  }
+
+  repositoryApproved(repositoryId: string) {
+    return this.projects(repositoryId).length !== 0;
+  }
+
+  private shared(workspace: Workspace | null, selected = this.selection()): Shared | null {
     if (!selected || !workspace?.canonicalId || workspace.organizationId !== null || workspace.placement !== "local" ||
-        workspace.archivedAt !== null || restricted.has(workspace.id) || getWorkspaceLifecycle(workspace.id)) return null;
+        workspace.archivedAt !== null || workspace.kind === "design" ||
+        openZerosDb().prepare(`SELECT 1 FROM remote_restricted_workspaces WHERE workspace_id = ?
+          UNION ALL SELECT 1 FROM workspace_lifecycle_journal WHERE workspace_id = ?`).get(workspace.id, workspace.id)) return null;
     const project = projectForRoot(workspace.repoRoot);
     if (!project || project.repoRoot !== workspace.repoRoot || (selected !== "all" && !selected.has(project.canonicalId))) return null;
     return { workspace, workspaceId: workspace.canonicalId, nativeWorkspaceId: workspace.id, repositoryId: project.canonicalId };
   }
 
   bindings() {
-    const selected = this.selection();
-    if (!selected) return [];
-    const restricted = listRemoteRestrictedWorkspaceIds();
-    return listWorkspaces({ archived: false }).flatMap(workspace => {
-      const item = this.shared(workspace, selected, restricted);
-      if (!item) return [];
-      const { workspaceId, nativeWorkspaceId, repositoryId } = item;
-      return [{ workspaceId, nativeWorkspaceId, repositoryId }];
-    });
+    return this.projects();
   }
 
   async getWorkspace(native: string, repository?: string) {
@@ -73,14 +88,13 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
 
   private alias(item: Shared, id: string) {
     const key = publicId(item.workspaceId, id);
-    if (this.aliases.size >= 4096) this.aliases.delete(this.aliases.keys().next().value!);
     this.aliases.set(key, { native: item.nativeWorkspaceId, local: id });
     return key;
   }
 
   private chats(item: Shared, order?: "created" | "updated") {
     const { path } = item.workspace;
-    if (resolveWorkspaceIdForFolder(path) !== item.nativeWorkspaceId) return [];
+    if (getWorkspaceByPath(path)?.id !== item.nativeWorkspaceId) return [];
     return listChatsForFolder(path, order).filter(chat => chat.kind !== "terminal");
   }
 
@@ -96,24 +110,32 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
   resolve(native: string, chatId: string, workspaceId?: string): ChatRow | null {
     const item = this.shared(getWorkspaceById(native));
     if (!item || (workspaceId !== undefined && workspaceId !== item.workspaceId)) return null;
-    const cached = this.aliases.get(chatId);
-    if (cached) {
-      if (cached.native !== native || publicId(item.workspaceId, cached.local) !== chatId) return null;
-      const row = getChat(cached.local);
-      return row && !row.archived && row.kind !== "terminal" && row.folder === item.workspace.path &&
-        resolveWorkspaceIdForFolder(row.folder) === native ? row : null;
+    const cached = this.lookup(chatId);
+    if (!cached || cached.native !== native || publicId(item.workspaceId, cached.local) !== chatId) return null;
+    const row = getChat(cached.local);
+    return row && !row.archived && row.kind !== "terminal" && row.folder === item.workspace.path &&
+      getWorkspaceByPath(row.folder)?.id === native ? row : null;
+  }
+
+  // Recovery can precede the first list. Index only ids, then learn new aliases
+  // when publishing them. An alias never substitutes for a fresh access check.
+  private lookup(chatId: string) {
+    if (!this.indexed && !this.aliases.has(chatId)) {
+      const rows = openZerosDb().prepare(`
+        SELECT w.id AS native, w.canonical_id AS workspace, c.id AS local
+          FROM workspaces w JOIN chats c ON c.folder = w.path
+         WHERE w.placement = 'local' AND w.organization_id IS NULL AND w.canonical_id IS NOT NULL
+           AND w.archived_at IS NULL AND c.archived = 0 AND c.kind IS NOT 'terminal'`
+      ).all() as { native: string; workspace: string; local: string }[];
+      for (const { native, workspace, local } of rows) this.aliases.set(publicId(workspace, local), { native, local });
+      this.indexed = true;
     }
-    // A queued operation may recover before the window has opened its first page.
-    const row = this.chats(item).find(row => publicId(item.workspaceId, row.id) === chatId);
-    if (row) this.alias(item, row.id);
-    return row ?? null;
+    return this.aliases.get(chatId);
   }
 
   protected workspaceFor(chatId: string) {
-    const cached = this.aliases.get(chatId);
-    if (cached) return this.resolve(cached.native, chatId) ? cached.native : null;
-    for (const { nativeWorkspaceId } of this.bindings()) if (this.resolve(nativeWorkspaceId, chatId)) return nativeWorkspaceId;
-    return null;
+    const cached = this.lookup(chatId);
+    return cached && this.resolve(cached.native, chatId) ? cached.native : null;
   }
 
   async chatWorkspace(chatId: string) { return this.workspaceFor(chatId); }

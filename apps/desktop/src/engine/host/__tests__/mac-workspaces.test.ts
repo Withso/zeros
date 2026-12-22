@@ -152,7 +152,7 @@ it("admits only the same account and current personal placement, retaining the c
   const a = local("a"), owner = randomUUID();
   upsertChat({ ...a.chat, permissionMode: "plan", lastModeId: "plan" });
   let account = owner;
-  const start = vi.fn(async (input: { turnId: string }, claim: { current(): boolean; dispatch(): boolean }) => {
+  const start = vi.fn(async (input: { turnId: string }, claim: { current(): boolean; dispatch(): boolean; allowsLink?(native: string, id?: string): boolean }) => {
     if (!claim.current() || !claim.dispatch()) return { kind: "failed" };
     return { kind: "accepted", executionId: "session", turnId: input.turnId };
   });
@@ -164,6 +164,7 @@ it("admits only the same account and current personal placement, retaining the c
   const binding = { ...scope, nativeWorkspaceId: a.id, workspaceId: a.canonicalId, generation: 1 };
   const input = { nativeWorkspaceId: a.id, chatId: chat!.chatId, turnId: randomUUID(), prompt: "hello", scope,
     sender: { controllerId: scope.controllerId, accountId: owner, operationId: randomUUID() },
+    canReadWorkspace: (id: string) => id === a.canonicalId,
     authorize: () => true, mayRunCommand: () => true, dispatch: vi.fn(() => true), choice: { modeId: "build", modelId: null } };
   expect(await mac.startTurn({ ...input, sender: { ...input.sender, accountId: randomUUID() } })).toBe(false);
   account = randomUUID();
@@ -176,8 +177,38 @@ it("admits only the same account and current personal placement, retaining the c
     text: "hello", env: { ZEROS_PERMISSION_MODE: "plan" } });
   const lease = start.mock.calls[0]![1];
   expect(lease.current()).toBe(true);
+  const other = local("ungranted");
+  expect(lease.allowsLink?.(other.id)).toBe(false);
+  expect(lease.allowsLink?.(a.id)).toBe(true);
+  expect(lease.allowsLink?.(a.id, a.chat.id)).toBe(true);
+  expect(lease.allowsLink?.(a.id, a.chat.id + "-terminal")).toBe(false);
+  expect(lease.allowsLink?.(a.id, other.chat.id)).toBe(false);
   openZerosDb().prepare("UPDATE workspaces SET organization_id = ? WHERE id = ?").run(randomUUID(), a.id);
   expect(lease.current()).toBe(false);
   expect(mac.macOwner.current(a.repositoryId, binding)).toBe(false);
   expect(await mac.listChats(a.id)).toEqual([]);
+});
+
+it("checks one project directly and indexes aliases once for recovery and unknown ids", async () => {
+  const { MacEnginePort } = await import("../mac-engine-port");
+  const a = local("a"), b = local("b"), owner = randomUUID();
+  selected = "all";
+  const [known] = await catalog().listChats(a.id);
+  const mac = new MacEnginePort({ accountId: owner, currentAccount: () => owner, projects: () => selected,
+    ports: {} as never, tripwire: new CredentialTripwire(), emit: vi.fn() });
+  const bindings = vi.spyOn(mac, "bindings");
+  expect(mac.repositoryApproved(a.repositoryId)).toBe(true);
+  expect(bindings).not.toHaveBeenCalled();
+  expect(await mac.chatWorkspace(known!.chatId)).toBe(a.id);
+  const prepare = vi.spyOn(openZerosDb(), "prepare");
+  try {
+    expect(await mac.chatWorkspace(randomUUID())).toBeNull();
+    expect(await mac.chatWorkspace(randomUUID())).toBeNull();
+    expect(prepare).not.toHaveBeenCalled();
+  } finally { prepare.mockRestore(); }
+  selected = new Set([b.repositoryId]);
+  expect(mac.repositoryApproved(a.repositoryId)).toBe(false);
+  expect(await mac.chatWorkspace(known!.chatId)).toBeNull();
+  setWorkspaceRemoteRestricted(b.id, true);
+  expect(mac.repositoryApproved(b.repositoryId)).toBe(false);
 });

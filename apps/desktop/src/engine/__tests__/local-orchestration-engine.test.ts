@@ -364,6 +364,22 @@ describe("An owner sending from another device through Local", () => {
     folder, agentId: "claude", chatId: "chat-existing", env: {}, text: "Continue", turnId: "11111111-1111-4111-8111-111111111111",
   });
 
+  it("shares only links the sending device may read", async () => {
+    const { state, repo } = setup(31_124);
+    const request = { ...input(repo), chatId: "link-holder" };
+    for (const id of [request.chatId, "visible", "private"]) upsertChat(chatRow(id, repo));
+    state.sessionAgent.set("live", request.agentId);
+    state.sessionChat.set("live", request.chatId);
+    state.conversationExecution.set(request.chatId, "live");
+    vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const scheme = schemeForChannel(channel());
+    const text = `${scheme}://chat/private and ${scheme}://chat/visible`;
+    const claim = { current: () => true, dispatch: () => true, settled: vi.fn(), allowsLink: (_: string, id?: string) => id === "visible" };
+    expect((await state.localOrchestration!.ports.startTurn({ ...request, text }, claim)).kind).toBe("accepted");
+    await vi.waitFor(() => expect(claim.settled).toHaveBeenCalledOnce());
+    expect(localSharesForChats([request.chatId]).map(row => row.targetId)).toEqual(["visible"]);
+  });
+
   it("rechecks sharing after the provider binds before taking a queued message", async () => {
     const { state, repo } = setup(31_121);
     upsertChat(chatRow("chat-existing", repo));

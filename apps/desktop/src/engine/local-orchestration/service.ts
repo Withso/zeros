@@ -1867,9 +1867,10 @@ export class LocalOrchestrationService {
     this.events.emit("changed", chatId);
   }
 
-  /** A user-role message was persisted in a chat. Human messages share every
-   * Local link in them and lift the user's Stop. */
-  onUserMessagePersisted(input: { chatId: string; messageId: string; text: string; human: boolean }): void {
+  onUserMessagePersisted(input: {
+    chatId: string; messageId: string; text: string; human: boolean;
+    allowsLink?(workspaceId: string, chatId?: string): boolean;
+  }): void {
     try {
       if (!input.human) return;
       clearHumanStop(input.chatId);
@@ -1881,10 +1882,12 @@ export class LocalOrchestrationService {
           const target = this.ports.getChat(link.id);
           const owner = target ? index.ownerOfFolder(target.folder) : null;
           if (!target || !owner || owner === "foreign") continue;
+          if (input.allowsLink && !input.allowsLink(owner.id, target.id)) continue;
           insertLocalShare({ holderChatId: input.chatId, kind: "chat", targetId: target.id, grantedBy: "human" });
         } else {
           const owner = link.address ? index.ownerByAddress(link.address) : index.ownerById(link.id);
           if (!owner || owner === "foreign") continue;
+          if (input.allowsLink && !input.allowsLink(owner.id)) continue;
           insertLocalShare({ holderChatId: input.chatId, kind: "workspace", targetId: owner.id, grantedBy: "human" });
         }
       }
