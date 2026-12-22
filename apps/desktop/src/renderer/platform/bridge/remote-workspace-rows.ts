@@ -87,11 +87,6 @@ export class RemoteWorkspaceRows {
     return this.rows ??= this.build();
   }
 
-  /** Whether the computer ever listed its workspaces to this device. */
-  gaveList(hostId: string): boolean {
-    return !!this.hosts.get(hostId)?.rows || !!this.namedOf(hostId);
-  }
-
   /** A host's connection, pairing or grant changed. */
   hostsChanged(changed: readonly string[]): void {
     const paired = new Map([...this.deps.hosts()].map(host => [host.hostId, host]));

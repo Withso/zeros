@@ -75,10 +75,8 @@ it("lists after a restart, before any connection, every workspace a computer nam
   const { rows, titles, hosts, keep } = setup({
     hosts: [host({ connected: false })], names: [namedHost([named(0), named(1, { updatedAt: 0 })])], saved: [savedChat(0), savedChat(2)],
   });
-  expect(rows.gaveList(HOST)).toBe(false);
   rows.subscribe(() => {});
   await vi.waitFor(() => expect(titles()).toEqual(["Named 0", "Saved 2", "Named 1"]));
-  expect(rows.gaveList(HOST)).toBe(true);
   expect(rows.view()[0]).toMatchObject({ branch: "zeros/0", updatedAt: 50, seenAt: 95, organizationId: null, github: "acme/web", saved: [{ chatId: CHAT }] });
   expect(rows.view()[2]).toMatchObject({ branch: "", updatedAt: 0, saved: [] });
   expect(rows.view()[2]).not.toHaveProperty("access");
@@ -86,13 +84,6 @@ it("lists after a restart, before any connection, every workspace a computer nam
   expect(titles()).toEqual(["Named 0", "Saved 2"]);
   expect(keep).not.toHaveBeenCalled();
   hosts({ connected: false, pairing: "second" });
-  expect(rows.gaveList(HOST)).toBe(false);
-});
-
-it("knows a computer that has no workspace from one that never answered", async () => {
-  const { rows } = setup({ hosts: [host({ connected: false })], names: [namedHost([])] });
-  await rows.refreshSaved();
-  expect([rows.gaveList(HOST), rows.view()]).toEqual([true, []]);
 });
 
 it("keeps the name each row shows, the 200 newest, when the list was read and when another workspace becomes the newest", async () => {
@@ -125,7 +116,6 @@ it("shows only the names of a computer past its limit, and all of it again once 
   // Nobody confirmed this person there any more.
   hosts({ connected: false, expired: true, unconfirmed: true });
   expect(titles()).toEqual([]);
-  expect(rows.gaveList(HOST)).toBe(true);
   hosts({ connected: true });
   await vi.waitFor(() => expect(titles()).toHaveLength(2));
 });
