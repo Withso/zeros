@@ -1,13 +1,20 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { canonicalRemoteJson, REMOTE_PROTOCOL, type RemoteDestination } from "@zeros/protocol/remote-host";
-import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectorySchema, RemoteSignedTextSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
+import { REMOTE_PROTOCOL, type RemoteDestination } from "@zeros/protocol/remote-host";
+import { type RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { REMOTE_DEVICE_KEY_VERSIONS, signRemoteAdmission, verifyRemoteWelcome, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
-import { answerRequest, Client, FULL, HOST, operation, PROFILE, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import type { HostAccessDirectory } from "../../../src/engine/host/workspace-access";
+import { answerRequest, Client, HOST, operation, PROFILE, startHarness, tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { execFileSync } from "node:child_process";
+import Database from "better-sqlite3";
+import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
+import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
+import { HostRepositories } from "../../../src/engine/host/repositories";
+import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
+import { HostDirectory } from "../../../src/engine/host/host-directory";
+import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
 import { callHostAdmin } from "../../../src/engine/host/admin-channel";
 import type { RemoteHostEvent } from "../../../src/engine/host/adapter";
 import { RemoteHostController, type RemoteCallResult } from "../controller";
@@ -33,7 +40,6 @@ type World = {
   first: Device;
   second: Device;
   other: Device;
-  share(workspaceId: string, shared: boolean): Promise<void>;
   agentId: string;
   prepareAgent?(): Promise<void>;
 };
@@ -43,7 +49,25 @@ function result<T>(reply: RemoteCallResult): T {
   return reply.result as T;
 }
 
-async function journey({ hostId, first, second, other, share, agentId, prepareAgent }: World) {
+async function enroll(db: Database.Database, audience: RemoteDirectory["audience"], devices: { accountId: string; controllerKey: string }[]) {
+  const machineId = randomUUID(), projectId = randomUUID();
+  const plane = await loopbackDirectory(audience, {
+    revision: 1, maxAgeMs: 86_400_000,
+    machine: { machineId, ownerId: randomUUID(), kind: "organization", trustedPeople: true, offlineHistory: "prohibited" },
+    projects: [{ projectId, name: "Project" }],
+    members: [...new Set(devices.map(d => d.accountId))].map((accountId, i) => ({
+      accountId, name: i ? "Priya" : "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
+      projects: [{ projectId, revision: 1, capabilities: GRANT, otherWorkspaces: true, workspaceLimit: null }],
+      devices: devices.filter(d => d.accountId === accountId).map(d => d.controllerKey),
+    })),
+  });
+  onTestFinished(plane.close);
+  new HostDirectoryStore(db).enroll({ machineId, trust: plane.trust, personalOwner: null }, Date.now());
+  db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(projectId);
+  return plane;
+}
+
+async function journey({ hostId, first, second, other, agentId, prepareAgent }: World) {
   const create = async (device: Device) => result<{ workspaceId: string }>(await device.operate(
     "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {})).workspaceId;
   const workspaceId = await create(first);
@@ -59,7 +83,23 @@ async function journey({ hostId, first, second, other, share, agentId, prepareAg
     expect.soft(await device.read("workspace.get", workspace(hidden)), "guessed private id").toEqual(missing);
   }
   expect(await visible(second), "second device of first person").toEqual([workspaceId]);
-  await share(workspaceId, true);
+  const share = async (owner: Device, id: string, recipient?: Device) => {
+    const destination = workspace(id);
+    const { sharing } = result<{ sharing: { revision: number } }>(await owner.read("workspace.access", destination));
+    result(await owner.operate("workspace.share", destination, {
+      expectedRevision: sharing.revision, visibility: recipient ? "shared" : "private", accounts: recipient ? [recipient.accountId] : [],
+    }));
+  };
+  await share(other, privateId, first);
+  expect(await visible(second)).toEqual([workspaceId, privateId].sort());
+  await share(other, privateId);
+  expect(await visible(first)).toEqual([workspaceId]);
+  await share(first, workspaceId, other);
+  expect(await visible(other)).toEqual([workspaceId, privateId].sort());
+  const denied = await other.operate("workspace.share", dest, { expectedRevision: 2, visibility: "private", accounts: [] });
+  expect(denied).toMatchObject({ ok: false, error: { code: "owner-required" } });
+  const stale = await first.operate("workspace.share", dest, { expectedRevision: 1, visibility: "private", accounts: [] });
+  expect(stale).toMatchObject({ ok: false, error: { code: "access-changed" } });
   expect(await visible(other)).toEqual([workspaceId, privateId].sort());
   await prepareAgent?.();
   const chatId = randomUUID();
@@ -70,7 +110,14 @@ async function journey({ hostId, first, second, other, share, agentId, prepareAg
   const permission = async (device: Device, turnId: string) => {
     const ask = () => device.events().find((event): event is Permission =>
       event.kind === "permission" && event.turnId === turnId && event.chatId === chatId && event.workspaceId === workspaceId);
-    await expect.poll(() => !!ask(), { timeout: 45_000 }).toBe(true);
+    await expect.poll(() => {
+      if (device.events().some(event => event.kind === "message" && event.state === "dropped")) return "dropped";
+      const done = device.events().find(event => event.kind === "done" && event.turnId === turnId);
+      if (done?.kind === "done" && !ask()) return done.stopReason;
+      return !!ask();
+    }, { timeout: 45_000 }).not.toBe(false);
+    if (!ask()) throw new Error("Ended before permission " + device.events().map(event =>
+      event.kind === "done" ? event.stopReason : event.kind === "update" ? event.update.sessionUpdate : event.kind === "message" ? event.state : event.kind).join(","));
     return ask()!;
   };
   const stop = async (id: string) => expect(result(await first.operate("AGENT_CANCEL", dest, { chatId, turnId: id })))
@@ -96,18 +143,16 @@ async function journey({ hostId, first, second, other, share, agentId, prepareAg
   await expect.poll(() => running(first).length, { timeout: 45_000 }).toBe(3);
   const next = running(first)[2]!;
   expect(next.sender.accountId).toBe(index === 0 ? other.accountId : first.accountId);
+  expect(next.sender.name).toBe(index === 0 ? "Priya" : "Arun");
   expect(next.text).toBe(promptFor(index === 0 ? "deny" : "cancel"));
-  let revokedTurn = next.turnId!;
-  if (index === 1) {
-    const pending = await permission(second, revokedTurn);
-    expect(result(await second.answer(pending))).toMatchObject({ answered: true });
-    await expect.poll(() => first.events().some(event => event.kind === "done" && event.turnId === revokedTurn), { timeout: 45_000 }).toBe(true);
-    const last = await send(other, promptFor("revoke"));
-    if (last.state !== "started") throw new Error("Expected another turn");
-    revokedTurn = last.turnId;
-  }
+  await permission(index === 0 ? other : second, next.turnId!);
+  await stop(next.turnId!);
+  await expect.poll(() => first.events().some(event => event.kind === "done" && event.turnId === next.turnId), { timeout: 10_000 }).toBe(true);
+  const last = await send(other, promptFor("revoke"));
+  if (last.state !== "started") throw new Error("The other person could not take over");
+  const revokedTurn = last.turnId;
   const pending = await permission(other, revokedTurn);
-  await share(workspaceId, false);
+  await share(first, workspaceId);
   await expect.poll(() => first.events().some(event => event.kind === "done" &&
     event.turnId === revokedTurn && event.stopReason === "cancelled"), { timeout: 10_000 }).toBe(true);
   expect((await other.answer(pending)).ok).toBe(false);
@@ -118,13 +163,14 @@ async function journey({ hostId, first, second, other, share, agentId, prepareAg
 it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === "1")(
   "shares one installed host between two accounts and three paired devices", async () => {
     const host = await installedDirectHost({ localModel: true });
+    let running = host.host;
     onTestFinished(async () => {
-      try { host.cli("host", "stop"); await host.host.exit; } finally { host.cleanup(); }
+      try { host.cli("host", "stop"); await running.exit; } finally { host.cleanup(); }
     });
     const status = await callHostAdmin(host.profile, { op: "status" }) as { status: { hostId: string; profileId: string } };
     const { hostId, profileId } = status.status;
     const caller = { contents: 1, document: 1, appWindow: true };
-    async function device(accountId: string): Promise<Device> {
+    async function device(accountId: string) {
       const resources = controllerResources(join(host.staging, randomUUID()), accountId, fixtureSealing());
       const controller = new RemoteHostController({ ...resources, localOwner: undefined, openLocal: () => openHostAt(host.profile) });
       const events: RemoteHostsEvent[] = [];
@@ -148,9 +194,9 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
       const approved = await callHostAdmin(host.profile, { op: "pairing.approve", pairingId: pending.pairingId, repositories: { web: GRANT } });
       expect(approved.ok).toBe(true);
       await expect.poll(() => progress().some(step => step.step === "approved"), { timeout: 15_000 }).toBe(true);
-      result(await app.connect(caller, hostId));
+      const { controllerKey, hostKey } = resources.store!.get(hostId)!;
       return {
-        accountId,
+        accountId, controllerKey, hostKey, connect: async () => result(await app.connect(caller, hostId)),
         read: (name, dest) => app.read(caller, hostId, name, dest, {}),
         operate: (name, dest, params) => app.operate(caller, hostId, name, dest, params),
         answer: ask => {
@@ -159,9 +205,16 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
           return app.answer(caller, hostId, target, { decision: "allow" });
         },
         events: () => events.flatMap(event => event.kind === "event" ? [event.event] : []) as RemoteHostEvent[],
-      };
+      } satisfies Device & { controllerKey: string; hostKey: string; connect(): Promise<unknown> };
     }
     const first = await device(randomUUID()), second = await device(first.accountId), other = await device(randomUUID());
+    host.cli("host", "stop");
+    expect(await running.exit).toBe(0);
+    const db = new Database(hostStateDbFile(hostProfileLayout(host.profile)), { fileMustExist: true });
+    const plane = await enroll(db, { hostId, profileId, hostKey: first.hostKey }, [first, second, other]).finally(() => db.close());
+    running = await host.start(plane.origin);
+    await expect.poll(() => plane.asked.some(q => q.after === 1), { timeout: 10_000 }).toBe(true);
+    await Promise.all([first.connect(), second.connect(), other.connect()]);
     await journey({ hostId, first, second, other, agentId: "opencode",
       async prepareAgent() {
         const archive = process.env.ZEROS_TEST_OPENCODE_ARCHIVE;
@@ -169,45 +222,30 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
         if (!source) throw new Error("Provide the pinned OpenCode archive or executable for the loopback model");
         const model = await installOpenCode(host, source);
         onTestFinished(model.close);
-      },
-      async share(workspaceId, shared) {
-        const destination = { kind: "workspace" as const, hostId, workspaceId };
-        const { sharing } = result<{ sharing: { revision: number } }>(await first.read("workspace.access", destination));
-        result(await first.operate("workspace.share", destination, {
-          expectedRevision: sharing.revision, visibility: shared ? "shared" : "private", accounts: shared ? [other.accountId] : [],
-        }));
+        const inventory = result<{ agents: { provider: string; allowed: boolean; unavailable: string[] }[] }>(await first.read("agents.list", undefined));
+        const row = inventory.agents.find(a => a.provider === "opencode");
+        if (!row?.allowed || row.unavailable.length) throw new Error("OpenCode unavailable " + row?.unavailable.join(","));
       },
     });
   }, 180_000);
 
 it("runs the shared turns over authenticated sockets with a signed test directory", async () => {
   const dir = tempDir();
-  const issuer = generateDeviceKey().signer;
-  const projectId = randomUUID();
-  const shares = new Map<string, string[]>();
-  const creators = new Map<string, string>();
   const firstId = randomUUID(), otherId = randomUUID();
   const devices = [firstId, firstId, otherId].map(accountId => ({ accountId, key: generateDeviceKey().signer }));
-  const accounts = new Map<string, RemoteDirectory["members"][number]>();
-  const access: HostAccessDirectory = {
-    machine: { kind: "organization", id: randomUUID() },
-    member(controllerId, repositoryId) {
-      const key = h.controllers.deviceKey(controllerId);
-      const member = key ? accounts.get(key) : undefined;
-      const project = member?.projects.find(entry => entry.projectId === projectId);
-      if (repositoryId !== "web" || !member || !project) return;
-      return { accountId: member.accountId, projectId, epoch: 1, otherWorkspaces: project.otherWorkspaces,
-        trustedMachine: member.trusted, capabilities: project.capabilities };
-    },
-    creatorAccount: controllerId => creators.get(controllerId),
-    sharing(binding) {
-      const ownerId = creators.get(h.bindings.creator(binding) ?? "");
-      if (!ownerId) return;
-      const shared = shares.get(binding.workspaceId);
-      return shared ? { projectId, ownerId, visibility: "shared", accounts: shared } : { projectId, ownerId, visibility: "private" };
-    },
-  };
-  const h: Harness = await startHarness(dir, { access, device: {}, sharedTurns: true });
+  const repo = tempDir();
+  onTestFinished(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", repo]);
+  const h = await startHarness(dir, { device: {}, sharedTurns: true, async directory(deps) {
+    new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
+    const plane = await enroll(deps.db, { ...deps.identity, hostKey: deps.signer.publicKey },
+      devices.map(({ accountId, key }) => ({ accountId, controllerKey: key.publicKey })));
+    const directory = HostDirectory.open(deps)!;
+    const question = directory.question();
+    const reply = await askDirectoryAt(plane.origin)(question.signed, AbortSignal.timeout(5_000));
+    expect(directory.take(reply, question)).toMatchObject({ ok: true, fresh: true });
+    return directory;
+  } });
   const clients: Client[] = [];
   onTestFinished(async () => {
     await Promise.all(clients.map(client => client.close()));
@@ -216,23 +254,6 @@ it("runs the shared turns over authenticated sockets with a signed test director
     rmSync(dir, { recursive: true, force: true });
   });
   const audience = { hostId: HOST, profileId: PROFILE, hostKey: h.hostSigner!.publicKey };
-  const directory = { format: 1, audience, revision: 1, nonce: newRemoteNonce(), issuedAt: Date.now(), maxAgeMs: 86_400_000,
-    machine: { machineId: access.machine.id, ownerId: randomUUID(), kind: "organization", trustedPeople: true, offlineHistory: "prohibited" },
-    projects: [{ projectId, name: "Project" }],
-    members: [firstId, otherId].map(accountId => ({ accountId, name: "Participant", role: "member", trusted: true, fullTerminal: false,
-      git: null, projects: [{ projectId, revision: 1, capabilities: FULL, otherWorkspaces: true, workspaceLimit: null }],
-      devices: devices.filter(d => d.accountId === accountId).map(d => d.key.publicKey) })) };
-  const bytes = (payload: string) => Buffer.from(REMOTE_DIRECTORY_CONTEXTS.directory + "\0" + payload);
-  const payload = canonicalRemoteJson(directory);
-  const signed = RemoteSignedTextSchema.parse({
-    payload, keyId: randomBytes(12).toString("base64url"), signature: issuer.sign(bytes(payload)),
-  });
-  expect(nodeRemoteCrypto.verify(issuer.publicKey, bytes(payload + " "), signed.signature)).toBe(false);
-  if (!nodeRemoteCrypto.verify(issuer.publicKey, bytes(signed.payload), signed.signature)) throw new Error("Directory signature refused");
-  const verifiedDirectory = RemoteDirectorySchema.parse(JSON.parse(signed.payload));
-  expect(verifiedDirectory.audience).toEqual(audience);
-  for (const member of verifiedDirectory.members) for (const key of member.devices) accounts.set(key, member);
-
   const start = h.port.startTurn.bind(h.port);
   h.port.startTurn = async input => {
     if (!await start(input)) return false;
@@ -248,8 +269,7 @@ it("runs the shared turns over authenticated sockets with a signed test director
   };
 
   const connected = await Promise.all(devices.map(async ({ accountId, key }): Promise<Device> => {
-    const { controllerId } = h.controllers.register({ deviceKey: key.publicKey, displayName: "Desktop", repositories: { web: FULL } });
-    creators.set(controllerId, accounts.get(key.publicKey)!.accountId);
+    const { controllerId } = h.controllers.register({ deviceKey: key.publicKey, displayName: "Desktop", repositories: { web: GRANT } });
     const client = await Client.connect(h.socketPath);
     clients.push(client);
     const intro: RemoteIntroduction = { type: "introduce", protocol: REMOTE_PROTOCOL, mode: "admit", versions: [...REMOTE_DEVICE_KEY_VERSIONS], nonce: newRemoteNonce() };
@@ -262,6 +282,7 @@ it("runs the shared turns over authenticated sockets with a signed test director
     const verified = verifyRemoteWelcome(nodeRemoteCrypto, audience, signed.transcript, controllerId, welcome);
     if (!verified.ok) throw new Error(verified.reason);
     const { principal } = verified;
+    result(await client.call("read", { request: { principal, operation: "session.capabilities", params: { announce: ["authority", "agent-sessions"] } } }));
     result(await client.call("resume", {}));
     return {
       accountId,
@@ -271,15 +292,7 @@ it("runs the shared turns over authenticated sockets with a signed test director
       events: () => client.events().map(frame => frame.event),
     };
   }));
-  await journey({ hostId: HOST, first: connected[0]!, second: connected[1]!, other: connected[2]!, agentId: "fixture",
-    async share(workspaceId, shared) {
-      const binding = h.bindings.get(workspaceId)!;
-      expect(access.sharing(binding)?.ownerId).toBe(firstId);
-      if (shared) shares.set(workspaceId, [otherId]);
-      else shares.delete(workspaceId);
-      await h.adapter.endTurnsWithoutAccess();
-    },
-  });
+  await journey({ hostId: HOST, first: connected[0]!, second: connected[1]!, other: connected[2]!, agentId: "fixture", });
   expect(h.port.answers.length).toBeGreaterThan(0);
-  expect(h.port.cancels).toHaveLength(2);
+  expect(h.port.cancels).toHaveLength(3);
 });

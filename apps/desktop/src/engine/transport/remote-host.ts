@@ -245,6 +245,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
+  directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
   adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "promptRecipient" | "mayPrepareRepositories">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
@@ -347,6 +348,7 @@ type Session = {
   agentSessions: boolean;
   /** This session already sent `session.capabilities`: it is answered once. */
   negotiated?: boolean;
+  authority?: boolean;
   transcriptBinding?: boolean;
   /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
   relayRecovery?: boolean;
@@ -861,6 +863,11 @@ export class RemoteHostTransport {
       this.sendGrant(session);
       return;
     }
+    const reason = this.deps.directory && (!session.authority ? "update-required" : this.deps.directory.refusal(session.principal.controllerId));
+    if (reason) {
+      this.send(session, { type: "result", id: request.id, result: { ok: false, reason } });
+      return;
+    }
     if (request.type === "resume") {
       this.send(session, { type: "result", id: request.id, result: this.resume(session, request) });
       return;
@@ -1023,10 +1030,11 @@ export class RemoteHostTransport {
     const { admission } = this.deps;
     const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
     const offered = this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES;
-    const implemented = offered
+    const implemented = (this.deps.directory ? [...offered, "authority" as const] : offered)
       .filter(name => name !== "relay-recovery" || recovers)
       .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
+    session.authority = accepted.includes("authority");
     session.agentSessions = accepted.includes("agent-sessions");
     session.transcriptBinding = accepted.includes("transcript-binding");
     session.relayRecovery = accepted.includes("relay-recovery");
@@ -1159,6 +1167,7 @@ export class RemoteHostTransport {
   }
 
   private sendGrant(session: Session): void {
+    if (session.authority && this.deps.directory) this.send(session, this.deps.directory.frame(session.principal.controllerId), true);
     const grant = session.grantUpdates && this.deps.authority.grant(session.principal.controllerId);
     if (grant) this.send(session, { type: "grant", grant: grantSummary(grant), prepares: this.prepares(session) } satisfies RemoteGrantUpdate);
   }

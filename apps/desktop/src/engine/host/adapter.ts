@@ -274,7 +274,7 @@ export interface HostEventRouting {
 }
 
 export type HostRefusal =
-  | RemoteDenial | "not-available" | "invalid-params" | "outcome-unknown" | "failed" | "repository-unavailable";
+  | RemoteDenial | RemoteAuthorityRefusal | "not-available" | "invalid-params" | "outcome-unknown" | "failed" | "repository-unavailable";
 
 export type HostResult =
   | { ok: true; result: unknown; replayed?: true }
@@ -321,7 +321,7 @@ export interface HostAdapterDeps {
   profileId: string;
   /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
-  access?: HostAccessDirectory & { refusal?(controllerId: string): RemoteAuthorityRefusal | null };
+  access?: HostAccessDirectory;
   promptStore?: HostPromptStore;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
@@ -352,10 +352,7 @@ export interface HostAdapterDeps {
 
 /** Fixed, path-free error text for stored outcomes. */
 const FAILURES = {
-  "queue-full": REMOTE_AUTHORITY_REFUSALS["queue-full"],
-  "publish-refused": REMOTE_AUTHORITY_REFUSALS["publish-refused"],
-  "git-actor-missing": REMOTE_AUTHORITY_REFUSALS["git-actor-missing"],
-  "payer-unavailable": REMOTE_AUTHORITY_REFUSALS["payer-unavailable"],
+  ...REMOTE_AUTHORITY_REFUSALS,
   "chat-not-in-workspace": "That chat belongs to another workspace.",
   "chat-unavailable": "That chat id can't be used in this workspace.",
   "turn-not-owned": "That turn belongs to another controller or workspace.",
@@ -542,7 +539,7 @@ export class HostAdapter {
   }
 
   private directoryPending(controllerId: string) {
-    const reason = this.deps.access?.refusal?.(controllerId);
+    const reason = this.deps.access?.refusal(controllerId);
     return reason === "directory-required" || reason === "directory-expired" || reason === "device-not-listed";
   }
 
@@ -615,6 +612,19 @@ export class HostAdapter {
     }
   }
 
+  /** Why an enrolled host answers this device nothing now, whatever its grant says. */
+  private refusedDevice(session: RemotePrincipal): HostRefusal | null {
+    return this.deps.access?.refusal(session.controllerId) ?? null;
+  }
+
+  /** The grant stands and, on an enrolled host, its person does too. */
+  private answers(session: RemotePrincipal): Allowed {
+    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    if (!standing.ok) return standing;
+    const refused = this.refusedDevice(session);
+    return refused ? { ok: false, reason: refused } : { ok: true };
+  }
+
   /** Account policy can only narrow the existing paired grant. */
   private permits(session: RemotePrincipal, repository: string, capability: RemoteCapability, binding?: RemoteWorkspaceBinding): boolean {
     try {
@@ -622,10 +632,10 @@ export class HostAdapter {
       if (binding) {
         const scope = this.deps.workspaceScope ? this.deps.workspaceScope(session.controllerId) : "repository";
         if (scope !== "created" && scope !== "repository") return false;
-        if (scope === "created" || this.deps.access) creator = this.deps.bindings.creator?.(binding);
+        if (scope === "created") creator = this.deps.bindings.creator?.(binding);
         if (scope === "created" && creator !== session.controllerId) return false;
       }
-      return !this.deps.access || permitsHostAccess(this.deps.access, session, repository, capability, binding, creator);
+      return !this.deps.access || permitsHostAccess(this.deps.access, session, repository, capability, binding);
     } catch {
       return false;
     }
@@ -664,6 +674,8 @@ export class HostAdapter {
     const checked = HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {});
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+    const refused = this.refusedDevice(session);
+    if (refused) return refuse(refused);
 
     if (!this.prompts && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
         request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
@@ -763,6 +775,8 @@ export class HostAdapter {
       return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
     if (!HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+    const refused = this.refusedDevice(session);
+    if (refused) return refuse(refused);
 
     const found = await lookupRemoteOperationStatus({
       receipts: this.deps.ledger,
@@ -807,6 +821,8 @@ export class HostAdapter {
     const checked = HOST_READ_PARAMS[operation].safeParse(params === undefined ? {} : params);
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+    const refused = this.refusedDevice(session);
+    if (refused) return refuse(refused);
     try {
       return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding);
     } catch {
@@ -820,6 +836,8 @@ export class HostAdapter {
     if (!parsed.success) return refuse("invalid-request");
     const { principal, answer, response } = parsed.data;
     if (!samePrincipal(principal, session)) return refuse("identity-changed");
+    const refused = this.refusedDevice(session);
+    if (refused) return refuse(refused);
     const pending = this.pending.get(answer.requestId);
     if (!pending) return refuse("wrong-request");
     if (("decision" in response) !== (pending.kind === "permission")) return refuse("wrong-kind");
@@ -1114,13 +1132,13 @@ export class HostAdapter {
    */
   async pendingRequests(session: RemotePrincipal): Promise<HostResult> {
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
-    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    const standing = this.answers(session);
     if (!standing.ok) return refuse(standing.reason);
     const approved = this.approvalOnce();
     const offered = [...this.pending.values()].filter(pending => this.promptOffered(session, pending, approved));
     // Verification can take seconds: the grant and every deadline are read again, last, for the snapshot as returned.
     const now = this.now();
-    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+    const last = this.answers(session);
     if (!last.ok) return refuse(last.reason);
     const requests = offered
       .filter(pending => pending.expiresAt > now && this.pending.get(pending.requestId) === pending && this.mayAnswer(session, pending))
@@ -1277,7 +1295,7 @@ export class HostAdapter {
    */
   async prepareSnapshot(session: RemotePrincipal): Promise<{ ok: false; reason: HostRefusal } | { ok: true; capture: () => HostResult | null }> {
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return { ok: false, reason: "wrong-host" };
-    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    const standing = this.answers(session);
     if (!standing.ok) return { ok: false, reason: standing.reason };
     let collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>> | undefined;
     let revision = -1;
@@ -1303,7 +1321,7 @@ export class HostAdapter {
   ): HostResult {
     const limits = this.deps.snapshotLimits ?? HOST_SNAPSHOT_LIMITS;
     const now = this.now();
-    const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+    const still = this.answers(session);
     if (!still.ok) return refuse(still.reason);
     const approved = this.approvalOnce();
     const rows = collected.filter(row => this.recheck(session, "read", row.target, row.workspaceId, approved).ok);
@@ -1357,7 +1375,7 @@ export class HostAdapter {
       }
     }
     const deliveredAt = this.now();
-    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, deliveredAt);
+    const last = this.answers(session);
     if (!last.ok) return refuse(last.reason);
     // The same final check as pendingRequests(): a prompt that expired or was
     // answered while the transcripts were read is not delivered. Leaving one
@@ -1376,7 +1394,7 @@ export class HostAdapter {
   /** Agents are listed to a controller with Run agent in at least one granted repository. */
   private agentListRefusal(session: RemotePrincipal): HostRefusal | null {
     const grant = this.deps.grant(session.controllerId);
-    const standing = remoteGrantStanding(grant, session, this.now());
+    const standing = this.answers(session);
     if (!standing.ok) return standing.reason;
     return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).some(id => this.permits(session, id, "run-agent")) ? null : "capability-not-granted";
   }
@@ -1384,13 +1402,13 @@ export class HostAdapter {
   private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
-      const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      const standing = this.answers(session);
       if (!standing.ok) return refuse(standing.reason);
       const collected = await this.collectWorkspaces(session, false);
       // Every row is checked again once the last engine call returns: a row
       // collected early whose repository was retired, grant narrowed or binding
       // remapped while later rows loaded is left out.
-      const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      const still = this.answers(session);
       if (!still.ok) return refuse(still.reason);
       const delivering = this.approvalOnce();
       const workspaces = collected
@@ -1398,7 +1416,7 @@ export class HostAdapter {
         .map(row => workspaceResult(row.workspaceId, row.view, row.target.repositoryId));
       // Delivery verification runs Git too: a grant that lapsed during it
       // refuses the whole list rather than returning the rows checked earlier.
-      const delivered = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      const delivered = this.answers(session);
       if (!delivered.ok) return refuse(delivered.reason);
       return { ok: true, result: { workspaces } };
     }
@@ -1448,6 +1466,12 @@ export class HostAdapter {
         workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
       }, signInId));
       return state.success ? { ok: true, result: state.data } : hostFailed();
+    }
+    if (operation === "workspace.access") {
+      if (!this.deps.access?.view) return refuse("not-available");
+      const granted = this.deps.grant(session.controllerId)?.repositories[binding.repositoryId] ?? [];
+      return { ok: true, result: this.deps.access.view(session.controllerId, binding,
+        granted.filter(capability => this.permits(session, binding.repositoryId, capability, binding))) };
     }
     if (operation === "workspace.get") {
       const { promptTarget, historyTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
@@ -1589,6 +1613,8 @@ export class HostAdapter {
     if (target.kind === "host") return { ok: false, reason: "invalid-request" };
     const authorized = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
     if (!authorized.ok) return authorized;
+    const refused = this.refusedDevice(session);
+    if (refused) return { ok: false, reason: refused };
     const binding = workspaceId ? this.visibleBinding(session, workspaceId) : undefined;
     if (target.kind === "workspace") {
       if (!binding) return { ok: false, reason: "unknown-workspace" };
@@ -1609,6 +1635,8 @@ export class HostAdapter {
     session: RemotePrincipal, authority: RemoteCapability | RemoteHostPermission, target: RemoteResolvedTarget, workspaceId: string | null,
   ): Allowed {
     if (authority !== "prepare-repository") return this.recheck(session, authority, target, workspaceId);
+    const refused = this.refusedDevice(session);
+    if (refused) return { ok: false, reason: refused };
     return authorizeRemoteHost(this.deps.grant(session.controllerId), session, authority, this.now());
   }
 
@@ -1618,7 +1646,8 @@ export class HostAdapter {
 
   /** Whether a session may negotiate `repository-preparation`: the host offers it, and its controller holds the permission. */
   mayPrepareRepositories(session: RemotePrincipal): boolean {
-    return authorizeRemoteHost(this.deps.grant(session.controllerId), session, "prepare-repository", this.now()).ok && this.offersPreparation();
+    return !this.refusedDevice(session) &&
+      authorizeRemoteHost(this.deps.grant(session.controllerId), session, "prepare-repository", this.now()).ok && this.offersPreparation();
   }
 
   /**
@@ -1786,6 +1815,13 @@ export class HostAdapter {
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
+    if (operation === "workspace.share") {
+      const binding = this.visibleBinding(session, workspaceId);
+      if (!binding || !this.deps.access?.share) throw new HostFailure("access-changed");
+      const failure = this.deps.access.share(session.controllerId, binding, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.share"]>);
+      if (failure) throw new HostFailure(failure);
+      return { workspaceId };
+    }
     if (operation === "AGENT_SIGN_IN") {
       // A sign-in runs the provider's own program outside the workspace sandbox, and is host-wide: the account it
       // signs in to then serves every controller with Run agent on this host, in every repository. It takes every
@@ -1890,8 +1926,7 @@ export class HostAdapter {
       if (operation === "AGENT_RESUME_QUEUE") return { resumed: this.prompts.resume(chat) };
       const binding = this.visibleBinding(session, workspaceId);
       const sharing = binding && this.deps.access?.sharing(binding);
-      const owner = !!sender.accountId && !!sharing &&
-        ("owner" in sharing ? sharing.owner : sharing.ownerId) === sender.accountId;
+      const owner = !!sender.accountId && sharing?.owner === sender.accountId;
       const removed = this.prompts.remove(chat, (params as { operationId: string }).operationId, sender, owner);
       if (removed === "denied") throw new HostFailure("turn-not-owned");
       return { removed };

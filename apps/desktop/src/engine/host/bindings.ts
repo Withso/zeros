@@ -87,7 +87,9 @@ const reservationOf = (row: ReservationRow): WorkspaceReservation => ({
  * under the old mapping no longer match it.
  */
 export class HostWorkspaceBindings {
-  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {}
+  /** `reserved` runs in the reservation's own transaction: if it throws, nothing is held and nothing is created. */
+  constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now,
+    private readonly reserved: (reservation: Pick<WorkspaceReservation, "operationId" | "workspaceId" | "repositoryId">) => void = () => undefined) {}
 
   /** A reservation and its immutable receipt survive restart. Never inherit a creator on rebind. */
   creator(binding: RemoteWorkspaceBinding): string | undefined {
@@ -134,6 +136,7 @@ export class HostWorkspaceBindings {
           VALUES (?, ?, ?, ?, ?, ?, ?)
         `).run(operationId, binding.workspaceId, binding.hostId, binding.profileId,
           binding.repositoryId, binding.nativeWorkspaceId, reservedAt);
+        this.reserved({ operationId, workspaceId: binding.workspaceId, repositoryId: binding.repositoryId });
       });
     } catch (error) {
       if (isUniqueViolation(error)) throw new WorkspaceBindingConflictError("That creation, remote workspace or native workspace is already reserved.");

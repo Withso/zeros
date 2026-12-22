@@ -494,8 +494,9 @@ describe("remote host transport: events", () => {
       machine: { kind: "organization", id: "org" },
       member: id => ({ accountId: accounts.get(id)!, projectId: "project", epoch: h.controllers.grant(id)!.epoch,
         trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
-      creatorAccount: id => accounts.get(id),
-      sharing: () => ({ ownerId: uuid(41), projectId: "project", visibility: "project" }),
+      refusal: () => null,
+      sharing: () => ({ owner: uuid(41), projectId: "project", visibility: "project", sharedWith: [],
+        creator: { accountId: uuid(41), device: null } }),
     } });
     const a = h.controllers.issue({ repositories: { web: FULL } });
     const b = h.controllers.issue({ repositories: { web: FULL } });
@@ -524,10 +525,9 @@ describe("remote host transport: events", () => {
     let owner = "";
     const h = await host({ access: {
       machine: { kind: "organization", id: "org" },
-      member: id => ({ accountId: id, projectId: "project", epoch: 1, trustedMachine: true,
-        otherWorkspaces: true, capabilities: FULL }),
-      creatorAccount: id => id,
-      sharing: () => ({ ownerId: owner, projectId: "project", visibility }),
+      refusal: () => null,
+      member: id => ({ accountId: id, projectId: "project", trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
+      sharing: () => ({ owner, projectId: "project", visibility, sharedWith: [], creator: { accountId: owner, device: owner } }),
     } });
     const a = h.controllers.issue({ repositories: { web: FULL } });
     owner = a.controllerId;

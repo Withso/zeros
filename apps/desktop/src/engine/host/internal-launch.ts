@@ -1,3 +1,4 @@
+import { askDirectoryAt } from "./directory-requests";
 import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
@@ -257,6 +258,8 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       ...(stored && { busyExit: SERVICE_EXIT.retryLater }),
       launch: {
         expectRoot: identity,
+        directory: process.env.ZEROS_HOST_CONTROL_PLANE_ORIGIN
+          ? { ask: askDirectoryAt(process.env.ZEROS_HOST_CONTROL_PLANE_ORIGIN) } : undefined,
         deviceAdmission(_, db) {
           const id = readHostIdentity(db);
           if (!id) throw new Error();

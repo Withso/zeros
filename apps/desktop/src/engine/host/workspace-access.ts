@@ -1,50 +1,52 @@
+import type { z } from "zod";
+import type { RemoteAuthorityRefusal, RemoteWorkspaceAccess, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal, RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
+import { sharedWith, type WorkspaceSharing } from "./launch-decision";
 
-interface HostMember {
+export interface HostMember {
+  git?: import("@zeros/protocol/remote-directory").RemoteDirectory["members"][number]["git"];
   accountId: string;
-  epoch: number;
-  projectId: string;
+  /** Null on a personal machine, which has no projects. */
+  projectId: string | null;
   otherWorkspaces: boolean;
   trustedMachine: boolean;
   capabilities: readonly RemoteCapability[];
 }
-
-type Sharing = { projectId: string; ownerId: string } & (
-  | { visibility: "private" | "project" }
-  | { visibility: "shared"; accounts: readonly string[] }
-);
+/** Null `device`: assigned on the machine, for a workspace made before it was enrolled. */
+export type HostWorkspaceSharing = WorkspaceSharing & { creator: { accountId: string; device: string | null } };
 
 /**
- * Host-owned, profile-specific lookups. Never take these values from an operation.
- * Membership and policy changes advance the paired grant epoch before publication.
- * Creation accounts are immutable, even after removing the creating device.
+ * Who may do what here now, on a host someone enrolled. Never take these
+ * values from an operation. It only narrows a device's grant, and is asked
+ * again at every check, so a change needs no new grant epoch.
  */
 export interface HostAccessDirectory {
-  machine: { kind: "personal" | "organization"; id: string };
+  /** Why this device gets no answer at all now. */
+  refusal(controllerId: string): RemoteAuthorityRefusal | null;
+  machine: { kind: "personal" | "organization"; id: string } | null;
   member(controllerId: string, repositoryId: string): HostMember | undefined;
-  creatorAccount(controllerId: string): string | undefined;
-  sharing(binding: RemoteWorkspaceBinding): Sharing | undefined;
+  view?(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteCapability[]): RemoteWorkspaceAccess;
+  share?(controllerId: string, binding: RemoteWorkspaceBinding, change: z.infer<typeof RemoteWorkspaceShareParamsSchema>): RemoteAuthorityRefusal | null;
+  sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined;
 }
+
+/** What still starts a program as the host's own user. {@link decideLaunch} takes these over once launches ask it. */
+const LAUNCHES: readonly RemoteCapability[] = ["run-agent", "terminal"];
 
 export function permitsHostAccess(
   directory: HostAccessDirectory, principal: RemotePrincipal, repositoryId: string, capability: RemoteCapability,
-  binding?: RemoteWorkspaceBinding, creator?: string,
+  binding?: RemoteWorkspaceBinding,
 ): boolean {
+  if (directory.refusal(principal.controllerId)) return false;
+  const { machine } = directory;
   const actor = directory.member(principal.controllerId, repositoryId);
-  if (!directory.machine.id || !actor?.accountId || !actor.projectId || actor.epoch !== principal.grantEpoch ||
-      !actor.capabilities.includes(capability)) return false;
-  // This engine port shares its OS user and Git metadata. An organization
-  // membership alone can never enable it as an isolated execution backend.
-  if (directory.machine.kind === "personal") {
-    if (directory.machine.id !== actor.accountId) return false;
-  } else if (directory.machine.kind !== "organization" || actor.trustedMachine !== true) return false;
+  if (!machine?.id || !actor?.accountId || (machine.kind !== "personal" && !actor.projectId) || !actor.capabilities.includes(capability)) return false;
+  if (machine.kind === "personal" ? machine.id !== actor.accountId
+    : machine.kind !== "organization" || (actor.trustedMachine !== true && LAUNCHES.includes(capability))) return false;
   if (!binding) return true;
-  if (binding.repositoryId !== repositoryId || binding.hostId !== principal.hostId || binding.profileId !== principal.profileId ||
-      !creator) return false;
-  const account = directory.creatorAccount(creator);
-  if (!account || (!actor.otherWorkspaces && (creator !== principal.controllerId || account !== actor.accountId))) return false;
+  if (binding.repositoryId !== repositoryId || binding.hostId !== principal.hostId || binding.profileId !== principal.profileId) return false;
   const sharing = directory.sharing(binding);
-  if (!sharing || !sharing.ownerId || sharing.projectId !== actor.projectId) return false;
-  return sharing.ownerId === actor.accountId || sharing.visibility === "project" ||
-    (sharing.visibility === "shared" && sharing.accounts.includes(actor.accountId));
+  if (!sharing?.owner || sharing.projectId !== actor.projectId) return false;
+  if (!actor.otherWorkspaces && (sharing.creator.device !== principal.controllerId || sharing.creator.accountId !== actor.accountId)) return false;
+  return sharing.owner === actor.accountId || sharedWith(sharing, actor.accountId);
 }

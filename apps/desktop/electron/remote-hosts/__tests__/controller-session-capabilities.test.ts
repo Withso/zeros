@@ -88,7 +88,7 @@ describe("a controller's session capabilities", () => {
       type: "read", id: "c1", request: { principal: session.principal, operation: "session.capabilities", params: { announce: ["agent-sessions"] } },
     }]);
     const { workspaceId, turnId } = await failedTurn(h, session);
-    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
+    await expect.poll(() => events.filter(event => "turnId" in event && event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
     expect(events.at(-1)).toMatchObject({ kind: "done", stopReason: "failed" });
     // A sign-in goes to the host, which runs none here.
     const signIn = await session.operate("AGENT_SIGN_IN", workspaceDestination(workspaceId), { provider: "codex", cols: 80, rows: 24 });
@@ -111,7 +111,7 @@ describe("a controller's session capabilities", () => {
     expect(sent.at(-1)).toMatchObject({ type: "snapshot" });
     // What the host sends an agent session is still understood, and nothing only agent sessions may send leaves.
     const { workspaceId, turnId } = await failedTurn(h, session);
-    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
+    await expect.poll(() => events.filter(event => "turnId" in event && event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
     expect(session.closed).toBe(false);
     expect(await session.operate("AGENT_SIGN_IN", workspaceDestination(workspaceId), { provider: "codex", cols: 80, rows: 24 }))
       .toEqual({ ok: false, reason: "not-available" });
@@ -211,7 +211,7 @@ describe("a controller's session capabilities", () => {
     expect(answered).toEqual({ ok: false, reason: "unknown-operation" });
     expect(session.agentSessions).toBe(false);
     const { turnId } = await failedTurn(h, session);
-    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
+    await expect.poll(() => events.filter(event => "turnId" in event && event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
     expect(events.at(-1)).toMatchObject({ stopReason: "cancelled" });
   });
 
@@ -342,7 +342,7 @@ describe("session capabilities over Relay", () => {
     expect(open.opened).toBe(opened);
     expect(session.agentSessions).toBe(true);
     const { turnId } = await failedTurn(h, session);
-    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
+    await expect.poll(() => events.filter(event => "turnId" in event && event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
     session.close();
     await session.ended;
     // The app's connection, on the same Relay route, announces nothing.
@@ -357,7 +357,7 @@ describe("session capabilities over Relay", () => {
     const session = await connect({ announce: ["agent-sessions"], onEvent: event => events.push(event) });
     expect(session.agentSessions).toBe(false);
     const { turnId } = await failedTurn(h, session);
-    await expect.poll(() => events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
+    await expect.poll(() => events.filter(event => "turnId" in event && event.turnId === turnId).map(event => event.kind)).toEqual(["done"]);
     controller.shutdown();
   });
 });

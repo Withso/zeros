@@ -26,7 +26,7 @@ import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
-import type { HostAccessDirectory } from "../workspace-access";
+import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
@@ -276,7 +276,7 @@ describe("host adapter", () => {
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
       "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
-      "workspace.create", "workspace.get", "workspace.list",
+      "workspace.access", "workspace.create", "workspace.get", "workspace.list", "workspace.share",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -2340,15 +2340,17 @@ describe("account-bound host access", () => {
 
   function paired() {
     const grants = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
-    const member = { accountId: "Priya", epoch: 1, projectId: "p", otherWorkspaces: false,
-      trustedMachine: true, capabilities: ALL };
+    const member = { accountId: "Priya", projectId: "p", otherWorkspaces: false, trustedMachine: true, capabilities: ALL };
+    const refusals: Record<string, ReturnType<HostAccessDirectory["refusal"]>> = {};
+    const access = (sharing: Partial<HostWorkspaceSharing> = {}): HostWorkspaceSharing =>
+      ({ projectId: "p", owner: "Arun", visibility: "project", sharedWith: [], creator: { accountId: "Arun", device: ME }, ...sharing });
     const directory: HostAccessDirectory = {
+      refusal: id => refusals[id] ?? null,
       machine: { kind: "organization", id: "org" },
-      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, epoch: 1, accountId: "Arun", trustedMachine: true, projectId: "p" } : member,
-      creatorAccount: id => id === ME ? "Arun" : "Priya",
-      sharing: () => ({ projectId: "p", ownerId: "Arun", visibility: "project" }),
+      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: ALL } : member,
+      sharing: () => access(),
     };
-    return { ...setup(grants, undefined, undefined, directory), member, directory };
+    return { ...setup(grants, undefined, undefined, directory), member, directory, refusals, access };
   }
 
   it("keeps private work off another device with the same repository grant, including receipts", async () => {
@@ -2367,7 +2369,7 @@ describe("account-bound host access", () => {
     host.member.otherWorkspaces = true;
     expect(await host.adapter.status(other, send.input, send.params)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
     host.member.trustedMachine = false;
-    expect(await host.adapter.operate(other, send.input, send.params)).toEqual(hidden);
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual({ ok: false, reason: "revoked" });
     host.member.trustedMachine = true;
     host.member.projectId = "different";
     expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
@@ -2380,16 +2382,16 @@ describe("account-bound host access", () => {
     const chatId = await createChat(host, id);
     const prompt = request("AGENT_PROMPT", ws(id), { chatId, prompt: "shared" }, other);
     const send = () => host.adapter.operate(other, prompt.input, prompt.params);
-    host.directory.sharing = () => ({ projectId: "p", ownerId: "Arun", visibility: "shared", accounts: ["Priya"] });
+    host.directory.sharing = () => host.access({ visibility: "shared", sharedWith: ["Priya"] });
     expect(await send()).toMatchObject({ ok: true });
     const prepared = await host.adapter.prepareSnapshot(other);
     if (!("capture" in prepared)) throw new Error("snapshot failed");
-    host.directory.sharing = () => ({ projectId: "p", ownerId: "Arun", visibility: "shared", accounts: [] });
+    host.directory.sharing = () => host.access({ visibility: "shared" });
     expect(prepared.capture()).toMatchObject({ ok: true, result: { workspaces: [], transcripts: [], requests: [] } });
     expect(await send()).toEqual({ ok: false, reason: "unknown-workspace" });
-    host.directory.sharing = () => ({ projectId: "p", ownerId: "Priya", visibility: "private" });
+    host.directory.sharing = () => host.access({ owner: "Priya", visibility: "private" });
     expect(await send()).toMatchObject({ ok: true, replayed: true });
-    host.directory.creatorAccount = () => undefined;
+    host.directory.sharing = () => undefined;
     expect(await send()).toEqual({ ok: false, reason: "unknown-workspace" });
     expect(host.port.calls.filter(name => name === "startTurn")).toHaveLength(1);
   });
@@ -2455,7 +2457,7 @@ describe("account-bound host access", () => {
     const second = send(other);
     await new Promise(resolve => setImmediate(resolve));
     expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
-    host.member.epoch++;
+    host.member.capabilities = [];
     const stop = request("AGENT_CANCEL", ws(id), { chatId, turnId: first.result.turnId });
     expect(await host.adapter.operate(me, stop.input, stop.params)).toMatchObject({ ok: true });
     expect(await second).toMatchObject({ ok: false });
@@ -2482,8 +2484,8 @@ describe("shared host turns", () => {
         return { accountId, epoch: grants[controllerId]!.epoch, projectId: uuid(11), otherWorkspaces: true,
           trustedMachine: true, capabilities: ALL };
       },
-      creatorAccount: id => id === ME ? senderId : undefined,
-      sharing: () => ({ projectId: uuid(11), ownerId, visibility: "project" }),
+      refusal: () => null,
+      sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
     const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true);
     const workspaceId = await createWorkspace(host);
@@ -2925,7 +2927,7 @@ describe("shared host turns", () => {
     const host = await sharedChat();
     const next = host.send(me, "remove");
     await host.run(next);
-    host.directory.sharing = () => ({ ownerId: host.accounts.get(teammate.controllerId)!, projectId: uuid(11), visibility: "project" });
+    host.directory.sharing = () => ({ owner: host.accounts.get(teammate.controllerId)!, projectId: uuid(11), visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } });
     const remove = (session: RemotePrincipal) =>
       host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: next.input.operationId }, session));
     expect(await remove(other)).toMatchObject({ ok: false });

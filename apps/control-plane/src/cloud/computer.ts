@@ -269,12 +269,16 @@ const pinnedBuild = (build: SqlFragment, org: SqlFragment) => sql`(EXISTS (SELEC
 const LEGACY_RELEASABLE = sql`c.legacy_build_id IS NOT NULL AND c.base_live_at < clock_timestamp() - interval '30 days'
          AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id = c.active_build_id AND b.org_id = c.org_id AND b.base_only)
          AND NOT ${pinnedBuild(sql`c.legacy_build_id`, sql`c.org_id`)}`;
+/** A project Cloud works in. One without a repository only places an organization's own machines (remote-hosts), and
+ * nothing of it runs in the Cloud. */
+const cloudProjectIn = (organization: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_projects p
+  JOIN cloud_project_repositories r ON r.project_id = p.id WHERE p.org_id = ${organization})`;
 /** Organizations the base sweep may give a base (sweepCandidates), without its order and page. */
 const BASE_SWEEP_CANDIDATES = sql`FROM organizations o
        LEFT JOIN cloud_v2_computers c ON c.org_id = o.id
        LEFT JOIN cloud_v2_computer_builds live ON live.id = c.active_build_id AND live.org_id = o.id AND live.state = 'succeeded'
        WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active' AND cloud_organization_enabled(o)
-         AND (NOT o.is_personal OR EXISTS (SELECT 1 FROM cloud_projects pp WHERE pp.org_id = o.id))
+         AND (NOT o.is_personal OR ${cloudProjectIn(sql`o.id`)})
          AND NOT (coalesce(live.base_only, false) AND c.snapshot_name IS NOT NULL)
          AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds q WHERE q.org_id = o.id AND q.state IN ('queued','building'))
          -- Not in its failure backoff, as readBase reckons it (automaticBaseRetryDelay): the latest base build failed and
@@ -285,7 +289,7 @@ const BASE_SWEEP_CANDIDATES = sql`FROM organizations o
              ${SqlFragment.integer(AUTOMATIC_BASE_RETRY_FIRST_MS / 1000, 0, 1e9)} * power(2, (SELECT count(*) - 1 FROM cloud_v2_computer_builds x WHERE x.org_id = o.id AND x.base_only
                AND x.state IN ('failed','cancelled') AND NOT (x.state = 'cancelled' AND x.error_code = ${SqlFragment.text(CLOUD_ENDED, /^[a-z_]+$/)}) AND x.version > coalesce((SELECT max(y.version) FROM cloud_v2_computer_builds y
                  WHERE y.org_id = o.id AND y.base_only AND y.state NOT IN ('failed','cancelled')), 0))))) > clock_timestamp())
-         AND (EXISTS (SELECT 1 FROM cloud_projects p WHERE p.org_id = o.id)
+         AND (${cloudProjectIn(sql`o.id`)}
            OR EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.org_id = o.id
              AND (w.state <> 'deleted' OR coalesce(w.active_at, w.created_at) > clock_timestamp() - interval '30 days')))`;
 const build = (row: Row): CloudV2Build => ({

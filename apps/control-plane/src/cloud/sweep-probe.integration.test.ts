@@ -184,10 +184,12 @@ suite("cloud sweep probe", () => {
     });
 
     it("reports an organization the sweep would give a base, and nothing for one in its failure backoff", async () => {
-      const other = randomUUID();
+      const other = randomUUID(), project = randomUUID();
       await q("INSERT INTO organizations (id, slug, name, created_by, is_personal, cloud_workspaces_allowed) VALUES ($1, $2, 'Other', $3, false, true)", [other, `org-${other}`, admin]);
       await q("INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'owner')", [other, admin]);
-      await q("INSERT INTO cloud_projects (id, org_id, name, level, created_by) VALUES ($1, $2, 'other', 'organization', $3)", [randomUUID(), other, admin]);
+      await q("INSERT INTO cloud_projects (id, org_id, name, level, created_by) VALUES ($1, $2, 'other', 'organization', $3)", [project, other, admin]);
+      expect(await probe()).toEqual(NONE);
+      await q("INSERT INTO cloud_project_repositories (project_id, position, repository, repository_id) VALUES ($1, 0, 'withso/zeros', '1')", [project]);
       expect(await probe()).toEqual(only("bases"));
       expect((await computers.sweepCandidates(25)).map(row => row.organizationId)).toEqual([other]);
       await build({ org_id: other, version: 1, state: "failed", finished_at: new Date() });

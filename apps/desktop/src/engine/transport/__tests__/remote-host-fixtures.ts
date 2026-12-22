@@ -302,6 +302,7 @@ export interface Harness {
 export async function startHarness(
   dir: string,
   options: {
+    directory?: (deps: import("../../host/host-directory").HostDirectoryDeps) => Promise<import("../../host/host-directory").HostDirectory>;
     access?: import("../../host/workspace-access").HostAccessDirectory;
     sharedTurns?: boolean;
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
@@ -326,8 +327,9 @@ export async function startHarness(
   const db = openHostStateDb(path.join(dir, "host.db"), { bootId, now });
   const port = options.port ?? new ScriptedPort();
   const controllers = new HostControllers(db, { hostId, profileId: PROFILE }, { now });
-  const bindings = new HostWorkspaceBindings(db, now);
   const hostSigner = options.device ? options.device.signer ?? generateDeviceKey().signer : null;
+  const directory = hostSigner && await options.directory?.({ db, identity: { hostId, profileId: PROFILE }, devices: controllers, signer: hostSigner });
+  const bindings = new HostWorkspaceBindings(db, now, value => directory?.reserved(value));
   const pairings = hostSigner
     ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
     : null;
@@ -339,14 +341,15 @@ export async function startHarness(
     now,
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
     promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined,
-    ...(options.access ? { access: options.access } : {}),
+    access: directory ?? options.access,
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);
+  if (directory) directory.onChange = () => void adapter.endTurnsWithoutAccess();
   adapter.recoverPrompts();
   const transport = sink.transport = new RemoteHostTransport({
     hostId, profileId: PROFILE, bootId, runtimeDir,
-    authority: controllerAuthority(controllers), adapter,
+    authority: controllerAuthority(controllers), adapter, directory: directory ?? undefined,
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),
     binding: workspaceId => bindings.get(workspaceId),
     now,

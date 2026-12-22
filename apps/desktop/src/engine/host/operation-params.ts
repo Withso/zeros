@@ -1,7 +1,7 @@
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
-import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema } from "@zeros/protocol/remote-authority";
+import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
 import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
@@ -68,6 +68,7 @@ const EmptyParams = z.object({}).strict();
 export const HOST_OPERATION_PARAMS = {
   ...checkoutWrites,
   ...terminalChanges,
+  "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.create": z.object({
     baseBranch: branchName.optional(),
     prompt: text(32_000).optional(),
@@ -105,6 +106,7 @@ export const HOST_READ_PARAMS = {
     promptTarget: z.strictObject({ chatId: uuid, bindingGeneration: z.int().positive().optional() }).optional(),
     historyTarget: z.strictObject({ bindingGeneration: z.int().positive(), chatIds: historyChatIds }).optional(),
   }).refine(input => !input.promptTarget || !input.historyTarget),
+  "workspace.access": EmptyParams,
   "workspace.list": EmptyParams,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,
