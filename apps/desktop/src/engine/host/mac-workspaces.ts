@@ -98,6 +98,14 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
     return workspace?.canonicalId ? publicId(workspace.canonicalId, local) : null;
   }
 
+  protected sharedChat(local: string) {
+    const chat = getChat(local);
+    if (!chat || chat.archived || chat.kind === "terminal") return null;
+    const item = this.shared(getWorkspaceByPath(chat.folder));
+    if (!item) return null;
+    return { native: item.nativeWorkspaceId, workspaceId: item.workspaceId, chatId: this.alias(item, local), folder: chat.folder };
+  }
+
   private alias(item: Shared, id: string) {
     const key = publicId(item.workspaceId, id);
     this.aliases.set(key, { native: item.nativeWorkspaceId, local: id });

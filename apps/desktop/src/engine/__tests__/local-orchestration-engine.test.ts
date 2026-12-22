@@ -304,6 +304,19 @@ describe("Zeros Local CLI in the engine", () => {
     expect(queue).toHaveBeenCalledExactlyOnceWith("c", "stop");
   });
 
+  it("treats a paired owner's Stop as a human stop even for a Local turn", async () => {
+    const { state, repo } = setup(31_129);
+    upsertChat(chatRow("own", repo));
+    state.sessionAgent.set("exec", "claude");
+    state.sessionChat.set("exec", "own");
+    state.conversationExecution.set("own", "exec");
+    state.activePromptContexts.set("exec", { turnId: "active", chatId: "own", lastActivityAt: Date.now() } as never);
+    const cancel = vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
+    expect(await state.localOrchestration!.ports.cancelTurn("own", "owner")).toBe("stopped");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(isHumanStopped("own")).toBe(true);
+  });
+
   it("records the user's Stop while the provider is still starting, not a cleanup close", async () => {
     const { state, repo } = setup(31_106);
     const queue = vi.fn();
@@ -421,6 +434,8 @@ describe("An owner sending from another device through Local", () => {
     const { client, messages } = renderer();
     state.router.register(client);
     const { ports } = state.localOrchestration!;
+    const activity = vi.fn();
+    ports.ownerActivity = activity;
     const dispatch = vi.fn(() => true).mockReturnValueOnce(false);
     const claim = { current: () => true, dispatch, settled: vi.fn() };
     expect((await ports.startTurn(request, claim)).kind).toBe("failed");
@@ -431,6 +446,7 @@ describe("An owner sending from another device through Local", () => {
     expect((await ports.startTurn(request)).kind).toBe("failed");
     expect(await ports.startTurn(request, claim)).toMatchObject({ kind: "accepted", turnId: request.turnId });
     expect(isHumanStopped(request.chatId)).toBe(false);
+    expect(ports.activeChatIds()).toEqual([request.chatId]);
     expect((await ports.startTurn({ ...request, turnId: "another" }, claim)).kind).toBe("busy");
     expect(dispatch).toHaveBeenCalledTimes(2);
     expect(listChatMessagesAfterOrd(request.chatId, 0, 10).map(row => row.msgId)).toEqual([request.turnId]);
@@ -439,5 +455,7 @@ describe("An owner sending from another device through Local", () => {
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
     finish();
     await vi.waitFor(() => expect(claim.settled).toHaveBeenCalledExactlyOnceWith("completed"));
+    expect(activity).toHaveBeenCalledTimes(2);
+    expect(ports.activeChatIds()).toEqual([]);
   });
 });

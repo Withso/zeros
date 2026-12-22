@@ -1,3 +1,4 @@
+import { PERMISSION_RESPONSE_TIMEOUT_MS } from "./agents/adapters/shared/constants";
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
@@ -409,6 +410,8 @@ interface TurnSnapshotContext {
 }
 
 interface PendingLocalPermission {
+  turnId: string | null;
+  expiresAt: number;
   agentId: string;
   request: RequestPermissionRequest;
 }
@@ -1070,7 +1073,7 @@ export class ZerosEngine {
   private readonly pendingPermissionRequests = new Map<string, PendingLocalPermission>();
   private readonly pendingQuestionRequests = new Map<
     string,
-    { agentId: string; request: QuestionRequest }
+    { agentId: string; request: QuestionRequest; turnId: string | null }
   >();
   /** Zeros Local CLI: agents in Local chats start, message and follow other
    * Local chats (local-orchestration/). Null on a cloud worker. */
@@ -2186,6 +2189,8 @@ export class ZerosEngine {
           this.sessionUpdateBatcher.flush(sessionId);
           this.touchActivePrompt(sessionId);
           this.pendingPermissionRequests.set(permissionId, {
+            turnId: this.activePromptContexts.get(sessionId)?.turnId ?? null,
+            expiresAt: Date.now() + PERMISSION_RESPONSE_TIMEOUT_MS,
             agentId,
             request,
           });
@@ -2246,7 +2251,7 @@ export class ZerosEngine {
           const sessionId = request.sessionId;
           this.sessionUpdateBatcher.flush(sessionId);
           this.touchActivePrompt(sessionId);
-          this.pendingQuestionRequests.set(questionId, { agentId, request });
+          this.pendingQuestionRequests.set(questionId, { agentId, request, turnId: this.activePromptContexts.get(sessionId)?.turnId ?? null });
           const owner = this.router.ownerOf(sessionId);
           if (owner) this.questionOwner.set(questionId, owner);
           this.routeSessionScoped(
@@ -9280,6 +9285,8 @@ export class ZerosEngine {
       currentModeId: (executionId) =>
         this.sessionLoadResponses.get(executionId)?.modes?.currentModeId ?? null,
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
+      activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
+      ownerStopped: chatId => this.localOrchestration?.service.onHumanStop(chatId),
       pendingPermissions: () => this.pendingPermissionRequests.entries(),
       pendingQuestions: () => this.pendingQuestionRequests.entries(),
       // Same bookkeeping as AGENT_PERMISSION_RESPONSE / AGENT_QUESTION_RESPONSE
@@ -9289,7 +9296,7 @@ export class ZerosEngine {
         if (!pending || pending.request.sessionId !== executionId) return false;
         this.permissionOwner.delete(permissionId);
         this.pendingPermissionRequests.delete(permissionId);
-        this.localCardAnswerers.set(permissionId, answeredBy);
+        if (answeredBy) this.localCardAnswerers.set(permissionId, answeredBy);
         const handled = this.agents.answerPermission(permissionId, response);
         if (handled) this.answeredLocalPlanRequests.add(pending.request);
         if (!handled) this.localCardAnswerers.delete(permissionId);
@@ -9300,7 +9307,7 @@ export class ZerosEngine {
         if (!pending || pending.request.sessionId !== executionId) return false;
         this.questionOwner.delete(questionId);
         this.pendingQuestionRequests.delete(questionId);
-        this.localCardAnswerers.set(questionId, answeredBy);
+        if (answeredBy) this.localCardAnswerers.set(questionId, answeredBy);
         const handled = this.agents.answerQuestion(questionId, response, nativeRequestId);
         if (!handled) this.localCardAnswerers.delete(questionId);
         return handled;
@@ -9446,6 +9453,7 @@ export class ZerosEngine {
   }
 
   private localChatChanged(executionId: string): void {
+    this.localOrchestration?.ports.ownerActivity?.();
     const chatId = this.sessionChat.get(executionId);
     if (chatId) this.localOrchestration?.service.onChatChanged(chatId);
   }
@@ -9460,6 +9468,7 @@ export class ZerosEngine {
   }): void {
     const local = this.localOrchestration;
     if (!local) return;
+    local.ports.ownerActivity?.();
     local.service.onCardOpened({ ...card, chatId: this.sessionChat.get(card.executionId) ?? null });
   }
 
@@ -9481,6 +9490,7 @@ export class ZerosEngine {
     const local = this.localOrchestration;
     const chatId = prompt.chatId;
     if (!local || !chatId) return;
+    local.ports.ownerActivity?.();
     if (state === "running") {
       local.service.onChatChanged(chatId);
       return;

@@ -46,6 +46,16 @@ export function composeMacHost(options: Options) {
       relayOnly: true, relay: options.relay(controllers) },
   });
 
+  let scheduled = false;
+  function observe() {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (options.ports.ownerActivity !== observe) return;
+      try { adapter.syncMacActivity(port.activity.view()); } catch { /* Retry on the next sweep without blocking Local. */ }
+    });
+  }
   let previous = "", published = "";
   function refresh() {
     const current = port.bindings();
@@ -88,18 +98,22 @@ export function composeMacHost(options: Options) {
     adapter, port, controllers, directory, transport, refresh,
     async start() {
       refresh();
+      options.ports.ownerActivity = observe;
+      observe();
       adapter.recoverPrompts();
       requests.start();
       await transport.start();
       sweep = setInterval(() => {
         if (sweeping) return;
         try { refresh(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
+        observe();
         sweeping = adapter.expirePending()
           .catch(() => undefined).finally(() => { sweeping = undefined; });
       }, 1000);
       sweep.unref();
     },
     async stop() {
+      if (options.ports.ownerActivity === observe) delete options.ports.ownerActivity;
       clearInterval(sweep);
       await sweeping;
       unsubscribe();

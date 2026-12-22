@@ -9,6 +9,7 @@ import { resolveChildSettings } from "../local-orchestration/spawn-settings";
 import type { HostAgentEvent, HostChatClaim, HostEnginePort } from "./adapter";
 import { HostControllers } from "./controllers";
 import type { HostAccessDirectory } from "./workspace-access";
+import { MacActivity } from "./mac-activity";
 import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
 import { HOST_SESSION_PROVIDERS } from "./operation-params";
 import type { HistoryProtection } from "./stored-history-row";
@@ -56,7 +57,8 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
   async writeFixtureFile() { return "refused" as const; }
   declineFixtureEdit() {}
   refuseForCapability() {}
-  async answer() { return false; }
+  readonly activity: MacActivity;
+  async answer(request: Parameters<HostEnginePort["answer"]>[0]) { return this.activity.answer(request); }
   async diff() { return null; }
 
   readonly requiresCommandAccess = true;
@@ -65,7 +67,11 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
 
   constructor(private readonly options: Options) {
     super(() => options.accountId && options.currentAccount() === options.accountId ? options.projects() : null, options.tripwire);
+    this.activity = new MacActivity(options.ports, options.tripwire, local => this.sharedChat(local), (local, operation) => {
+      for (const [id, active] of this.running) if (active.local === local && active.operation === operation) return id;
+    });
     this.macOwner = {
+      live: turnId => !!this.activity.localFor(turnId),
       accountId: options.accountId, current: (repo, binding) => this.current(repo, binding),
       busy: id => {
         const chat = this.chat(id);
@@ -206,11 +212,16 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
     return result.kind === "accepted";
   }
 
-  async cancelTurn({ nativeWorkspaceId, chatId, turnId }: Cancel) {
+  async cancelTurn({ nativeWorkspaceId, chatId, turnId, owner }: Cancel) {
     const live = this.running.get(turnId);
     const { ports } = this.options;
-    if (!live || nativeWorkspaceId !== live.native || live.chat !== chatId ||
+    if (!live) {
+      const local = this.activity.localFor(turnId);
+      if (!owner || !local || this.resolve(nativeWorkspaceId, chatId)?.id !== local) return { cancelled: false };
+      return { cancelled: await ports.cancelTurn(local, "owner") === "stopped" };
+    }
+    if (nativeWorkspaceId !== live.native || live.chat !== chatId ||
         ports.liveChat(live.local).activeTurn?.turnId !== live.operation) return { cancelled: false };
-    return { cancelled: await ports.cancelTurn(live.local) === "stopped" };
+    return { cancelled: await ports.cancelTurn(live.local, owner ? "owner" : undefined) === "stopped" };
   }
 }
