@@ -1055,7 +1055,7 @@ export interface RebaseResult {
   conflicts: string[];
 }
 
-export async function rebase(opts: RebaseOptions): Promise<RebaseResult> {
+export async function rebase(opts: RebaseOptions, beforeSpawn?: () => void): Promise<RebaseResult> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.ontoBranch, "rebase.ontoBranch");
   const ontoCommit = await prepareDesignSafeIntegration({
@@ -1068,12 +1068,23 @@ export async function rebase(opts: RebaseOptions): Promise<RebaseResult> {
     rejectAnyDirtyDesign: opts.autoStash === true,
   });
   const args = ["rebase"];
+  if (beforeSpawn) {
+    args.push("--merge", "--no-autostash", "--no-rebase-merges", "--no-fork-point", "--no-rerere-autoupdate");
+    // Older Git has neither updateRefs nor its negating flag.
+    const updateRefs = await runGit(ws.path, ["config", "--bool", "--get", "rebase.updateRefs"], { readOnly: true })
+      .then(({ stdout }) => stdout.trim() === "true", error => {
+        if (error instanceof GitError && error.context?.exitCode === 1) return false;
+        throw error;
+      });
+    if (updateRefs) args.push("--no-update-refs");
+  }
   if (opts.autoStash) args.push("--autostash");
   args.push(ontoCommit);
   // How many commits we have AHEAD of the target branch — that's the
   // number we'll replay.
   const before = await aheadBehind(ws.path, ontoCommit, "HEAD");
   const result = await runGit(ws.path, args, {
+    beforeSpawn,
     treatAsExpected: ["conflict", "nothing-to-do"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {
@@ -1370,6 +1381,7 @@ export interface CherryPickOptions {
 
 export async function cherryPick(
   opts: CherryPickOptions,
+  beforeSpawn?: () => void,
 ): Promise<{ conflicts: string[] }> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.sha, "cherryPick.sha");
@@ -1381,7 +1393,10 @@ export async function cherryPick(
     operation: "Cherry-pick",
     comparison: "single-commit-apply",
   });
-  const result = await runGit(ws.path, [...NO_EDITOR, "cherry-pick", target], {
+  const args = [...NO_EDITOR, "cherry-pick"];
+  if (beforeSpawn) args.push("--no-rerere-autoupdate");
+  const result = await runGit(ws.path, [...args, target], {
+    beforeSpawn,
     treatAsExpected: ["conflict"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {
@@ -1392,6 +1407,7 @@ export async function cherryPick(
 
 export async function revert(
   opts: CherryPickOptions,
+  beforeSpawn?: () => void,
 ): Promise<{ conflicts: string[] }> {
   const ws = getWorkspace(opts.workspaceId);
   assertSafeGitRef(opts.sha, "revert.sha");
@@ -1403,7 +1419,10 @@ export async function revert(
     operation: "Revert",
     comparison: "single-commit-revert",
   });
-  const result = await runGit(ws.path, [...NO_EDITOR, "revert", target], {
+  const args = [...NO_EDITOR, "revert"];
+  if (beforeSpawn) args.push("--no-rerere-autoupdate");
+  const result = await runGit(ws.path, [...args, target], {
+    beforeSpawn,
     treatAsExpected: ["conflict"] as ExpectedCategory[],
   });
   if (result.expectedError === "conflict") {

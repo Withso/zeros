@@ -11,7 +11,7 @@ import { changeFile } from "./checkout-files";
 import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
 import { pathspecBatches } from "./checkout-pathspecs";
 import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
-import { finishSequence } from "./checkout-sequence";
+import { finishSequence, startSequence, type SequenceStart } from "./checkout-sequence";
 import { HostCheckoutUploads } from "./checkout-uploads";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
@@ -760,8 +760,8 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
-    const repair = request.operation === "git.stage" || request.operation === "checkout.write" ||
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite | SequenceStart, authorize: () => boolean, scope?: PublishScope) {
+    const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
     if (!proof) return null;
@@ -810,17 +810,26 @@ export class RealHostEnginePort implements HostEnginePort {
       const index = worktreeIndexIdentity(proof);
       if (!index) return null;
       if (request.operation === "checkout.delete" || request.operation === "checkout.rename") {
+        if (proof.rebasingFrom && request.operation === "checkout.delete") {
+          const { stdout } = await runGitRead(proof.path, ["ls-files", "--unmerged", "-z", "--", ":(literal)" + request.params.path]);
+          if (!stdout) return null;
+        }
         return changeFile(proof.path, request,
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
           () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
       }
+      const sequence = request.operation === "git.continue" || request.operation === "git.abort" ||
+        request.operation === "git.rebase" || request.operation === "git.revert" || request.operation === "git.cherryPick";
+      const branch = sequence ? branchIdentity(proof) : undefined;
+      if (branch === null) return null;
       let dispatched = false;
       const beforeSpawn = () => {
-        if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !authorize())
+        if (!authorize() || !this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index ||
+            (sequence && (dispatched || branchIdentity(proof) !== branch)))
           throw new HostEnginePortError("Checkout or access changed.");
         if (request.operation === "git.continue" || request.operation === "git.abort") {
           const file = path.join(proof.admin, PSEUDO_REFS[request.params.kind]);
-          if (dispatched || smallFile(file)?.text.trim() !== request.params.expectedTarget)
+          if (smallFile(file)?.text.trim() !== request.params.expectedTarget)
             throw new HostEnginePortError("Git operation changed.");
         }
         dispatched = true;
@@ -832,7 +841,8 @@ export class RealHostEnginePort implements HostEnginePort {
           return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn);
         }
-        if (request.operation === "git.merge" || request.operation === "git.continue" || request.operation === "git.abort") {
+        if (request.operation === "git.merge" || sequence) {
+          const publisher = this.publishing?.scope.repositoryId === repositoryId;
           let result;
           if (request.operation === "git.merge") {
             if (!scope || !this.publishing || !approvedScope(this.publishing, { ...scope, repositoryId })) return null;
@@ -841,10 +851,12 @@ export class RealHostEnginePort implements HostEnginePort {
               `Merge remote-tracking branch '${branch}'`, beforeSpawn);
           } else if (request.operation === "git.continue" && request.params.kind === "merge") {
             result = await concludeMerge(proof.path, request.params, beforeSpawn);
+          } else if (request.operation === "git.continue" || request.operation === "git.abort") {
+            result = await finishSequence(proof, request, beforeSpawn, publisher);
           } else {
-            result = await finishSequence(proof, request, beforeSpawn);
+            result = await startSequence(proof, request, beforeSpawn, publisher);
           }
-          if (dispatched && proof.rebasingFrom) {
+          if (dispatched && (proof.rebasingFrom || request.operation === "git.rebase")) {
             const after = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
             if (!after || after.path !== proof.path || after.dev !== proof.dev || after.ino !== proof.ino ||
                 after.registration !== proof.registration) throw new CheckoutUncertain();
@@ -899,6 +911,7 @@ export class RealHostEnginePort implements HostEnginePort {
           });
           return { name, sha: expectedHead };
         }
+        if (request.operation !== "git.stage" && request.operation !== "git.unstage") return null;
         const { paths } = request.params;
         const write = await stageArguments(proof.path, paths, request.operation === "git.stage");
         const eligible = () => paths.every(file => regularPath(proof.path, file, true));
@@ -1098,8 +1111,23 @@ function sameCheckout(proof: CheckoutProof, again: CheckoutProof | null): boolea
  * an unchanged tracked set. Read without running Git.
  */
 function worktreeIndexIdentity(proof: CheckoutProof): string | null {
+  return gitFileIdentity(path.join(proof.admin, "index"));
+}
+
+// A symbolic HEAD file stays unchanged when another writer moves its branch.
+function branchIdentity(proof: CheckoutProof) {
+  const branch = getWorkspaceById(proof.nativeWorkspaceId)?.branch;
+  if (!branch || branch.includes("..")) return null;
+  const common = path.dirname(path.dirname(proof.admin));
+  const loose = gitFileIdentity(path.join(common, "refs", "heads", branch), true);
+  const packed = gitFileIdentity(path.join(common, "packed-refs"), true);
+  return loose && packed ? JSON.stringify([branch, loose, packed]) : null;
+}
+
+function gitFileIdentity(file: string, optional = false): string | null {
   try {
-    const stat = lstatSync(path.join(proof.admin, "index"), { bigint: true });
+    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return optional ? "absent" : null;
     if (!stat.isFile() || stat.nlink !== 1n) return null;
     return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
   } catch {

@@ -23,7 +23,7 @@ export async function resolve(root: string, name: string): Promise<string | null
   catch { return null; }
 }
 
-async function ancestor(root: string, older: string, newer: string): Promise<boolean> {
+export async function ancestor(root: string, older: string, newer: string): Promise<boolean> {
   try {
     await read(root, ["merge-base", "--is-ancestor", older, newer]);
     return true;
@@ -60,9 +60,14 @@ export async function listFiles(root: string, options: string[], names: string[]
 // target adds even with --no-overwrite-ignore (Git 2.50 ort). Tracked changes were refused first. On a case-insensitive
 // checkout (core.ignorecase) an added path can find a tracked file or folder under another case, as a case-only rename
 // does, so names compare case-insensitively.
-export async function untrackedInTheWay(root: string, target: string) {
-  const added = (await read(root, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", target, "--"]))
-    .split("\0").filter(Boolean);
+export async function untrackedInTheWay(root: string, target: string, options: { replayRange?: string; resetIndex?: boolean } = {}) {
+  const additions = ["--name-only", "-z", "--no-renames", "--diff-filter=A"];
+  const direct = options.resetIndex
+    ? await read(root, ["diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=D", target, "--"])
+    : await read(root, ["diff-tree", "-r", ...additions, "HEAD", target, "--"]);
+  // A replay can create and then delete a file absent at both endpoints.
+  const replay = options.replayRange ? await read(root, ["log", "--format=", "--no-show-signature", "--no-notes", ...additions, options.replayRange, "--"]) : "";
+  const added = new Set((direct + replay).split("\0").filter(Boolean));
   const icase = await read(root, ["config", "--bool", "core.ignorecase"]).then(value => value.trim() === "true", () => false);
   const fold = (name: string) => icase ? name.toLowerCase() : name;
   // Each prefix is examined once, however many added files share it: this runs on the host's event loop.

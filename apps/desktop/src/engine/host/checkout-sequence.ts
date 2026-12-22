@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
-import { abortOperation, continueOperation } from "../git/ops";
-import { hasConflictMarkers, identity, operationInProgress, resolve, unmergedPaths, untrackedInTheWay } from "./checkout-merge";
+import { abortOperation, cherryPick, continueOperation, rebase, revert } from "../git/ops";
+import { ancestor, hasConflictMarkers, identity, operationInProgress, resolve, unmergedPaths, untrackedInTheWay } from "./checkout-merge";
 
 type Finish = Extract<CheckoutWrite, { operation: "git.abort" | "git.continue" }>;
 type Checkout = { nativeWorkspaceId: string; path: string; admin: string; rebasingFrom?: string };
@@ -19,7 +19,15 @@ function simpleRebase(admin: string) {
     .every(line => !line.trim() || /^pick (?:[0-9a-f]{40}|[0-9a-f]{64})(?: |$)/.test(line));
 }
 
-export async function finishSequence(checkout: Checkout, request: Finish, beforeSpawn: () => void) {
+async function unpublished(root: string, range: string, publisher: boolean) {
+  const count = async (...args: string[]) =>
+    (await runGitRead(root, ["rev-list", "--count", range, ...args], { timeoutMs: 15_000 })).stdout.trim();
+  const commits = await count();
+  // The existing publisher pushes from a separate bare repository without advancing tracking refs.
+  return commits === "0" || (!publisher && commits === await count("--not", "--remotes"));
+}
+
+export async function finishSequence(checkout: Checkout, request: Finish, beforeSpawn: () => void, publisher: boolean) {
   const { path: root, nativeWorkspaceId, admin, rebasingFrom } = checkout;
   const { expectedTarget, expectedIndexFingerprint } = request.params;
   const progress = await operationInProgress(root);
@@ -29,16 +37,20 @@ export async function finishSequence(checkout: Checkout, request: Finish, before
   const head = await resolve(root, "HEAD");
   if (!head || await gitIndexFingerprint(root, undefined, head) !== expectedIndexFingerprint) return null;
   if (kind === "rebase" && !rebasingFrom) return null;
+  const allowed = () => {
+    if (kind === "rebase") return request.operation === "git.abort" || simpleRebase(admin);
+    return kind === "merge" || !lstatSync(join(admin, "sequencer"), { throwIfNoEntry: false });
+  };
+  if (!allowed()) return null;
   const checked = (actual: string) => {
-    if (actual !== kind || (kind === "rebase" && request.operation === "git.continue" && !simpleRebase(admin)))
-      throw new Error("Operation changed");
+    if (actual !== kind || !allowed()) throw new Error("Operation changed");
     beforeSpawn();
   };
   if (request.operation === "git.abort") {
     if (rebasingFrom) {
       const { stdout } = await runGitRead(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no"]);
       if (stdout.split("\0").some(row => row && row[1] !== " " && !/^(?:[ADU]U|U[AD]|AA|DD)/.test(row))) return null;
-      if ((await untrackedInTheWay(root, rebasingFrom)).total) return null;
+      if ((await untrackedInTheWay(root, rebasingFrom, { resetIndex: true })).total) return null;
     }
     await abortOperation(nativeWorkspaceId, checked);
     const sha = await resolve(root, "HEAD");
@@ -47,7 +59,11 @@ export async function finishSequence(checkout: Checkout, request: Finish, before
   }
   const unmerged = await unmergedPaths(root);
   if (unmerged.total) return { state: "conflicted", sha: head, conflicts: unmerged.conflicts, truncated: unmerged.truncated };
-  if (await hasConflictMarkers(root) || (kind === "rebase" && !simpleRebase(admin))) return null;
+  if (await hasConflictMarkers(root)) return null;
+  if (rebasingFrom) {
+    if (!await unpublished(root, head + ".." + rebasingFrom, publisher)) return null;
+    if ((await untrackedInTheWay(root, head, { replayRange: expectedTarget + ".." + rebasingFrom })).total) return null;
+  }
   if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
   await continueOperation(nativeWorkspaceId, checked);
   const sha = await resolve(root, "HEAD");
@@ -57,4 +73,48 @@ export async function finishSequence(checkout: Checkout, request: Finish, before
   const paths = await unmergedPaths(root);
   if (next.kind !== kind || !next.target || !paths.total) throw new CheckoutUncertain();
   return { state: "conflicted", sha, conflicts: paths.conflicts, truncated: paths.truncated };
+}
+
+export type SequenceStart = {
+  operation: "git.rebase" | "git.revert" | "git.cherryPick";
+  params: { expectedHead: string; expectedTarget: string; expectedIndexFingerprint: string };
+};
+
+export async function startSequence(checkout: Checkout, request: SequenceStart, beforeSpawn: () => void, publisher: boolean) {
+  const { path: root, nativeWorkspaceId: workspaceId } = checkout;
+  const { expectedHead: head, expectedTarget: target, expectedIndexFingerprint } = request.params;
+  const read = async (...args: string[]) => (await runGitRead(root, args, { timeoutMs: 15_000 })).stdout;
+  if (await operationInProgress(root) || await resolve(root, "HEAD") !== head ||
+      await gitIndexFingerprint(root, undefined, head) !== expectedIndexFingerprint || await resolve(root, target) !== target) return null;
+  const dirty = { state: "dirty", sha: head };
+  if (await read("status", "--porcelain=v1", "-z", "--untracked-files=normal")) return dirty;
+  const kind = request.operation === "git.rebase" ? "rebase" : request.operation === "git.revert" ? "revert" : "cherry-pick";
+  if (kind === "revert") {
+    if (!await ancestor(root, target, head)) return null;
+  } else if (!await read("for-each-ref", "--count=1", "--format=%(objectname)", "--contains=" + target, "refs/heads", "refs/remotes", "refs/tags")) {
+    return null;
+  }
+  const replayRange = kind === "rebase" ? target + ".." + head : undefined;
+  if (replayRange ? !await unpublished(root, replayRange, publisher) : await resolve(root, target + "^2")) return null;
+  const incoming = kind === "revert" ? await resolve(root, target + "^") : target;
+  if (incoming && (await untrackedInTheWay(root, incoming, { replayRange })).total) return dirty;
+  if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
+  if (kind === "rebase") await rebase({ workspaceId, ontoBranch: target }, beforeSpawn);
+  else if (kind === "revert") await revert({ workspaceId, sha: target }, beforeSpawn);
+  else await cherryPick({ workspaceId, sha: target }, beforeSpawn);
+  const sha = await resolve(root, "HEAD");
+  if (!sha) throw new CheckoutUncertain();
+  const progress = await operationInProgress(root);
+  if (progress) {
+    const paths = await unmergedPaths(root);
+    if (progress.kind !== kind || !progress.target || !paths.total ||
+        (kind !== "rebase" && (progress.target !== target || sha !== head))) throw new CheckoutUncertain();
+    return { state: "conflicted", sha, conflicts: paths.conflicts, truncated: paths.truncated };
+  }
+  if (kind === "rebase") {
+    if (!await ancestor(root, target, sha)) throw new CheckoutUncertain();
+    return { state: "rebased", sha };
+  }
+  if (await resolve(root, sha + "^") !== head) throw new CheckoutUncertain();
+  return { state: kind === "revert" ? "reverted" : "picked", sha };
 }
