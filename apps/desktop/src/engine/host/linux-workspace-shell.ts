@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import type { WorkspaceCommand } from "./text-turns";
 import { boundedCommand, checkout, readyShell } from "./workspace-shell";
 import { isAbsolute, join } from "node:path";
-import { spawn } from "node-pty";
+import { spawnPty } from "./host-pty";
 import type { IsolatedShell } from "./terminals";
 import { userNamespaceFilter } from "./linux-userns-filter";
 
@@ -95,7 +95,7 @@ export function linuxWorkspaceShell(bwrap: string | (() => string)): IsolatedShe
     const identity = checkout(root);
     if (!authorized()) throw new Error("terminal-access-changed");
     const [program, args] = sandboxed(executable);
-    const pty = spawn(program, [
+    const pty = spawnPty(program, [
       ...args,
       "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity,
     ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
