@@ -11,7 +11,7 @@ export const offlineOpenCode = {
   NO_PROXY: "127.0.0.1",
 };
 
-export async function installedDirectHost({ localModel = false }: { localModel?: boolean } = {}) {
+export async function installedDirectHost({ localModel = false, terminals = false }: { localModel?: boolean; terminals?: boolean } = {}) {
   const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
   const folder = join(staging, "it's a folder");
   mkdirSync(folder);
@@ -76,7 +76,7 @@ export async function installedDirectHost({ localModel = false }: { localModel?:
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "test");
     expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]).exit).toBe(0);
     const start = async () => {
-      const host = terminal(["host", "start"], [["Host unlock phrase", phrase]]);
+      const host = terminal(["host", "start", ...(terminals ? ["--terminal"] : [])], [["Host unlock phrase", phrase]]);
       await expect.poll(host.ready, { timeout: 15000 }).toBe(true);
       return host;
     };

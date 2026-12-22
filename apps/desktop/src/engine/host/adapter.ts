@@ -964,6 +964,11 @@ export class HostAdapter {
     return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
   }
 
+  /** A turn this controller started has not finished: only it can approve or stop it. */
+  hasTurnFor(controllerId: string): boolean {
+    return [...this.turns.values()].some(turn => turn.ownerId === controllerId);
+  }
+
   /**
    * Records one transcript entry in the same synchronous step that publishes
    * it. An entry that can't be written never stops the turn or its live

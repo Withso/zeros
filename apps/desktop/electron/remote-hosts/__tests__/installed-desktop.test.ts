@@ -150,7 +150,7 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
   assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
   const releaseStorage = reserveSafeStorage();
-  const host = await installedDirectHost({ localModel: true });
+  const host = await installedDirectHost({ localModel: true, terminals: true });
   const openCode = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! });
   const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
   const { engineBase } = await pickLocalPorts(randomUUID());
@@ -212,6 +212,15 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
     const trees = () => host.git("worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).map(line => line.slice(9));
     const edited = trees().find(tree => existsSync(join(tree, "preserved.txt")))!;
     expect(readFileSync(join(edited, "from-app.txt"), "utf8")).toBe(text);
+    const opened = await app.service.operate(caller, hostId, "PTY_CREATE", dest, { cols: 80, rows: 24 });
+    expect(opened).toMatchObject({ ok: true });
+    const { terminalId } = opened.result as { terminalId: string };
+    // The command's own output, not its echo.
+    expect(await app.service.operate(caller, hostId, "PTY_WRITE", dest, { terminalId, data: "cat from-app.txt; pwd > in-terminal.txt\r" })).toMatchObject({ ok: true });
+    await expect.poll(async () => (await read("PTY_LIST", { terminalId })).result, { timeout: 15_000 }).toMatchObject({ output: expect.stringContaining(text) });
+    await expect.poll(() => existsSync(join(edited, "in-terminal.txt"))).toBe(true);
+    expect(realpathSync(readFileSync(join(edited, "in-terminal.txt"), "utf8").trim())).toBe(realpathSync(edited));
+    expect(await app.service.operate(caller, hostId, "PTY_KILL", dest, { terminalId })).toMatchObject({ ok: true });
 
     step("deny after quitting with an approval waiting, cancel after a host restart, then allow");
     const context = { caller, events: app.events, hostId, workspaceId, edited, home: fixture.data, text: "original", reopen: () => app.service };

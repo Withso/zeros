@@ -59,7 +59,8 @@ export class DesktopAttachment {
     pairings: Pick<HostPairings, "pending" | "approve"> | null;
     /** The account a Relay host is enrolled to, when it recorded one. It decides over the one recorded here. */
     enrolled?: string | null;
-    connected?: (controllerId: string) => boolean;
+    /** Whether a controller is connected or has a turn running. */
+    inUse?: (controllerId: string) => boolean;
   }) {}
 
   standing(account: string): DesktopStanding {
@@ -67,8 +68,8 @@ export class DesktopAttachment {
     if (saved === "unreadable" || (this.deps.enrolled ?? saved?.account ?? account) !== account) return "code-required";
     const current = this.current();
     if (current?.revoked && saved?.account === account) return "code-required";
-    // Taking over ends the other app's turns, so it waits until that app is closed.
-    if (current && !current.revoked && this.deps.connected?.(current.controllerId)) return "in-use";
+    // Nobody else can approve or stop the other app's turns, so taking over waits until it is closed and they ended.
+    if (current && !current.revoked && this.deps.inUse?.(current.controllerId)) return "in-use";
     return Object.keys(this.usable()).length ? "ready" : "no-repositories";
   }
 

@@ -37,7 +37,7 @@ function setup(options: { enrolled?: string; repositories?: string[] } = {}) {
       repositoryActive: id => approved.has(id) && !missing.has(id), derived: id => attachment.derived(id),
     });
     const pairings = new HostPairings({ controllers, hostKey: generateDeviceKey().signer.publicKey });
-    const attachment: DesktopAttachment = new DesktopAttachment({ root, controllers, repositories, pairings, enrolled: options.enrolled, connected: id => connected.has(id) });
+    const attachment: DesktopAttachment = new DesktopAttachment({ root, controllers, repositories, pairings, enrolled: options.enrolled, inUse: id => connected.has(id) });
     const request = (account = OWNER, confirm = true) => {
       const controllerKey = generateDeviceKey().signer.publicKey;
       const opened = pairings.open({ controllerKey, controllerName: "Desktop", comparisonCode: () => "ABC123" }, () => undefined);

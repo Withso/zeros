@@ -10,7 +10,7 @@ import { callHostAdmin, type HostAdminOp } from "../../../src/engine/host/admin-
 import { runHostCli } from "../../../src/engine/host/cli";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { onWindows } from "../../../src/engine/host/__tests__/profile-fixtures";
-import { RemoteHostController } from "../controller";
+import { RemoteHostController, type RemoteHostPrompt } from "../controller";
 import { controllerResources } from "../direct-controller";
 import { RemoteHostsEntitlements } from "../entitlement";
 import { localHostOwner } from "../local-attachment";
@@ -109,6 +109,41 @@ describe.skipIf(onWindows)("this computer's app and its host", () => {
     await again.enable();
     await again.connected();
     expect(await h.live()).toHaveLength(1);
+  }, 40_000);
+
+  it("leaves an approval waiting for the app that started the agent, though that app is closed", async () => {
+    const h = await setup();
+    const { hostId } = h.identity;
+    const one = h.open("one");
+    await one.enable();
+    await one.connected();
+    const created = await one.service.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+    const { workspaceId } = created.result as { workspaceId: string };
+    const dest = { kind: "workspace" as const, hostId, workspaceId };
+    const chatId = randomUUID();
+    expect(await one.service.operate(caller, hostId, "chats.upsert", dest, { chat: { chatId } })).toMatchObject({ ok: true });
+    const started = await one.service.operate(caller, hostId, "AGENT_PROMPT", dest, { chatId, prompt: "go" });
+    expect(started).toMatchObject({ ok: true });
+    const waiting = async (app: typeof one) => ((await app.service.pending(caller, hostId)).result as { requests: RemoteHostPrompt[] } | undefined)?.requests ?? [];
+    await expect.poll(async () => (await waiting(one)).length).toBe(1);
+    one.close();
+    const two = h.open("two");
+    await two.enable();
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect(two.shown()).toEqual([]);
+    two.close();
+    const back = h.open("one");
+    await back.enable();
+    await back.connected();
+    const [prompt] = await waiting(back);
+    expect(prompt).toMatchObject({ kind: "permission", chatId, workspaceId });
+    const { requestId, resolverEpoch, turnId } = prompt!;
+    const answer = { destination: { hostId, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" as const };
+    expect(await back.service.answer(caller, hostId, answer, { decision: "allow" })).toMatchObject({ ok: true });
+    back.close();
+    const next = h.open("two");
+    await next.enable();
+    await next.connected();
   }, 40_000);
 
   it("attaches again after the host's data was restored from before it", async () => {

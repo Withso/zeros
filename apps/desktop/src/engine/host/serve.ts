@@ -292,7 +292,7 @@ export function composeHostServices(
   const pairings = signer ? new HostPairings({ controllers, hostKey: signer.publicKey, now }) : null;
   const attachment = pairings ? new DesktopAttachment({
     root: profile.layout.root, controllers, repositories, pairings, enrolled: options.deviceAdmission?.enrolled ?? null,
-    connected: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0,
+    inUse: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0 || sink.adapter?.hasTurnFor(controllerId) === true,
   }) : null;
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
