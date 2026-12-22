@@ -54,6 +54,7 @@ export const REPOSITORY_PREPARE_FAILURES = {
   'repository-not-available': "The host couldn't find that repository, or it moved to another address.",
   'repository-unreachable': "The host couldn't reach that repository's server.",
   'repository-folder-occupied': 'Something is already in the folder the host would use. Nothing was changed.',
+  'repository-not-enough-space': "This host doesn't have enough free space for that repository. Nothing was kept.",
   'repository-incomplete': 'That repository is a shallow or partial copy, or has no commits. A host works offline and needs all of it.',
   'repository-prepare-busy': 'The host is already preparing a repository. Try again when it finishes.',
   'repository-prepare-cancelled': 'Preparing the repository was cancelled. Nothing was kept.',

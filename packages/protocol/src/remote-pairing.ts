@@ -147,6 +147,12 @@ export const RemoteGrantSummarySchema = z.object({
 }).strict();
 export type RemoteGrantSummary = z.infer<typeof RemoteGrantSummarySchema>;
 
+/** The grant this session acts under as it stands now, and whether it may bring repositories. Its epoch is the session's own. */
+export const RemoteGrantUpdateSchema = z.object({
+  type: z.literal('grant'), grant: RemoteGrantSummarySchema, prepares: z.boolean(),
+}).strict();
+export type RemoteGrantUpdate = z.infer<typeof RemoteGrantUpdateSchema>;
+
 export const RemoteDeviceWelcomeSchema = z.object({
   type: z.literal('welcome'),
   principal: RemotePrincipalSchema,

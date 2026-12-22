@@ -266,13 +266,20 @@ it("pairs a controller with an empty host through Relay, which brings a reposito
   if (!paired.ok) throw new Error(paired.reason);
   const { hostId } = paired.host;
   expect(paired.host.grant.repositories).toEqual({});
-  const connected = await controller.connect(hostId, { announce: ["repository-preparation"] });
+  const connected = await controller.connect(hostId, { announce: ["repository-preparation", "grant-updates"] });
   if (!connected.ok) throw new Error(connected.reading.state);
   const prepared = await connected.session.operate("repository.prepare", { kind: "host", hostId }, { source });
   expect(prepared).toMatchObject({ ok: true, result: { state: "ready", origin: "cloned" } });
   const { repositoryId } = prepared.result as { repositoryId: string };
   expect(readdirSync(folder)).toEqual([repositoryId]);
-  expect(await connected.session.operate("workspace.create", { kind: "repository", hostId, repositoryId }, {})).toMatchObject({ ok: true });
+  const created = await connected.session.operate("workspace.create", { kind: "repository", hostId, repositoryId }, {});
+  expect(created).toMatchObject({ ok: true });
+  // The owner allows more while it is connected: the same session may edit at once.
+  expect(await callHostAdmin(w.root, { op: "preparation.allow", controllerId: paired.host.controllerId,
+    preparation: { sources: [source], capabilities: ["read", "create-workspace", "edit"] } })).toMatchObject({ ok: true, grant: { epoch: 1 } });
+  await expect.poll(() => connected.session.grant.repositories[repositoryId]).toContain("edit");
+  expect(await connected.session.operate("checkout.create", { kind: "workspace", hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId },
+    { path: "allowed.txt", text: "now" })).toMatchObject({ ok: true });
   expect(await run.stop()).toBe(0);
 }, 120_000);
 

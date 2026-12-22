@@ -33,6 +33,7 @@ import {
   verifyRemotePairVerdict,
   verifyRemoteWelcome,
   type RemoteDeviceSigner,
+  RemoteGrantUpdateSchema,
   type RemoteGrantSummary,
   type RemoteIntroduction,
   type RemotePinnedHost,
@@ -236,6 +237,8 @@ export interface ConnectOptions {
    */
   mayDispatch?: () => boolean;
   pendingRevalidation?: () => Promise<void> | undefined;
+  /** The host changed what this controller may do, on the same grant epoch and connection. */
+  onGrant?: () => void;
 }
 
 /**
@@ -1489,6 +1492,7 @@ export class RemoteHostController {
         ...(options.onSync ? { onSync: options.onSync } : {}),
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
+        ...(options.onGrant ? { onGrant: options.onGrant } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
         },
@@ -1742,6 +1746,7 @@ export interface RemoteHostSessionOptions {
   onSync?: ConnectOptions["onSync"];
   mayDispatch?: ConnectOptions["mayDispatch"];
   pendingRevalidation?: ConnectOptions["pendingRevalidation"];
+  onGrant?: ConnectOptions["onGrant"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
 
@@ -1995,7 +2000,7 @@ export class RemoteHostSession {
     return this.link.closed;
   }
 
-  /** What the host confirmed for this grant epoch: at admission, then each repository it answered `ready` for. */
+  /** What the host last confirmed for this grant epoch: at admission, then in each update it sends or repository it answers `ready` for. */
   get grant(): RemoteGrantSummary {
     return this.granted;
   }
@@ -2080,6 +2085,22 @@ export class RemoteHostSession {
         return true;
       }
       this.emit(parsed.data);
+      return true;
+    }
+    if (frame.type === "grant") {
+      const update = RemoteGrantUpdateSchema.safeParse(frame);
+      if (!update.success || !this.options.announce?.includes("grant-updates") || update.data.grant.grantEpoch !== this.principal.grantEpoch) {
+        this.link.close();
+        return true;
+      }
+      const { grant, prepares } = update.data;
+      this.repositoryPreparationAccepted = prepares && this.options.announce.includes("repository-preparation");
+      if (canonicalRemoteJson(grant) === canonicalRemoteJson(this.granted)) return true;
+      this.granted = deepFreeze(grant);
+      if (this.options.alive()) {
+        this.controller.rememberGrant(this.host.hostId, grant);
+        this.options.onGrant?.();
+      }
       return true;
     }
     if (frame.type === "access-ended") {

@@ -13,7 +13,7 @@ import { canonicalHostPath, within } from "./profile";
 import type { HostRepositories } from "./repositories";
 import { allowsSource, originSource, parseAllowedSource, parseRepositorySource, sourceKey, sourceName, type RepositorySource } from "./repository-source";
 import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
-import { localWindowsPath } from "./windows-profile";
+import { assertWindowsStorage, createPrivateWindowsProfile, localWindowsPath } from "./windows-profile";
 
 export class RepositoryPrepareRefused extends Error {
   constructor(readonly code: RepositoryPrepareFailure) {
@@ -28,13 +28,12 @@ export interface PrepareRepositoryRequest {
   grantEpoch: number;
   source: string;
   repositoryId?: string;
-  preparation: RemotePreparation;
+  /** The controller's permission as it stands now, or undefined once it has none. Read throughout the clone. */
+  permission(): RemotePreparation | undefined;
   /** Whether this controller may start workspaces in an approved repository. */
   usable(repositoryId: string): boolean;
   /** Only checkouts the administrator approved: nothing is cloned. */
   reuseOnly: boolean;
-  /** The controller's permission as it stands now. Read throughout the clone. */
-  authorized(): boolean;
 }
 
 export type PreparedRepository =
@@ -103,13 +102,13 @@ export class HostRepositoryPreparations {
     private readonly suffix: () => string = () => randomBytes(3).toString("hex"),
   ) {}
 
-  /** The owner's clone folder while it is still usable, or null. */
-  folder(): string | null {
+  /** The owner's clone folder while it is still usable, or null. `privately`: also that only this account can write to it, on Windows. */
+  folder(privately = false): string | null {
     const row = this.db.prepare("SELECT folder FROM host_preparation_folder").get() as { folder: string } | undefined;
     if (!row) return null;
     try {
       const folder = nativePath(row.folder);
-      return this.checkedFolder(folder) === folder ? folder : null;
+      return this.checkedFolder(folder, privately) === folder ? folder : null;
     } catch {
       return null;
     }
@@ -118,11 +117,14 @@ export class HostRepositoryPreparations {
   /** The folder the owner chose, usable or not, for the owner's own view. */
   chosen(): { folder: string | null; usable: boolean } {
     const row = this.db.prepare("SELECT folder FROM host_preparation_folder").get() as { folder: string } | undefined;
-    return { folder: row ? nativePath(row.folder) : null, usable: this.folder() !== null };
+    return { folder: row ? nativePath(row.folder) : null, usable: this.folder(true) !== null };
   }
 
   /** Host administration only. Null stops the host offering preparation. */
   setFolder(folder: string | null): string | null {
+    // An ordinary Windows folder takes its access list from its parent, which other accounts may write to.
+    if (folder !== null && process.platform === "win32" && localWindowsPath(folder) && !existsSync(folder) && !this.overlapsProtected(canonicalHostPath(folder)))
+      createPrivateWindowsProfile(folder);
     const checked = folder === null ? null : this.checkedFolder(folder);
     withImmediate(this.db, () => {
       this.db.prepare("DELETE FROM host_preparation_folder").run();
@@ -131,15 +133,16 @@ export class HostRepositoryPreparations {
     return checked;
   }
 
-  private checkedFolder(folder: string): string {
+  private checkedFolder(folder: string, privately = true): string {
     if (typeof folder !== "string" || !path.isAbsolute(folder) || folder.includes("\0") || (process.platform === "win32" && !localWindowsPath(folder)))
       throw new HostRepositoryError("The clone folder must be an absolute path.");
     const real = canonicalHostPath(folder);
     const stat = folderAt(real);
     if (!stat) throw new HostRepositoryError(`${folder} is not a folder. Create it first.`);
-    if (process.getuid && (Number(stat.uid) !== process.getuid() ||
-        (Number(stat.mode) & 0o002) || ((Number(stat.mode) & 0o020) && !groupWriteIsTrusted({ gid: Number(stat.gid) }))))
-      throw new HostRepositoryError(`${folder} must belong to this account, and no one else may write to it.`);
+    // Windows starts a program to answer this, so an offer alone doesn't ask: choosing the folder and cloning into it do.
+    if ((privately || process.platform !== "win32") && !privateFolder(real, stat))
+      throw new HostRepositoryError(`${folder} must belong to this account, and no one else may write to it.` +
+        (process.platform === "win32" ? " Name a folder that doesn't exist yet, and it is made that way." : ""));
     if (existsSync(path.join(real, ".git"))) throw new HostRepositoryError(`${folder} is itself a repository. Choose a folder to put repositories in.`);
     if (this.overlapsProtected(real)) throw new HostRepositoryError(`${folder} overlaps a Zeros profile.`);
     return real;
@@ -154,8 +157,7 @@ export class HostRepositoryPreparations {
   async prepare(request: PrepareRepositoryRequest): Promise<PreparedRepository> {
     const source = parseRepositorySource(request.source);
     if (source?.kind === "ssh") throw new RepositoryPrepareRefused("repository-ssh-not-supported");
-    const allowed = request.preparation.sources.flatMap(entry => parseAllowedSource(entry) ?? []);
-    if (!source || !allowsSource(allowed, source)) throw new RepositoryPrepareRefused("repository-source-not-allowed");
+    if (!source || !allowedNow(request, source)) throw new RepositoryPrepareRefused("repository-source-not-allowed");
 
     const key = sourceKey(source);
     const matches = this.repositories.approvedIds().filter(id => request.usable(id) && this.cameFrom(id, key));
@@ -206,7 +208,7 @@ export class HostRepositoryPreparations {
     if (this.stopping) throw new RepositoryPrepareRefused("repository-prepare-cancelled");
     if (this.running.size >= MAX_CLONES || [...this.running.values()].some(run => run.controllerId === request.controllerId))
       throw new RepositoryPrepareRefused("repository-prepare-busy");
-    const folder = this.folder();
+    const folder = this.folder(true);
     if (!folder) throw new HostRepositoryError("No clone folder is set.");
     let url = source.url;
     if (source.kind === "file") {
@@ -217,7 +219,7 @@ export class HostRepositoryPreparations {
     const run: Running = { controllerId: request.controllerId, stop: new AbortController() };
     this.running.set(request.operationId, run);
     const check = () => {
-      if (!run.ending && !request.authorized()) this.end(run, "access");
+      if (!run.ending && !allowedNow(request, source)) this.end(run, "access");
     };
     const watch = setInterval(check, ACCESS_CHECK_MS);
     watch.unref?.();
@@ -229,16 +231,18 @@ export class HostRepositoryPreparations {
       row.staging = identity(folderAt(staging)!);
       this.record(row);
       const checkout = path.join(staging, "checkout");
-      await this.fetch(url, source, checkout, run);
+      const origin = await this.fetch(url, source, checkout, run);
       check();
       if (run.ending) throw new Error("ended");
       // Nothing below waits, so a cancellation or a withdrawal is either seen above or comes after approval.
-      this.publish(request, row, checkout);
+      this.publish(request, row, checkout, source, origin);
       return row.repository_id;
     } catch (error) {
       if (row) this.discard(row);
       if (run.ending === "timeout") throw new RepositoryPrepareRefused("repository-unreachable");
+      if (run.ending === "access") throw new RepositoryPrepareRefused("repository-source-not-allowed");
       if (run.ending) throw new RepositoryPrepareRefused("repository-prepare-cancelled");
+      if (["ENOSPC", "EDQUOT", "SQLITE_FULL"].includes((error as { code?: string }).code ?? "")) throw new RepositoryPrepareRefused("repository-not-enough-space");
       throw error;
     } finally {
       clearInterval(watch);
@@ -274,7 +278,7 @@ export class HostRepositoryPreparations {
       .run(row.state, row.staging, row.checkout, row.operation_id);
   }
 
-  private publish(request: PrepareRepositoryRequest, row: Row, checkout: string): void {
+  private publish(request: PrepareRepositoryRequest, row: Row, checkout: string, source: RepositorySource, origin: string): void {
     const stat = folderAt(checkout);
     if (!stat || !folderAt(path.join(checkout, ".git")) || existsSync(path.join(checkout, ".git", "shallow")))
       throw new RepositoryPrepareRefused("repository-incomplete");
@@ -299,9 +303,9 @@ export class HostRepositoryPreparations {
     const commit = () => {
       const standing = this.db.prepare(`SELECT 1 FROM host_controllers WHERE controller_id = ? AND grant_epoch = ? AND revoked_at IS NULL
         AND preparation IS NOT NULL AND (expires_at IS NULL OR expires_at > ?)`).get(request.controllerId, request.grantEpoch, this.now());
-      if (!standing || !request.authorized()) throw new HostRepositoryError("The permission ended while the repository was being brought.");
-      this.db.prepare("INSERT INTO host_prepared_repositories (controller_id, repository_id, prepared_at) VALUES (?, ?, ?)")
-        .run(request.controllerId, row.repository_id, this.now());
+      if (!standing || !allowedNow(request, source)) throw new RepositoryPrepareRefused("repository-source-not-allowed");
+      this.db.prepare("INSERT INTO host_prepared_repositories (controller_id, repository_id, prepared_at, source) VALUES (?, ?, ?, ?)")
+        .run(request.controllerId, row.repository_id, this.now(), origin);
       this.write({ ...row, state: "approved" });
     };
     try {
@@ -349,24 +353,52 @@ export class HostRepositoryPreparations {
    * from nothing, so no token, helper setting, proxy or agent of the account
    * running the host reaches Git.
    */
-  private async fetch(url: string, source: RepositorySource, checkout: string, run: Running): Promise<void> {
+  private async fetch(url: string, source: RepositorySource, checkout: string, run: Running): Promise<string> {
     const own = hostGitEnvironment();
     if (!own) throw new HostRepositoryError("Cloning needs a host profile's Git configuration.");
     const env = cloneEnvironment(own, source.kind === "file" ? "file" : source.scheme);
-    const result = await gitChild([
+    const clone = (from: string) => gitChild([
       "-c", `core.hooksPath=${nullDevice}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
       "-c", "http.followRedirects=false", "-c", "fetch.uriprotocols=", "-c", "transfer.bundleURI=false",
       "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
       "-c", "clone.rejectShallow=true", "-c", "core.longpaths=true",
       // Progress also ends the clone if this host dies: Git's next line to the closed pipe stops it.
-      "clone", "--progress", "--template=", "--no-local", "--origin", "origin", "--", url, checkout,
+      "clone", "--progress", "--template=", "--no-local", "--origin", "origin", "--", from, checkout,
     ], env, path.dirname(checkout), run.stop.signal, () => this.end(run, "timeout"));
+    let result = await clone(url);
+    // GitLab answers an address without `.git` only by naming the one with it. That one is asked for on the same
+    // server, in place of following whatever the redirect said.
+    if (!run.ending && result.code !== 0 && source.kind === "web" && !url.endsWith(".git") && /redirect|returned error: 30\d/i.test(result.stderr)) {
+      rmSync(checkout, { recursive: true, force: true });
+      result = await clone(url += ".git");
+    }
     if (run.ending) throw new Error("ended");
     if (result.code !== 0) throw new RepositoryPrepareRefused(cloneFailure(result.stderr));
     const head = await gitChild(["-C", checkout, "rev-parse", "--quiet", "--verify", "HEAD^{commit}"],
       { ...env, GIT_ALLOW_PROTOCOL: "" }, checkout, run.stop.signal, () => this.end(run, "timeout"));
     if (!run.ending && head.code !== 0) throw new RepositoryPrepareRefused("repository-incomplete");
+    return url;
   }
+}
+
+/** Whether the controller may bring this address now: its permission can be taken back or narrowed at any moment. */
+function allowedNow(request: PrepareRepositoryRequest, source: RepositorySource): boolean {
+  const permission = request.permission();
+  return !!permission && allowsSource(permission.sources.flatMap(entry => parseAllowedSource(entry) ?? []), source);
+}
+
+/** Whether only this account can write to a folder, as each platform can tell. */
+export function privateFolder(at: string, stat: BigIntStats, {
+  platform = process.platform, windowsStorage = assertWindowsStorage,
+}: { platform?: NodeJS.Platform; windowsStorage?: (root: string, children: string[]) => void } = {}): boolean {
+  if (platform === "win32") {
+    try {
+      windowsStorage(at, []);
+      return true;
+    } catch { return false; }
+  }
+  const mode = Number(stat.mode);
+  return Number(stat.uid) === process.getuid!() && !(mode & 0o002) && (!(mode & 0o020) || groupWriteIsTrusted({ gid: Number(stat.gid) }));
 }
 
 const stagingOf = (row: Row) => path.join(row.folder, `.zeros-preparing-${row.operation_id}`);
@@ -430,6 +462,8 @@ async function gitChild(
 
 /** Git's own words, in its C locale, read only here: they can hold an address or a path and never leave the host. */
 export function cloneFailure(stderr: string): RepositoryPrepareFailure {
+  // First: a full disk makes Git report the connection it then gave up on as well.
+  if (/no space left on device|disk quota exceeded|not enough space on the disk/i.test(stderr)) return "repository-not-enough-space";
   if (/source repository is shallow/i.test(stderr)) return "repository-incomplete";
   if (/transport '.*' not allowed/i.test(stderr)) return "repository-source-not-allowed";
   if (/terminal prompts disabled|could not read (?:Username|Password)|Authentication failed|Access denied|Invalid username or|returned error: 40[13]/i.test(stderr))

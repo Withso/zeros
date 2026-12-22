@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -8,7 +9,7 @@ import { HostControllers } from "../controllers";
 import { ensureHostIdentity } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { HostRepositories } from "../repositories";
-import { cloneFailure, HostRepositoryPreparations } from "../repository-preparation";
+import { cloneFailure, HostRepositoryPreparations, privateFolder } from "../repository-preparation";
 import { openHostProfile, type OpenHostProfile } from "../start";
 import { cleanUpHostProcesses, git, tempDir } from "./host-process-fixtures";
 import { posixOnly, profileRoot, windowsOnly, windowsTimeout } from "./profile-fixtures";
@@ -50,7 +51,7 @@ function world() {
     new HostReceiptLedger(db, opened.bootId).claim({
       operationId, controllerId, ...identity, payloadDigest: "a".repeat(64), target: { kind: "host" }, state: "accepted", recordedAt: 1,
     });
-    return on.prepare({ operationId, controllerId, grantEpoch: 1, source: url, preparation, usable: () => false, reuseOnly: false, authorized });
+    return on.prepare({ operationId, controllerId, grantEpoch: 1, source: url, permission: () => authorized() ? preparation : undefined, usable: () => false, reuseOnly: false });
   };
   const rows = () => db.prepare("SELECT state FROM host_repository_preparations ORDER BY started_at, state").all().map(row => (row as { state: string }).state);
   return { t, db, folder, repositories, controllers, controllerId, preparations, make, prepare, suffixes, rows, profileRoot: opened.layout.root };
@@ -80,7 +81,7 @@ describe("where a clone goes", () => {
     w.suffixes.push("late");
     // Read throughout the clone, and last just before the clone would be put in place.
     await expect(w.prepare(undefined, () => {
-      fs.mkdirSync(late, { recursive: true });
+      if (fs.readdirSync(w.folder).length) fs.mkdirSync(late, { recursive: true });
       return true;
     })).rejects.toMatchObject({ code: "repository-folder-occupied" });
     expect(fs.readdirSync(w.folder)).toEqual(["web-late"]);
@@ -93,7 +94,7 @@ describe("where a clone goes", () => {
     const w = world();
     const preparing = w.prepare(undefined, () => true);
     w.controllers[change](w.controllerId);
-    await expect(preparing).rejects.toThrow(/permission ended/);
+    await expect(preparing).rejects.toMatchObject({ code: "repository-source-not-allowed" });
     expect(fs.readdirSync(w.folder)).toEqual([]);
     expect(w.repositories.list()).toEqual([]);
     expect(w.rows()).toEqual(["removed"]);
@@ -148,6 +149,23 @@ describe("the owner's clone folder", () => {
     fs.symlinkSync(`${w.folder}-moved`, w.folder, "junction");
     expect(w.preparations.folder()).toBeNull();
   });
+
+  it("is checked on Windows as the profile is, since mode bits say nothing there", () => {
+    const at = tempDir("zprep-acl-"), stat = fs.lstatSync(at, { bigint: true });
+    const checked: string[] = [];
+    expect(privateFolder(at, stat, { platform: "win32", windowsStorage: root => { checked.push(root); } })).toBe(true);
+    expect(privateFolder(at, stat, { platform: "win32", windowsStorage: () => { throw new Error("shared"); } })).toBe(false);
+    expect(checked).toEqual([at]);
+  });
+
+  windowsOnly("is made private when it doesn't exist yet, and refused once anyone else can write to it", () => {
+    const w = world();
+    const made = path.join(w.t, "made");
+    expect(w.preparations.setFolder(made)).toBe(made);
+    execFileSync("icacls", [made, "/grant", "*S-1-1-0:(OI)(CI)M"]);
+    expect(w.preparations.chosen()).toEqual({ folder: made, usable: false });
+    expect(() => w.preparations.setFolder(made)).toThrow(/no one else may write/);
+  }, windowsTimeout(60_000));
 
   posixOnly("is refused while others may write to it", () => {
     const w = world();
@@ -215,6 +233,8 @@ describe("what a failed clone is called", () => {
     ["remote: Repository not found.\nfatal: repository 'https://git.example/org/web/' not found", "repository-not-available"],
     ["fatal: transport 'ext' not allowed", "repository-source-not-allowed"],
     ["fatal: source repository is shallow, reject to clone.", "repository-incomplete"],
+    ["fatal: write error: No space left on device\nfatal: fetch-pack: invalid index-pack output", "repository-not-enough-space"],
+    ["error: file write error: Disk quota exceeded\nfatal: early EOF", "repository-not-enough-space"],
     ["fatal: something new", "repository-not-available"],
   ])("%s", (stderr, code) => {
     expect(cloneFailure(stderr)).toBe(code);

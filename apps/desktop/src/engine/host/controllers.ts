@@ -10,7 +10,7 @@ import {
 } from "@zeros/protocol/remote-host";
 import { RemoteDeviceKeySchema, RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
-import { parseAllowedSource } from "./repository-source";
+import { coversSource, parseAllowedSource } from "./repository-source";
 
 /**
  * Controllers the host's own administrator admitted, with their grants and
@@ -227,18 +227,52 @@ export class HostControllers implements ControllerAuthority {
     return this.change(current, { ...current, repositories: input.repositories, expiresAt: input.expiresAt });
   }
 
-  /** Admin only. Lets a controller bring repositories from these sources. Different terms end the access earlier ones gave. */
-  allowPreparation(controllerId: string, preparation: RemotePreparation): RemoteGrant {
+  /**
+   * Admin only. Lets a controller bring repositories from these sources, on
+   * these terms from now on. What it brought from an address still allowed
+   * stays; the rest of that access ends for good. The epoch stays, so its
+   * agents, prompts and connections do too.
+   */
+  allowPreparation(controllerId: string, input: RemotePreparation): RemoteGrant {
     const current = this.changeable(controllerId);
-    return this.change(current, { ...current, preparation });
+    const preparation = this.checkedPreparation(input);
+    if (current.preparation && sameTerms(current.preparation, preparation)) return this.record(controllerId)!;
+    this.changePreparation(current, preparation);
+    return this.record(controllerId)!;
   }
 
-  /** Admin only. Takes the permission back with every repository it gave. A controller left with nothing is revoked. */
+  /**
+   * Admin only. Takes the permission back with every repository it gave,
+   * whatever became of the repositories the grant names. A controller left
+   * with nothing is revoked; one that never had it is left as it is.
+   */
   withdrawPreparation(controllerId: string): RemoteGrant | undefined {
-    if (!this.record(controllerId)) return undefined;
-    const current = this.changeable(controllerId);
+    const row = this.row(controllerId);
+    const current = row && this.fromRow(row, false);
+    if (!current?.preparation || current.revokedAt !== undefined) return this.record(controllerId);
     if (!Object.keys(current.repositories).length) return this.revoke(controllerId);
-    return this.change(current, { ...current, preparation: undefined });
+    this.changePreparation(current, null);
+    return this.record(controllerId);
+  }
+
+  private changePreparation(current: RemoteGrant, preparation: RemotePreparation | null): void {
+    const { controllerId } = current;
+    withImmediate(this.db, () => {
+      if (preparation) this.unexpired(current);
+      this.db.prepare("UPDATE host_controllers SET preparation = ? WHERE controller_id = ?").run(preparation ? JSON.stringify(preparation) : null, controllerId);
+      if (!preparation || !current.preparation) return;
+      const parse = (sources: string[]) => sources.flatMap(source => parseAllowedSource(source) ?? []);
+      const allowed = parse(preparation.sources);
+      // One prepared before its address was recorded came from some earlier one: it stays while all of those do.
+      const allKept = parse(current.preparation.sources).every(source => coversSource(allowed, source));
+      const rows = this.db.prepare("SELECT repository_id, source FROM host_prepared_repositories WHERE controller_id = ?").all(controllerId) as Array<{ repository_id: string; source: string | null }>;
+      const remove = this.db.prepare("DELETE FROM host_prepared_repositories WHERE controller_id = ? AND repository_id = ?");
+      for (const { repository_id: id, source } of rows) {
+        const from = source === null ? null : parseAllowedSource(source);
+        if (from ? !coversSource(allowed, from) : !allKept) remove.run(controllerId, id);
+      }
+    });
+    this.changed(controllerId);
   }
 
   /** The unrevoked grant as its owner gave it, without derived access. */
@@ -403,23 +437,31 @@ export class HostControllers implements ControllerAuthority {
       .map(([repositoryId]) => repositoryId);
     if (runWithoutRead.length)
       throw new HostControllerError(`Run agent needs Read on the same repository (${runWithoutRead.join(", ")}). Choose both, or neither.`);
-    const { preparation } = parsed.data;
-    if (preparation) {
-      const refused = preparation.sources.findIndex(source => !parseAllowedSource(source));
-      // Never repeated back: it can hold a credential.
-      if (refused >= 0)
-        throw new HostControllerError(`Address ${refused + 1} is not one repositories can be brought from. ` +
-          "Use https://<server>/<path> or file:///<folder>, with no sign-in in it.");
-      if (!preparation.capabilities.includes("create-workspace"))
-        throw new HostControllerError("Bringing repositories needs create-workspace among the capabilities it gives.");
-      if (preparation.capabilities.includes("run-agent") && !preparation.capabilities.includes("read"))
-        throw new HostControllerError("Run agent needs Read on the repositories it brings too. Choose both, or neither.");
-    }
+    if (parsed.data.preparation) this.checkedPreparation(parsed.data.preparation);
     const unknown = Object.keys(parsed.data.repositories).filter(repositoryId => !this.repositoryActive(repositoryId));
     if (unknown.length) throw new HostControllerError(`A grant may only name approved repositories (${unknown.join(", ")}).`);
     return parsed.data;
   }
+
+  private checkedPreparation(input: RemotePreparation): RemotePreparation {
+    const parsed = RemotePreparationSchema.safeParse(input);
+    if (!parsed.success) throw new HostControllerError("Name 1 to 32 addresses, and at least one capability for what is brought from them.");
+    const preparation = parsed.data;
+    const refused = preparation.sources.findIndex(source => !parseAllowedSource(source));
+    // Never repeated back: it can hold a credential.
+    if (refused >= 0)
+      throw new HostControllerError(`Address ${refused + 1} is not one repositories can be brought from. ` +
+        "Use https://<server>/<path> or file:///<folder>, with no sign-in in it.");
+    if (!preparation.capabilities.includes("create-workspace"))
+      throw new HostControllerError("Bringing repositories needs create-workspace among the capabilities it gives.");
+    if (preparation.capabilities.includes("run-agent") && !preparation.capabilities.includes("read"))
+      throw new HostControllerError("Run agent needs Read on the repositories it brings too. Choose both, or neither.");
+    return preparation;
+  }
 }
+
+const sameSet = (a: readonly string[], b: readonly string[]) => new Set([...a, ...b]).size === new Set(a).size && new Set(a).size === new Set(b).size;
+const sameTerms = (a: RemotePreparation, b: RemotePreparation) => sameSet(a.sources, b.sources) && sameSet(a.capabilities, b.capabilities);
 
 const storedPreparation = (preparation: RemotePreparation | undefined) => preparation ? JSON.stringify(preparation) : null;
 

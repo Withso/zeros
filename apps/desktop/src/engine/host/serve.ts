@@ -326,6 +326,8 @@ export function composeHostServices(
       },
     } : {}),
   });
+  // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
+  controllers.onChange(controllerId => void adapter.endTurnsWithoutAccess(controllerId).catch(() => undefined));
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),

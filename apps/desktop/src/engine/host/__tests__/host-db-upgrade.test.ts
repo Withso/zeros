@@ -129,8 +129,26 @@ describe("host.db upgrades from every schema version", () => {
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(19);
-    expect(classifyDatabaseSchema(db, 18)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 19 });
+    expect(latestHostSchemaVersion()).toBe(20);
+    for (const older of [18, 19]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 20 });
+  });
+
+  it("keeps a schema 19 device's permission and what it brought, and lets it change without a new epoch", () => {
+    const target = file();
+    hostDbAt(target, 19);
+    const previous = openSqlite(target);
+    const { identity, controllerId } = legacyDevice(previous);
+    previous.exec(`UPDATE host_controllers SET grant_epoch = 2, preparation = '{"sources":["https://git.example/org"],"capabilities":["read","create-workspace"]}'`);
+    previous.exec("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES ('app-1', '/r', '/r/.git', '1', '1', 1)");
+    previous.prepare("INSERT INTO host_prepared_repositories VALUES (?, 'app-1', 1)").run(controllerId);
+    previous.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    const upgraded = new HostControllers(db, identity);
+    expect(upgraded.grant(controllerId)).toMatchObject({ epoch: 2, repositories: { web: ["read"], "app-1": ["read", "create-workspace"] } });
+    const terms = { sources: ["https://git.example/org", "https://git.example/team"], capabilities: ["read" as const, "create-workspace" as const] };
+    expect(upgraded.allowPreparation(controllerId, terms)).toMatchObject({ epoch: 2, repositories: { "app-1": ["read", "create-workspace"] } });
+    expect(upgraded.withdrawPreparation(controllerId)).toEqual({ ...identity, controllerId, epoch: 2, repositories: { web: ["read"] }, issuedAt: 1 });
   });
 
   it("keeps schema 9 routes usable until a new pass is presented and never changes their generation", () => {

@@ -12,7 +12,11 @@ export interface GitServer {
 }
 
 /** Git's own smart HTTP over loopback, with an optional login or a redirect in front of it. */
-export async function gitServer(root: string, options: { login?: { user: string; password: string }; redirect?: string } = {}): Promise<GitServer> {
+export async function gitServer(root: string, options: {
+  login?: { user: string; password: string }; redirect?: string;
+  /** As GitLab does: an address without `.git` redirects to the one with it. */
+  addsGit?: true;
+} = {}): Promise<GitServer> {
   const backend = path.join(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "git-http-backend" + (process.platform === "win32" ? ".exe" : ""));
   const requests: string[] = [];
   let gate: Promise<void> | null = null;
@@ -22,6 +26,12 @@ export async function gitServer(root: string, options: { login?: { user: string;
     requests.push(`${request.method} ${url.pathname}`);
     if (options.redirect) {
       response.writeHead(302, { Location: options.redirect + request.url });
+      response.end();
+      return;
+    }
+    const bare = /^((?:\/(?!info\/|git-)[^/]+)+?)(?<!\.git)(\/(?:info\/refs|git-upload-pack))$/.exec(url.pathname);
+    if (options.addsGit && bare) {
+      response.writeHead(301, { Location: `http://${request.headers.host}${bare[1]}.git${bare[2]}${url.search}` });
       response.end();
       return;
     }

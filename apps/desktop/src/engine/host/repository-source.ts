@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { localWindowsPath } from "./windows-profile";
@@ -92,13 +92,31 @@ function realFolder(file: string): string | null {
   return null;
 }
 
+/**
+ * Whether a folder holds its own repository. A linked worktree or a submodule
+ * names another folder's, in a `.git` file or its Git folder's `commondir`,
+ * and Git would serve that one instead.
+ */
+function ownsRepository(folder: string): boolean {
+  const dotGit = lstatSync(path.join(folder, ".git"), { throwIfNoEntry: false });
+  if (dotGit && !dotGit.isDirectory()) return false;
+  return !lstatSync(path.join(folder, ...(dotGit ? [".git"] : []), "commondir"), { throwIfNoEntry: false });
+}
+
+/** Whether a repository may be cloned from this address now. */
 export function allowsSource(entries: readonly RepositorySource[], source: RepositorySource): boolean {
   if (source.kind === "file") {
     const folder = realFolder(source.path);
-    return folder !== null && entries.some(entry => {
-      const allowed = entry.kind === "file" ? realFolder(entry.path) : null;
-      return allowed !== null && within(folder, allowed);
-    });
+    if (folder === null || !ownsRepository(folder)) return false;
+  }
+  return coversSource(entries, source);
+}
+
+/** Whether an address is among those allowed, whatever is there now: a disk can be away. */
+export function coversSource(entries: readonly RepositorySource[], source: RepositorySource): boolean {
+  if (source.kind === "file") {
+    const folder = realFolder(source.path) ?? source.path;
+    return entries.some(entry => entry.kind === "file" && within(folder, realFolder(entry.path) ?? entry.path));
   }
   const wanted = plainLast(source.segments);
   return entries.some(entry => {

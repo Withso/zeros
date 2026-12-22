@@ -15,6 +15,7 @@ import { relayIssuer } from "../../../../control-plane/src/remote-hosts/relay-is
 import { accountVault } from "../../../src/cli-vault";
 import { callHostAdmin } from "../../../src/engine/host/admin-channel";
 import { manageBubblewrap } from "../../../src/engine/host/bubblewrap-setting";
+import { HostControllers } from "../../../src/engine/host/controllers";
 import { runInternalHost } from "../../../src/engine/host/internal-launch";
 import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
 import { runRelayHost } from "../../../src/engine/host/relay-host";
@@ -338,6 +339,14 @@ export async function recoveryWorld(route: Route, shared?: { controllerDir: stri
       await expect.poll(() => log.slice(from).includes("Reconnected to Relay."), { timeout: 30_000 }).toBe(true);
     },
     route, hostId, profileId, root, repo, log, controller, service, relay, desktop, sealing, startHost, pair, connect, prepared, inFlight, operate, cards, receipts, lift, worktrees,
+    /** Replaces the device's grant under a new epoch, as the host's administration would. No command does it to a running host. */
+    replaceGrant() {
+      const db = new Database(hostStateDbFile(hostProfileLayout(root)));
+      try {
+        const controllers = new HostControllers(db, { hostId, profileId });
+        return controllers.regrant(controllers.activeControllerIds()[0]!, { repositories: { web: CAPABILITIES } });
+      } finally { db.close(); }
+    },
     admin: (op: Parameters<typeof callHostAdmin>[1]) => callHostAdmin(root, op),
     checkStatus: (id: string) => service.checkStatus(caller, hostId, id) as Promise<Reply & { result?: { state: string } }>,
     retry: (id: string) => service.retry(caller, hostId, id) as Promise<Reply>,

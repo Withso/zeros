@@ -108,14 +108,28 @@ describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)
     w.expectControllerUntouched(work.text, work.chatId);
   });
 
-  it("leaves a write sent under an older grant unknown and dismissible, and runs nothing for it", async () => {
+  it("finishes every write in flight while its owner changes what the device may bring", async () => {
     const w = await world(route);
     const work = await w.prepared();
     const flying = await w.inFlight(work, "claimed");
     const [grant] = (await w.admin({ op: "grants.list" }) as { grants: Array<{ controllerId: string }> }).grants;
-    // Any change to a grant is a new epoch, and the work asked for under the old one no longer stands.
-    expect(await w.admin({ op: "preparation.allow", controllerId: grant!.controllerId, preparation: { sources: ["https://git.example"], capabilities: ["read", "create-workspace"] } }))
-      .toMatchObject({ ok: true, grant: { epoch: 2 } });
+    const { controllerId } = grant!;
+    expect(await w.admin({ op: "preparation.allow", controllerId, preparation: { sources: ["https://git.example"], capabilities: ["read", "create-workspace"] } })).toMatchObject({ ok: true, grant: { epoch: 1 } });
+    expect(await w.admin({ op: "preparation.withdraw", controllerId })).toMatchObject({ ok: true, grant: { epoch: 1 } });
+    w.lift();
+    expect(await flying.replies()).toEqual(kinds.map(() => expect.objectContaining({ ok: true })));
+    await expect.poll(work.effects).toEqual(each(1));
+    expect(w.cards()).toEqual({});
+    const [prompt] = (await w.pending()).filter(request => request.chatId === work.chatId);
+    expect(await w.answer(prompt!)).toMatchObject({ ok: true, result: { answered: true } });
+  });
+
+  it("leaves a write sent under an older grant unknown and dismissible, and runs nothing for it", async () => {
+    const w = await world(route);
+    const work = await w.prepared();
+    const flying = await w.inFlight(work, "claimed");
+    w.cut();
+    expect(w.replaceGrant()).toMatchObject({ epoch: 2 });
     const sent = await flying.replies();
     unanswered(sent);
     const ids = idsOf(sent);

@@ -882,7 +882,7 @@ posixOnly("zeros host pairing review and repositories", () => {
     expect(await on("show")).toMatchObject({ code: 0, out: "No folder is chosen, so no device can bring a repository to this host." });
     expect(await on("folder", path.join(t, "missing"))).toMatchObject({ code: HOST_CLI_EXIT.failed, err: expect.stringMatching(/not a folder/) });
     expect((await on("folder", folder)).code).toBe(0);
-    expect(await allow()).toMatchObject({ code: 0, out: expect.stringMatching(/epoch 2/) });
+    expect(await allow()).toMatchObject({ code: 0, out: expect.stringMatching(/epoch 1/) });
     const opened = openHostProfile({ root: profile });
     try {
       git(t, "clone", "-q", path.join(t, "remote.git"), path.join(folder, "app-1"));
@@ -897,7 +897,7 @@ posixOnly("zeros host pairing review and repositories", () => {
     expect(listed.out).toMatch(/web \([^)]*\); app-1 \(read, create-workspace; brought by this device\) {2}may bring repositories from https:\/\/git\.example\/org, https:\/\/git\.example\/team/);
     expect(JSON.parse((await cli("grants", "list", "--profile", profile, "--json")).out)).toMatchObject({ grants: [{ prepared: ["app-1"], preparation: { capabilities: ["read", "create-workspace"] } }] });
     expect(await on("show", "--json")).toMatchObject({ code: 0, out: JSON.stringify({ folder, usable: true }) });
-    expect(await on("withdraw", issued.controllerId)).toMatchObject({ code: 0, out: expect.stringMatching(/epoch 3/) });
+    expect(await on("withdraw", issued.controllerId)).toMatchObject({ code: 0, out: expect.stringMatching(/epoch 1/) });
     const after = (await cli("grants", "list", "--profile", profile)).out;
     expect(after).not.toMatch(/app-1|may bring/);
     expect(await on("withdraw", randomUUID())).toMatchObject({ code: HOST_CLI_EXIT.failed, err: expect.stringMatching(/No controller/) });
