@@ -75,10 +75,14 @@ export class HostRepositories {
   }
 
   /** What these workspaces made in their shared repository. */
-  namesMadeBy(repositoryId: string, workspaceIds: readonly string[]): Record<RefKind, Set<string>> {
-    const made: Record<RefKind, Set<string>> = { branch: new Set(), tag: new Set(), stash: new Set() };
-    const rows = this.db.prepare("SELECT kind, name, workspace_id FROM host_workspace_refs WHERE repository_id = ?").all(repositoryId) as { kind: RefKind; name: string; workspace_id: string }[];
-    for (const row of rows) if (workspaceIds.includes(row.workspace_id)) made[row.kind].add(row.name);
+  namesMadeBy(repositoryId: string, workspaceIds: readonly string[]): { branch: Map<string, number>; tag: Set<string>; stash: Set<string> } {
+    const made = { branch: new Map<string, number>(), tag: new Set<string>(), stash: new Set<string>() };
+    const rows = this.db.prepare("SELECT kind, name, workspace_id, recorded_at FROM host_workspace_refs WHERE repository_id = ?")
+      .all(repositoryId) as { kind: RefKind; name: string; workspace_id: string; recorded_at: number }[];
+    for (const row of rows) if (workspaceIds.includes(row.workspace_id)) {
+      if (row.kind === "branch") made.branch.set(row.name, row.recorded_at);
+      else made[row.kind].add(row.name);
+    }
     return made;
   }
 
