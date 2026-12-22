@@ -19,6 +19,8 @@ const idsOf = (sent: Sent) => {
   expect(new Set(ids).size).toBe(kinds.length);
   return ids;
 };
+/** A message's own status says it was given to an agent, and stays so however that turn ended. */
+const given = (kind: Kind | undefined, otherwise: string) => kind === "prompt" ? "running" : otherwise;
 const unanswered = (sent: Sent) => expect(sent).toEqual(kinds.map(() => ({ ok: false, reason: "uncertain", operationId: expect.any(String) })));
 const shown = (w: World, ids: string[]) => { const cards = w.cards(); return Object.fromEntries(ids.map((id, at) => [kinds[at], cards[id]?.state])); };
 /** Neither the app's Retry nor asking again runs anything whose receipt the host holds. */
@@ -45,7 +47,7 @@ describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)
     w.lift();
     await w.connect();
     await neverAgain(w, ids);
-    for (const id of ids) await expect.poll(() => w.checkStatus(id)).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    for (const [at, id] of ids.entries()) await expect.poll(() => w.checkStatus(id)).toMatchObject({ ok: true, result: { state: given(kinds[at], "succeeded") } });
     expect(w.cards()).toEqual({});
     expect(w.receipts(ids)).toEqual(ids.map(() => "succeeded"));
     for (const id of ids) expect(await w.resend(id)).toMatchObject({ ok: true, replayed: true });
@@ -73,10 +75,13 @@ describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)
 
     await w.startHost();
     await w.connect();
-    for (const id of ids) expect(await w.checkStatus(id)).toMatchObject({ ok: true, result: { state: "unknown" } });
+    const settled = ids.filter((_, at) => ran && given(kinds[at], "unknown") === "running"), open = ids.filter(id => !settled.includes(id));
+    for (const id of ids) expect(await w.checkStatus(id)).toMatchObject({ ok: true, result: { state: settled.includes(id) ? "running" : "unknown" } });
     const cards = w.cards();
-    for (const id of ids) expect(cards[id]).toMatchObject({ state: "outcome-unknown", duplicateWarning: true });
-    await neverAgain(w, ids);
+    for (const id of open) expect(cards[id]).toMatchObject({ state: "outcome-unknown", duplicateWarning: true });
+    for (const id of settled) expect(cards[id]).toBeUndefined();
+    await neverAgain(w, open);
+    for (const id of settled) expect(await w.retry(id)).toMatchObject({ ok: false, reason: "unknown-operation" });
     for (const id of ids) expect(await w.resend(id)).toMatchObject({ ok: false, reason: "outcome-unknown" });
     expect(work.effects()).toEqual(each(ran));
     expect(w.receipts(ids)).toEqual(ids.map(() => "unknown"));
