@@ -56,7 +56,7 @@ describe("app shell navigation", () => {
   it("replaces the top bar with one always-mounted sidebar, absent on Home and Customize", () => {
     // Bots fills the column with its own list in its own slot, as Settings does with its nav.
     expect(SHELL).toContain(
-      "<AppSidebar hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
+      "<SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
     );
     expect(SHELL).toContain("<BotsSidebarSlot active={botsActive} />");
     expect(SHELL).toContain("sidebarNavActive={settingsActive}");

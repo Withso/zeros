@@ -42,6 +42,7 @@ import {
   ImageIcon,
   PenTool,
   Settings,
+  Users,
 } from "lucide-react";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
 
@@ -100,6 +101,7 @@ import {
   ContextMenuTrigger,
 } from "../shared/ui/primitives/context-menu";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { RemoteShareDialog } from "../features/remote-hosts/remote-share-dialog";
 import { WorkspaceContextMenu } from "../shared/ui/workspace-context-menu";
 import { openWorkspaceInNewShellTab } from "./shell-tabs-store";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
@@ -736,7 +738,8 @@ export function PendingSidebarWorkspaceRow({
 export function SidebarMachineWorkspaceRow({ row, grouped, active, surfaceActive, onOpen }: {
   row: MachineWorkspace; grouped: boolean; active: boolean; surfaceActive: boolean; onOpen(): void;
 }) {
-  return (
+  const [sharing, setSharing] = useState(false);
+  const content = (
     <div data-active={active} className={cn(SIDEBAR_WORKSPACE_ROW_CLS, SIDEBAR_WORKSPACE_TWO_LINE_ROW_CLS,
       grouped ? SIDEBAR_WORKSPACE_GROUPED_INSET_CLS : SIDEBAR_WORKSPACE_FLAT_INSET_CLS)}>
       <Button type="button" variant="ghost" className={SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS}
@@ -751,5 +754,21 @@ export function SidebarMachineWorkspaceRow({ row, grouped, active, surfaceActive
         </span>
       </span>
     </div>
+  );
+  // Only its owner may, and only while its computer can answer.
+  if (!row.mayShare) return content;
+  return (
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{content}</ContextMenuTrigger>
+        <ContextMenuContent className="w-52">
+          <ContextMenuItem disabled={!row.machine.connected} onSelect={() => window.setTimeout(() => setSharing(true), 0)}>
+            <Users />
+            <span>Share…</span>
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      {sharing && <RemoteShareDialog workspaceKey={row.key} name={row.label} machine={row.machine.name} onClose={() => setSharing(false)} />}
+    </>
   );
 }
