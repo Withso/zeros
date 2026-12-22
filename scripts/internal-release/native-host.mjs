@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { spawn as pty } from "node-pty";
+import steps from "./native-steps.json" with { type: "json" };
 
 const require = createRequire(import.meta.url);
 const [phase, runId] = process.argv.slice(2);
@@ -27,6 +28,12 @@ const ps = join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerS
 const shell = windows ? ps : "/bin/sh";
 const prefix = windows ? ["-NoProfile", "-File"] : [];
 export const summary = { ok: false, step: "arguments" };
+
+export function mark(step) {
+  if (!steps.includes(step)) throw Error("Unknown native step");
+  summary.step = step;
+  if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_STEP=" + step + "\n");
+}
 
 function run(file, args, expected = 0, options = {}) {
   const child = spawnSync(file, args, { timeout: 420000, encoding: "utf8", windowsHide: true, ...options });
@@ -59,7 +66,10 @@ function prompt(args, answers) {
     let output = "";
     child.onData(chunk => {
       output += chunk;
-      if (answers.length && output.includes(answers[0][0])) child.write(answers.shift()[1] + "\r");
+      if (answers.length && output.includes(answers[0][0])) {
+        child.write(answers.shift()[1] + "\r");
+        if (args[1] === "init") mark(["stored unlock", "storage consent", "unlock confirmation"][answers.length]);
+      }
     });
     child.onExit(({ exitCode }) => {
       clearTimeout(timer);
@@ -127,20 +137,26 @@ function initialCheckout() {
 export async function terminal(controller, hostId, checkout) {
   let session;
   try {
+    mark("connect");
     session = await wait(async () => {
       const connection = await controller.connect(hostId);
       return connection.ok && connection.session;
     });
+    mark("workspace");
     const created = await session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
-    assert.ok(created.ok);
+    assert.ok(created.ok, created.reason === "notice-unavailable" ? "notice-unavailable" : "workspace refused");
     const dest = { kind: "workspace", hostId, workspaceId: created.result.workspaceId };
+    mark("terminal open");
     const opened = await session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
     assert.ok(opened.ok);
     const { terminalId } = opened.result;
     const data = windows ? "type proof.txt\r" : "cat proof.txt\r";
+    mark("terminal write");
     assert.ok((await session.operate("PTY_WRITE", dest, { terminalId, data })).ok);
+    mark("terminal readback");
     const expected = readFileSync(join(checkout, "proof.txt"), "utf8");
     await wait(async () => (await session.read("PTY_LIST", dest, { terminalId })).result?.output?.includes(expected), 30000);
+    mark("terminal close");
     assert.ok((await session.operate("PTY_KILL", dest, { terminalId })).ok);
     await wait(async () => (await session.read("PTY_LIST", dest)).result?.terminals?.length === 0);
   } finally { controller.shutdown(); }
@@ -178,24 +194,24 @@ export async function prepare(enableRelay) {
   mkdirSync(work, { mode: 0o700 });
   const record = { id, absent: directories.filter(dir => !lstatSync(dir, { throwIfNoEntry: false })) };
   save(record);
-  summary.step = "build";
+  mark("build");
   const first = build();
-  summary.step = "bootstrap";
+  mark("bootstrap");
   const boot = resolve("scripts/internal-release/bootstrap." + (windows ? "ps1" : "sh"));
   assert.match(run(shell, [...prefix, boot, first, join(first, "issuer.pub")]), /^Installed /);
   writeFileSync(join(base, "batch-owner"), id, { flag: "wx", mode: 0o600 });
   record.base = inode(base);
   save(record);
   summary.bootstrap = true;
-  summary.step = "stored unlock";
+  mark("unlock prompt");
   const secret = randomBytes(32).toString("hex");
   await prompt(["host", "init"], [["New host unlock", secret], ["Confirm host unlock", secret], ["Store the unlock key", "y"]]);
   summary.storage = json(join(profile, "unlock-key")).kind;
   if (mac) assert.equal(summary.storage, "keychain");
   if (windows) assert.equal(summary.storage, "dpapi");
-  if (!mac) initialCheckout();
+  if (!mac) { mark("checkout"); initialCheckout(); }
   if (phase === "foreground") {
-    summary.step = "foreground";
+    mark("foreground");
     const child = spawn(node, ["--no-global-search-paths", script, "host", "start", "--profile", profile, "--terminal", "--stored-unlock"],
       { cwd: work, stdio: ["ignore", "pipe", "pipe"] });
     let ready = false;
@@ -207,7 +223,7 @@ export async function prepare(enableRelay) {
       assert.ok(ready);
       const current = status();
       assert.equal(current.pid, child.pid);
-      summary.step = "terminal";
+      mark("terminal");
       await localTerminal(current);
       summary.terminal = true;
     } finally {
@@ -219,11 +235,12 @@ export async function prepare(enableRelay) {
     return;
   }
   const enable = origin => host("service", "enable", ...(windows ? ["--relay", origin] : []), ...(mac ? [] : ["--terminal"]));
-  summary.step = "enable";
+  mark("enable");
   if (windows) {
     await enableRelay({ work, repo, profile, script, secret, enable, serving, terminal });
     summary.terminal = true;
   } else enable();
+  mark("service ready");
   record.before = await serving();
   save(record);
   summary.service = true;
@@ -232,34 +249,37 @@ export async function prepare(enableRelay) {
 
 export async function verify(record = json(state)) {
   checkOwner(record);
-  summary.step = "restored host";
+  mark("restored host");
   const before = phase === "same-session" ? record.before : await serving(record.before);
   if (windows) {
+    mark("relay reentry");
     await wait(() => host("invite", "--reentry").includes("invitation"));
     summary.relay = true;
     return;
   }
   if (mac) {
-    summary.step = "external power assertion";
+    mark("external power assertion");
     assert.match(run("/usr/bin/pmset", ["-g", "batt"]), /AC Power/);
     const child = await wait(() => run("/usr/bin/pgrep", ["-P", String(before.pid), "-x", "caffeinate"]).split("\n")[0]);
     assert.ok(run("/bin/ps", ["-p", child, "-o", "command="]).endsWith("-s -w " + before.pid));
     assert.ok(run("/usr/bin/pmset", ["-g", "assertions"]).split("\n").some(line => line.includes("pid " + child + "(caffeinate)") && line.includes("PreventSystemSleep")));
     summary.power = true;
   } else {
-    summary.step = "host terminal";
+    mark("host terminal");
     await localTerminal(before);
     summary.terminal = true;
   }
-  summary.step = "service update";
+  mark("service update");
   run(launcher, ["update", join(work, "second")]);
+  mark("updated host");
   const second = await serving(before);
   assert.match(cli("build-version"), /version 2$/);
   summary.updated = true;
-  summary.step = "rollback";
+  mark("rollback");
   run(launcher, ["update", join(work, "third")], 1);
   assert.equal(json(join(install, "rejected-build")).version, 3);
   assert.match(cli("build-version"), /version 2$/);
+  mark("restored version");
   await serving(second);
   summary.rolledBack = true;
 }

@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { checked, failed } from "./native-report.mjs";
 
 const [confirm, alias, user, checkout, node, machine] = process.argv.slice(2);
 const id = randomUUID();
 const report = { platform: "ubuntu", ok: false, step: "arguments" };
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
 let cleanup = false, linger = false;
-function remote(command, timeout = 30000) {
+function remote(command, timeout = 30000, json = false) {
   const call = spawnSync("ssh", ["-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oForwardAgent=no",
     "-oConnectTimeout=8", alias, command], { encoding: "utf8", timeout });
-  assert.equal(call.status, 0);
-  return call.stdout.trim();
+  return checked(call, json);
 }
 const guard = () => 'test "$(cat /etc/machine-id)" = ' + machine + ' && ';
 const admin = command => remote(guard() + "sudo -n " + command);
@@ -46,9 +46,7 @@ try {
       " env XDG_RUNTIME_DIR=" + runtime + " DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtime + "/bus PATH=" +
       quote(node.slice(0, node.lastIndexOf("/")) + ":/usr/bin:/bin") + " " + quote(node) +
       " --import tsx scripts/internal-release/native-host.mjs " + verb + " " + id;
-    const summary = JSON.parse(remote(command, 900000));
-    assert.equal(summary.ok, true);
-    return summary;
+    return remote(command, 900000, true);
   };
   report.step = "lingering";
   const initial = admin("sh -c " + quote("if test -e /var/lib/systemd/linger/" + user + "; then echo yes; else echo no; fi"));
@@ -63,6 +61,8 @@ try {
   cleanup = true;
   const prepared = phase("prepare");
   assert.match(prepared.label, /^build\.zeros\.host\.[0-9a-f-]{36}$/);
+  assert.equal(prepared.bootstrap, true);
+  assert.ok(["user-file", "systemd-creds-host", "systemd-creds-tpm2"].includes(prepared.storage));
   report.bootstrap = prepared.bootstrap;
   report.storage = prepared.storage;
   report.step = "reboot";
@@ -78,16 +78,17 @@ try {
   report.beforeLogin = true;
   report.step = "terminal and update";
   const verified = phase("verify");
+  assert.ok(verified.terminal === true && verified.updated === true && verified.rolledBack === true);
   report.terminal = verified.terminal;
   report.updated = verified.updated;
   report.rolledBack = verified.rolledBack;
   report.step = "complete";
   report.ok = true;
-} catch { report.ok = false; }
+} catch (error) { failed(report, error); }
 finally {
   if (cleanup || linger) {
-    try { if (cleanup) phase("cleanup"); report.cleaned = true; } catch { report.cleaned = report.ok = false; }
-    try { if (linger) admin("loginctl disable-linger " + user); } catch { report.cleaned = report.ok = false; }
+    try { if (cleanup) phase("cleanup"); report.cleaned = true; } catch (error) { report.cleaned = false; failed(report, error); }
+    try { if (linger) admin("loginctl disable-linger " + user); } catch (error) { report.cleaned = false; failed(report, error); }
   }
   console.log(JSON.stringify(report));
   if (!report.ok) process.exitCode = 1;

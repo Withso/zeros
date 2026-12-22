@@ -9,6 +9,14 @@ for (const name of ["ubuntu", "mac"]) {
 }
 console.log("Native entry points refuse an unconfirmed machine.");
 
+const progress = spawnSync(process.execPath, ["--input-type=module", "-e", `
+  import { mark } from "./scripts/internal-release/native-host.mjs";
+  mark("terminal readback");
+  try { mark("private /home/someone/identifier"); } catch { process.exitCode = 1; }
+`], { encoding: "utf8", env: { ZEROS_BATCH_ID: "fixture" } });
+assert.equal(progress.status, 1);
+assert.equal(progress.stderr.trim(), "ZEROS_NATIVE_STEP=terminal readback");
+
 if (process.argv[2] === "--foreground") {
   const { mkdtempSync, readdirSync, realpathSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -26,9 +34,11 @@ if (process.argv[2] === "--foreground") {
 }
 
 if (process.platform !== "win32") {
+  const { default: config } = await import("./native.config.mjs");
   const { mkdtempSync, writeFileSync, rmSync, readFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
+  const { dirname, join } = await import("node:path");
   const { tmpdir } = await import("node:os");
+  assert.equal(dirname(config.cacheDir), tmpdir());
   const folder = mkdtempSync(join(tmpdir(), "batch-control-"));
   try {
     const driver = join(folder, "session");
@@ -51,6 +61,34 @@ esac
       assert.equal(summary.cleaned, true);
       assert.equal(readFileSync(log, "utf8"), "prepare\ncycle\n" + (after === 2 ? "verify\n" : "") + "cleanup\n");
     }
-    console.log("Session driver fixture checked transition evidence and cleanup.");
+    const ssh = join(folder, "ssh");
+    writeFileSync(ssh, `#!/bin/sh
+case "$*" in
+  *systemd-detect-virt*) echo 00000000-0000-0000-0000-000000000000 ;;
+  *"id -u "*) echo 1001 ;;
+  *"systemd/linger"*) echo yes ;;
+  *"test -S "*|*"show-user "*) exit 0 ;;
+  *"cleanup"*) echo '{"ok":true}' ;;
+  *"prepare"*)
+    echo 'private /home/someone/identifier' >&2
+    echo '{"ok":false,"step":"'"$FAIL"'","label":"private"}'
+    exit 17 ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+    for (const [platform, args] of [
+      ["mac", ["--disposable-mac", ssh]],
+      ["ubuntu", ["--reboot-disposable-ubuntu", "test", "guest", "/repo", "/node", "0".repeat(32)]],
+    ]) {
+      for (const step of ["terminal readback", "private /home/someone/identifier"]) {
+        const result = spawnSync(process.execPath, ["scripts/internal-release/native-" + platform + ".mjs", ...args],
+          { encoding: "utf8", env: { PATH: folder, FAIL: step }, timeout: 5000 });
+        assert.equal(result.status, 1);
+        assert.equal(result.stderr, "");
+        assert.deepEqual(JSON.parse(result.stdout), { platform, ok: false, step: "prepare", cleaned: true,
+          exitCode: 17, lastStep: step === "terminal readback" ? step : "prepare" });
+      }
+    }
+    console.log("Session driver fixture checked transition evidence, redacted failures and cleanup.");
   } finally { rmSync(folder, { recursive: true, force: true }); }
 }

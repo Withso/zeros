@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { checked, failed } from "./native-report.mjs";
 
 const [confirmation, driver] = process.argv.slice(2);
 const id = randomUUID();
@@ -12,10 +13,7 @@ function run(verb) {
     ? spawnSync(driver, [verb, id], { timeout: 900000, encoding: "utf8" })
     : spawnSync(process.execPath, ["--import", "tsx", "scripts/internal-release/native-host.mjs", verb, id],
       { timeout: 900000, encoding: "utf8" });
-  assert.equal(result.status, 0);
-  const data = JSON.parse(result.stdout);
-  assert.equal(data.ok, true);
-  return data;
+  return checked(result);
 }
 try {
   assert.equal(confirmation, "--disposable-mac");
@@ -25,6 +23,7 @@ try {
   cleanup = true;
   const prepared = run("prepare");
   assert.equal(prepared.storage, "keychain");
+  assert.ok(prepared.bootstrap === true && prepared.service === true);
   report.bootstrap = prepared.bootstrap;
   report.launchAgent = prepared.service;
   report.signIn = "unverified";
@@ -36,15 +35,16 @@ try {
   }
   report.step = "power and update";
   const verified = run(driver ? "verify" : "same-session");
+  assert.ok(verified.power === true && verified.updated === true && verified.rolledBack === true);
   report.power = verified.power;
   report.updated = verified.updated;
   report.rolledBack = verified.rolledBack;
   report.ok = true;
   report.step = "complete";
-} catch { report.ok = false; }
+} catch (error) { failed(report, error); }
 finally {
   if (cleanup) {
-    try { run("cleanup"); report.cleaned = true; } catch { report.cleaned = report.ok = false; }
+    try { run("cleanup"); report.cleaned = true; } catch (error) { report.cleaned = false; failed(report, error); }
   }
   console.log(JSON.stringify(report));
   if (!report.ok) process.exitCode = 1;

@@ -26,6 +26,28 @@ function Invoke-Cycle([string]$Action) {
   if ($Action -eq 'SignIn') { Wait-Batch { @(Get-Desktop).Count -eq 1 } }
   else { Wait-Batch { @(Get-Desktop).Count -eq 0 } }
 }
+function Get-TestFailure {
+  $report.exitCode = $null
+  $report.lastStep = 'test startup'
+  if ($child.HasExited) { $report.exitCode = $child.ExitCode }
+  # Only copy trusted labels. The test output may contain account names, paths or session data.
+  $steps = Get-Content -LiteralPath "$PSScriptRoot\native-steps.json" -Raw | ConvertFrom-Json
+  foreach ($stream in @($out, $err)) {
+    if (!$stream -or !$stream.Wait(3000)) { continue }
+    foreach ($line in $stream.Result -split '\r?\n') {
+      if ($line -cmatch '^ZEROS_NATIVE_STEP=([a-z ]{1,40})$' -and $steps -ccontains $Matches[1]) {
+        $report.lastStep = $Matches[1]
+      }
+    }
+    if ($stream.Result -cmatch '\b(EACCES|EPERM|EROFS|ENOENT|ENOSPC|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ETIMEDOUT)\b') {
+      $report.reason = $Matches[1]
+    } elseif (!$report.reason -and $stream.Result -match 'timeout|timed out|deadline') {
+      $report.reason = 'timeout'
+    } elseif (!$report.reason -and $stream.Result -match 'AssertionError') {
+      $report.reason = 'assertion'
+    }
+  }
+}
 function Owned-Task {
   Get-ScheduledTask -ErrorAction Stop | Where-Object {
     $_.TaskName -match '^build\.zeros\.host\.[a-f0-9-]{36}$' -and
@@ -55,7 +77,7 @@ try {
   if (!$profile -or $profile -eq $env:USERPROFILE) { throw 'wrong profile' }
   $report.step = 'bootstrap, DPAPI, Relay and terminal'
   $signal = Join-Path $profile ".session-$id"
-  $start = [Diagnostics.ProcessStartInfo]::new($node, '"'+$test+'" run --configLoader runner --config scripts/internal-release/native.config.mjs')
+  $start = [Diagnostics.ProcessStartInfo]::new($node, '"'+$test+'" run --configLoader runner --disableConsoleIntercept --no-color --config scripts/internal-release/native.config.mjs')
   $start.WorkingDirectory = $root
   $start.UseShellExecute = $false
   $start.UserName = $name
@@ -78,12 +100,15 @@ try {
   $start.EnvironmentVariables['LOCALAPPDATA'] = "$profile\AppData\Local"
   $start.EnvironmentVariables['TEMP'] = "$profile\AppData\Local\Temp"
   $start.EnvironmentVariables['TMP'] = $start.EnvironmentVariables['TEMP']
+  $start.EnvironmentVariables['TSX_DISABLE_CACHE'] = '1'
   $start.EnvironmentVariables['ZEROS_BATCH_ID'] = $id
   $child = [Diagnostics.Process]::Start($start)
   $out = $child.StandardOutput.ReadToEndAsync()
   $err = $child.StandardError.ReadToEndAsync()
   Wait-Batch { $child.HasExited -or [IO.File]::Exists("$signal.ready") } 720
-  if ($child.HasExited -or $child.SessionId -eq (Get-Desktop)) { throw 'session owner' }
+  if ($child.HasExited) { throw 'test exited' }
+  $report.step = 'verify logon task'
+  if ($child.SessionId -eq (Get-Desktop)) { throw 'session owner' }
   $task = @(Owned-Task)
   if ($task.Count -ne 1 -or $task[0].TaskName -ne [IO.File]::ReadAllText("$signal.ready")) { throw 'task' }
   $last = ($task[0] | Get-ScheduledTaskInfo).LastRunTime
@@ -93,6 +118,7 @@ try {
   Invoke-Cycle 'SignIn'
   Wait-Batch { ($task[0] | Get-ScheduledTaskInfo).LastRunTime -gt $last }
   $report.logonTask = $true
+  $report.step = 'verify restored host'
   [IO.File]::WriteAllText("$signal.returned", 'yes')
   if (!$child.WaitForExit(300000) -or $child.ExitCode -ne 0) { throw 'relay' }
   $report.relay = $true
@@ -120,6 +146,9 @@ finally {
     try { Remove-LocalUser -SID $user.SID } catch { $clean = $false }
     $report.cleaned = $clean
     if (!$clean) { $report.ok = $false }
+  }
+  if (!$report.ok -and $child) {
+    try { Get-TestFailure } catch { $report.reason = 'diagnostics unavailable' }
   }
   [Console]::WriteLine(($report | ConvertTo-Json -Compress))
 }

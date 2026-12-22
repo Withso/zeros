@@ -4,6 +4,8 @@ Only run these checks on designated test machines. Use a clean account without a
 
 Each controller prints one JSON object and exits nonzero on a failed check or cleanup. Keep the controller outside any session being ended. A local process cannot survive its own OS reboot or desktop logout. The guest helper refuses to adopt an existing installation. Cleanup checks the run ID and installation identity before disabling the service, removing the stored key and deleting the test tree. If connectivity is lost, restore access to that same guest before cleaning up. The run-specific home directory is named `.batch-<id>`. The guest cleanup command is `node --import tsx scripts/internal-release/native-host.mjs cleanup <id>` in the original account.
 
+On failure, `step` identifies the controller phase. For a child failure, `exitCode` is the child status (null if unavailable) and `lastStep` is the last recognized checkpoint. Windows may also include a fixed error category. Share only the JSON summary. Raw test output can include local paths and identifiers.
+
 ## Ubuntu
 
 **This requests a real reboot.** Run the controller from a separate machine. Provide a preconfigured SSH alias for an administrator with noninteractive sudo and a pinned host key, a different unprivileged disposable account with no sessions, the guest checkout and Node executable, and the expected guest machine ID. The guest needs systemd, loginctl, a writable user manager and the [Linux terminal prerequisites](../../apps/desktop/src/engine/host/terminal-proof.md). The checkout and builder must be available to the test user after reboot.
@@ -26,7 +28,7 @@ The local run checks the LaunchAgent, the host PID’s caffeinate process and po
 
 ## Windows
 
-Use 64-bit Windows PowerShell as an administrator in a persistent controller session on a disposable Windows machine with ConPTY, Git for Windows and a checkout and runtime accessible to ordinary users. The controller account creates and removes the test user. Bootstrap, DPAPI, the scheduled task and all host operations run in the new standard account.
+Use 64-bit Windows PowerShell as an administrator in a persistent controller session on a disposable Windows machine with ConPTY, Git for Windows and a checkout and runtime accessible to ordinary users. The controller account creates and removes the test user. Bootstrap, DPAPI, the scheduled task and all host operations run in the new standard account. The checkout may be read-only. Ensure the account can read the dependencies themselves, including the targets of any links. The runner uses a private temporary Vite cache and disables tsx caching.
 
 ```powershell
 & .\scripts\internal-release\native-windows.ps1 -DisposableWindows -SessionDriver $AbsoluteLabDriver
