@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CheckoutRefused, CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { runGitRead } from "../git/git-exec";
@@ -13,10 +13,14 @@ type Checkout = { nativeWorkspaceId: string; path: string; admin: string; rebasi
 function simpleRebase(admin: string) {
   const dir = join(admin, "rebase-merge");
   if (["update-refs", "autostash", "strategy", "strategy_opts"].some(name => lstatSync(join(dir, name), { throwIfNoEntry: false }))) return false;
-  const file = join(dir, "git-rebase-todo");
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  return stat?.isFile() && stat.size <= 1024 * 1024 && readFileSync(file, "utf8").split("\n")
-    .every(line => !line.trim() || /^pick (?:[0-9a-f]{40}|[0-9a-f]{64})(?: |$)/.test(line));
+  let file: number;
+  // What is checked is what is read. Windows has neither flag.
+  try { file = openSync(join(dir, "git-rebase-todo"), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch { return false; }
+  try {
+    const stat = fstatSync(file);
+    return stat.isFile() && stat.size <= 1024 * 1024 && readFileSync(file, "utf8").split("\n")
+      .every(line => !line.trim() || /^pick (?:[0-9a-f]{40}|[0-9a-f]{64})(?: |$)/.test(line));
+  } finally { closeSync(file); }
 }
 
 export async function unpublished(root: string, range: string, publisher: boolean) {
