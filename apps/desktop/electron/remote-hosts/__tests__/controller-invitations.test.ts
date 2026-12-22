@@ -321,3 +321,20 @@ it("destroys the pending proof when the owner refuses a comparison", async () =>
   expect(c.controller.pendingRelayPairings()).toEqual([]);
   expect(proofs(c.dir)).toHaveLength(0);
 });
+
+it("deletes a suspended proof on deadline even if the person leaves Machines closed", async () => {
+  const c = await setup();
+  const pairing = c.controller.pairRelay(c.input);
+  const offer = await c.confirm();
+  c.controller.shutdown();
+  expect(await pairing).toMatchObject({ reason: "approval-unknown" });
+  vi.useFakeTimers();
+  try {
+    const next = c.boot();
+    vi.advanceTimersByTime(offer.deadline - Date.now() - 1);
+    expect(proofs(c.dir)).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(proofs(c.dir)).toHaveLength(0);
+    expect(next.pendingRelayPairings()).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});

@@ -28,6 +28,8 @@ const DirectHostSchema = z.object({
   lastSeen: time.nullable(),
   repositoryLabels: z.record(z.string(), label),
   connected: z.boolean(),
+  savesHistory: z.literal(true).optional(),
+  reconnects: z.literal(true).optional(),
   state: z.string().nullable(),
   retryAt: time.optional(),
   grant: GrantSchema,

@@ -6,40 +6,48 @@ import {
 } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
-import { connectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
+import { AddMachine, ForgetMachine, machineName } from "./machine-pairing";
+import { connectMachine, disconnectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
 import { SettingsAddRow, SettingsGroup, SettingsRow } from "./settings-ui";
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
 
-function MachineRow({ machine }: { machine: RemoteMachine }) {
-  const [connecting, setConnecting] = useState(false);
-  const connect = async () => {
-    setConnecting(true);
+function MachineRow({ machine, onForget }: { machine: RemoteMachine; onForget(): void }) {
+  const [busy, setBusy] = useState(false);
+  const name = machineName(machine.name);
+  const disconnect = async () => {
+    setBusy(true);
     try {
-      await connectMachine(machine);
+      const result = await disconnectMachine(machine);
+      if (result && !result.ok) toast.error("Couldn’t save the change. Try Disconnect again.");
+    } catch {
+      toast.error("Couldn’t disconnect this machine.");
     } finally {
-      setConnecting(false);
+      setBusy(false);
     }
   };
   return (
     <SettingsRow
       leading={<Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />}
-      label={machine.name}
+      label={<bdi>{name}</bdi>}
       hint={machine.connected ? "Online" : "Offline"}
     >
-      {!machine.connected && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton size="inline" label={`More actions for ${machine.name}`} disabled={connecting}>
-              <Ellipsis />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => void connect().catch(() => {})}>Connect</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton size="inline" label={`More actions for ${name}`} disabled={busy}>
+            <Ellipsis />
+          </IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {!machine.connected && <DropdownMenuItem onSelect={() => {
+            setBusy(true);
+            void connectMachine(machine).catch(() => toast.error("Couldn’t connect to this machine.")).finally(() => setBusy(false));
+          }}>Connect</DropdownMenuItem>}
+          {(machine.connected || machine.reconnects) && <DropdownMenuItem onSelect={() => void disconnect()}>Disconnect</DropdownMenuItem>}
+          <DropdownMenuItem variant="destructive" onSelect={onForget}>Forget</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </SettingsRow>
   );
 }
@@ -47,6 +55,8 @@ function MachineRow({ machine }: { machine: RemoteMachine }) {
 export function MachinesPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const { engine, saving } = useQuitConfirmPreference(surfaceActive);
   const machines = useRemoteMachines();
+  const [dialog, setDialog] = useState<"add" | RemoteMachine | null>(null);
+  const close = () => setDialog(null);
   return (
     <>
       {engine && (
@@ -72,9 +82,12 @@ export function MachinesPanel({ surfaceActive = true }: { surfaceActive?: boolea
         </SettingsGroup>
       )}
       <SettingsGroup title="Machines" aria-label="Machines">
-        {machines.map(machine => <MachineRow key={machine.pairing} machine={machine} />)}
-        <SettingsAddRow label="Add machine" disabled onClick={() => {}} />
+        {machines.map(machine => <MachineRow key={machine.pairing} machine={machine} onForget={() => setDialog(machine)} />)}
+        <SettingsAddRow label="Add machine" onClick={() => setDialog("add")} />
       </SettingsGroup>
+      {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
+      {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
+        <ForgetMachine machine={dialog} onClose={close} />}
     </>
   );
 }
