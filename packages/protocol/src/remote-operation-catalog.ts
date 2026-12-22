@@ -50,6 +50,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'git.continue': 2,
   /** Rebase as well as merge, cherry-pick and revert. */
   'git.abort': 2,
+  /** `modeId` and `modelId`, so a waiting message keeps the ones it was sent with. */
+  AGENT_PROMPT: 2,
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */
   'git.branches': 2,
   'git.tagList': 2,
