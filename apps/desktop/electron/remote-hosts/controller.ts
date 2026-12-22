@@ -12,6 +12,7 @@ import {
   RemoteEventCursorSchema,
   canonicalRemoteJson,
   canonicalRemoteOperationInput,
+  remoteHostOperationPermission,
   remoteOperationCapability,
   type RemoteCapability,
   type RemoteDestination,
@@ -52,6 +53,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
+import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
@@ -426,6 +428,8 @@ const OPERATION_RESULTS = {
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelResultSchema,
   AGENT_SET_MODE: RemoteAgentSetModeResultSchema,
   AGENT_SET_MODEL: RemoteAgentSetModelResultSchema,
+  "repository.prepare": RepositoryPrepareResultSchema,
+  "repository.cancelPrepare": RepositoryCancelPrepareResultSchema,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -1412,6 +1416,13 @@ export class RemoteHostController {
       (carrier === undefined || paired.carrier === carrier);
   }
 
+  /** @internal The host's current grant as its session last confirmed it. A record that can't be kept is confirmed again at the next Connect. */
+  rememberGrant(hostId: string, grant: RemoteGrantSummary): void {
+    try {
+      this.deps.store.seen(hostId, { lastSeen: this.now(), grant });
+    } catch { /* as above */ }
+  }
+
   // ── Workspaces the host showed ─────────────────────────
 
   /** @internal */
@@ -1612,10 +1623,11 @@ export function remoteLocalRefusal(input: {
   const parsed = RemoteDestinationSchema.safeParse(input.destination);
   if (!parsed.success) return "invalid-request";
   if (parsed.data.hostId !== principal.hostId) return "wrong-host";
+  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && !input.required ? null : "invalid-request";
   const capability = remoteOperationCapability(input.operation);
   if (!capability || (input.required && capability !== input.required)) return "unknown-operation";
   // A repository destination only ever creates a workspace; every other operation names a workspace.
-  if ((capability === "create-workspace") !== (parsed.data.kind === "repository")) return "invalid-request";
+  if (parsed.data.kind === "host" || (capability === "create-workspace") !== (parsed.data.kind === "repository")) return "invalid-request";
   const repositoryId = parsed.data.kind === "repository" ? parsed.data.repositoryId : input.repositoryOf(parsed.data.workspaceId);
   if (repositoryId === undefined) return "unknown-workspace";
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
@@ -1656,6 +1668,10 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "PTY_KILL": {
       const id = (params as { terminalId?: string } | undefined)?.terminalId;
       return id ? (result as { terminalId?: string }).terminalId === id : Object.hasOwn(result as object, "terminals");
+    }
+    case "repository.prepare": {
+      const chosen = (params as { repositoryId?: string }).repositoryId;
+      return chosen === undefined || (result as { repositoryId?: string }).repositoryId === chosen;
     }
     case "git.merge": {
       const report = result as { state: string; sha: string; paths?: string[]; truncated?: boolean };
@@ -1800,20 +1816,23 @@ export class RemoteHostSession {
   private transcriptBindingAccepted = false;
   /** Likewise: the host answers `relay.recoveryPass` on this connection. */
   private relayRecoveryAccepted = false;
+  /** Likewise: this controller may bring repositories to the host. */
+  private repositoryPreparationAccepted = false;
+  private granted: RemoteGrantSummary;
 
   constructor(
     private readonly controller: RemoteHostController,
     readonly host: PairedHost,
     private readonly link: FrameLink,
     readonly principal: RemotePrincipal,
-    readonly grant: RemoteGrantSummary,
+    grant: RemoteGrantSummary,
     private readonly transcript: string,
     /** The host run the signed challenge named; every cursor must be from it. */
     readonly bootId: string,
     private readonly options: RemoteHostSessionOptions,
   ) {
     deepFreeze(principal);
-    deepFreeze(grant);
+    this.granted = deepFreeze(grant);
     this.ended = link.done.then(async () => this.accessEnded ??
       (this.deliveryFailed ? { state: "unreachable" as const, cause: "delivery-failed" } : remoteHostStateOf(await link.connection.ended, { paired: true })));
     link.attach(frame => this.claim(frame));
@@ -1821,6 +1840,24 @@ export class RemoteHostSession {
 
   get closed(): boolean {
     return this.link.closed;
+  }
+
+  /** What the host confirmed for this grant epoch: at admission, then each repository it answered `ready` for. */
+  get grant(): RemoteGrantSummary {
+    return this.granted;
+  }
+
+  /**
+   * Access that came with a repository moves no grant epoch, so the welcome
+   * this connection was admitted with doesn't name it. Taken only from the
+   * host's own answer to this controller, for the epoch it was asked under.
+   */
+  private learnPrepared(request: Readonly<RemoteOperationRequest>, result: unknown): void {
+    const prepared = result as z.infer<typeof RepositoryPrepareResultSchema>;
+    if (request.operation !== "repository.prepare" || prepared.state !== "ready" || request.principal.grantEpoch !== this.granted.grantEpoch ||
+        Object.hasOwn(this.granted.repositories, prepared.repositoryId)) return;
+    this.granted = deepFreeze({ ...this.granted, repositories: { ...this.granted.repositories, [prepared.repositoryId]: [...prepared.capabilities] } });
+    this.controller.rememberGrant(this.host.hostId, this.granted);
   }
 
   /**
@@ -2070,6 +2107,7 @@ export class RemoteHostSession {
     this.agentSessionsAccepted = answer.data.accepted.includes("agent-sessions");
     this.transcriptBindingAccepted = answer.data.accepted.includes("transcript-binding");
     this.relayRecoveryAccepted = answer.data.accepted.includes("relay-recovery");
+    this.repositoryPreparationAccepted = answer.data.accepted.includes("repository-preparation");
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
@@ -2113,6 +2151,7 @@ export class RemoteHostSession {
       ...(required ? { required } : {}),
     });
     if (reason) return refuse(reason);
+    if (remoteHostOperationPermission(operation) && !this.repositoryPreparationAccepted) return refuse("not-available");
     // Status and retry carry the original parameters, but only this connection's acceptance counts.
     return AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions ? refuse("not-available") : null;
   }
@@ -2257,6 +2296,7 @@ export class RemoteHostSession {
       // A success without its result, or about another id, is no conclusion: the send stays uncertain.
       if (!parsed.success || !answersRequest(operation, request.destination, params, parsed.data)) return this.malformed() ?? uncertain;
       this.controller.settleSend(operationId);
+      if (this.options.alive()) this.learnPrepared(request, parsed.data);
       if (operation === "workspace.create" && this.options.alive())
         await this.learnCreated(request, parsed.data, result.replayed || this.controller.listRevision(this.host.hostId) !== listed);
       return { ok: true, result: parsed.data, ...(result.replayed ? { replayed: true as const } : {}), operationId };
@@ -2339,6 +2379,7 @@ export class RemoteHostSession {
     send.applied = lookup;
     if (status.state === "succeeded" || status.state === "failed") {
       this.controller.settleSend(operationId);
+      if (status.state === "succeeded" && this.options.alive()) this.learnPrepared(request, status.result);
       if (status.state === "succeeded" && operation === "workspace.create" && this.options.alive())
         await this.learnCreated(request, status.result, true);
     } else if (status.state === "unconfirmed" && RECEIPT_HELD.has(send.status)) {
