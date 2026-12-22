@@ -61,6 +61,8 @@ export interface RemoteHostView {
   pairing: string;
   /** Its chats are kept on this device. */
   savesHistory?: true;
+  /** Its organization doesn't let its chats be kept on this device. */
+  historyProhibited?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
 }
@@ -105,6 +107,7 @@ type HistoryChat = { hostId: string; workspaceId: string; chatId: string };
 export type RemoteHistoryAction =
   | { do: "keep"; on: boolean }
   | { do: "clear" }
+  | { do: "state" }
   | ({ do: "read" } & HistoryChat)
   | ({ do: "save"; accessRevision: string; bindingGeneration: number; page: RemoteSavedPage } & HistoryChat);
 
@@ -195,6 +198,9 @@ const UncertainSendSchema = z.object({
 const UncertainListSchema = z.object({ sends: z.array(UncertainSendSchema), unreadable: count, pairing: z.string().min(1) }).strict();
 export type RemoteUncertainSend = z.infer<typeof UncertainSendSchema>;
 export type RemoteUncertainStatus = RemoteUncertainSend["status"];
+
+const OfflineChatsSchema = z.object({ on: z.boolean(), count, bytes: count }).strict();
+export type OfflineChats = z.infer<typeof OfflineChatsSchema>;
 
 const READ_RESULTS = {
   ...remoteHistoryResults,
@@ -437,6 +443,27 @@ export class RemoteHostBridge implements RemoteRouter {
     this.transcripts.forget(hostId);
   }
 
+  /** Whether chats are kept on this device, and what is. */
+  async offlineChats(): Promise<OfflineChats | null> {
+    return this.history({ do: "state" }, answer => OfflineChatsSchema.safeParse(answer).data ?? null);
+  }
+
+  /** Off also removes what was kept. */
+  async keepChats(on: boolean): Promise<boolean> {
+    return !!await this.history({ do: "keep", on }, () => true);
+  }
+
+  async clearSavedChats(): Promise<boolean> {
+    return !!await this.history({ do: "clear" }, () => true);
+  }
+
+  private async history<T>(action: RemoteHistoryAction, take: (result: unknown) => T): Promise<T | null> {
+    if (!this.live()) return null;
+    const { epoch } = this;
+    const answer = await this.deps.commands.history(action).catch(() => null);
+    return answer?.ok && this.live() && this.epoch === epoch ? take(answer.result) : null;
+  }
+
   /** A chat as this device last saw it. Null when nothing is kept of it, or it may not be shown now. */
   async savedMessages(chatKey: string): Promise<AgentMessage[] | null> {
     const { target, chatId } = chatTarget(chatKey);
@@ -509,7 +536,11 @@ export class RemoteHostBridge implements RemoteRouter {
     for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {
       const before = this.hosts.get(hostId);
       const after = next.get(hostId);
-      if (sameAccess(before, after)) continue;
+      if (sameAccess(before, after)) {
+        // What is open now is kept too, not only what is read next.
+        if (after?.savesHistory && !before?.savesHistory && after.connected) back.push(hostId);
+        continue;
+      }
       this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
       changed.push(hostId);
       if (after?.connected) back.push(hostId);

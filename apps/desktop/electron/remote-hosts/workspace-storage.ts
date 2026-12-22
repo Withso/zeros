@@ -167,6 +167,8 @@ export interface StoredHistoryCache extends DeviceHistoryCache {
   keep(on: boolean): void;
   /** Removes what is too old, or what turning it off left behind. */
   tidy(): void;
+  /** The files kept for an owner. Needs no keychain. */
+  usage(owner: HistoryOwner): { count: number; bytes: number };
   read(scope: WorkspaceScope): Promise<SavedPage | null>;
   store(scope: WorkspaceScope, page: SavedPage, options?: { openUntil?: number }): Promise<void>;
   /** The host still allows a page already saved. */
@@ -437,6 +439,11 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     }),
     tidy: () => changeHistory(() => kept() ? trim() : removeAll(HISTORY)),
     clear: owner => changeHistory(() => removeAll(historyPrefix(root, owner))),
+    usage: owner => {
+      const prefix = historyPrefix(root, owner);
+      const sizes = readdirSync(root).filter(name => name.startsWith(prefix) && historyName.test(name)).map(name => lstatSync(path.join(root, name)).size);
+      return { count: sizes.length, bytes: sizes.reduce((sum, size) => sum + size, 0) };
+    },
     saved: owner => protect(async () => {
       if (!kept()) return [];
       changeHistory(() => trim());

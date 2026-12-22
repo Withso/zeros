@@ -81,7 +81,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects">;
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "historyProhibited">;
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 const machineListeners = new Set<() => void>();
@@ -121,7 +121,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     hostsChanged(hosts) {
       if (activeRemoteHostBridge() !== bridge) return;
       machines = [...hosts].filter(host => host.carrier !== "local")
-        .map(({ hostId, pairing, name, connected, reconnects }) => ({ hostId, pairing, name, connected, ...(reconnects && { reconnects }) }));
+        .map(({ hostId, pairing, name, connected, reconnects, historyProhibited }) =>
+          ({ hostId, pairing, name, connected, ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }) }));
       for (const listener of machineListeners) listener();
     },
   });

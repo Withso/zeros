@@ -5,7 +5,7 @@
 // or dismiss an uncertain send by id; it never sees a send's parameters.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, rmSync } from "node:fs";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
@@ -229,6 +229,24 @@ describe("chats kept on this device", () => {
     expect(restarted.keepHistory(OWNER, false)).toEqual({ ok: true });
     expect(files(world)).toEqual([]);
     expect(await restarted.savedHistory(OWNER, world.chat)).toEqual({ ok: false, reason: "not-available" });
+  });
+
+  it("says whether chats are kept, how many and how large, and what an organization forbids", async () => {
+    const world = await kept(), { service, update, tell } = world;
+    expect(service.historyState(SECOND)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: false, count: 0, bytes: 0 } });
+    service.keepHistory(OWNER, true);
+    await world.save();
+    const [file] = files(world);
+    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: true, count: 1, bytes: statSync(`${world.c.profile.root}/${file}`).size } });
+    expect(service.clearHistory(OWNER)).toEqual({ ok: true });
+    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: true, count: 0, bytes: 0 } });
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("historyProhibited");
+    await update(permissions, { ...allowed, offlineHistory: "prohibited" });
+    tell();
+    await until(() => !!service.hosts(OWNER).hosts[0]!.historyProhibited, "the organization's rule");
+    service.keepHistory(OWNER, false);
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ historyProhibited: true });
   });
 
   it("saves what the window read, and gives it back under the same ids once the computer is away", async () => {

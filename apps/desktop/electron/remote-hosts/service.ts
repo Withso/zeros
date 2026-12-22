@@ -63,6 +63,8 @@ export interface RemoteHostView {
   pairing: string;
   /** Its chats are kept on this device: the person turned that on, and no organization forbids it. */
   savesHistory?: true;
+  /** Its organization doesn't let its chats be kept on this device. */
+  historyProhibited?: true;
   /** The app connects it by itself at the next start. */
   reconnects?: true;
 }
@@ -434,6 +436,16 @@ export class RemoteHostsService {
     const done = this.history.keep(on);
     this.publish();
     return done ? { ok: true } : refuse("unavailable");
+  }
+
+  historyState(caller: RemoteHostsCaller): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    try {
+      return { ok: true, result: this.history.state() };
+    } catch {
+      return refuse("unavailable");
+    }
   }
 
   clearHistory(caller: RemoteHostsCaller): RemoteCallResult {
@@ -943,6 +955,7 @@ export class RemoteHostsService {
         },
         pairing: pairingRevision(host),
         ...(this.history.savesFor(host.hostId) && { savesHistory: true as const }),
+        ...(this.history.prohibits(host.hostId) && { historyProhibited: true as const }),
         ...(reconnects.includes(host.pairingAlias) && { reconnects: true as const }),
       };
     });
@@ -1157,9 +1170,9 @@ export class RemoteHostsService {
 
   private async accessMoved(hostId: string, access: Pick<RemoteAccessFrame, "changed" | "removed"> | RemoteAccessFrame): Promise<void> {
     if ("machine" in access) {
-      const saved = this.history.savesFor(hostId);
+      const prohibited = this.history.prohibits(hostId);
       this.history.access(hostId, access);
-      if (saved !== this.history.savesFor(hostId)) this.publish();
+      if (prohibited !== this.history.prohibits(hostId)) this.publish();
     }
     const { removed } = access, changed = access.changed.map(row => row.workspaceId);
     if (!changed.length && !removed.length) return;

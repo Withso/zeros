@@ -8,6 +8,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { connectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
+import { OfflineChats } from "./offline-chats";
 import { SettingsAddRow, SettingsGroup, SettingsRow } from "./settings-ui";
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
@@ -75,6 +76,7 @@ export function MachinesPanel({ surfaceActive = true }: { surfaceActive?: boolea
         {machines.map(machine => <MachineRow key={machine.pairing} machine={machine} />)}
         <SettingsAddRow label="Add machine" disabled onClick={() => {}} />
       </SettingsGroup>
+      <OfflineChats surfaceActive={surfaceActive} />
     </>
   );
 }

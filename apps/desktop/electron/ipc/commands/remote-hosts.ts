@@ -316,6 +316,7 @@ const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, actio
 const HistoryArgs = z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("keep"), on: z.boolean() }),
   z.strictObject({ do: z.literal("clear") }),
+  z.strictObject({ do: z.literal("state") }),
   z.strictObject({ do: z.literal("read"), ...WorkspaceArgs.shape, chatId: uuid }),
   z.strictObject({
     do: z.literal("save"), ...WorkspaceArgs.shape, chatId: uuid,
@@ -425,6 +426,7 @@ export const remoteHostsHistory: CommandHandler = (args, event) => {
   const action = parsed(HistoryArgs, args), caller = callerOf(event);
   if (action.do === "keep") return service.keepHistory(caller, action.on);
   if (action.do === "clear") return service.clearHistory(caller);
+  if (action.do === "state") return service.historyState(caller);
   const { do: kind, hostId, workspaceId, chatId } = action, chat = { hostId, workspaceId, chatId };
   return kind === "read" ? service.savedHistory(caller, chat) : service.saveHistory(caller, chat, action, action.page);
 };

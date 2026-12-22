@@ -63,8 +63,19 @@ export class SavedHistory {
     return this.settled();
   }
 
+  state(): { on: boolean; count: number; bytes: number } {
+    const accountId = this.deps.account();
+    const usage = accountId === undefined ? undefined : this.deps.cache()?.usage({ accountId });
+    return { on: this.on, count: 0, bytes: 0, ...usage };
+  }
+
+  /** As its organization last said. */
+  prohibits(hostId: string): boolean {
+    return !!this.hosts.get(hostId)?.prohibited;
+  }
+
   savesFor(hostId: string): boolean {
-    return this.on && !this.hosts.get(hostId)?.prohibited;
+    return this.on && !this.prohibits(hostId);
   }
 
   /** Before the host says anything on a new connection. */
