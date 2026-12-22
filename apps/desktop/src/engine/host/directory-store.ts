@@ -4,8 +4,8 @@ import type { SavedAge } from "./directory-age";
 import type { DirectoryTrust } from "./directory-trust";
 import { withImmediate } from "./host-db";
 
-export interface HostEnrollment { machineId: string; trust: DirectoryTrust; directory: RemoteDirectory | null; age: SavedAge }
-type Row = { machine_id: string; key_sequence: number; key: string; document: string | null; age_ms: number | null; age_at: number | null };
+export interface HostEnrollment { machineId: string; origin: string; trust: DirectoryTrust; directory: RemoteDirectory | null; age: SavedAge }
+type Row = { machine_id: string; origin: string; key_sequence: number; key: string; document: string | null; age_ms: number | null; age_at: number | null };
 
 function readable(document: string | null): RemoteDirectory | null {
   if (document === null) return null;
@@ -20,7 +20,7 @@ export class HostDirectoryStore {
   read(): HostEnrollment | null {
     const row = this.db.prepare("SELECT * FROM host_directory").get() as Row | undefined;
     return row ? {
-      machineId: row.machine_id, trust: { sequence: row.key_sequence, key: row.key },
+      machineId: row.machine_id, origin: row.origin, trust: { sequence: row.key_sequence, key: row.key },
       directory: readable(row.document), age: { ageMs: row.age_ms, at: row.age_at },
     } : null;
   }
@@ -31,10 +31,10 @@ export class HostDirectoryStore {
    * so none is lost to them. On an organization's machine nobody sees those
    * until its administrator says whose each one is.
    */
-  enroll({ machineId, trust, personalOwner }: { machineId: string; trust: DirectoryTrust; personalOwner: string | null }, at: number): void {
+  enroll({ machineId, origin, trust, personalOwner }: { machineId: string; origin: string; trust: DirectoryTrust; personalOwner: string | null }, at: number): void {
     withImmediate(this.db, () => {
-      this.db.prepare("INSERT INTO host_directory (singleton, machine_id, key_sequence, key, enrolled_at) VALUES (1, ?, ?, ?, ?)")
-        .run(machineId, trust.sequence, trust.key, at);
+      this.db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, ?, ?, ?, ?)")
+        .run(machineId, origin, trust.sequence, trust.key, at);
       if (personalOwner) this.db.prepare(`INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account)
         SELECT workspace_id, ?, ? FROM (SELECT workspace_id FROM remote_workspace_bindings
           UNION SELECT workspace_id FROM remote_workspace_reservations WHERE abandoned_at IS NULL)`).run(personalOwner, personalOwner);
@@ -42,7 +42,7 @@ export class HostDirectoryStore {
   }
 
   /** The key, the directory it signed, the names in it and the answer's age, together or not at all. */
-  saveAnswer({ trust, directory, age }: Omit<HostEnrollment, "machineId"> & { directory: RemoteDirectory }): void {
+  saveAnswer({ trust, directory, age }: Omit<HostEnrollment, "machineId" | "origin"> & { directory: RemoteDirectory }): void {
     withImmediate(this.db, () => {
       this.db.prepare("UPDATE host_directory SET key_sequence = ?, key = ?, revision = ?, document = ?, age_ms = ?, age_at = ?")
         .run(trust.sequence, trust.key, directory.revision, JSON.stringify(directory), age.ageMs, age.at);

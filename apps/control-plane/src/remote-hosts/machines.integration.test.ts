@@ -343,7 +343,7 @@ suite("computers people control from another device", () => {
     const w = await setup({ holdMs: 20_000 });
     const machineId = await w.enrolled(), phone = pair();
     const folder = mkdtempSync(join(tmpdir(), "zeros-machine-")), db = openHostStateDb(join(folder, "host.db"), { bootId: randomUUID() });
-    new HostDirectoryStore(db).enroll({ machineId, trust: { sequence: 1, key: w.signer.publicKey }, personalOwner: null }, Date.now());
+    new HostDirectoryStore(db).enroll({ machineId, origin: "https://api.example.test", trust: { sequence: 1, key: w.signer.publicKey }, personalOwner: null }, Date.now());
     const directory = HostDirectory.open({
       db, identity: { hostId: w.host.hostId, profileId: w.host.profileId },
       signer: { publicKey: w.host.key, sign: (message: Uint8Array) => sign(null, message, w.host.privateKey).toString("base64url") },
