@@ -118,6 +118,8 @@ export interface HostEnginePort {
   createWorkspace(input: {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
     baseBranch?: string; prompt?: string; agentId?: string;
+    /** On a machine several people share, what this person may see: a base names nothing else. */
+    seen?: SeenWorkspaces;
   }): Promise<{ nativeWorkspaceId: string }>;
   /**
    * What a reservation's create left behind. `complete` only with evidence the
@@ -1892,7 +1894,7 @@ export class HostAdapter {
     this.assertAccess(session, capability, target, workspaceId);
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
-      return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>) };
+      return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>, this.seenIn(session, target.repositoryId)) };
     }
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
@@ -2243,7 +2245,7 @@ export class HostAdapter {
    * creates anything, so a crash at any point leaves a record naming both. A
    * create the engine cannot prove finished or absent reports `unknown`.
    */
-  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
+  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>, seen: SeenWorkspaces | undefined): Promise<string> {
     let reservation: WorkspaceReservation;
     try {
       reservation = this.deps.bindings.reserve({
@@ -2262,7 +2264,7 @@ export class HostAdapter {
       try {
         created = await this.deps.port.createWorkspace({
           operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reservation.nativeWorkspaceId,
-          repositoryId, ...input,
+          repositoryId, ...input, ...(seen && { seen }),
         });
       } catch (error) {
         const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
