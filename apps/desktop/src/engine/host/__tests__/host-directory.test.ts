@@ -121,7 +121,7 @@ describe("an enrolled host", () => {
   it("answers nobody until its first directory, then each person as it says", async () => {
     const host = await enrolledHost();
     expect(await list(host, host.people.arun)).toEqual({ ok: false, reason: "directory-required" });
-    expect(await run(host, host.people.arun, "workspace.create", repoDestination("web"), {})).toEqual({ ok: false, reason: "directory-required" });
+    expect(await run(host, host.people.arun, "workspace.create", repoDestination("web"), {})).toEqual({ ok: false, started: false, reason: "directory-required" });
     expect(host.profile.hostDb.prepare("SELECT count(*) FROM remote_receipts").pluck().get()).toBe(0);
     await answered(host);
     const workspaceId = await workspaceOf(host, host.people.arun);
@@ -172,7 +172,7 @@ describe("an enrolled host", () => {
     host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
     await answered(host);
     const workspaceId = await workspaceOf(host, host.people.priya), chatId = randomUUID();
-    const refused = { ok: false, reason: "isolation-unavailable" };
+    const refused = { ok: false, started: false, reason: "isolation-unavailable" };
     expect(await run(host, host.people.priya, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } })).toEqual(refused);
     expect(await run(host, host.people.priya, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "go" })).toEqual(refused);
     expect(await run(host, host.people.priya, "PTY_CREATE", workspaceDestination(workspaceId), { cols: 80, rows: 24 })).toEqual(refused);
@@ -198,11 +198,11 @@ describe("an enrolled host", () => {
     };
     const open = (principal: RemotePrincipal, id: string) => run(host, principal, "PTY_CREATE", workspaceDestination(id), { cols: 80, rows: 24 });
     host.port.terminalIsolation = "trusted";
-    expect(await open(host.people.priya, theirs)).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(await open(host.people.priya, theirs)).toEqual({ ok: false, started: false, reason: "isolation-unavailable" });
     expect(await open(host.people.arun, mine)).toMatchObject({ ok: true });
     host.port.terminalIsolation = "anyone";
     expect(await open(host.people.priya, theirs)).toMatchObject({ ok: true });
-    expect(await open(host.people.priya, mine)).toEqual({ ok: false, reason: "unknown-workspace" });
+    expect(await open(host.people.priya, mine)).toEqual({ ok: false, started: false, reason: "unknown-workspace" });
     expect(opened).toHaveLength(2);
     // What an open terminal asks before each write and read, and every second between.
     expect(stillAllowed.map(ask => ask())).toEqual([true, true]);
@@ -568,7 +568,7 @@ it("gives the app on the computer itself only what its person may see", async ()
   host.plane.publish({ members: [host.arun, { ...host.priya, devices: [...host.priya.devices, key] }] });
   await answered(host);
   expect(await list(host, app)).toEqual({ ok: true, result: { workspaces: [] } });
-  expect(await run(host, app, "chats.upsert", workspaceDestination(hidden), { chat: { chatId: randomUUID() } })).toEqual({ ok: false, reason: "unknown-workspace" });
+  expect(await run(host, app, "chats.upsert", workspaceDestination(hidden), { chat: { chatId: randomUUID() } })).toEqual({ ok: false, started: false, reason: "unknown-workspace" });
 });
 
 it("tells only an administrator when someone last signed an agent in", async () => {
