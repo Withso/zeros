@@ -283,7 +283,8 @@ it("pairs a controller with an empty host through Relay, which brings a reposito
   expect(await run.stop()).toBe(0);
 }, 120_000);
 
-it.runIf(process.platform === "linux")("serves from an installed release, whose own lock its Relay process meets", async () => {
+// Builds and launches a release, which needs Node 24. CI's build job runs this file with it.
+it.runIf(process.platform === "linux" && process.versions.node.startsWith("24."))("serves from an installed release, whose own lock its Relay process meets", async () => {
   const w = await setup();
   const reserved = w.run([...w.base, "--preview", LEASE]);
   onTestFinished(async () => { await reserved.stop(); });

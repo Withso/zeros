@@ -742,7 +742,7 @@ jobs:
           exit "$mounts"
       - name: Interrupt and recover installed host updates
         # The installed launcher refuses any other Node major, so the Node 22 test shards skip these cases.
-        run: pnpm exec vitest run apps/desktop/electron/remote-hosts/__tests__/internal-installer.test.ts
+        run: pnpm exec vitest run apps/desktop/electron/remote-hosts/__tests__/internal-installer.test.ts apps/desktop/electron/remote-hosts/__tests__/relay-host.test.ts
       - name: Build and start the packaged internal host
         run: |
           set -euo pipefail
