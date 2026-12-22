@@ -464,7 +464,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     config.github?.accountConnection === true);
   workspaceGithubReadTokens.repositories = v2.syncRepositories === true;
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
-  const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx);
+  const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx, verifiedPreview);
   const execution: CloudExecutionContexts = new CloudExecutionContexts(pool, {
     authority: new CloudExecutionAuthority(pool, source, github.connections.store), logins: new CloudExecutionLogins(pool, keys), keys,
     apiUrl: `${v2.apiUrl}/api/v0`, proxyBase, agentConfig: cloudV2AgentConfig,
@@ -501,8 +501,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
           "SELECT * FROM cloud_v2_workspaces WHERE id=$1", [context.workspace_id])).rows[0];
         if (!row) throw new HttpError(409, "actor_changed", "Execution workspace changed");
         const workspace = cloudV2WorkspaceFromRow(row);
-        const gitIdentity = await github.connections.store.gitAuthor({ organizationId: context.org_id, userId: context.user_id! },
-          tx, v2.actorCommits ? verifiedPreview : undefined);
+        const gitIdentity = await storedGitIdentity(tx, { organizationId: context.org_id, userId: context.user_id! });
         const environment = context.kind === "client" ? undefined : await environments.resolveExecution(workspace, context.user_id!, context.id, tx);
         // A workspace of several repositories: each repository's servers, together, with the account each signs in with.
         const mcpTurn = context.kind === "turn" && mcp ? await resolveWorkspaceMcpTurn(mcp.store, tx, workspace, context.user_id!,

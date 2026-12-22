@@ -43,10 +43,27 @@ database("Dev preview commit author", () => {
     const token = f.cp.execution.deps.githubToken!({ ...context, operation: "git.push" }, async () => {}, "git");
     expect(await token.then(() => "issued", error => error.code)).toBe("github_connection_required");
     f.setActorCommits(false);
-    expect(await author()).toBeNull();
+    expect(await author()).toEqual({ name: "fixture-b", email: "34+fixture-b@users.noreply.github.com" });
     f.setActorCommits(true);
     await pool.query("DELETE FROM github_authorizations WHERE owner_user_id=$1", [f.viewer.id]);
     expect(await author()).toBeNull();
+  });
+
+  it("uses the creator's profile for the worker with actor commits off, keeping the teammate's identity separate", async () => {
+    const { author, removeCredential } = await setup("development", true);
+    await f.login();
+    await f.activate();
+    await removeCredential();
+    await pool.query("DELETE FROM cloud_github_selections WHERE owner_user_id=$1", [f.creator.id]);
+    await pool.query(`INSERT INTO github_authorizations(owner_user_id,app_variant,github_user_id,github_login)
+      VALUES ($1,'github.com','56','creator')`, [f.creator.id]);
+    f.setActorCommits(false);
+    const reply = await f.hello(f.features + ",creator-commit-identity-v1");
+    expect(reply.status).toBe(200);
+    const { gitIdentitySource, gitIdentity } = (await reply.json()).config;
+    expect(gitIdentitySource).toBe("creator");
+    expect(gitIdentity).toEqual({ name: "creator", email: "56+creator@users.noreply.github.com" });
+    expect(await author()).toEqual({ name: "fixture-b", email: "34+fixture-b@users.noreply.github.com" });
   });
 
   it("keeps membership checks when no credential is stored", async () => {
