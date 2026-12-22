@@ -392,6 +392,7 @@ export interface HostAdapterDeps {
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
+  recordPayer?(turnId: string, provider: string): void;
   transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
@@ -2353,7 +2354,7 @@ export class HostAdapter {
       // turn's last entry is recorded, the next start shows the gap.
       const gitActor = hostGitActor(this.deps.access, session.controllerId, target.repositoryId);
       const provider = this.deps.port.chatProvider?.(chatId);
-      if (this.prompts && (!provider || !this.deps.transcript)) throw new HostFailure("payer-unavailable");
+      if (this.prompts && (!provider || !(this.deps.transcript || (this.deps.port.macOwner && this.deps.recordPayer)))) throw new HostFailure("payer-unavailable");
       if (this.deps.transcript && !admitted) {
         try {
           this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, provider ?? undefined);
@@ -2398,6 +2399,7 @@ export class HostAdapter {
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor,
           dispatch: dispatch && (() => dispatch(() => {
+            if (this.deps.port.macOwner && this.deps.recordPayer) return this.deps.recordPayer(turnId, provider!);
             const identity = { workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId };
             this.deps.transcript!.openTurn(identity, provider!);
             this.deps.transcript!.append({ ...identity, kind: "user", text: prompt, sender });

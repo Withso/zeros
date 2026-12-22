@@ -8,9 +8,9 @@ import type { HostIdentity } from "./host-db";
 import { HostDirectory } from "./host-directory";
 import { MacEnginePort } from "./mac-engine-port";
 import { HostPairings } from "./pairing";
-import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
+import { SqlitePromptStore } from "./prompt-store";
 import { HostReceiptLedger } from "./receipt-ledger";
-import { HostTranscript } from "./transcript";
+import { recordMachinePayer } from "./transcript";
 
 type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   db: Database.Database;
@@ -33,7 +33,7 @@ export function composeMacHost(options: Options) {
   const adapter: HostAdapter = new HostAdapter({
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
     ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db),
-    transcript: new HostTranscript(db, Date.now, new SqliteTranscriptSenders(db)),
+    recordPayer: (turnId, provider) => recordMachinePayer(db, turnId, provider),
     publish: (scope, event, routing) => transport.publish(scope, event, routing),
   });
   const transport = new RemoteHostTransport({
@@ -43,7 +43,7 @@ export function composeMacHost(options: Options) {
       relayOnly: true, relay: options.relay(controllers) },
   });
 
-  let previous = "";
+  let previous = "", published = "";
   function refresh() {
     const current = port.bindings();
     const revision = JSON.stringify(current);
@@ -52,14 +52,22 @@ export function composeMacHost(options: Options) {
     // Bind once and keep the generation across deselection and restart.
     const remember = db.prepare(`INSERT OR IGNORE INTO remote_workspace_access
       (workspace_id, creator_account, owner_account) VALUES (?, ?, ?)`);
-    for (const row of current) {
-      const existing = bindings.get(row.workspaceId);
-      if (!existing) bindings.create({ ...identity, ...row });
-      else if (existing.nativeWorkspaceId !== row.nativeWorkspaceId || existing.repositoryId !== row.repositoryId)
-        throw new Error("Local workspace binding changed.");
-      remember.run(row.workspaceId, accountId, accountId);
-    }
-    previous = revision;
+    const ready = current.filter(row => {
+      try {
+        const existing = bindings.get(row.workspaceId);
+        if (!existing) bindings.create({ ...identity, ...row });
+        else if (existing.nativeWorkspaceId !== row.nativeWorkspaceId || existing.repositoryId !== row.repositoryId) return false;
+        remember.run(row.workspaceId, accountId, accountId);
+        return true;
+      } catch {
+        // A failed binding is retried independently at the next sweep.
+        return false;
+      }
+    });
+    previous = ready.length === current.length ? revision : "";
+    const changed = JSON.stringify(ready);
+    if (published === changed) return;
+    published = changed;
     for (const id of controllers.activeControllerIds()) controllers.accessChanged(id);
   }
 
@@ -81,7 +89,8 @@ export function composeMacHost(options: Options) {
       await transport.start();
       sweep = setInterval(() => {
         if (sweeping) return;
-        sweeping = Promise.resolve().then(refresh).then(() => adapter.expirePending())
+        try { refresh(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
+        sweeping = adapter.expirePending()
           .catch(() => undefined).finally(() => { sweeping = undefined; });
       }, 1000);
       sweep.unref();

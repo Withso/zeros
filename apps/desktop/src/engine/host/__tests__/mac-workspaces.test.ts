@@ -302,7 +302,7 @@ it("serves a Mac's existing and later chats through its signed directory and sep
   selected = "all";
   new HostDirectoryStore(db).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: owner }, Date.now());
   const relay = { listen: vi.fn(async () => {}), stop: vi.fn(async () => {}), offer: vi.fn() };
-  const start = vi.fn(async (message: { turnId: string }, claim: { dispatch(): boolean }) => {
+  const start = vi.fn(async (message: { turnId: string }, claim: { dispatch(): boolean; settled?(state: "completed"): void }) => {
     if (!claim.dispatch()) return { kind: "failed" };
     return { kind: "accepted", turnId: message.turnId, executionId: "session" };
   });
@@ -315,6 +315,7 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     const question = host.directory.question();
     const reply = await askDirectoryAt(plane.origin)(question.signed, new AbortController().signal);
     expect(host.directory.take(reply, question).ok).toBe(true);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     await host.start();
     expect(relay.listen).toHaveBeenCalledOnce();
     expect(host.transport.socketPath).toBeNull();
@@ -335,8 +336,29 @@ it("serves a Mac's existing and later chats through its signed directory and sep
     expect(start.mock.calls[0]![0]).toMatchObject({ chatId: a.chat.id, turnId: input.operationId, text: params.prompt });
     expect((await send()).ok).toBe(true);
     expect(start).toHaveBeenCalledOnce();
-    const b = local("later");
-    host.refresh();
+    start.mock.calls[0]![1].settled!("completed");
+    await new Promise(resolve => setImmediate(resolve));
+    expect.soft(db.prepare("SELECT COUNT(*) FROM host_transcript").pluck().get()).toBe(0);
+    expect(db.prepare("SELECT COUNT(*) FROM host_turn_payers WHERE source = 'machine'").pluck().get()).toBe(1);
+    const broken = local("no-space"), b = local("later");
+    const { HostWorkspaceBindings } = await import("../bindings");
+    const create = HostWorkspaceBindings.prototype.create;
+    const fail = vi.spyOn(HostWorkspaceBindings.prototype, "create").mockImplementation(function (this: InstanceType<typeof HostWorkspaceBindings>, item) {
+      if (item.workspaceId === broken.canonicalId) throw new Error("Disk full");
+      return create.call(this, item);
+    });
+    const expire = vi.spyOn(host.adapter, "expirePending");
+    try {
+      await vi.advanceTimersByTimeAsync(3300);
+      expect.soft(expire).toHaveBeenCalledTimes(3);
+      const [missing] = await host.port.listChats(broken.id);
+      expect((await read(broken.canonicalId, missing!.chatId)).ok).toBe(false);
+      const [healthy] = await host.port.listChats(b.id);
+      expect.soft((await read(b.canonicalId, healthy!.chatId)).ok).toBe(true);
+    } finally { fail.mockRestore(); expire.mockRestore(); }
+    await vi.advanceTimersByTimeAsync(1000);
+    const [restored] = await host.port.listChats(broken.id);
+    expect((await read(broken.canonicalId, restored!.chatId)).ok).toBe(true);
     const [next] = await host.port.listChats(b.id);
     expect(await read(b.canonicalId, next!.chatId)).toMatchObject({ ok: true, result: { rows: [{ message: { text: "later" } }] } });
     selected = new Set([b.repositoryId]);
