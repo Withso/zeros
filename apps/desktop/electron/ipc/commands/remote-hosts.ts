@@ -151,6 +151,11 @@ let authorizationChanges = 0;
 let authorizationRetryDelaysMs: readonly number[] = [2_000, 10_000, 30_000];
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
+/** This Mac woke, was unlocked or has its network back. */
+export function remoteHostsReachable(): void {
+  service.reconnect();
+}
+
 /**
  * The account's authorization may have changed (`account.authorization_changed`,
  * or the security monitor's reconciliation found the account's revision

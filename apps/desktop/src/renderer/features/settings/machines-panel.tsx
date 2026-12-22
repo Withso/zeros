@@ -1,3 +1,4 @@
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import { ChevronDown, Ellipsis, Server } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 import { Button } from "../../shared/ui/primitives/button";
@@ -18,6 +19,10 @@ import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./s
 export type OpenMachine = { machine: ComponentProps<typeof MachinePeoplePage>["machine"]; name: string };
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
+
+const connectRefusal = (reason = "") => Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason) ? REMOTE_AUTHORITY_REFUSALS[reason as RemoteAuthorityRefusal]
+  : reason === "access-revoked" || reason === "access-expired" ? "This Mac’s access to that computer has ended. Add it again."
+    : "Couldn’t connect to this machine.";
 
 function MachineRow({ machine, onForget, onOpen }: { machine: RemoteMachine; onForget(): void; onOpen?(): void }) {
   const [busy, setBusy] = useState(false);
@@ -47,7 +52,8 @@ function MachineRow({ machine, onForget, onOpen }: { machine: RemoteMachine; onF
       <DropdownMenuContent align="end">
         {!machine.connected && <DropdownMenuItem onSelect={() => {
           setBusy(true);
-          void connectMachine(machine).catch(() => toast.error("Couldn’t connect to this machine.")).finally(() => setBusy(false));
+          void connectMachine(machine).then(result => { if (result && !result.ok) toast.error(connectRefusal(result.reason)); }, () => toast.error(connectRefusal()))
+            .finally(() => setBusy(false));
         }}>Connect</DropdownMenuItem>}
         {(machine.connected || machine.reconnects) && <DropdownMenuItem onSelect={() => void disconnect()}>Disconnect</DropdownMenuItem>}
         <DropdownMenuItem variant="destructive" onSelect={onForget}>Forget</DropdownMenuItem>
