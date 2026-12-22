@@ -1,6 +1,8 @@
 # Milestone B · proposed contract
 
-For the lead's decision. Nothing here is built. Read against `e92f7d6b6` (A's final code). C uses the same contract.
+**Updated 22 December** after the advisor's decisions. Section 12 is new and wins where it differs from sections 1 to 11. The draft schemas are on `conductor/b-authority`: `packages/protocol/src/remote-directory.ts`, `remote-authority.ts` and `host.db` migration 21.
+
+For the lead's decision. Sections 1 to 11 describe the first proposal. Read against `e92f7d6b6` (A's final code). C uses the same contract.
 This file and `B-coverage.md` live on `conductor/b-coverage` only and are not meant to merge.
 
 **The rule everything follows.** A stored grant says what the host's administrator gave a device. The directory says what that device's person may do now. The host acts only on what both allow, worked out each time it checks. The directory can only narrow a grant. A host nobody enrolled has no directory and behaves exactly as it does after A.
@@ -175,3 +177,76 @@ An administrator names each trusted person. It is off for everyone at enrollment
 4. **Stop and other people's queued messages.** Cloud's Stop drops everything waiting in the chat. I recommend that a host's Stop ends only the named turn and keeps teammates' messages. Or should it match Cloud?
 5. **Push through a signed request to the control plane.** Is that acceptable? It means no push while the control plane is unreachable. The alternative is the device handing the host a token directly, which leaves the host able to use it for anything until it ends.
 6. **Pairing code on organization machines.** Keep the typed code for every device, although the directory already names the person? I recommend keeping it in B.
+
+## 12. After the decisions
+
+### What changed while drafting
+
+| First proposal | Now | Why |
+|---|---|---|
+| `expiresAt` in the directory | `maxAgeMs`, and the host's own `nonce` in every answer | The host counts from its own question, so no clock on either side decides |
+| `nextKeys` in the directory | Separate signed links, one key to the next | A host that was away for several key changes can still follow them |
+| A signed device statement at pairing | None. The app registers its device key, and the host's next directory names it | One source of truth instead of two |
+| `own-workspace` as a new authority kind | `workspace.share` and `workspace.reassign` need Read, and the host checks ownership | Older code needs no new kind |
+| Visibility record holds a project | The project comes from where the repository is placed | A moved repository can't leave its workspaces behind |
+| `accessRevision` from the directory's revision | From this person's project `revision`, their share's `since`, ownership and visibility | Inviting someone else moves nobody's |
+
+**Agents, terminals, setup, run and MCP** go through one decision function on the host, which answers `full`, `isolated` or a refusal. It is not built yet. A full terminal needs a trusted person (`fullTerminal` in the directory) or, on a personal machine, the owner's acceptance for that device. It is refused in any workspace that someone not trusted can edit.
+
+### Which directory a host can read
+
+- A format is strict, so any new field is a new format. This code reads format 1 only.
+- The host sends the oldest and newest format it reads. The control plane signs the newest both know.
+- **What an older format cannot say becomes less access.** If a later format adds a limit, a host that can't read it is sent that person without the permission the limit belongs to. It is never sent the permission alone.
+- A host sent something newer than it reads refuses it, keeps what it has, tells its owner to update, and stops at its age limit like any host that hears nothing.
+- The control plane signs a format for at least 90 days after the last host reading it was seen. After that, such a host must update first.
+
+### Saved history on a device
+
+`machine.offlineHistory` is `allowed` or `prohibited`. Organization machines start as `prohibited`; personal machines are `allowed`, and each device still has to turn it on.
+
+| Situation | The device |
+|---|---|
+| `prohibited` arrives | Purges that machine's saved chats at once, and keeps none until it is `allowed` again |
+| Device is offline | Opens saved chats only until the `access` frame's `expiresAt`. On a personal machine there is no limit |
+| Past `expiresAt` | Hides them, keeps the encrypted file, and asks again on reconnect |
+| `removed` names a workspace, or `workspace.list` no longer has it | Purges it. The list decides; `workspace.get` only when the list was cut short |
+| `not-a-member`, or the pairing ended | Purges everything from that machine |
+| `changed` names a workspace | Drops what it kept under the earlier revision and asks for a snapshot |
+
+A device that never comes back online can't be told. It loses the history at `expiresAt`, never sooner. The clock there is the device's own, so this protects against forgetting, not against someone who controls the device.
+
+### A machine that slept, or was off, past its limit
+
+- The host judges age before it answers anything after waking, so nothing runs in between.
+- Everyone is refused with `directory-expired`. Running turns end as when access is lost, with `interrupted` in the chat.
+- **Waiting messages stay.** Nobody lost access; the host just can't tell. When it is answered again it checks each one, starts those still allowed, in order, and drops the rest.
+- Files, branches and chats are untouched. The machine's own administrator can still use it locally.
+- The first answer ends it. Nobody has to pair again.
+- If the clock went back while it was off, the host can't tell how long that was, so it waits for an answer too. A correction under two minutes is ignored.
+- A personal machine has no limit, so this never happens to it.
+
+### What Zeros servers keep about machines
+
+Proposed periods. Nothing else about a self-hosted machine is kept, and no content passes through except where marked.
+
+| Record | Holds | Kept |
+|---|---|---|
+| Machine | Its id, host and profile id, public key, a name its owner gives, owner, settings, last answered at | Until it is released, then 30 days so it can be explained, without the name |
+| People on it | Account, trusted, full terminal, projects, limits | Until removed. Deleted with the account |
+| Devices | Account and public key, when added | Until removed or unpaired. Deleted with the account |
+| Directory | Nothing. It is made from the rows above for each request | Not stored |
+| Requests from a host | Counts and errors, no names | 30 days |
+| Changes by administrators | Who changed what for whom | As the organization's audit log |
+| Push permission | Person, machine, GitHub repository id, time, result | 30 days. The repository's name and the branch are used once and not kept |
+| Push token | The token itself, encrypted | Until it is revoked, at most 10 minutes after it was made, and retried until GitHub confirms |
+| Relay room | Room id, keys, byte counts | 30 days after it was last used, as today |
+
+- **Never kept:** repository names, workspace or chat names and ids, files, diffs, prompts, answers, terminal output, IP addresses beyond the platform's ordinary request logs.
+- **What a host learns** about its people: account id, display name, role, noreply GitHub address and device keys. It keeps only the latest directory and deletes it when released.
+- **The push permission is the one place a repository is named to us.** GitHub has to be asked about it.
+
+### The two claims
+
+1. **A project row alone starts no Cloud build: false, now fixed.** With Ready Copies on, one row without a repository made the background sweep prepare a base machine for its organization, and it appeared in Cloud's project lists. A project without a repository is now ignored in both places. Copies already ignored it. Rows for machines must not be written until every control-plane replica runs this.
+2. **Revoking a push token after ten minutes: possible by GitHub's documentation, not yet proven live.** The person's own token can't be used: their Mac and Cloud share it, and revoking it would sign both out. GitHub can instead make a second token limited to one repository, which the existing revoke call accepts. `scripts/check-github-scoped-token.mjs` checks this with a Dev App: that the token is separate, reaches one repository, stops working once revoked, and that making a dozen doesn't push out the shared one. A person connected with a personal access token has no such token, so their push is refused with `publish-refused` until they connect the App.

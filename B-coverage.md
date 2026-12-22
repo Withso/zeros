@@ -29,13 +29,15 @@ Read against `e92f7d6b6`. Every row is **open** until it names a commit and a ru
 | Exit | Closed by | Refusal that must be shown |
 |---|---|---|
 | **09-a** The directory reaches an installed host | `zeros host enroll`, then a signed-in app pairs and lists only its own work | A directory for another host, with a bad signature, an older revision or an unknown key changes nothing |
-| **09-b** Every read, list and guess is checked | Section 4, each row, by a second person's installed app | A guessed id answers exactly as one that never existed, with the same Git and database work |
+| **09-b** Every read, list and guess is checked | Section 4, each row, by a second person's installed app | A guessed id answers exactly as one that never existed, with the same number of Git commands and database queries |
 | **09-c** Losing access works while connected | Membership, hold, project, device and visibility removals, each during an open chat, a running turn, a terminal, an upload and a snapshot | Content stops within 2 seconds online; nothing already queued starts |
 | **09-d** Offline only as far as policy allows | Control plane cut off, clock moved both ways, restart in between | `directory-expired` for the organization; the personal owner still works |
 | **09-e** Sharing and reassigning | `workspace.share`, `workspace.reassign` through the app's command; `zeros host workspaces` on the machine | `owner-required`; a stale `expectedRevision` changes nothing |
+| **Group 10 stays partial in B.** Real isolation is a named exit of D | | |
 | **10-a** Off unless isolated | An untrusted member starts an agent on Linux, Mac and Windows | `isolation-unavailable`, no provider process started, nothing charged |
 | **10-b** Trust is an explicit choice for named people | An admin names one person; the other member is still refused | A new member, a role change or a second organization never becomes trusted |
 | **10-c** Isolated terminals | The escape tests in section 6, per platform | The platform stays off if any fails or cannot run |
+| **10-e** One decision for everything that runs | Agent, terminal, setup, run and MCP launches each ask the same function; a test fails if a launch path does not | A colleague runs a script that an untrusted person planted: refused the full shell there |
 | **10-d** Shared Git data | F4 to F6 closed for people without access | Hidden names are absent, not refused by name |
 | **11-a** Every message keeps its sender | Two people in one chat; history, live view, search and snapshot agree | A sender named in the request is an invalid request |
 | **11-b** Another person queues | The second message waits, starts after the first ends, once | Lost access while waiting: dropped, never sent to the provider |
@@ -110,6 +112,7 @@ Each row is tested with: the owner, a teammate with access, a member without, a 
 | Enroll, unenroll | A member who is not an admin; a host already enrolled elsewhere |
 | Register a device, device statement | Someone else's key; a statement used on another host |
 | Fetch the directory | Another machine's key; a replayed request; a change during the wait |
+| What servers keep | A planted repository, workspace and chat name, searched for in every table and log after the journey |
 | Manage members, projects, trust | A member raises their own access; a deleted organization |
 | Push token | A signature for another repository, workspace, person or operation; used twice |
 
@@ -117,14 +120,16 @@ Each row is tested with: the owner, a teammate with access, a member without, a 
 
 | Case | How it is exercised |
 |---|---|
-| Lost access while connected | Every removal in 09-c, during each kind of work |
+| Lost access while connected | Every removal or role change in 09-c. Nothing in the product can suspend an account, so that is not tested, during each kind of work |
 | Two people or devices at once | Barriers in the host suites, then two real apps |
 | Lost reply | A's reply-dropping hook, on every new operation |
+| Asleep or off past its limit | Sleep, power off and a clock set back, each past the limit, with a turn running and messages waiting |
 | Crash and restart | Kill before and after each write; before and after a queued message starts; between receiving and saving a directory |
 | Older client | A's last app build against an enrolled and an unenrolled host |
 | Older host | The new app against A's last host: no `authority`, nothing new sent |
 | Rollback | Older engine on schema 21; unenroll, then the older engine; the Cloud switch off again mid-workspace |
 | Local unchanged | Personal and historical organization-local suites; no request leaves for a host |
+| Cloud attribution | Its switch stays off after B. The plan's proof needs delegated work, which is D's |
 | Cloud unchanged | Team-sharing, execution and API suites with the switch off |
 | iOS Cloud unchanged | Its Cloud contract suites; no protocol field it reads changes |
 | Bots unchanged | Bot suites; their owners' commits stay as today |
