@@ -5,6 +5,7 @@ import type { RemoteWorkspaceListRow } from "../../platform/bridge/remote-worksp
 import { useMyUserId } from "../../platform/team-sharing-state";
 import type { MachineWorkspaceList } from "../../shell/sidebar-machine-workspace";
 import { getActiveOrganizationIdSnapshot, subscribeOrganizationSnapshots } from "../team/team-store";
+import { machineShownHere } from "./machine-owner";
 import { useRemoteMachines } from "./remote-workspaces-sync";
 
 const NONE: readonly RemoteWorkspaceListRow[] = [];
@@ -20,14 +21,13 @@ export function useMachineWorkspaceList(activeKey: string | undefined, onOpen: (
   // Reading starts with the first listener, so there is none while nothing is paired.
   const [subscribe, view] = useMemo(() => source ? [(listener: () => void) => source.subscribe(listener), () => source.view()] as const : [never, none] as const, [source]);
   const listed = useSyncExternalStore(subscribe, view, none);
-  // Not known yet is nobody's, rather than a guess.
-  const rows = useMemo(() => listed.filter(row => row.organizationId === organizationId).map(({ key, pairing, github, title, branch, updatedAt, hostId, repository, access }) => ({
+  const rows = useMemo(() => listed.filter(row => machineShownHere(row.organizationId, organizationId)).map(({ key, pairing, github, title, branch, updatedAt, hostId, repository, access }) => ({
     key, pairing, github, label: title || branch, updatedAt: updatedAt || null, mayShare: !!access?.visibility && access.owner?.accountId === accountId,
     repository: { key: `${hostId}:${repository.repositoryId}`, name: repository.name },
   })), [accountId, listed, organizationId]);
   const unlisted = useSyncExternalStore(subscribe, () => !!source && machines.some(({ hostId, connected }) => {
     const owner = bridge?.host(hostId)?.organizationId;
-    return !connected && source.gaveList(hostId) === false && (owner === undefined || owner === organizationId);
+    return !connected && source.gaveList(hostId) === false && (owner === undefined || machineShownHere(owner));
   }), () => false);
   return useMemo(() => source && accountId ? { accountId, organizationId, rows, unlisted, activeKey, onOpen } : undefined, [source, accountId, organizationId, rows, unlisted, activeKey, onOpen]);
 }
