@@ -243,12 +243,8 @@ export async function runOwnMacProof(input: {
     await until(() => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId), 15 * 60_000);
     stage("pair");
     await invite(page, engine);
-    const online = page.getByText("Online", { exact: true });
-    if (!await online.waitFor({ timeout: 6000 }).then(() => true, () => false)) {
-      await page.getByRole("button", { name: /^More actions for/ }).click({ timeout });
-      await page.getByRole("menuitem", exact("Connect")).click({ timeout });
-      await online.waitFor({ timeout });
-    }
+    // A computer that was just added connects by itself, and tries again when the Relay asks it to wait.
+    await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
     await back(page);
     stage("open");
     await page.getByRole("button", { name: /^Open workspace .*, / }).click({ timeout });
@@ -277,7 +273,14 @@ export async function runOwnMacProof(input: {
     await page.keyboard.press("Enter");
     await visibleOnce(page, model.again);
     if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Writer changed");
-  } finally {
+  } catch (error) {
+    // Its own failure would hide what went wrong first.
+    await turnOff().catch(() => {});
+    throw error;
+  }
+  await turnOff();
+
+  async function turnOff() {
     const cancel = page.getByRole("dialog").getByRole("button", exact("Cancel"));
     if (await cancel.isVisible()) await cancel.click({ timeout });
     await showMachines(page);
