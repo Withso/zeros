@@ -84,7 +84,7 @@ describe("every launch, for everyone who may use all of a repository", () => {
 
 describe("what the device was granted comes first", () => {
   it.each<[HostLaunch, RemoteCapability[]]>([
-    ["agent", ["read", "run-agent"]], ["mcp", ["read", "run-agent"]],
+    ["agent", ["read", "edit", "terminal", "run-agent"]], ["mcp", ["read", "edit", "terminal", "run-agent"]],
     ["terminal", ["read", "edit", "terminal"]], ["setup", ["read", "edit", "terminal"]], ["run", ["read", "edit", "terminal"]],
   ])("%s needs %o, each of them", (launch, needed) => {
     const facts: LaunchFacts = {
@@ -134,4 +134,11 @@ describe("who can edit a workspace", () => {
   it("has nobody else on a personal machine", () => {
     expect(untrustedCanEdit({ machine: { kind: "personal" }, members: [member(owner, false)] }, { ...workspace, visibility: "private" })).toBe(false);
   });
+});
+
+it.each(["agent", "mcp"] as const)("does not add command grants to %s on an unenrolled host", launch => {
+  const facts: LaunchFacts = { capabilities: ["read","run-agent"], machine: null, person: null,
+    fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false };
+  expect(decideLaunch(launch, facts)).toEqual({ ok: true, shell: "full" });
+  expect(decideLaunch(launch, { ...facts, machine: "personal", person: trusted })).toMatchObject({ ok: false });
 });

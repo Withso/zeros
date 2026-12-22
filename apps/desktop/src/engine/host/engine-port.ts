@@ -595,6 +595,14 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  async agentAvailable(chatId: string): Promise<boolean> {
+    const provider = this.chatProvider(chatId);
+    if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);
+    if (!this.agents || !isHostSessionProvider(provider)) return false;
+    await this.agents.list({ forLaunch: true });
+    return !!this.agents.runtime(provider);
+  }
+
   chatProvider(chatId: string) {
     return getChat(chatId)?.agentId ?? null;
   }

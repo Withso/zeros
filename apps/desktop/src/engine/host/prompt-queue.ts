@@ -214,14 +214,14 @@ export class HostPromptQueue {
   private advance(chat: QueueState, changes: Change[] = [], incoming?: HostPrompt) {
     if (incoming) changes.push({ message: incoming, state: "queued", turnId: null });
     this.save(chat, changes, undefined, incoming);
-    this.launch(chat);
+    this.launch(chat, incoming);
     const result = this.chats.get(promptQueueKey(chat)) ?? chat;
     if (incoming && result.waiting.includes(incoming) && this.active(chat)?.sender.operationId !== incoming.sender.operationId)
       this.publish({ message: incoming, state: "queued", turnId: null });
     return result;
   }
 
-  private launch(chat: QueueState) {
+  private launch(chat: QueueState, incoming?: HostPrompt) {
     const key = promptQueueKey(chat);
     const message = chat.waiting[0];
     if (!message || this.closed || chat.active || chat.pause || this.preparing.has(key) ||
@@ -243,7 +243,7 @@ export class HostPromptQueue {
         if (this.closed) return;
         if (this.stopping.delete(turn.turnId)) {
           try { this.remove(chat, message.sender.operationId, message.sender, true); } catch { this.revoked.add(message.sender.operationId); }
-        } else if (this.chats.get(key)?.waiting.includes(message)) this.publish({ message, state: "queued", turnId: null });
+        } else if (incoming === message && this.chats.get(key)?.waiting.includes(message)) this.publish({ message, state: "queued", turnId: null });
       } else if (!ok && !this.closed) {
         this.hooks.interrupted(turn);
         this.finish(turn);

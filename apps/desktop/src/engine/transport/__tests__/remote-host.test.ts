@@ -489,19 +489,20 @@ describe("remote host transport: events", () => {
   });
 
   it("offers a live permission to another device of the sender and rechecks its account on replay", async () => {
+    const command: typeof FULL = [...FULL, "edit", "terminal"];
     const accounts = new Map<string, string>();
     const h = await host({ access: {
       machine: { kind: "organization", id: "org" },
       member: id => ({ accountId: accounts.get(id)!, projectId: "project", epoch: h.controllers.grant(id)!.epoch,
-        trustedMachine: true, otherWorkspaces: true, capabilities: FULL }),
+        trustedMachine: true, otherWorkspaces: true, capabilities: command }),
       refusal: () => null,
       launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
       sharing: () => ({ owner: uuid(41), projectId: "project", visibility: "project", sharedWith: [],
         creator: { accountId: uuid(41), device: null } }),
     } });
-    const a = h.controllers.issue({ repositories: { web: FULL } });
-    const b = h.controllers.issue({ repositories: { web: FULL } });
-    h.controllers.regrant(b.controllerId, { repositories: { web: FULL } });
+    const a = h.controllers.issue({ repositories: { web: command } });
+    const b = h.controllers.issue({ repositories: { web: command } });
+    h.controllers.regrant(b.controllerId, { repositories: { web: command } });
     accounts.set(a.controllerId, uuid(41));
     accounts.set(b.controllerId, uuid(41));
     const A = await admit(h, a.controllerId, a.secret);
