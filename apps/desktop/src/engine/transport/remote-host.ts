@@ -245,7 +245,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "mayPrepareRepositories">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "promptRecipient" | "mayPrepareRepositories">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -535,14 +535,21 @@ export class RemoteHostTransport {
       const grant = this.deps.authority.grant(controllerId);
       if (!grant) continue;
       const principal = principalOf(grant);
-      if (isPrompt(scope) && routing.turnGrantEpoch !== grant.epoch) continue;
-      if (!remoteEventVisible(grant, principal, scope, this.now()).ok) continue;
+      let recipient = scope;
+      if (isPrompt(scope)) {
+        if (event.kind !== "permission" && event.kind !== "question") continue;
+        if (this.deps.adapter.promptRecipient) {
+          if (!this.deps.adapter.promptRecipient(principal, event.requestId)) continue;
+          recipient = { ...scope, turnOwnerId: controllerId };
+        } else if (routing.turnGrantEpoch !== grant.epoch) continue;
+      }
+      if (!remoteEventVisible(grant, principal, recipient, this.now()).ok) continue;
       if (this.deps.adapter.eventAllowed?.(principal, scope, routing.workspaceId) === false) continue;
       const current = this.deps.authority.grant(controllerId);
       const now = this.now();
-      if (!remoteEventVisible(current, principal, scope, now).ok || !this.promptCurrent(event, now)) continue;
+      if (!remoteEventVisible(current, principal, recipient, now).ok || !this.promptCurrent(event, now)) continue;
       const stream = this.stream(controllerId, grant.epoch);
-      const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope, event, routing };
+      const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope: recipient, event, routing };
       stream.entries.push(entry);
       if (stream.entries.length > this.replayLimit) stream.entries.splice(0, stream.entries.length - this.replayLimit);
       for (const session of this.sessions.get(controllerId) ?? []) if (session.live) this.deliver(session, entry, approved);
@@ -1121,7 +1128,13 @@ export class RemoteHostTransport {
   private deliver(session: Session, entry: Entry, approved: (repositoryId: string) => boolean): boolean {
     const { principal } = session;
     if (entry.grantEpoch !== principal.grantEpoch) return false;
-    if (isPrompt(entry.scope) && entry.routing.turnGrantEpoch !== principal.grantEpoch) return false;
+    const recipientCurrent = () => {
+      if (!isPrompt(entry.scope)) return true;
+      if (entry.event.kind !== "permission" && entry.event.kind !== "question") return false;
+      return this.deps.adapter.promptRecipient?.(principal, entry.event.requestId) ??
+        entry.routing.turnGrantEpoch === principal.grantEpoch;
+    };
+    if (!recipientCurrent()) return false;
     // Checked before verification too, so an event this controller can't see never costs a Git probe.
     if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, this.now()).ok) return false;
@@ -1130,7 +1143,7 @@ export class RemoteHostTransport {
     const grant = this.deps.authority.grant(principal.controllerId);
     const now = this.now();
     if (!remoteEventVisible(grant, principal, entry.scope, now).ok) return false;
-    if (!this.promptCurrent(entry.event, now)) return false;
+    if (!recipientCurrent() || !this.promptCurrent(entry.event, now)) return false;
     // A content-free hint can overtake a stalled read. Only the ordered
     // event carries prompt details or advances the owner's cursor.
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&

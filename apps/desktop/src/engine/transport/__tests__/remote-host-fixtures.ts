@@ -21,6 +21,7 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "../../host/prompt-store";
 import { HostTranscript } from "../../host/transcript";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
@@ -91,6 +92,7 @@ export class ScriptedPort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { chatId: row.chatId, title: row.title, agentId: row.agentId, updatedAt: row.updatedAt } };
   }
+  chatProvider(chatId: string) { return this.chats.get(chatId)?.agentId ?? null; }
   async startTurn(input: { chatId: string; turnId: string; authorize: () => boolean }) {
     this.starts += 1;
     if (this.holdStart) await this.holdStart;
@@ -301,6 +303,7 @@ export async function startHarness(
   dir: string,
   options: {
     access?: import("../../host/workspace-access").HostAccessDirectory;
+    sharedTurns?: boolean;
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
@@ -334,11 +337,13 @@ export async function startHarness(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
-    transcript: new HostTranscript(db, now),
+    transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined),
+    promptStore: options.sharedTurns ? new SqlitePromptStore(db) : undefined,
     ...(options.access ? { access: options.access } : {}),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);
+  adapter.recoverPrompts();
   const transport = sink.transport = new RemoteHostTransport({
     hostId, profileId: PROFILE, bootId, runtimeDir,
     authority: controllerAuthority(controllers), adapter,
