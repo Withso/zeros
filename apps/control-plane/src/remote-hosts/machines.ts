@@ -6,6 +6,7 @@ import { HttpError, requireOrganizationRole, roleAtLeast, type OrganizationRole 
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { githubGitAuthor } from "../github-git-author.js";
+import { heldOpen } from "../request-timing.js";
 import {
   REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_DEFAULT_AGE_MS, REMOTE_DIRECTORY_FORMATS, REMOTE_DIRECTORY_MAX_BYTES,
   RemoteDirectoryRequestSchema, type RemoteDirectory, type RemoteDirectoryReply, type SignedText,
@@ -115,7 +116,7 @@ export class RemoteMachines {
    * machine that was released still hears so for 30 days, as a directory that
    * names no device.
    */
-  async directory(question: SignedText, signal: AbortSignal): Promise<RemoteDirectoryReply> {
+  async directory(question: SignedText, signal: AbortSignal, proven: (machineId: string) => void = () => undefined): Promise<RemoteDirectoryReply> {
     const parsed = RemoteDirectoryRequestSchema.safeParse((() => { try { return JSON.parse(question.payload) as unknown; } catch { return null; } })());
     if (!parsed.success) throw new HttpError(400, "invalid_request", "That is not a directory request");
     const request = parsed.data;
@@ -125,6 +126,7 @@ export class RemoteMachines {
       return row && { key: row.host_key, machineId: row.id, organizationId: row.org_id, ownerId: row.owner_user_id };
     });
     if (!scope || !ed25519Verified(scope.key, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${question.payload}`, "utf8"), question.signature)) throw proofInvalid();
+    proven(scope.machineId);
     this.fresh(request.at);
     if (request.formats.oldest > REMOTE_DIRECTORY_FORMATS.newest || request.formats.newest < REMOTE_DIRECTORY_FORMATS.oldest)
       throw new HttpError(409, "machine_update_required", "Update Zeros on this computer");
@@ -138,7 +140,7 @@ export class RemoteMachines {
         if (directory) return { state: "directory", directory: this.signer.sign(directory), keys: this.signer.links(request.keySequence) ?? [] };
         const left = until - performance.now();
         if (left <= 0 || signal.aborted || waiting.over()) return { state: "unchanged" };
-        await waiting.wait(left, signal);
+        await heldOpen(waiting.wait(left, signal));
       }
     } finally {
       waiting.close();

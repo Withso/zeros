@@ -160,15 +160,32 @@ export async function stageArguments(root: string, paths: string[], stage: boole
 /** On a machine several people share: what was made in workspaces this person may see. */
 export interface ShownNames { branch: ReadonlySet<string>; tag: ReadonlySet<string> }
 
+/** Branch names on the repository's remotes, each with the ref that holds what was pushed. */
+async function published(root: string) {
+  const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3) %(refname) %(objectname)%(if)%(symref)%(then) symbolic%(end)", "refs/remotes/"], options);
+  const refs = new Map<string, { ref: string; target: string }>();
+  for (const [name, ref, target, symbolic] of stdout.split("\n").map(line => line.split(" ")))
+    if (name && ref && target && !symbolic && (!refs.has(name) || ref.startsWith("refs/remotes/origin/"))) refs.set(name, { ref, target });
+  return refs;
+}
+/** The branch the repository's main folder has open. */
+const openInMain = async (root: string) => /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
+
+async function branchShown(root: string, shown: ShownNames) {
+  const pushed = await published(root), main = await openInMain(root);
+  return (name: string, target: string) => shown.branch.has(name) || name === main ? target : pushed.get(name)?.target;
+}
+
 /**
- * Whether a branch may be named to them: one of those, one on the
- * repository's own remote, or the one its main folder has open. Any other is
- * someone else's work, or the owner's, and is left out as if it were not there.
+ * The one ref whose commits they may start from when they name a branch, or
+ * null as for one that does not exist. A branch they know only from the remote
+ * gives what was pushed: its newer commits here are still someone's own. The
+ * ref is whole, since Git reads a short name as a tag first.
  */
-export async function branchShown(root: string, shown: ShownNames | (() => ShownNames)): Promise<(name: string) => boolean> {
-  const published = new Set((await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/"], options)).stdout.split("\n"));
-  const main = /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
-  return name => published.has(name) || name === main || (typeof shown === "function" ? shown() : shown).branch.has(name);
+export async function branchStart(root: string, shown: ShownNames, name: string): Promise<string | null> {
+  const theirs = shown.branch.has(name) || name === await openInMain(root), local = `refs/heads/${name}`;
+  if (theirs && (await runGitRead(root, ["for-each-ref", "--format=%(refname)", local], options)).stdout.split("\n").includes(local)) return local;
+  return (await published(root)).get(name)?.ref ?? null;
 }
 
 export async function readCheckout(
@@ -180,9 +197,15 @@ export async function readCheckout(
     const hidden = shown && namespace !== "remotes";
     const raw = await read("for-each-ref", ...(hidden ? [] : ["--count=" + (MAX_ENTRIES + 1)]), "--sort=refname",
       "--format=%(refname:strip=2)%00%(objectname)", "refs/" + namespace + "/");
-    const mayName = !hidden ? () => true : namespace === "tags" ? (name: string) => shown.tag.has(name) : await branchShown(root, shown);
-    // Left out before the limit, which would otherwise count them.
-    const all = raw.split("\n").filter(Boolean).map(line => line.split("\0")).filter(row => mayName(row[0]!));
+    const branch = hidden && namespace === "heads" ? await branchShown(root, shown) : undefined;
+    const all: string[][] = [];
+    for (const line of raw.split("\n")) {
+      const [name, target] = line.split("\0");
+      if (!name || !target || (shown && namespace === "tags" && !shown.tag.has(name))) continue;
+      const visible = branch ? branch(name, target) : target;
+      if (visible) all.push([name, visible]);
+      if (all.length > MAX_ENTRIES) break;
+    }
     const rows = all.slice(0, MAX_ENTRIES);
     return { names: rows.map(row => row[0]!), truncated: all.length > MAX_ENTRIES,
       ...(includeTargets && { targets: rows.map(row => row[1]!) }) };

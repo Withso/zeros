@@ -40,8 +40,9 @@ function request(use = "push", change = {}, signer = device, outer = host) {
     signature: sign(null, remoteGithubSigned("request", payload), outer.privateKey).toString("base64url") });
 }
 
-function setup() {
+function setup(named = "owner/web") {
   const scoped = randomBytes(32).toString("hex"), account = randomBytes(32).toString("hex");
+  const owner = named.split("/")[0]!;
   const calls: unknown[] = [];
   const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, scopedStatus: 0, pat: false, workflows: false };
   const source = vi.fn(async () => state.pat ? null : { accessToken: account, assertCurrent: async () => {} });
@@ -53,12 +54,12 @@ function setup() {
     }
     if (state.fail === 200) return Response.json(null);
     if (state.fail === 408) throw new Error(scoped);
-    if (state.fail) return Response.json({ message: "upstream " + scoped }, { status: state.fail, headers: state.fail === 403 ? { "retry-after": "1" } : {} });
+    if (state.fail) return Response.json({ message: "upstream " + scoped + " " + named }, { status: state.fail, headers: state.fail === 403 ? { "retry-after": "1" } : {} });
     if (String(url).includes("/user/installations?")) return Response.json({ total_count: 2, installations: [
       { app_id: 1234, account: { login: "other" }, permissions: { workflows: "write" } },
-      { app_id: 1234, account: { login: "owner" }, permissions: state.workflows ? { workflows: "write" } : {} },
+      { app_id: 1234, account: { login: owner }, permissions: state.workflows ? { workflows: "write" } : {} },
     ] });
-    if (String(url).endsWith("/repos/owner/web")) return Response.json({ id: 42, full_name: "owner/web" });
+    if (String(url).endsWith("/repos/" + named)) return Response.json({ id: 42, full_name: named });
     if (!String(url).endsWith("/applications/" + config.clientId + "/token/scoped")) throw new Error("Unexpected request");
     const { access_token, ...body } = JSON.parse(String(init?.body));
     if (access_token !== account) throw new Error("Wrong connection");
@@ -208,4 +209,26 @@ test("a 401 from the scoped-token endpoint is a service failure", async () => {
   const reply = await f.send(request());
   expect(reply.status).toBeGreaterThanOrEqual(500);
   expect(f.calls).toHaveLength(1);
+});
+
+test("keeps a repository's name in no table and no log, whatever became of the request", async () => {
+  const named = "planted-owner/planted-repository", f = setup(named), said: unknown[][] = [];
+  const spies = (["log", "info", "warn", "error", "debug"] as const).map(level => vi.spyOn(console, level).mockImplementation((...args) => { said.push(args); }));
+  try {
+    for (const use of ["push", "fetch"]) expect((await f.send(request(use, { project: named }))).status).toBe(200);
+    for (const status of [500, 404, 403, 301]) {
+      f.state.fail = status;
+      await f.send(request("push", { project: named }));
+    }
+    f.state.fail = 0;
+    await pool.query("UPDATE remote_github_revocations SET revoke_at=now()");
+    await f.restart().revocations.sweep();
+  } finally { for (const spy of spies) spy.mockRestore(); }
+  const tables = (await pool.query("SELECT format('%I.%I', schemaname, tablename) AS name FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')")).rows as { name: string }[];
+  expect(tables.length).toBeGreaterThan(100);
+  const kept = [...said.map(line => JSON.stringify(line, (_key, value) => value instanceof Error ? String(value.stack) : value))];
+  for (const { name } of tables) for (const { row } of (await pool.query(`SELECT to_jsonb(t)::text AS row FROM ${name} t`)).rows as { row: string }[]) kept.push(`${name} ${row}`);
+  expect(kept.some(row => row.includes(machine))).toBe(true);
+  for (const word of ["planted", Buffer.from("planted").toString("hex"), Buffer.from("planted-").toString("base64").slice(0, 8)])
+    expect(kept.filter(row => row.includes(word))).toEqual([]);
 });

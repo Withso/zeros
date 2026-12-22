@@ -37,6 +37,7 @@ export const RemoteMachineEnrolledSchema = z.strictObject({
   machineId: uuid, trust: z.strictObject({ sequence: z.int().positive(), key: RemoteDeviceKeySchema }),
 });
 export const RemoteMachineDeviceSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema, at, signature });
+export const RemoteMachineDeviceRemovalSchema = z.strictObject({ deviceKey: RemoteDeviceKeySchema });
 
 /** Only what is named changes. A personal machine has a name and nothing else to set. */
 export const RemoteMachineSettingsSchema = z.strictObject({
