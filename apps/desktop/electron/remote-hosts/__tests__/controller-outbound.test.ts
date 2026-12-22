@@ -168,8 +168,9 @@ describe("every outbound path is authorized first", () => {
     expect(await back.statusOf(lost.operationId!)).toEqual({ ok: false, reason: "identity-changed" });
     expect(await back.retry(lost.operationId!)).toEqual({ ok: false, reason: "not-unconfirmed" });
     expect(script.sent.status ?? 0).toBe(0);
-    // Still shown: it was never resolved.
-    expect(c.controller.uncertainSends(HOST)).toEqual([{ operationId: lost.operationId, operation: "workspace.create", status: "sent", sentAt: expect.any(Number) }]);
+    // Still shown: it was never resolved. No host answer can come for it now, so its owner may put it away.
+    expect(c.controller.uncertainSends(HOST)).toEqual([{ operationId: lost.operationId, operation: "workspace.create", status: "may-have-run", sentAt: expect.any(Number) }]);
+    expect(c.controller.dismissUncertain(lost.operationId!)).toBe(true);
     expect(h.port.workspaces.size).toBe(0);
   });
 });

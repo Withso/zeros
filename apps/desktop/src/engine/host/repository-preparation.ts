@@ -11,7 +11,7 @@ import { withImmediate } from "./host-db";
 import { groupWriteIsTrusted } from "./private-group";
 import { canonicalHostPath, within } from "./profile";
 import type { HostRepositories } from "./repositories";
-import { allowsSource, parseAllowedSource, parseRepositorySource, sourceKey, sourceName, type RepositorySource } from "./repository-source";
+import { allowsSource, originSource, parseAllowedSource, parseRepositorySource, sourceKey, sourceName, type RepositorySource } from "./repository-source";
 import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
 import { localWindowsPath } from "./windows-profile";
 
@@ -179,11 +179,8 @@ export class HostRepositoryPreparations {
 
   private cameFrom(repositoryId: string, key: string): boolean {
     const origin = this.repositories.origin(repositoryId);
-    if (!origin) return false;
-    // An owner's own checkout may name an account in its address, or a plain folder.
-    const text = path.isAbsolute(origin) ? pathToFileURL(origin).href : origin.replace(/^(https?:\/\/)[^/@]*@/i, "$1");
-    const source = parseRepositorySource(text);
-    return !!source && source.kind !== "ssh" && sourceKey(source) === key;
+    const source = origin && originSource(origin);
+    return !!source && sourceKey(source) === key;
   }
 
   /** Ends a clone this controller started. False once it is approved, already ended, or another controller's. */
