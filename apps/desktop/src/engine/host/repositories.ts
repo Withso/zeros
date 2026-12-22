@@ -1,30 +1,15 @@
 import type Database from "better-sqlite3";
 import { execFileSync } from "node:child_process";
-import { lstatSync, readdirSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
 import path from "node:path";
 import { localWindowsPath } from "./windows-profile";
+import { HostRepositoryError, nativePath, storedPath } from "./stored-path";
 import { withImmediate } from "./host-db";
 import { matchRecordedFolder, persistentIdentityOf, systemIdentityPlatform, type IdentityPlatform, type PersistentFolderIdentity } from "./persistent-identity";
 import { canonicalHostPath, within } from "./profile";
+import { HostRepositoryPreparations } from "./repository-preparation";
 
-// Version 2 stores absolute paths starting with "/". Encode a local drive
-// like the pathname of a file URL (/C:/repo). POSIX paths remain byte-for-byte.
-function storedPath(value: string): string {
-  if (process.platform !== "win32") return value;
-  if (!localWindowsPath(value)) throw new HostRepositoryError("Expected a local Windows drive path.");
-  return "/" + value.replaceAll("\\", "/");
-}
-
-function nativePath(value: string): string {
-  if (process.platform !== "win32") return value;
-  const native = value.slice(1).replaceAll("/", "\\");
-  if (storedPath(native) !== value) throw new HostRepositoryError("Invalid recorded Windows path.");
-  return native;
-}
-
-export class HostRepositoryError extends Error {
-  readonly code = "HOST_REPOSITORY_REFUSED";
-}
+export { HostRepositoryError } from "./stored-path";
 
 /**
  * The approved folder is still at its path, but this host can't show it is
@@ -34,6 +19,11 @@ export class HostRepositoryError extends Error {
  * retires it and approves the folder under a new id, with new grants.
  */
 export class RepositoryNeedsReapprovalError extends HostRepositoryError {}
+
+/** Nothing is known to be wrong with the folder: this computer was too busy to check it. */
+class RepositoryCheckTimeoutError extends HostRepositoryError {
+  constructor() { super("Git took too long to check this repository. Try again."); }
+}
 
 /**
  * approved: usable now. needs-reapproval: see RepositoryNeedsReapprovalError.
@@ -65,18 +55,29 @@ type Checkout = { root: string; gitDir: string; gitDev: string; gitIno: string; 
  * retired, never reassigned.
  */
 export class HostRepositories {
+  /** Called after a repository was approved or retired. */
+  onChange?: () => void;
+  /** Repositories a permitted controller brings to this host. */
+  readonly preparations: HostRepositoryPreparations;
+
   constructor(
     private readonly db: Database.Database,
     private readonly protect: { profileRoot: string; desktopRoots: readonly string[] },
     private readonly now: () => number = Date.now,
     private readonly identity: IdentityPlatform = systemIdentityPlatform,
-  ) {}
+  ) {
+    this.preparations = new HostRepositoryPreparations(db, this, protect, now);
+  }
 
   /** The host profile these approvals belong to. */
   get profileRoot(): string { return this.protect.profileRoot; }
 
-  /** Host administration only. Stores the checkout's real path and Git directory identity. */
-  approve(repositoryId: string, root: string): string {
+  /**
+   * Host administration, or a preparation its owner permitted. Stores the
+   * checkout's real path and Git directory identity. `commit` runs inside the
+   * same transaction after the insert; if it throws, nothing is approved.
+   */
+  approve(repositoryId: string, root: string, commit: () => void = () => undefined): string {
     if (typeof repositoryId !== "string" || repositoryId.length < 1 || repositoryId.length > 256)
       throw new HostRepositoryError("A repository id must be 1 to 256 characters.");
     const checkout = this.verifiedCheckout(root);
@@ -89,20 +90,24 @@ export class HostRepositories {
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `).run(repositoryId, storedPath(checkout.root), storedPath(checkout.gitDir), checkout.gitDev, checkout.gitIno,
           persistent?.volumeUuid ?? null, persistent?.birthtimeNs ?? null, this.now());
+        commit();
       });
     } catch (error) {
       if (error instanceof Error && /cannot be replaced|UNIQUE constraint failed/.test(error.message))
         throw new HostRepositoryError("That repository id was already used, or that folder is already approved.");
       throw error;
     }
+    this.onChange?.();
     return checkout.root;
   }
 
   /** Host administration only. The id is never usable again. */
   retire(repositoryId: string): boolean {
-    return withImmediate(this.db, () =>
+    const retired = withImmediate(this.db, () =>
       this.db.prepare("UPDATE host_repositories SET retired_at = ? WHERE repository_id = ? AND retired_at IS NULL")
         .run(this.now(), repositoryId).changes > 0);
+    if (retired) this.onChange?.();
+    return retired;
   }
 
   /** The approved folder, re-verified against its recorded checkout on every
@@ -128,6 +133,7 @@ export class HostRepositories {
     try {
       current = this.verifiedCheckout(row.root);
     } catch (error) {
+      if (error instanceof RepositoryCheckTimeoutError) throw error;
       if (error instanceof HostRepositoryError && / is a partial clone;/.test(error.message))
         throw new HostRepositoryError("The approved repository is now a partial clone; a host works offline and needs every object locally.");
       throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
@@ -220,6 +226,29 @@ export class HostRepositories {
     }
   }
 
+  /** Whether its owner retired this repository. One whose folder is only missing is not. */
+  isRetired(repositoryId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM host_repositories WHERE repository_id = ? AND retired_at IS NOT NULL").get(repositoryId) !== undefined;
+  }
+
+  /** Unretired ids, unverified. */
+  approvedIds(): string[] {
+    return (this.db.prepare("SELECT repository_id FROM host_repositories WHERE retired_at IS NULL ORDER BY repository_id")
+      .all() as Array<{ repository_id: string }>).map(row => row.repository_id);
+  }
+
+  /** The one address a usable, whole checkout was cloned from, or null. */
+  origin(repositoryId: string): string | null {
+    try {
+      const root = this.root(repositoryId);
+      if (!root || existsSync(path.join(root, ".git", "shallow"))) return null;
+      const urls = readGitConfig(path.join(root, ".git"), ["--get-all", "remote.origin.url"]).split("\n").filter(Boolean);
+      return urls.length === 1 ? urls[0]! : null;
+    } catch {
+      return null;
+    }
+  }
+
   list(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> {
     return (this.db.prepare("SELECT * FROM host_repositories ORDER BY repository_id").all() as RepositoryRow[])
       .map(row => ({
@@ -256,6 +285,7 @@ export class HostRepositories {
       gitIno = stat.ino.toString();
     } catch (error) {
       if (error instanceof HostRepositoryError) throw error;
+      if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new RepositoryCheckTimeoutError();
       throw new HostRepositoryError(`${root} could not be checked (${(error as Error).message}).`);
     }
     const profile = canonicalHostPath(this.protect.profileRoot);
@@ -273,25 +303,14 @@ export class HostRepositories {
  * A partial (promisor) clone can lack objects a checkout needs, and Git would
  * fetch them on demand. A host is offline, so such a repository is refused
  * outright: its config marks it (extensions.partialClone, remote.*.promisor)
- * or its packs do (*.promisor). The config is read with Git itself, from that
- * one file, with no personal or system configuration.
+ * or its packs do (*.promisor). Git can't escape or abbreviate a key's name, so
+ * a config without these words can't set one or include a file that does. Any
+ * other is read with Git itself, from that one file, with no personal or
+ * system configuration.
  */
 function isPartialClone(gitDir: string): boolean {
-  let marked = "";
-  try {
-    marked = execFileSync("git", [
-      "config", "--file", path.join(gitDir, "config"), "--includes", "--get-regexp",
-      "^(extensions\\.partialclone|remote\\..*\\.promisor)$",
-    ], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 5_000,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: gitDir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-    });
-  } catch (error) {
-    // Exit 1: no matching key. Anything else is not proof the repository is whole.
-    if ((error as { status?: number }).status !== 1) throw error;
-  }
+  const text = plainConfig(gitDir);
+  const marked = text !== null && !/promisor|partialclone|include/i.test(text) ? "" : readGitConfig(gitDir, ["--includes", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"]);
   for (const line of marked.split("\n")) {
     const [key, value = ""] = line.trim().split(/\s+/, 2);
     if (!key) continue;
@@ -306,6 +325,31 @@ function isPartialClone(gitDir: string): boolean {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   return entries.some(name => name.endsWith(".promisor"));
+}
+
+/** Null leaves it to Git, which has a time limit: agents can write this file, or put a pipe or an endless one here. */
+function plainConfig(gitDir: string): string | null {
+  let fd: number;
+  try { fd = openSync(path.join(gitDir, "config"), constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)); } catch { return null; }
+  try {
+    const stat = fstatSync(fd);
+    return stat.isFile() && stat.size <= 1 << 20 ? readFileSync(fd, "latin1") : null;
+  } catch { return null; } finally { closeSync(fd); }
+}
+
+/** Reads one repository's own configuration file, and no other. Empty when the key is absent; throws when it can't be read. */
+function readGitConfig(gitDir: string, query: string[]): string {
+  try {
+    return execFileSync("git", ["config", "--file", path.join(gitDir, "config"), ...query], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5_000,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: gitDir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) return "";
+    throw error;
+  }
 }
 
 function sameFolder(at: string, seen: BigIntStats): boolean {

@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, type KeyObject } from "node:crypto";
 import {
+  REMOTE_EMPTY_GRANT_VERSION,
   issueRemoteChallenge,
   parseRemoteIntroduction,
   remoteComparisonCode,
@@ -104,6 +105,7 @@ export type HostPairing =
     ok: true;
     controllerKey: string;
     controllerName: string;
+    takesEmptyGrant: boolean;
     offer: (pairingId: string, expiresAt: number) => RemotePairOffer;
     comparisonCode: (pairingId: string) => string;
     verdict: (pairingId: string, verdict: RemotePairingVerdict) => RemotePairVerdictFrame;
@@ -171,6 +173,7 @@ export class HostHandshake {
       ok: true,
       controllerKey: checked.controllerKey,
       controllerName: checked.controllerName,
+      takesEmptyGrant: state.challenge.version >= REMOTE_EMPTY_GRANT_VERSION,
       offer: (pairingId, expiresAt) => signRemotePairOffer(this.crypto, this.deps.signer, transcript, { pairingId, expiresAt }),
       comparisonCode: pairingId => remoteComparisonCode(this.crypto, transcript, pairingId),
       verdict: (pairingId, verdict) => signRemotePairVerdict(this.crypto, this.deps.signer, transcript, pairingId, verdict),

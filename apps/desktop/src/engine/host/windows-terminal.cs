@@ -1,11 +1,13 @@
-// Development-only ConPTY helper for a private, disposable NTFS worktree.
+// ConPTY helper for a host checkout inside a private host profile on NTFS.
 // Compile with the trusted .NET Framework x64 compiler. No inherited shell
 // environment, application handles, network capabilities or profile reuse.
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -18,6 +20,8 @@ internal static class WorkspaceTerminal {
     const string Profile = "userenv.dll";
     [StructLayout(LayoutKind.Sequential)]
     struct Capabilities { public P sid, list; public uint count, reserved; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileInformation { public uint attributes, created, created2, accessed, accessed2, written, written2, volume, sizeHigh, sizeLow, links, indexHigh, indexLow; }
     [StructLayout(LayoutKind.Sequential)]
     struct ProcessInfo { public P process, thread; public uint pid, tid; }
     [StructLayout(LayoutKind.Sequential)]
@@ -63,7 +67,18 @@ internal static class WorkspaceTerminal {
     [DllImport(Kernel, SetLastError=true)] static extern bool TerminateProcess(P process, uint exitCode);
     [DllImport(Kernel, SetLastError=true)] static extern uint ResumeThread(P thread);
     [DllImport(Kernel)] static extern uint WaitForSingleObject(P handle, uint ms);
+    [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern P FindFirstChangeNotificationW(string path, bool subtree, uint filter);
+    [DllImport(Kernel)] static extern bool FindCloseChangeNotification(P handle);
     [DllImport(Kernel)] static extern bool CloseHandle(P handle);
+    [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern SafeFileHandle CreateFileW(string name, int access, int share, P security, int disposition, int flags, P template);
+    [DllImport(Kernel, CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern int GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, int length, int flags);
+    [DllImport(Kernel, SetLastError=true)] static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
+    [DllImport(Security, SetLastError=true)]
+    static extern bool GetKernelObjectSecurity(SafeFileHandle file, int information, byte[] descriptor, int length, out int needed);
+    [DllImport(Security, SetLastError=true)] static extern bool SetKernelObjectSecurity(SafeFileHandle file, int information, byte[] descriptor);
 
     static int stage = 0;
     static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
@@ -76,27 +91,140 @@ internal static class WorkspaceTerminal {
     static void Install(P list, int name, P value, int length) {
         Check(UpdateProcThreadAttribute(list, 0, (P)name, value, (P)length, P.Zero, P.Zero));
     }
-    // Only the installation's fresh package SID gets this temporary ACE.
-    // Never grant the account, all packages, or everyone additional rights.
-    static void Access(string root, SecurityIdentifier sid, string original, bool add) {
-        var file = Path.Combine(root, ".git");
-        var dir = Directory.GetAccessControl(root);
-        var metadata = File.GetAccessControl(file);
-        var deny = new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Deny);
-        var grant = new FileSystemAccessRule(sid, FileSystemRights.Modify,
-            InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow);
-        if (add) {
-            // AppContainer must never inherit the worktree grant on .git.
-            metadata.SetAccessRuleProtection(true, true);
-            metadata.AddAccessRule(deny);
-            File.SetAccessControl(file, metadata);
-            dir.AddAccessRule(grant);
-            Directory.SetAccessControl(root, dir);
-        } else {
-            dir.RemoveAccessRuleSpecific(grant);
-            Directory.SetAccessControl(root, dir);
-            metadata.SetSecurityDescriptorSddlForm(original, AccessControlSections.Access);
-            File.SetAccessControl(file, metadata);
+    const int DaclInformation = 4;
+    const uint Folder = 0x10, Link = 0x400;
+    // The entry itself, never what a link names. With `expected`, only when
+    // no link on the way moved it elsewhere.
+    static SafeFileHandle Open(string path, string expected, out uint attributes, out string final) {
+        var file = CreateFileW(path, 0x20000 | 0x40000, 7, P.Zero, 3, 0x02000000 | 0x00200000, P.Zero);
+        if (file.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            FileInformation info;
+            Check(GetFileInformationByHandle(file, out info));
+            var name = new StringBuilder(expected == null ? 32768 : expected.Length + 1);
+            int length = GetFinalPathNameByHandleW(file, name, name.Capacity, 0);
+            Check(length > 0 && length < name.Capacity);
+            final = name.ToString();
+            if (expected != null && !String.Equals(final, expected, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+            attributes = info.attributes;
+            return file;
+        } catch { file.Dispose(); throw; }
+    }
+    static RawSecurityDescriptor Read(SafeFileHandle file) {
+        int needed;
+        GetKernelObjectSecurity(file, DaclInformation, null, 0, out needed);
+        if (needed <= 0 || needed > 65536) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var bytes = new byte[needed];
+        Check(GetKernelObjectSecurity(file, DaclInformation, bytes, needed, out needed));
+        var descriptor = new RawSecurityDescriptor(bytes, 0);
+        if (descriptor.DiscretionaryAcl == null) throw new InvalidDataException();
+        return descriptor;
+    }
+    // Keep automatic inheritance only on entries that already had it.
+    static void Write(SafeFileHandle file, RawSecurityDescriptor descriptor) {
+        if ((descriptor.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) != 0)
+            descriptor.SetFlags(descriptor.ControlFlags | ControlFlags.DiscretionaryAclAutoInheritRequired);
+        var bytes = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(bytes, 0);
+        Check(SetKernelObjectSecurity(file, DaclInformation, bytes));
+    }
+    // An explicit entry: a deny first, a grant after the other explicit entries.
+    static void Add(RawAcl acl, SecurityIdentifier sid, bool folder, bool deny) {
+        int at = 0;
+        if (!deny) while (at < acl.Count && (acl[at].AceFlags & AceFlags.Inherited) == 0) at++;
+        acl.InsertAce(at, deny
+            ? new CommonAce(AceFlags.None, AceQualifier.AccessDenied, (int)FileSystemRights.FullControl, sid, false, null)
+            : new CommonAce(folder ? AceFlags.ContainerInherit | AceFlags.ObjectInherit : AceFlags.None,
+                AceQualifier.AccessAllowed, (int)(FileSystemRights.Modify | FileSystemRights.Synchronize), sid, false, null));
+    }
+    // Every entry for `sid`, explicit or inherited from one of its own.
+    static bool Remove(RawAcl acl, SecurityIdentifier sid) {
+        bool removed = false;
+        for (int i = acl.Count - 1; i >= 0; i--) {
+            var ace = acl[i] as KnownAce;
+            if (ace != null && ace.SecurityIdentifier == sid) { acl.RemoveAce(i); removed = true; }
+        }
+        return removed;
+    }
+    static void Grant(SafeFileHandle file, SecurityIdentifier sid, bool folder, bool deny) {
+        var descriptor = Read(file);
+        Add(descriptor.DiscretionaryAcl, sid, folder, deny);
+        Write(file, descriptor);
+    }
+    static void Revoke(SafeFileHandle file, SecurityIdentifier sid) {
+        var descriptor = Read(file);
+        if (Remove(descriptor.DiscretionaryAcl, sid)) Write(file, descriptor);
+    }
+    // Folders before their contents. Cleanup goes on past an entry it cannot
+    // change and fails afterwards; setup stops at the first.
+    static void Each(string root, bool cleanup, Action<SafeFileHandle, string, uint> visit) {
+        Exception failure = null;
+        uint attributes;
+        string top, seen;
+        using (var file = Open(root, null, out attributes, out top)) visit(file, root, attributes);
+        var pending = new Stack<Tuple<string, string>>();
+        pending.Push(Tuple.Create(root, top));
+        while (pending.Count > 0) {
+            var folder = pending.Pop();
+            try {
+                foreach (var entry in new DirectoryInfo(folder.Item1).EnumerateFileSystemInfos()) {
+                    try {
+                        var final = folder.Item2 + "\\" + entry.Name;
+                        using (var file = Open(entry.FullName, final, out attributes, out seen)) {
+                            visit(file, entry.FullName, attributes);
+                            if ((attributes & (Folder | Link)) == Folder) pending.Push(Tuple.Create(entry.FullName, final));
+                        }
+                    } catch (Exception error) { if (!cleanup) throw; if (failure == null) failure = error; }
+                }
+            } catch (Exception error) { if (!cleanup) throw; if (failure == null) failure = error; }
+        }
+        if (failure != null) throw failure;
+    }
+    // A sibling shell can move an entry into a folder we already visited.
+    // Watch names only, so our own permission edits never trigger a rescan.
+    static void StableCleanup(string root, Action sweep) {
+        for (int pass = 0; pass < 4; pass++) {
+            P changes = FindFirstChangeNotificationW(root, true, 1 | 2);
+            if (changes == new P(-1)) {
+                var error = new Win32Exception(Marshal.GetLastWin32Error());
+                sweep();
+                throw error;
+            }
+            try {
+                try { sweep(); }
+                catch {
+                    if (WaitForSingleObject(changes, 0) == 0) continue;
+                    throw;
+                }
+                uint status = WaitForSingleObject(changes, 0);
+                if (status == 258) return;
+                Check(status == 0);
+            } finally { FindCloseChangeNotification(changes); }
+        }
+        throw new IOException("Checkout is still changing.");
+    }
+    // Serialize access changes for one checkout. Remove only this session's package SID.
+    static void Access(string root, SecurityIdentifier sid, bool add) {
+        uint attributes;
+        string top;
+        using (Open(root, null, out attributes, out top)) {}
+        string key;
+        using (var hash = SHA256.Create())
+            key = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(top.ToUpperInvariant()))).Replace("-", "");
+        var git = Path.Combine(root, ".git");
+        using (var turn = new Mutex(false, @"Local\Zeros.Workspace.Access." + key)) {
+            try { turn.WaitOne(); } catch (AbandonedMutexException) {}
+            try {
+                if (!add) {
+                    StableCleanup(root, () => Each(root, true, (file, path, found) => Revoke(file, sid)));
+                    return;
+                }
+                Each(root, false, (file, path, found) => {
+                    // AppContainer must never reach the Git link, even through an entry inherited later.
+                    if (String.Equals(path, git, StringComparison.OrdinalIgnoreCase)) Grant(file, sid, false, true);
+                    else if ((found & Link) == 0) Grant(file, sid, (found & Folder) != 0, false);
+                });
+            } finally { turn.ReleaseMutex(); }
         }
     }
     static void Run(string root, int size) {
@@ -106,10 +234,9 @@ internal static class WorkspaceTerminal {
         // Explicit null standard handles keep ConPTY separate from the
         // launcher's private command pipe on Windows Server.
         var startup = new Startup { cb = Marshal.SizeOf(typeof(Startup)), flags = 0x100 };
-        var original = File.GetAccessControl(Path.Combine(root, ".git")).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
         var child = new ProcessInfo();
         SecurityIdentifier package = null;
-        bool attrs = false;
+        bool attrs = false, granted = false;
         try {
             stage = 1;
             // Windows resolves the container from the launcher's local app
@@ -120,7 +247,8 @@ internal static class WorkspaceTerminal {
             Marshal.ThrowExceptionForHR(CreateAppContainerProfile(name, name, name, P.Zero, 0, out sid));
             package = new SecurityIdentifier(sid);
             stage = 2;
-            Access(root, package, original, true);
+            granted = true;
+            Access(root, package, true);
             stage = 3;
             Check(CreatePipe(out input, out write, P.Zero, 0));
             Check(CreatePipe(out read, out output, P.Zero, 0));
@@ -210,30 +338,41 @@ internal static class WorkspaceTerminal {
             Marshal.FreeHGlobal(startup.attributes); Marshal.FreeHGlobal(env);
             Marshal.FreeHGlobal(cap);
             try {
-                if (package != null) Access(root, package, original, false);
+                if (granted) Access(root, package, false);
             } finally {
                 if (sid != P.Zero) { FreeSid(sid); Marshal.ThrowExceptionForHR(DeleteAppContainerProfile(name)); }
             }
         }
+    }
+    // As the host creates and checks its profile: owned by this account, and
+    // one protected, inheritable FullControl rule for this account alone.
+    static bool Private(DirectoryInfo folder, SecurityIdentifier me) {
+        var acl = folder.GetAccessControl();
+        if (!acl.AreAccessRulesProtected || !me.Equals(acl.GetOwner(typeof(SecurityIdentifier)))) return false;
+        var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        if (rules.Count != 1) return false;
+        var rule = (FileSystemAccessRule)rules[0];
+        return rule.AccessControlType == AccessControlType.Allow && me.Equals(rule.IdentityReference) &&
+            rule.FileSystemRights == FileSystemRights.FullControl && rule.PropagationFlags == PropagationFlags.None &&
+            rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
     }
     static int Main(string[] args) {
         try {
             if (args.Length != 3 || !Environment.Is64BitProcess) return 2;
             string root = Path.GetFullPath(args[0]);
             if (root != args[0] || root.StartsWith(@"\\") || !File.Exists(Path.Combine(root, ".git"))) return 2;
-            // The harness owns this disposable folder. Never change the ACL of
-            // an existing user checkout, even if the helper is run directly.
-            var work = new DirectoryInfo(root);
-            var owner = work.Parent;
-            if (work.Name != "work tree") {
-                while (owner != null && owner.Name != "workspaces") owner = owner.Parent;
-                if (owner != null) owner = owner.Parent;
-            }
-            if (owner == null || owner.Name != "private" || owner.Parent == null ||
-                !owner.Parent.Name.StartsWith("win-shell-") || !owner.GetAccessControl().AreAccessRulesProtected ||
-                (File.GetAttributes(Path.Combine(root, ".git")) & FileAttributes.ReparsePoint) != 0) return 2;
+            var drive = new DriveInfo(Path.GetPathRoot(root));
+            if (drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS") return 2;
+            if ((File.GetAttributes(Path.Combine(root, ".git")) & FileAttributes.ReparsePoint) != 0) return 2;
             for (var dir = new DirectoryInfo(root); dir != null; dir = dir.Parent)
                 if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return 2;
+            // This changes the checkout's access list while it runs, so it serves
+            // only the host's own checkouts in <profile>\workspaces, never a user's.
+            var me = WindowsIdentity.GetCurrent().User;
+            DirectoryInfo profile = null;
+            for (var dir = new DirectoryInfo(root).Parent; profile == null && dir != null && dir.Parent != null; dir = dir.Parent)
+                if (String.Equals(dir.Name, "workspaces", StringComparison.OrdinalIgnoreCase) && Private(dir.Parent, me)) profile = dir.Parent;
+            if (profile == null) return 2;
             Run(root, Size(args[1], args[2]));
             return 0;
         } catch (Exception error) {

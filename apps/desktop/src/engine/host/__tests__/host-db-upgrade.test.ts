@@ -5,9 +5,11 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { classifyDatabaseSchema } from "../../db/migration-backup";
 import { openSqlite } from "../../db/sqlite";
 import { hostDeviceSigner, readHostDeviceKey, readHostDeviceKeyIntent, type HostKeyStore } from "../device-key-store";
 import { HostControllers } from "../controllers";
+import { HostReceiptLedger } from "../receipt-ledger";
 import { RelayRoutes } from "../relay-routes";
 import { generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb, reserveRelayGeneration } from "../host-db";
@@ -101,6 +103,52 @@ describe("host.db upgrades from every schema version", () => {
     const upgraded = new HostControllers(db, identity);
     expect(upgraded.byDeviceKey(key)).toMatchObject({ controllerId, epoch: 1, repositories: { web: ["read"] } });
     expect(upgraded.workspaceScope(controllerId)).toBe("repository");
+  });
+
+  it("gives no schema 18 grant the preparation permission, and keeps its receipts replayable", () => {
+    const target = file();
+    hostDbAt(target, 18);
+    const previous = openSqlite(target);
+    const { identity, controllerId, key } = legacyDevice(previous);
+    const receipt = { operation: randomUUID(), boot: randomUUID() };
+    previous.prepare(`INSERT INTO remote_receipts (operation_id, controller_id, host_id, profile_id, payload_digest, target_kind, repository_id,
+      state, boot_id, accepted_at, recorded_at) VALUES (?, ?, ?, ?, ?, 'repository', 'web', 'accepted', ?, 1, 1)`)
+      .run(receipt.operation, controllerId, identity.hostId, identity.profileId, "a".repeat(64), receipt.boot);
+    previous.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    const upgraded = new HostControllers(db, identity);
+    expect(upgraded.byDeviceKey(key)).toEqual({ ...identity, controllerId, epoch: 1, repositories: { web: ["read"] }, issuedAt: 1 });
+    expect(upgraded.list()[0]).not.toHaveProperty("preparation");
+    expect(new HostReceiptLedger(db, randomUUID()).get(receipt.operation)).toMatchObject({ state: "unknown", target: { kind: "repository", repositoryId: "web" } });
+    expect(db.prepare("SELECT folder FROM host_preparation_folder").all()).toEqual([]);
+  });
+
+  it("is refused, unchanged, by a host whose newest schema is 18", () => {
+    const target = file();
+    openHostStateDb(target, { bootId: randomUUID() }).close();
+    const db = openSqlite(target, { readonly: true });
+    handles.push(db);
+    expect(latestHostSchemaVersion()).toBe(20);
+    for (const older of [18, 19]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 20 });
+  });
+
+  it("keeps a schema 19 device's permission and what it brought, and lets it change without a new epoch", () => {
+    const target = file();
+    hostDbAt(target, 19);
+    const previous = openSqlite(target);
+    const { identity, controllerId } = legacyDevice(previous);
+    previous.exec(`UPDATE host_controllers SET grant_epoch = 2, preparation = '{"sources":["https://git.example/org"],"capabilities":["read","create-workspace"]}'`);
+    previous.exec("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES ('app-1', '/r', '/r/.git', '1', '1', 1)");
+    previous.prepare("INSERT INTO host_prepared_repositories VALUES (?, 'app-1', 1)").run(controllerId);
+    previous.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    const upgraded = new HostControllers(db, identity);
+    expect(upgraded.grant(controllerId)).toMatchObject({ epoch: 2, repositories: { web: ["read"], "app-1": ["read", "create-workspace"] } });
+    const terms = { sources: ["https://git.example/org", "https://git.example/team"], capabilities: ["read" as const, "create-workspace" as const] };
+    expect(upgraded.allowPreparation(controllerId, terms)).toMatchObject({ epoch: 2, repositories: { "app-1": ["read", "create-workspace"] } });
+    expect(upgraded.withdrawPreparation(controllerId)).toEqual({ ...identity, controllerId, epoch: 2, repositories: { web: ["read"] }, issuedAt: 1 });
   });
 
   it("keeps schema 9 routes usable until a new pass is presented and never changes their generation", () => {

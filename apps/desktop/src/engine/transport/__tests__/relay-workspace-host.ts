@@ -94,7 +94,7 @@ async function start({ claude, macShell, agentOwner, bwrap, mode, unlock, folder
       };
     },
   }));
-  if (service.services.transport.socketPath !== null) throw new Error("unexpected controller socket");
+  if ((service.services.transport.socketPath === null) !== (process.platform === "win32")) throw new Error("unexpected controller socket");
   if (mode === "provision") service.services.repositories.approve("web", repo);
   process.once("disconnect", () => { void service.stop(); });
   process.on("message", async (msg: { action?: string; code?: string; controllerKey?: string }) => {

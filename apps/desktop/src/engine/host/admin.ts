@@ -1,8 +1,10 @@
-import type { RemoteGrant } from "@zeros/protocol/remote-host";
+import type { RemoteGrant, RemotePreparation } from "@zeros/protocol/remote-host";
 import type { DeviceApproval, HostControllers, IssuedController, ListedController } from "./controllers";
+import type { AttachDesktopInput, AttachDesktopResult, DesktopAttachment, DesktopStanding } from "./desktop-attachment";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
 import type { HostRelayAdmission } from "./relay-admission";
 import type { HostRepositories, RepositoryState } from "./repositories";
+import type { HostRepositoryPreparations } from "./repository-preparation";
 import type { HostWorkspaceAdmin } from "./workspace-removal";
 
 /**
@@ -21,11 +23,19 @@ export interface HostAdmin {
   approveRepository(repositoryId: string, root: string): string;
   retireRepository(repositoryId: string): boolean;
   listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }>;
+  /** Where repositories a controller brings go. No controller may bring one while `folder` is null or not usable. */
+  preparationFolder(): { folder: string | null; usable: boolean };
+  setPreparationFolder(folder: string | null): { folder: string | null; usable: boolean };
+  allowPreparation(controllerId: string, preparation: RemotePreparation): RemoteGrant;
+  /** Ends the access it gave with it. A controller left with nothing is revoked. */
+  withdrawPreparation(controllerId: string): RemoteGrant | undefined;
   /** Pairings waiting for the owner; empty when device admission is off. */
   pendingPairings(): PairingView[];
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
   approvePairing(pairingId: string, input: DeviceApproval): PairingApproval;
   refusePairing(pairingId: string): boolean;
+  /** Absent when device admission is off. */
+  desktop?: { standing(account: string): DesktopStanding; attach(input: AttachDesktopInput): AttachDesktopResult };
   /** Absent when the host's engine cannot remove checkouts. */
   workspaces?: Pick<HostWorkspaceAdmin, "list" | "retire" | "remove">;
   /** A Relay host's pairing, the same steps its terminal takes. Absent on other hosts. */
@@ -43,17 +53,19 @@ export interface RelayPairingAdmin {
   review(): RelayOffer | undefined;
   /** Only for the device waiting with a confirmed request. A code that does not match refuses it, as at the terminal. */
   approve(pairingId: string, code: string, input: DeviceApproval):
-    { controllerId: string; grantEpoch: number } | "not-confirmed" | "refused";
+    { controllerId: string; grantEpoch: number } | "not-confirmed" | "refused" | "outdated-controller";
   refuse(invitationId: string): void;
 }
 
 export function createHostAdmin(stores: {
-  controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list">;
-  repositories: Pick<HostRepositories, "approve" | "retire" | "list">;
+  controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation">;
+  repositories: Pick<HostRepositories, "approve" | "retire" | "list"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> };
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
+  attachment?: Pick<DesktopAttachment, "standing" | "attach"> | null;
 }): HostAdmin {
-  const { controllers, repositories, pairings, workspaces } = stores;
+  const { controllers, repositories, pairings, workspaces, attachment } = stores;
+  const { preparations } = repositories;
   return Object.freeze({
     issueController: input => controllers.issue(input),
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
@@ -62,9 +74,17 @@ export function createHostAdmin(stores: {
     approveRepository: (repositoryId, root) => repositories.approve(repositoryId, root),
     retireRepository: repositoryId => repositories.retire(repositoryId),
     listRepositories: () => repositories.list(),
+    preparationFolder: () => preparations.chosen(),
+    setPreparationFolder: folder => {
+      preparations.setFolder(folder);
+      return preparations.chosen();
+    },
+    allowPreparation: (controllerId, preparation) => controllers.allowPreparation(controllerId, preparation),
+    withdrawPreparation: controllerId => controllers.withdrawPreparation(controllerId),
     pendingPairings: () => pairings?.pending() ?? [],
     approvePairing: (pairingId, input) => pairings ? pairings.approve(pairingId, input) : { ok: false, reason: "unknown" },
     refusePairing: pairingId => pairings?.refuse(pairingId) ?? false,
+    ...(attachment ? { desktop: attachment } : {}),
     ...(workspaces ? { workspaces } : {}),
   } satisfies HostAdmin);
 }

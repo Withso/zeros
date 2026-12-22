@@ -96,16 +96,18 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   // when main could not read the role. A "no" is final for this gate-on period.
   const delays = runtime.retryDelaysMs ?? ENABLE_RETRY_DELAYS_MS;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let partial = false;
   const enable = (attempt: number): void => {
     void runtime.report(true).then(
       result => {
         if (!live) return;
-        const reason = (result as { enabled?: unknown; reason?: unknown } | undefined)?.reason;
-        if ((result as { enabled?: unknown } | undefined)?.enabled === false && reason === "entitlement-unknown") retry(attempt);
-        else {
-          if ((result as { enabled?: unknown } | undefined)?.enabled === true) pairing.enable();
-          void bridge.refresh().catch(() => {});
-        }
+        const { enabled, reason } = (result ?? {}) as { enabled?: unknown; reason?: unknown };
+        const unread = reason === "entitlement-unknown";
+        // On, but only for a host on this computer: asked again until main can read the role.
+        partial = enabled === true && unread;
+        if (enabled === true) pairing.enable();
+        if (enabled !== false || !unread) void bridge.refresh().catch(() => {});
+        if (unread) retry(attempt);
       },
       () => {
         if (live) retry(attempt);
@@ -113,7 +115,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     );
   };
   const retry = (attempt: number): void => {
-    const delay = delays[attempt];
+    const delay = delays[partial ? Math.min(attempt, delays.length - 1) : attempt];
     if (delay === undefined) return;
     timer = setTimeout(() => {
       timer = null;

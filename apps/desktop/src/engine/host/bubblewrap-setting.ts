@@ -1,6 +1,6 @@
 // `zeros host bubblewrap`: a Linux host owner's own Bubblewrap for isolated
-// terminals, for a distribution whose /usr/bin/bwrap predates 0.8. Only this
-// owner command writes the setting; no controller operation reaches it.
+// terminals instead of /usr/bin/bwrap. Only this owner command writes the
+// setting; no controller operation reaches it.
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { z } from "zod";

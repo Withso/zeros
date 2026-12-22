@@ -2,12 +2,16 @@
 // running host holds the installation's run lock, so the services are
 // stopped first and started again afterwards, on the new version.
 import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { z } from "zod";
 import { mirrorServiceFolder } from "../../src/engine/host/mirror-service-paths";
-import { hostProfileLayout } from "../../src/engine/host/profile";
+import { readPrivateFile, removePrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
+import { canonicalHostPath, hostProfileLayout } from "../../src/engine/host/profile";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "../../src/engine/host/service-inventory";
+import { syncDirectory } from "./controller-identity";
 
 /** A failed service-aware update, with what the operator should know. */
 export class UpdateRefused extends Error {
@@ -23,6 +27,14 @@ export interface PublishedVersion {
 }
 
 export interface ServiceUpdateDeps {
+  recoverOnly?: boolean;
+  beforeStop?: () => void;
+  releases?: {
+    current(previous?: UpdateBuild): UpdateBuild;
+    candidate(): UpdateBuild;
+    accept(version: number): void;
+    reject(expected: UpdateBuild): void;
+  };
   inventory?: ServiceInventoryDeps;
   /** Runs this installation's own launcher, as a separate command would. */
   cli?: (args: readonly string[]) => { status: number | null; output: string };
@@ -70,7 +82,109 @@ const REPORT_CHARS = 2000;
 /** The copy prepareMigrationBackup (engine/db/migration-backup.ts) writes before it migrates `<name>.db`. */
 const MIGRATION_BACKUP = /^[A-Za-z0-9_-]+\.db\.pre-migration-v\d+-[0-9A-Za-z]+\.bak$/;
 
+export const PENDING_UPDATE = "pending-update";
+export const UPDATE_ID = "pending-update-id";
+const MAX_RECORD = 1024 * 1024;
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const release = z.strictObject({ version: z.int().positive(), digest });
+export type UpdateBuild = z.infer<typeof release>;
+const pendingUpdate = z.strictObject({
+  format: z.literal(2), id: z.uuid(), installation: digest, from: release, to: release,
+  phase: z.enum(["stopping", "publishing", "rollback"]),
+  services: z.array(z.strictObject({
+    label: z.string().min(1), identity: digest, copies: z.array(z.string().regex(MIGRATION_BACKUP)), manual: z.boolean(),
+  })).min(1),
+});
+type Pending = z.infer<typeof pendingUpdate>;
+const recoveryError = (older = false) => new UpdateRefused(
+  (older ? "An older updater recorded device numbers. " : "") +
+  "Cannot recover the interrupted update. Run zeros build-version and check service registrations, profile storage and migration copies. " +
+  "Stop the affected services and preserve pending-update and pending-update-id outside the installation before manual recovery.", 8);
+
+function identity(file: string, directory: boolean) {
+  const info = lstatSync(file, { bigint: true });
+  if (!(directory ? info.isDirectory() : info.isFile())) throw recoveryError();
+  // A reboot can renumber the volume without changing the registered paths or their inodes.
+  return String(info.ino);
+}
+
+function installation(root: string) {
+  return hash(JSON.stringify([root, identity(root, true), identity(join(root, "zeros.cjs"), false)]));
+}
+
+function loadPending(root: string) {
+  try {
+    const text = readPrivateFile(root, PENDING_UPDATE, MAX_RECORD);
+    if (text === null) return null;
+    const data = JSON.parse(text);
+    if (data?.record?.format === 1) throw recoveryError(true);
+    const { record, checksum } = z.strictObject({ record: pendingUpdate, checksum: digest }).parse(data);
+    if (record.id !== readPrivateFile(root, UPDATE_ID, 128) || hash(JSON.stringify(record)) !== checksum || record.installation !== installation(root) ||
+        record.from.version >= record.to.version || new Set(record.services.map(item => item.label)).size !== record.services.length)
+      throw recoveryError();
+    return record;
+  } catch (error) { throw error instanceof UpdateRefused ? error : recoveryError(); }
+}
+
+export function clearPending(root: string) {
+  removePrivateFile(root, PENDING_UPDATE);
+  removePrivateFile(root, UPDATE_ID);
+  if (process.platform !== "win32") syncDirectory(root);
+}
+
+export function checkPendingUninstall(root: string) {
+  const pending = loadPending(root);
+  if (!pending || !pending.services.every(service => service.manual))
+    throw new UpdateRefused("Retry the interrupted update or explicitly stop each affected service before uninstalling.", 8);
+}
+
+function savePending(root: string, record: Pending) {
+  const text = JSON.stringify({ record, checksum: hash(JSON.stringify(record)) });
+  if (Buffer.byteLength(text) > MAX_RECORD) throw recoveryError();
+  try {
+    writePrivateFile(root, PENDING_UPDATE, text, { exclusive: false });
+    if (process.platform !== "win32") syncDirectory(root);
+  } catch { throw new UpdateRefused("Cannot save update recovery information. Check available space and permissions, then retry the update.", 8); }
+}
+
+function serviceSettings(target: Target) {
+  const config = JSON.parse(readPrivateFile(target.folder, "service.json", 16_384) ?? "null");
+  return z.object({
+    launcher: z.string(), node: z.string(), profileId: z.uuid().optional(), folder: z.string().optional(), workspaceId: z.uuid().optional(),
+  }).passthrough().parse(config);
+}
+
+// An explicit stop still means "stay stopped" when the updater already stopped the supervisor.
+export function recordServiceStop(root: string, args: string[]) {
+  const pending = loadPending(root);
+  if (!pending) return;
+  const flag = (name: string) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+  const profile = flag("--profile"), folder = flag("--folder");
+  for (const target of servicesOf(root, {})) {
+    const item = pending.services.find(entry => entry.label === target.label);
+    if (!item || (target.host ? "host" : "mirror") !== args[0]) continue;
+    if (target.host) {
+      if (!profile || canonicalHostPath(profile) !== target.folder) continue;
+    } else if (flag("--label") !== target.label) {
+      if (!folder) continue;
+      const config = serviceSettings(target);
+      const same = (path: string) => process.platform === "linux" ? path === config.folder : path.toLowerCase() === config.folder?.toLowerCase();
+      if (config.workspaceId !== flag("--cloud")?.toLowerCase() || (!same(canonicalHostPath(folder)) && !same(resolve(folder)))) continue;
+    }
+    item.manual = true;
+    try { savePending(root, pending); } catch (error) {
+      // A later retry must not mistake a failed manual-stop write for permission to restart.
+      removePrivateFile(root, UPDATE_ID);
+      throw error;
+    }
+  }
+}
+
 interface Target {
+  label: string;
+  node: string;
+  folder: string;
   /** For messages: the kind and what it serves. */
   name: string;
   command: (verb: string) => string[];
@@ -87,32 +201,26 @@ function servicesOf(root: string, deps: ServiceUpdateDeps): Target[] {
     const target = serviceCommand(service, kind.scope, kind.flags);
     if (!target || target.launcher !== launcher) return [];
     const { selector } = target;
-    return [{ name: `${kind.noun} for ${selector.filter((_, i) => i % 2).join(" ")}`,
-      command: (verb: string) => [...kind.scope, "service", verb, ...(verb === "stop" && kind.scope[0] === "host" ? ["--if-idle"] : []), ...selector], serves: kind.serves(selector), host: kind.scope[0] === "host", data: kind.data(selector),
-      ...(kind.says ? { says: kind.says } : {}) }];
+    const data = kind.data(selector);
+    const host = kind.scope[0] === "host";
+    return [{
+      label: service.label, folder: host ? selector[1]! : data, host, data, node: service.argv[0]!,
+      name: `${kind.noun} for ${selector[1]}`,
+      command: (verb: string) => [...kind.scope, "service", verb, ...(verb === "stop" && host ? ["--if-idle"] : []), ...selector],
+      serves: kind.serves(selector),
+      ...(kind.says ? { says: kind.says } : {}),
+    }];
   }));
 }
-/**
- * Updates with the services that run from this installation stopped:
- * a running host holds the installation's run lock, and a stopped service's
- * supervisor exits normally, which no service manager restarts. Only
- * services that were running are started again, on the new version. If one
- * does not serve again (for a host, its admin channel answering; Relay
- * need not be reachable), they are stopped, the version this update
- * published is recorded as rejected and removed, and they start again on
- * the previous one, which must serve too. If it cannot be removed they stay
- * stopped: the launcher runs the newest version, so starting them would run
- * the failed one. Migrations only go forward, so a service whose profile the
- * new version began migrating (it left a pre-migration copy) stays stopped
- * too, named with that copy.
- * The update lock is held throughout, so two updates never interleave.
- */
-export function serviceAwareUpdate(root: string, publishLocked: () => PublishedVersion, deps: ServiceUpdateDeps = {}) {
-  const release = deps.lock?.();
-  try { return updateWithServices(root, publishLocked, deps); } finally { release?.(); }
+
+// Hold the update lock through recovery and health checks. Only publication and rollback
+// can also take the run lock, which belongs to the host while it serves.
+export function serviceAwareUpdate(root: string, publishLocked: (expected?: UpdateBuild) => PublishedVersion, deps: ServiceUpdateDeps = {}) {
+  const unlock = deps.lock?.();
+  try { return updateWithServices(root, publishLocked, deps); } finally { unlock?.(); }
 }
 
-function updateWithServices(root: string, publishLocked: () => PublishedVersion, deps: ServiceUpdateDeps) {
+function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild) => PublishedVersion, deps: ServiceUpdateDeps) {
   const log = deps.log ?? (line => console.log(line));
   const cli = deps.cli ?? (args => {
     const run = spawnSync(process.execPath, ["--no-global-search-paths", join(root, "zeros.cjs"), ...args],
@@ -123,17 +231,20 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   // Migration evidence is useful only on the same mounted profile. A missing
   // disk or inaccessible directory can never prove that no migration ran.
   const inspect = (target: Target) => {
-    if (!target.host) return { identity: "", copies: [] as string[] };
     try {
-      const identity = deps.readDir ? target.data : [target.data, join(target.data, "host.db"), join(target.data, "zeros.db")]
-        .map((file, index) => {
-          const info = lstatSync(file, { bigint: true });
-          if (!(index === 0 ? info.isDirectory() : info.isFile())) throw new Error();
-          return `${info.dev}:${info.ino}`;
-        }).join("/");
+      let binding = "";
+      if (deps.releases) {
+        const config = serviceSettings(target);
+        if (config.launcher !== join(root, "zeros.cjs") || config.node !== target.node || canonicalHostPath(target.folder) !== target.folder ||
+            (target.host ? target.label !== "build.zeros.host." + config.profileId : target.label !== target.command("start").at(-1))) return null;
+        binding = hash(JSON.stringify([target.folder, identity(target.folder, true), config]));
+      }
+      if (!target.host) return { identity: binding, copies: [] as string[] };
+      const storage = deps.readDir ? target.data : [target.data, join(target.data, "host.db"), join(target.data, "zeros.db")]
+        .map((file, index) => identity(file, index === 0)).join("/");
       const names = deps.readDir ? deps.readDir(target.data) : readdirSync(target.data);
       if (!names.includes("host.db") || !names.includes("zeros.db")) return null;
-      return { identity, copies: names.filter(name => MIGRATION_BACKUP.test(name)) };
+      return { identity: hash(binding + storage), copies: names.filter(name => MIGRATION_BACKUP.test(name)) };
     } catch { return null; }
   };
   const run = (target: Target, verb: string) => cli(target.command(verb));
@@ -143,65 +254,11 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
     if (/running \(supervisor process \d+\)/.test(status.output)) return "running";
     return /, not running[.,]/.test(status.output) ? "stopped" : "unknown";
   };
-  const running = servicesOf(root, deps).filter(target => {
-    const state = stateOf(target);
-    if (state === "unknown") throw new UpdateRefused(`Cannot verify service status for the ${target.name}. Nothing was updated.`);
-    return state === "running";
-  });
   /** What each failed step printed, so a refused update says why. */
   const report = (target: Target, step: string, output: string) => {
     const tail = output.trim().split(/\r?\n/).slice(-REPORT_LINES).join("\n  ").slice(-REPORT_CHARS);
     log(`The ${target.name} ${step}${tail ? ":\n  " + tail : "."}`);
   };
-  const before = new Map(running.map(target => {
-    const evidence = inspect(target);
-    if (!evidence) throw new UpdateRefused(`The profile for the ${target.name} could not be verified. Nothing was stopped or updated.`);
-    return [target, evidence] as const;
-  }));
-  const unchanged = (target: Target) => {
-    const old = before.get(target)!;
-    const current = inspect(target);
-    return current && current.identity === old.identity && current.copies.length === old.copies.length &&
-      current.copies.every(name => old.copies.includes(name));
-  };
-  const withheld = new Set<Target>();
-  const start = (targets: readonly Target[]) => targets.filter(target => {
-    if (!unchanged(target)) {
-      withheld.add(target);
-      report(target, "stays stopped because its profile changed before restart", "");
-      return true;
-    }
-    const started = run(target, "start");
-    if (started.status !== 0) report(target, `did not start (exit ${started.status ?? "none"})`, started.output);
-    return started.status !== 0;
-  });
-  const names = (targets: readonly Target[]) => targets.map(target => target.name).join(", ");
-  const startCommands = (targets: readonly Target[]) => targets.map(target => "zeros " + target.command("start").join(" ")).join("; ");
-  const restore = (targets: Target[]) => {
-    const down = start(targets);
-    if (down.length) throw new UpdateRefused(`Nothing was updated. Check the profiles and service status of ${names(down)} before restarting.`, 8);
-  };
-  const stopped: Target[] = [];
-  for (const target of running) {
-    const stop = run(target, "stop");
-    if (stop.status !== 0) {
-      const state = stateOf(target);
-      const down = state === "stopped";
-      if (down) stopped.push(target);
-      restore(stopped);
-      if (!down && (stop.status === null || state === "unknown"))
-        throw new UpdateRefused(`The stop of the ${target.name} is unconfirmed. Check its service status before restarting.`, 8);
-      throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`);
-    }
-    stopped.push(target);
-    log(`Stopped the ${target.name}.`);
-  }
-  let published;
-  try { published = publishLocked(); } catch (error) {
-    if (error instanceof UpdateRefused && error.exit === 8) throw error;
-    restore(stopped);
-    throw error;
-  }
   /** What each serving check printed, for the success line of a kind that says which signal passed. */
   const signals = new Map<Target, string>();
   const serving = (target: Target) => {
@@ -220,18 +277,170 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
       pause(2000);
     }
   };
-  /** Started, and serving within the health window. */
-  const restart = (targets: readonly Target[]) => {
-    const notStarted = start(targets);
-    return [...notStarted, ...targets.filter(target => !notStarted.includes(target) && !serving(target))];
+  const releases = deps.releases;
+  const pending = releases && loadPending(root);
+  const inventory = servicesOf(root, deps);
+  let installed: UpdateBuild | undefined;
+  const before = new Map<Target, { identity: string; copies: string[] }>();
+  const stopped: Target[] = [];
+  if (pending && releases) {
+    try {
+      installed = releases.current(pending.from);
+      const after = installed.version === pending.to.version && installed.digest === pending.to.digest;
+      if (after ? pending.phase === "stopping" :
+        installed.version !== pending.from.version || installed.digest !== pending.from.digest) throw recoveryError();
+      // Never take a command or a path from the journal. Validate the entire set before any service starts.
+      for (const item of pending.services) {
+        if (item.manual) continue;
+        const matches = inventory.filter(t => t.label === item.label);
+        const target = matches[0];
+        if (!target || matches.length !== 1) throw recoveryError();
+        const evidence = inspect(target);
+        if (!evidence || evidence.identity !== item.identity || stateOf(target) === "unknown" ||
+            item.copies.some(copy => !evidence.copies.includes(copy)) || (!after && item.copies.length !== evidence.copies.length))
+          throw recoveryError();
+        before.set(target, item);
+        stopped.push(target);
+      }
+    } catch { throw recoveryError(); }
+  }
+  let journal = pending;
+  const clear = () => {
+    if (journal) {
+      clearPending(root);
+      journal = null;
+    }
   };
-  const failed = restart(stopped);
-  if (!failed.length) {
+  const canRestart = (target: Target) => {
+    const old = before.get(target)!;
+    const current = inspect(target);
+    // Only the verified candidate can resume a migration it began before the interruption.
+    const resume = pending?.phase === "publishing" && installed?.version === pending.to.version;
+    return current && current.identity === old.identity && (resume || current.copies.length === old.copies.length) &&
+      old.copies.every(name => current.copies.includes(name));
+  };
+  const withheld = new Set<Target>();
+  const start = (targets: readonly Target[]) => targets.filter(target => {
+    if (pending) {
+      const state = stateOf(target);
+      if (state === "unknown") throw recoveryError();
+      if (state === "running") return false;
+    }
+    if (!canRestart(target)) {
+      withheld.add(target);
+      report(target, "stays stopped because its profile changed before restart", "");
+      return true;
+    }
+    const started = run(target, "start");
+    if (started.status !== 0) report(target, `did not start (exit ${started.status ?? "none"})`, started.output);
+    return started.status !== 0;
+  });
+  const restart = (targets: readonly Target[]) => {
+    const failed = start(targets);
+    for (const target of targets) if (!failed.includes(target) && !serving(target)) failed.push(target);
+    // An earlier supervisor can exit during another service's health window.
+    if (journal && !failed.length) return targets.filter(target => stateOf(target) !== "running");
+    return failed;
+  };
+  const names = (targets: readonly Target[]) => targets.map(target => target.name).join(", ");
+  const startCommands = (targets: readonly Target[]) => targets.map(target => "zeros " + target.command("start").join(" ")).join("; ");
+  const restore = (targets: Target[], confirmed = true, reason = "Nothing was updated.") => {
+    const down = journal ? restart(targets) : start(targets);
+    if (down.length) throw new UpdateRefused(
+      `${reason} Could not restore ${names(down)}. Check available space, profiles and service status, then run ${startCommands(down)}.`, 8);
+    if (confirmed) clear();
+  };
+  // Before publication the old version is still selected. Only restore stops already confirmed.
+  const checkpoint = (record: Pending) => {
+    try {
+      if (record.phase === "stopping" && record.services.length === 1)
+        writePrivateFile(root, UPDATE_ID, record.id, { exclusive: false });
+      savePending(root, record);
+    } catch {
+      const reason = "Cannot save recovery information. Check available space and permissions. Nothing was updated.";
+      restore(stopped, true, reason);
+      throw new UpdateRefused(reason);
+    }
+  };
+  let published: PublishedVersion;
+  if (pending && releases && installed) {
+    if (installed.version === pending.from.version) {
+      restore(stopped);
+      if (pending.phase === "rollback")
+        throw new UpdateRefused(`Recovered the interrupted rollback. Services run version ${installed.version} again.`);
+      if (deps.recoverOnly) return installed.version;
+      return updateWithServices(root, publishLocked, deps);
+    }
+    published = { version: installed.version, reject: () => releases.reject(pending.to) };
+  } else {
+    const running = inventory.filter(target => {
+      const state = stateOf(target);
+      if (state === "unknown") throw new UpdateRefused(`Cannot verify service status for the ${target.name}. Nothing was updated.`);
+      return state === "running";
+    });
+    for (const target of running) {
+      const evidence = inspect(target);
+      if (!evidence) throw new UpdateRefused(`The profile for the ${target.name} could not be verified. Nothing was stopped or updated.`);
+      before.set(target, evidence);
+    }
+    if (releases && running.length) {
+      const from = releases.current(), to = releases.candidate();
+      if (to.version <= from.version) throw new UpdateRefused("The update must be newer than the installed version.");
+      journal = { format: 2, id: randomUUID(), installation: installation(root), from, to, phase: "stopping", services: [] };
+    }
+    for (const target of running) {
+      try { deps.beforeStop?.(); } catch (error) {
+        restore(stopped);
+        throw error;
+      }
+      if (journal) {
+        journal.services.push({ label: target.label, ...before.get(target)!, manual: false });
+        checkpoint(journal);
+      }
+      const stop = run(target, "stop");
+      if (stop.status !== 0) {
+        const state = stateOf(target);
+        const down = state === "stopped";
+        if (down) stopped.push(target);
+        const uncertain = !down && (stop.status === null || state === "unknown");
+        restore(stopped, !uncertain);
+        if (uncertain)
+          throw new UpdateRefused(`The stop of the ${target.name} is unconfirmed. Check its service status before restarting.`, 8);
+        throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`);
+      }
+      stopped.push(target);
+      log(`Stopped the ${target.name}.`);
+    }
+    if (journal) {
+      journal.phase = "publishing";
+      checkpoint(journal);
+    }
+    try { published = publishLocked(journal?.to); } catch (error) {
+      if (error instanceof UpdateRefused && error.exit === 8) throw error;
+      restore(stopped);
+      throw error;
+    }
+  }
+  const rollingBack = journal?.phase === "rollback";
+  const failed = rollingBack ? stopped : restart(stopped);
+  if (!rollingBack && !failed.length) {
+    if (pending && releases) releases.accept(published.version);
+    clear();
     for (const target of stopped) {
       const said = signals.get(target);
       log(`Started the ${target.name} on version ${published.version}${said ? ": " + said : ""}.`);
     }
+    if (pending && releases && !deps.recoverOnly) {
+      let requested;
+      try { requested = releases.candidate(); } catch { /* report the recovered version below */ }
+      if (requested?.digest !== pending.to.digest)
+        throw new UpdateRefused(`Recovered version ${published.version}. Run update again for a different release.`);
+    }
     return published.version;
+  }
+  if (journal && !rollingBack) {
+    journal.phase = "rollback";
+    savePending(root, journal);
   }
   // Every restarted service stops before the version under it is removed.
   const stillRunning = stopped.filter(target => !withheld.has(target) && run(target, "stop").status !== 0);
@@ -242,6 +451,7 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   if (!removed) {
     if (stillRunning.length) throw new UpdateRefused(
       `Version ${published.version} did not serve. Rollback paused because ${names(stillRunning)} could not confirm a safe stop. Check service status before recovery.`, 8);
+    if (journal) throw new UpdateRefused(`Version ${published.version} could not be removed. Check service status and retry the update to resume rollback.`, 8);
     throw new UpdateRefused(`Version ${published.version} did not serve for the ${names(failed)} and could not be removed` +
       `. The services stay stopped so they do not run it. Stop anything that runs from ${root}, run ` +
       `${join(root, "zeros.cjs")} update --roll-back, then start each again: ${startCommands(stopped)}.`,
@@ -263,6 +473,7 @@ function updateWithServices(root: string, publishLocked: () => PublishedVersion,
   const previous = stopped.filter(target => !unverified.includes(target) && !migrated.some(entry => entry.target === target));
   const down = restart(previous);
   for (const target of down) run(target, "stop");
+  if (!down.length && !unverified.length && !migrated.length) clear();
   const removedText = `Version ${published.version} did not serve for the ${names(failed)}, so it was removed.`;
   if (migrated.length || unverified.length || down.length) {
     throw new UpdateRefused(removedText +

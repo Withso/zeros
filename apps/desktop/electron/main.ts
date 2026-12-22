@@ -1,3 +1,4 @@
+import { assertInstalledDevProfile, installedDevProfile } from "../shared/installed-dev-profile";
 import { isGithubCredentialAccount } from "./github-credential-store";
 import { runQuitSteps } from "./quit-barrier";
 import {
@@ -102,6 +103,7 @@ import { prepareAttachmentsForQuit } from "./ipc/attachment-source";
 import {
   defaultProjectRoot,
   currentRoot,
+  profileOwnerStop,
   shutdown as shutdownSidecar,
   setEngineSpawnBarrier,
   setAgentControlServiceEnvironment,
@@ -344,6 +346,12 @@ if (IS_LOCAL_DEVELOPMENT) {
   }
 }
 
+if (installedDevProfile()) {
+  assertInstalledDevProfile();
+  process.env.ZEROS_ISOLATE = "1";
+  delete process.env.ZEROS_SHARED_SECRETS_DIR;
+}
+
 // Cloud workspaces are a release/build capability, not a user preference. A
 // packaged compile replaces the shared resolver's baked constant, then this
 // pins the inherited engine environment so an arbitrary launch environment
@@ -433,7 +441,7 @@ const transcriptPaintBenchmarkMode = configureTranscriptPaintBenchmarkProfile();
 // key, so users re-login once and Chromium regenerates its session.
 function migrateLegacyElectronIdentityForLaunch(): void {
   try {
-    if (!IS_LOCAL_DEVELOPMENT && !transcriptPaintBenchmarkMode) {
+    if (!IS_LOCAL_DEVELOPMENT && !transcriptPaintBenchmarkMode && !installedDevProfile()) {
       migrateElectronIdentity({
         appDataDir: app.getPath("appData"),
         newUserData: zerosDataDir(),
@@ -479,6 +487,13 @@ const rendererProfileDiagnostics: string[] = [];
 function relocateChromiumCache(): void {
   // Bound the HTTP disk cache so it can't grow without limit (250 MB).
   app.commandLine.appendSwitch("disk-cache-size", String(250 * 1024 * 1024));
+
+  if (installedDevProfile()) {
+    const session = zerosRendererProfileDir();
+    fs.mkdirSync(session, { recursive: true, mode: 0o700 });
+    app.setPath("sessionData", session);
+    return;
+  }
 
   if (app.commandLine.hasSwitch("zeros-transcript-paint-benchmark")) {
     if (!process.env.ZEROS_DATA_DIR?.trim()) {
@@ -1219,7 +1234,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   registerAllCommands();
   const keepAwake = installKeepAwake();
-  installQuitConfirm();
+  installQuitConfirm(profileOwnerStop());
   const notifyUser = installNotifyUser();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.

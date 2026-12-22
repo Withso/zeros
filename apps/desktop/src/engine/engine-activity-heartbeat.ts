@@ -25,6 +25,10 @@ export class EngineActivityHeartbeat {
     },
   ) {}
 
+  get idle(): boolean {
+    return this.activeRequests === 0;
+  }
+
   start(): void {
     if (this.started) return;
     this.started = true;

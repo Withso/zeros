@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } 
 import { isAbsolute, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { z } from "zod";
+import { runningDirectHosts } from "../../src/engine/host/direct-registration";
 import { runHostAttach } from "../../src/engine/host/attach";
 import { HOST_ATTACH_EXIT } from "../../src/engine/host/attach-contract";
 import { hostServiceLabel, hostServiceSpec, launchdPlist, systemdUnit } from "../../src/engine/host/service-definition";
@@ -25,45 +26,61 @@ function registeredProfile(service: InstalledService | undefined): string | null
   return profile && isAbsolute(profile) && resolve(profile) === profile ? profile : null;
 }
 
-export function discoverLocalProfile(): string | null {
+function localProfile(requested?: string) {
   if (process.platform !== "darwin" && process.platform !== "linux") return null;
   const prefix = hostServiceLabel("");
   const suffix = process.platform === "darwin" ? ".plist" : ".service";
-  let definition = "";
-  const [service] = installedServices(prefix, {
-    readDir(dir) {
-      let names: string[];
-      try { names = readdirSync(dir); } catch { return []; }
-      const candidates = names.filter(name => name.startsWith(prefix) && name.endsWith(suffix) &&
-        z.uuid().safeParse(name.slice(prefix.length, -suffix.length)).success);
-      return candidates.length === 1 ? candidates : [];
-    },
-    readFile(file) {
-      definition = readRegistration(file);
-      return definition;
-    },
-  });
-  const profile = registeredProfile(service);
-  if (!service || !profile) return null;
-  const profileId = service.label.slice(prefix.length);
-  // The inventory parser can read the first command of a definition with multiple commands.
   try {
-    const spec = hostServiceSpec(profile, { profileId, node: service.argv[0]!, launcher: service.argv[2]! });
-    const expected = process.platform === "darwin" ? launchdPlist(spec) : systemdUnit(spec);
-    return definition === expected ? profileId : null;
+    let definition = "";
+    let candidates = 0;
+    const [service] = installedServices(prefix, {
+      readDir(dir) {
+        let names: string[];
+        try { names = readdirSync(dir); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+          throw error;
+        }
+        const matching = names.filter(name => name.startsWith(prefix) && name.endsWith(suffix) &&
+          (requested ? name === hostServiceLabel(requested) + suffix : z.uuid().safeParse(name.slice(prefix.length, -suffix.length)).success));
+        candidates = matching.length;
+        return candidates === 1 ? matching : [];
+      },
+      readFile(file) {
+        definition = readRegistration(file);
+        return definition;
+      },
+    });
+    let found: { profileId: string; profileRoot: string } | undefined;
+    if (candidates) {
+      const profileRoot = registeredProfile(service);
+      if (!service || !profileRoot) return null;
+      const profileId = service.label.slice(prefix.length);
+      const spec = hostServiceSpec(profileRoot, { profileId, node: service.argv[0]!, launcher: service.argv[2]! });
+      if (definition !== (process.platform === "darwin" ? launchdPlist(spec) : systemdUnit(spec))) return null;
+      found = { profileId, profileRoot };
+    }
+    for (const live of runningDirectHosts(requested)) {
+      if (found && (found.profileId !== live.profileId || found.profileRoot !== live.profileRoot)) return null;
+      found = live;
+    }
+    return found ?? null;
   } catch { return null; }
 }
 
-export function openLocalHost(profileId: string): AdmittedChannel | null {
-  if ((process.platform !== "darwin" && process.platform !== "linux") || !z.uuid().safeParse(profileId).success) return null;
-  const label = hostServiceLabel(profileId);
-  const [service] = installedServices(label, {
-    readDir: () => [label + (process.platform === "darwin" ? ".plist" : ".service")],
-    readFile: readRegistration,
-  });
-  const profile = registeredProfile(service);
-  if (!profile) return null;
+export function discoverLocalProfile(): string | null {
+  return localProfile()?.profileId ?? null;
+}
 
+export function localProfileRoot(profileId: string): string | null {
+  return z.uuid().safeParse(profileId).success ? localProfile(profileId)?.profileRoot ?? null : null;
+}
+
+export function openLocalHost(profileId: string): AdmittedChannel | null {
+  const profile = localProfileRoot(profileId);
+  return profile ? openHostAt(profile) : null;
+}
+
+export function openHostAt(profile: string): AdmittedChannel {
   // A registration locates a socket only. Never run its program or read the host's admin key.
   const stdin = new PassThrough();
   const stdout = new PassThrough();

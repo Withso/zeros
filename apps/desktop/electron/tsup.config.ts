@@ -47,6 +47,9 @@ export default defineConfig({
   // process.env.ZEROS_CHANNEL so the spawned engine inherits the same value.
   define: {
     ...remote.define,
+    __ZEROS_INSTALLED_DEV_PROFILE__: JSON.stringify(
+      process.env.ZEROS_CHANNEL === "dev" && process.env.ZEROS_LOCAL_DEVELOPMENT !== "1",
+    ),
     __ZEROS_LOCAL_DEVELOPMENT_BUILD__: JSON.stringify(
       process.env.ZEROS_LOCAL_DEVELOPMENT === "1",
     ),
@@ -134,6 +137,8 @@ export default defineConfig({
   // masks this via type stripping — Electron's does not). Force-bundle them.
   noExternal: [
     "@decimalturn/toml-patch",
+    "parse5",
+    /^entities(?:\/|$)/,
     // jose is ESM-only while Electron main is bundled as CommonJS. It is pure
     // JavaScript, so bundling keeps JWT verification boot-safe.
     "jose",

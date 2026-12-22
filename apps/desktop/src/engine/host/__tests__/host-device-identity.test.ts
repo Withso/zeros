@@ -301,7 +301,7 @@ describe("host.db schema 5", () => {
 
   it("ties each credential kind to its own fields and keeps device keys unique, fixed and final", () => {
     const db = open(path.join(tempDir(), "host.db"));
-    expect(latestHostSchemaVersion()).toBe(18);
+    expect(latestHostSchemaVersion()).toBe(20);
     const key = generateDeviceKey().signer.publicKey;
     const hash = "a".repeat(64);
     expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: key })).toThrow(/CHECK/);

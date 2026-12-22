@@ -1,8 +1,72 @@
 # Internal host installation
 
-This is an offline distribution check for operators. The target machine needs Node 24, Git and a matching OS and architecture. It needs no source checkout, build tools or provider secrets to install the base package. Production admission stays disabled. Keep login, profile and workspace folders outside the installation directory.
+These packages are for internal verification. Production admission stays disabled. Choose the build matching the target OS and architecture. The machine needs Git. Keep the login, host profile and workspaces outside the installation directory.
 
-## Build and verify
+## Standalone installation
+
+Use a trusted build machine with the complete official Node 24 distribution, including its license, and frozen repository dependencies. Supply the signing key on standard input as described below. Add `--standalone` after the new package directory when running `scripts/build-internal-release.mjs`. The build prints the SHA-256 of the platform installer. Deliver that digest independently through a trusted channel. Verify the installer against it before running any file from the package.
+
+### One-command setup from a trusted script
+
+Obtain the bootstrap script and the issuer’s one-line Ed25519 public key file independently through trusted channels. The standalone builder writes `issuer.pub` for the distributor. Never take the trust key from the download being verified. The target needs Git and OpenSSH 8.2 or later with `ssh-keygen -Y verify`. Git for Windows includes a current verifier. The Unix HTTP path also uses curl.
+
+Supply an absolute package directory or an IPv4 loopback HTTP origin. For example, on macOS or Ubuntu run
+
+```sh
+sh ./bootstrap.sh http://127.0.0.1:41000 ./issuer.pub
+```
+
+In Windows PowerShell, under the machine's existing script execution policy, run
+
+```powershell
+& .\bootstrap.ps1 http://127.0.0.1:41000 .\issuer.pub
+```
+
+The scripts check the OpenSSH signature over `index`, match the OS and architecture, then check each file size and SHA-256 digest in a private folder before running bundled Node. They reserve `.local-zeros` in the account home and place the verified installation in its `install` directory. Follow the printed command to initialize the separate `profile` directory and choose an unlock phrase. No service is enabled, shell files are untouched and no device is granted access. A repeat run verifies and reuses the same issuer's installation and leaves the profile intact. Use the update command to switch versions.
+
+A distribution server would have to provide one consistent platform and architecture build per location, with `index`, `index.sig` and every asset named by the signed index at the same root. Only local files and loopback are supported here. A public channel would require an approved endpoint, authenticated transport and independent delivery of the bootstrap and trusted issuer key.
+
+Run `node scripts/internal-release/check-bootstrap.mjs` from a trusted checkout to exercise the consumer with Node absent from its search path. The test uses a disposable home, local feed and test issuer.
+
+### Manual standalone setup
+
+The target needs no separately installed Node, Bun, source checkout or build tools. On macOS or Linux use a new absolute path on local storage.
+
+```sh
+"$PACKAGE/install" "$INSTALL"
+"$INSTALL/zeros" host doctor --json
+"$INSTALL/zeros" host init --profile "$PROFILE"
+```
+
+On Windows use a new absolute path on a fixed NTFS volume and follow the machine's PowerShell execution policy.
+
+```powershell
+& "$Package\install.ps1" $Install
+& "$Install\zeros.ps1" host doctor --json
+& "$Install\zeros.ps1" host init --profile $Profile
+```
+
+The verified bootstrap includes its private Node executable, platform launcher, manager and Node license. Use the installed `zeros` or `zeros.ps1` in place of `node "$INSTALL/zeros.cjs"` for every command below, including updates and uninstall. Host updates keep the bootstrap and its executable path. Replacing Node itself requires a new trusted bootstrap and a stopped service.
+
+Run `node scripts/check-internal-release.mjs --standalone` on each build platform. This checks the installed launcher with Node removed from the consumer's search path. On a disposable macOS or Linux account with a login service manager and secure storage, `node scripts/check-internal-service-update.mjs --standalone` also exercises updates to a registered service.
+
+## Installed Mac desktop
+
+From a clean checkout on Apple silicon run `ZEROS_CHANNEL=dev node scripts/electron-builder-run.mjs --dev-dir` for an offline package. Append `--env <slot>/<lease>` to build for an authorized Dev preview. The output is an ad hoc signed directory build under `.tmp/dev-desktop/mac-arm64/`. It has its own Dev identity and URL scheme. It cannot publish or update a release channel.
+
+The app and its bundled CLI share an independent Dev profile. It has its own settings, login, workspaces and Chromium session, separate from hosted development checkouts. Start with the app, or run `"$ENGINE" engine start` in a terminal first using the executable below. Both orders use the same preview configuration. Closing windows and quitting the client preserve the engine. To check or stop it, use the same macOS account and instance as the app.
+
+```sh
+ENGINE=".tmp/dev-desktop/mac-arm64/Zeros Dev.app/Contents/Resources/zeros-engine"
+"$ENGINE" engine status
+"$ENGINE" engine stop
+```
+
+Wait for a confirmed stop before switching to a compatible earlier launcher. If the engine reports outstanding saves, reattach and finish them first. Never start another writer or remove a lock manually. Test on an isolated macOS account with an unlocked login Keychain using `node scripts/smoke-installed-engine.mjs --disposable-mac ".tmp/dev-desktop/mac-arm64/Zeros Dev.app"`. The check exercises the installed app and a populated profile. Authenticated workspace and cross-machine acceptance are separate runs.
+
+## Distribution for machines with Node 24
+
+### Build and verify
 
 Run `node scripts/check-internal-release.mjs` for the disposable end-to-end test. It generates two unrelated test issuers in memory. It exercises the installed program, checks that a failed update leaves the old version usable, verifies the new version, and checks that uninstall refuses an unrelated file. On Windows the CLI lifecycle check covers provisioning and integrity. On macOS and Linux it also starts, stops and restarts the host.
 
@@ -10,7 +74,7 @@ Build a distribution on the target platform from a trusted checkout with frozen 
 
 Send the **bootstrap digest** via an independently authenticated channel. Verify the digest of `manager.cjs` on the target before first use. Never run a new package's manager to update an existing installation. Use the previously trusted installed launcher. A party that can replace that trusted launcher or control the OS user can change what runs.
 
-## Operate
+### Operate
 
 Use physical, absolute paths on local storage. Pick a new private installation path and a separate new host profile. On Windows use NTFS.
 
@@ -28,17 +92,52 @@ node "$INSTALL/zeros.cjs" update "$NEXT_PACKAGE"
 node "$INSTALL/zeros.cjs" build-version
 ```
 
-The installer verifies the platform, architecture, issuer, inventory, file sizes and digests. It stages a complete directory before making its version visible. It refuses equal and older versions. Previous versions remain on disk until uninstall. An incomplete staging directory, a damaged current version or an unknown file requires operator inspection. Never repair by deleting the newest version to force a downgrade.
+The installer verifies the platform, architecture, issuer, inventory, file sizes and digests. It stages a complete directory before making its version visible. It refuses equal and older versions. Previous versions remain on disk until uninstall.
 
-Zeros services that run from this installation (`zeros host service` today) are handled by `update` itself; it finds them by their label prefix and the launcher their definition runs:
+After an interruption, run `build-version` to check which release is active. A private `.stage-<UUID>` folder containing only regular package files can remain while the previous release runs or the update retries. No files in it are executed or reused. Inspect any leftover folder before uninstall, which refuses to remove unfinished work. A damaged current version or an unknown entry stops launch for inspection. Never delete the newest version to force a downgrade.
+
+The updater finds host and Cloud mirror services by their label prefix and registered launcher.
 1. It checks the running hosts’ profile databases and migration records before stopping any service. A missing or unreadable profile defers the update. For a running host, the launcher requests an idle stop through the private owner channel. Active turns, terminals, sign-ins and unfinished requests defer the update. A host that cannot confirm idle must be stopped manually when its work is done. The owner channel checks the boot ID and pauses new requests in the same step that accepts the stop. The supervisor exits on normal shutdown. A different boot must confirm idle independently. Each supervisor exits normally, so no service manager restarts it.
 2. It publishes the new version, then starts those services again. Services that were stopped stay stopped.
 3. A service counts as serving within 120 seconds: a host once it runs and `zeros host status` answers (Relay need not be reachable); a Cloud mirror once its current mirror last printed `Cloud mirror connected.` or `Cloud mirror resumed.`, or once the same mirror has run 30 seconds without exiting and last printed that it is syncing its first pull, interrupted and retrying, or waiting for its stopped workspace. Any exit in that window fails it, and so does a mirror that prints none of these. The update says which signal passed for each mirror.
 4. If one does not serve, `update` requests a safe stop again. An unconfirmed stop pauses rollback for inspection. After confirmed stops it records the version in `rejected-build`. It then removes that version, the one this run published, under the run lock. The services start on the previous version and must serve there too; then the command exits 1.
 5. The launcher checks the data directory, both database identities and migration records again before restart. Missing or changed storage keeps that host stopped for inspection. Migrations only go forward. A profile where the failed version left a pre-migration copy (`<name>.db.pre-migration-v<N>-<time>.bak` in its data folder) is not started on the previous version. That service, and any that does not serve on the previous version, stays stopped, and `update` exits 8. The message names the copy and the command that starts the service; restore the copy while the service is stopped, or update to a version that serves.
 
-`update` holds `update.lock` in the installation from its first stop to its last start, as does `update --roll-back`, so a second run is refused instead of interleaving with the first.
+To restore a copy, keep the service stopped and work on both databases (`zeros.db` and `host.db`), since the two upgrade one after the other:
+1. For each database that has a copy from the failed update, move the database together with its `-wal` and `-shm` files to a folder outside `data`. Never copy over a database while its old `-wal` file is present: SQLite replays that log into the restored file and silently brings the newer contents back.
+2. Copy the `.bak` file to the database's original name and keep the `.bak` file. Restore both databases from the same update.
+3. Start the service. Keep the moved files until you have checked the profile: they hold everything written after the update.
 
-This automatic rollback is the only case where the newest version is deleted. If the removal fails, the services stay stopped, because the launcher would run the failed version, and `update` exits 8. Stop any host that still runs from the installation and run `node "$INSTALL/zeros.cjs" update --roll-back`, which removes only the recorded version. Then start each service again with the command the error names, such as `zeros host service start --profile <folder>`. A later `update` skips a rejected version unless you add `--retry`; a newer version clears the record. An update replaces the versioned program and keeps the original trusted launcher. Some older launchers refuse a running service. Others stop it without checking for active work. For an existing installation, confirm that work has finished and stop services manually before upgrading. To adopt these checks, use a verified new launcher in a separate fresh installation, then switch services while stopped. Preserve the existing profile and verify compatibility before starting.
+A failed migration leaves its database on the old schema, so a database without the newer schema needs no restore. Restore `host.db` only if the newer version never served. Once it has, its receipts exist only in the newer file, and a device retrying one of those operations could run it twice. Update forward instead.
+
+`update` holds `update.lock` in the installation from its first stop to its last start, as does `update --roll-back`, so a second run is refused instead of interleaving with the first. A manual stop or disable waits up to ten minutes for an active update or rollback to finish. Press Ctrl-C while waiting to cancel the command and leave the update running.
+
+If an update is interrupted, run the same `update` command again. Before each stop the launcher saves a private recovery record in the installation. It checks the signed builds, current registrations and storage identities before starting anything. Before publication it restores service on the original version, then retries. After publication it checks the new version and finishes or rolls back. Use this installation’s `host service stop` or `mirror service stop` to leave a service stopped across recovery. A direct stop through an OS tool cannot record that choice.
+
+A remount can change the volume's device number. Recovery checks the installation and profile paths, file and directory inodes, service settings, signed releases and migration evidence. Older records that included device numbers require manual inspection, as do damaged records. Owner stop and disable commands still run. Disabling a service excludes it from recovery. Before uninstalling with a pending update, explicitly stop or disable every service in that update.
+
+An invalid or stale record or changed storage requires inspection (exit 8). Keep the installation and profile intact. Check the mount, service configuration, database versions and migration copies before retrying. If removal of a failed version was interrupted, retry the update to resume rollback. `update --roll-back` only removes a recorded rejection when no recovery is pending.
+
+A later `update` skips a rejected version unless you add `--retry`; a newer version clears the record. An update replaces the versioned program and keeps the original trusted launcher. Some older launchers refuse a running service. Others stop it without checking for active work. For an existing installation, confirm that work has finished and stop services manually before upgrading. To adopt these checks, use a verified new launcher in a separate fresh installation, then switch services while stopped. Preserve the existing profile and verify compatibility before starting.
 
 Run `node "$INSTALL/zeros.cjs" uninstall` to remove verified program files and the launcher. The installation directory, login, profiles, grants, worktrees and repositories remain. Revoke device access, stop any startup entry and log out separately if retiring a machine.
+
+### Automatic updates in an isolated installation
+
+Automatic checks are off by default. Use a fresh internal launcher for this exercise. The build signs `update.json` alongside `release.json`, binding the release digest to its Node major, Local protocol, supported remote client versions and both database schema versions. Older packages remain available for manual updates. Automatic updates require both signed descriptions, matching platform and architecture, Node 24, unchanged Local protocol and schemas, and support for all previously supported remote clients.
+
+The test feed serves those two files and the signed inventory’s assets at the root of an IPv4 loopback HTTP server. There is no production feed. The installation owner can atomically place a private `update-policy.json` in the installation directory (mode 0600 on Unix, inherited private ACL on Windows). Example for a disposable feed listening on port 41000, with an optional UTC maintenance hour and optional deferral until a UTC timestamp.
+
+```json
+{"enabled":true,"port":41000,"hourUTC":3,"deferUntil":"2027-01-01T00:00:00Z"}
+```
+
+Run `zeros update --automatic` from a scheduler for one check, or `zeros update --automatic --watch` for a foreground check every 15 minutes. No job is registered by installation. Remove the policy or replace it with `{"enabled":false}` to disable checks. Stop the watcher before uninstalling. The policy file belongs to the administrator and remains after uninstall.
+
+The launcher verifies and stages a release before requesting any idle stops. A busy service defers activation. The next check verifies the feed metadata again and can reuse the staged files. The launcher rechecks the policy before stopping each service and before publication. Recovery of an interrupted update takes priority over scheduling a new one. Failed health checks follow the same rollback and migration rules as manual updates. Managed Cloud runtime distribution is independent.
+
+### Linux storage rehearsal
+
+Run `node scripts/internal-release/check-storage.mjs "$MOUNT"` as an unprivileged user with no capabilities, from a trusted checkout with standalone Node 24. Supply an empty, disposable, executable tmpfs mount owned by that user with mode 0700 and size 224 MiB in a private mount namespace. Keep the checkout and temporary build directory on a different filesystem. Never supply a shared volume. The check refuses a non-tmpfs, a nonempty root and volumes over 256 MiB.
+
+The check builds two signed releases and forces actual permission and space failures during installation and update. It runs version 1 again after each refused update, checks the CLI while space is still limited, then updates to version 2 and uninstalls. The test cleans its own directories. The caller owns the mount.

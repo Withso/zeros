@@ -1,19 +1,5 @@
-// Updates an installed internal host while a host service runs from it, on
-// a real machine with its real service manager (LaunchAgent, systemd user
-// unit). Run as the signed-in user on macOS or Linux, from a checkout:
-// node scripts/check-internal-service-update.mjs
-// It builds two releases with a throwaway issuer, installs the first under
-// the home folder (a service must not run from the temporary folder),
-// enables a host service, updates to the second and checks that the
-// service stopped, came back and serves the new version. On a failure it
-// first prints the service logs and what launchd or systemd says about the
-// service. Cleanup always runs, also after a command timed out: it kills
-// every command it started with its whole process group, unloads and
-// deletes each service definition naming the profile, removes the stored
-// key and its Keychain item, and deletes the folders only once no process
-// runs from them.
-// Windows hosts only through Relay, so its update path is covered by the
-// unit tests and check-internal-host-service.mjs.
+// Run on a disposable signed-in macOS or Linux account. This exercises
+// the native login service and the user's credential store.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -24,13 +10,16 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 assert.ok(process.platform === "darwin" || process.platform === "linux", "Run this on macOS or Linux.");
+const standalone = process.argv[2] === "--standalone";
+assert.equal(process.argv.length, standalone ? 3 : 2, "Expected only [--standalone]");
 const pty = createRequire(import.meta.url)("node-pty");
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "su-")));
 const kept = realpathSync.native(mkdtempSync(join(homedir(), "host-update-check-")));
 const install = join(kept, "install"), profile = join(kept, "profile");
 const signer = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
 const phrase = randomBytes(32).toString("hex");
-const launcher = ["--no-global-search-paths", join(install, "zeros.cjs")];
+const executable = standalone ? join(install, "zeros") : process.execPath;
+const launcher = standalone ? [] : ["--no-global-search-paths", join(install, "zeros.cjs")];
 const darwin = process.platform === "darwin";
 const definitions = darwin ? join(homedir(), "Library", "LaunchAgents") : join(homedir(), ".config", "systemd", "user");
 /** Process groups of commands still running. */
@@ -38,14 +27,16 @@ const running = new Set();
 
 function build(n) {
   const folder = join(scratch, "r" + n);
-  const child = spawnSync(process.execPath, ["scripts/build-internal-release.mjs", String(n), folder], { input: signer, encoding: "utf8", timeout: 300_000 });
+  const args = ["scripts/build-internal-release.mjs", String(n), folder];
+  if (standalone && n === 1) args.push("--standalone");
+  const child = spawnSync(process.execPath, args, { input: signer, encoding: "utf8", timeout: 300_000 });
   assert.equal(child.status, 0, "release build " + n + "\n" + child.stderr);
   return folder;
 }
 /** Runs the installed launcher in its own process group; a timeout kills the whole group, so nothing it started stays behind. */
 function zeros(...args) {
   const ms = args[0] === "update" ? 400_000 : 150_000;
-  const child = spawn(process.execPath, [...launcher, ...args], { cwd: kept, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(executable, [...launcher, ...args], { cwd: kept, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   running.add(child.pid);
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk; });
@@ -63,7 +54,7 @@ function zeros(...args) {
   });
 }
 function init() {
-  const child = pty.spawn(process.execPath, [...launcher, "host", "init", "--profile", profile], { cwd: kept, cols: 220, rows: 50 });
+  const child = pty.spawn(executable, [...launcher, "host", "init", "--profile", profile], { cwd: kept, cols: 220, rows: 50 });
   const answers = [["New host unlock phrase", phrase], ["Confirm host unlock phrase", phrase], ["Store the unlock key", "y"]];
   let output = "";
   return new Promise((done, fail) => {
@@ -104,7 +95,7 @@ async function diagnostics() {
   let names = [];
   try { names = readdirSync(logs); } catch { /* none yet */ }
   for (const name of names.sort()) section(join(logs, name), read(join(logs, name)));
-  section("host service status", (await zeros("host", "service", "status", "--profile", profile)).output);
+  if (existsSync(executable)) section("host service status", (await zeros("host", "service", "status", "--profile", profile)).output);
   for (const label of labels()) {
     if (darwin) section("launchctl print " + label, tool("/bin/launchctl", "print", `gui/${process.getuid()}/${label}`).text, true);
     else {
@@ -154,13 +145,16 @@ async function cleanup(state) {
 const state = { enabled: false, installed: false };
 try {
   const first = build(1), second = build(2);
-  const installRun = spawnSync(process.execPath, ["--no-global-search-paths", join(first, "manager.cjs"), "install", install, first], { encoding: "utf8" });
+  const installRun = standalone
+    ? spawnSync(join(first, "install"), [install], { encoding: "utf8" })
+    : spawnSync(process.execPath, ["--no-global-search-paths", join(first, "manager.cjs"), "install", install, first], { encoding: "utf8" });
   assert.equal(installRun.status, 0, installRun.stdout + installRun.stderr);
   state.installed = true;
   assert.equal((await init()).status, 0);
   const enable = await zeros("host", "service", "enable", "--profile", profile);
   assert.equal(enable.status, 0, enable.output);
   state.enabled = true;
+  if (standalone) assert.equal(JSON.parse(read(join(profile, "service.json"))).node, join(install, "node"));
   assert.ok(await serving(), "The service did not start the host\n" + (await zeros("host", "service", "status", "--profile", profile)).output);
   const before = JSON.parse((await zeros("host", "status", "--profile", profile, "--json")).output.trim().split("\n").pop());
 
@@ -172,6 +166,8 @@ try {
   assert.ok(await serving(10_000), "The host is not serving after the update");
   const after = JSON.parse((await zeros("host", "status", "--profile", profile, "--json")).output.trim().split("\n").pop());
   assert.notEqual(after.pid, before.pid, "The host was not restarted");
+  assert.equal(after.hostId, before.hostId, "The host identity changed on update");
+  if (standalone) assert.equal(JSON.parse(read(join(profile, "service.json"))).node, join(install, "node"));
   assert.match((await zeros("host", "service", "status", "--profile", profile)).output, /running \(supervisor process \d+\)/);
 
   assert.equal((await zeros("host", "service", "disable", "--profile", profile)).status, 0);

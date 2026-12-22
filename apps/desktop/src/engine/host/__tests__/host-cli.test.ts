@@ -729,9 +729,9 @@ posixOnly("zeros host pairing review and repositories", () => {
   }
 
   /** A controller asks to pair over the host's socket and confirms the offer, as the desktop would. */
-  async function requestPairing(socketPath: string, key = generateDeviceKey().signer) {
+  async function requestPairing(socketPath: string, key = generateDeviceKey().signer, versions = [2]) {
     const client = await Client.connect(socketPath);
-    const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "pair", versions: [2], nonce: newRemoteNonce() };
+    const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "pair", versions, nonce: newRemoteNonce() };
     client.send(intro);
     const challenge = await client.waitFor(frame => frame.type === "challenge") as unknown as RemoteChallenge;
     const signed = signRemotePairRequest(nodeRemoteCrypto, key, intro, challenge, null, "Studio Mac");
@@ -833,6 +833,81 @@ posixOnly("zeros host pairing review and repositories", () => {
     }
     const grants = await cli("grants", "list", "--profile", profile, "--json");
     expect((JSON.parse(grants.out) as { grants: RemoteGrant[] }).grants).toHaveLength(2);
+  });
+
+  it("pairs a device on an empty host with only the permission to bring repositories, and tells an older one why it can't", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const profile = markFixtureProfile(tempProfile());
+    const host = await startHost(profile);
+    const folder = path.join(path.dirname(profile), "code");
+    fs.mkdirSync(folder);
+
+    const early = await requestPairing(host.status.controllerSocket!, undefined, [2, 3, 5]);
+    await confirmed(profile);
+    expect((await review(profile, [early.code])).err).toMatch(/no approved repositories\. .*zeros host repositories approve.*zeros host preparation folder/);
+    await early.client.close();
+    expect(await cli("preparation", "folder", folder, "--profile", profile)).toMatchObject({ code: 0, out: `Repositories brought by a paired device go in ${folder}.` });
+
+    const bring = ["https://git.example/org file:///srv/git", "read create-workspace", "yes"];
+    const older = await requestPairing(host.status.controllerSocket!, undefined, [2, 3]);
+    await confirmed(profile);
+    const refused = await review(profile, [older.code, ...bring]);
+    expect(refused).toMatchObject({ code: HOST_CLI_EXIT.failed, err: expect.stringMatching(/"Studio Mac" runs an older version of Zeros.*Update Zeros on that device, or approve a repository/) });
+    expect(await older.verdict()).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+    await older.client.close();
+
+    for (const answers of [["https://git.example/org", ""], ["git@git.example:org", "read create-workspace", "yes"], ["https://git.example/org", "read", "yes"]]) {
+      const next = await requestPairing(host.status.controllerSocket!, undefined, [2, 3, 5]);
+      await confirmed(profile);
+      expect((await review(profile, [next.code, ...answers])).code).toBe(HOST_CLI_EXIT.failed);
+      await next.client.close();
+    }
+
+    const pairing = await requestPairing(host.status.controllerSocket!, undefined, [2, 3, 5]);
+    await confirmed(profile);
+    const approved = await review(profile, [pairing.code, ...bring]);
+    expect(approved).toMatchObject({ code: 0, out: expect.stringMatching(/may bring repositories from https:\/\/git\.example\/org, file:\/\/\/srv\/git \(read, create-workspace\)/) });
+    // The device is told of no repository, and never of the permission's terms.
+    expect(await pairing.verdict()).toEqual({ ok: true, verdict: { kind: "approved", controllerId: expect.any(String), grant: { grantEpoch: 1, repositories: {} } } });
+    await pairing.client.close();
+    expect((await cli("grants", "list", "--profile", profile)).out).toMatch(/epoch 1 {2}no expiry {2}may bring repositories from https:\/\/git\.example\/org, file:\/\/\/srv\/git \(read, create-workspace\)$/);
+  });
+
+  it("lets the owner give and take back the permission, online and offline, listing what it gave", async () => {
+    const { profile, t, issued } = provisioned();
+    const folder = path.join(t, "code");
+    fs.mkdirSync(folder);
+    const on = (...args: string[]) => cli("preparation", ...args, "--profile", profile);
+    const allow = () => on("allow", issued.controllerId, "--source", "https://git.example/org", "--source", "https://git.example/team", "--grant", "read,create-workspace");
+    expect(await on("show")).toMatchObject({ code: 0, out: "No folder is chosen, so no device can bring a repository to this host." });
+    expect(await on("folder", path.join(t, "missing"))).toMatchObject({ code: HOST_CLI_EXIT.failed, err: expect.stringMatching(/not a folder/) });
+    expect((await on("folder", folder)).code).toBe(0);
+    expect(await allow()).toMatchObject({ code: 0, out: expect.stringMatching(/epoch 1/) });
+    const opened = openHostProfile({ root: profile });
+    try {
+      git(t, "clone", "-q", path.join(t, "remote.git"), path.join(folder, "app-1"));
+      new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: [] }).approve("app-1", path.join(folder, "app-1"), () =>
+        opened.hostDb.prepare("INSERT INTO host_prepared_repositories (controller_id, repository_id, prepared_at) VALUES (?, 'app-1', 1)").run(issued.controllerId));
+    } finally {
+      opened.release();
+    }
+
+    await startHost(profile);
+    const listed = await cli("grants", "list", "--profile", profile);
+    expect(listed.out).toMatch(/web \([^)]*\); app-1 \(read, create-workspace; brought by this device\) {2}may bring repositories from https:\/\/git\.example\/org, https:\/\/git\.example\/team/);
+    expect(JSON.parse((await cli("grants", "list", "--profile", profile, "--json")).out)).toMatchObject({ grants: [{ prepared: ["app-1"], preparation: { capabilities: ["read", "create-workspace"] } }] });
+    expect(await on("show", "--json")).toMatchObject({ code: 0, out: JSON.stringify({ folder, usable: true }) });
+    expect(await on("withdraw", issued.controllerId)).toMatchObject({ code: 0, out: expect.stringMatching(/epoch 1/) });
+    const after = (await cli("grants", "list", "--profile", profile)).out;
+    expect(after).not.toMatch(/app-1|may bring/);
+    expect(await on("withdraw", randomUUID())).toMatchObject({ code: HOST_CLI_EXIT.failed, err: expect.stringMatching(/No controller/) });
+    expect(await on("allow", randomUUID(), "--source", "https://git.example", "--grant", "read,create-workspace")).toMatchObject({ code: HOST_CLI_EXIT.failed });
+    expect(await on("folder", "--none")).toMatchObject({ code: 0, out: "No device can bring a repository to this host now." });
+
+    for (const args of [["folder"], ["folder", folder, "--none"], ["allow", issued.controllerId, "--grant", "read"], ["allow", issued.controllerId, "--source", "https://x.example"],
+      ["allow", "nobody", "--source", "https://x.example", "--grant", "read"], ["allow", issued.controllerId, "--source", "https://x.example", "--grant", "sudo"], ["withdraw"], ["show", "x"]])
+      expect((await on(...args)).code, args.join(" ")).toBe(HOST_CLI_EXIT.usage);
+    expect((await cli("status", "--source", "https://x.example", "--profile", profile)).code).toBe(HOST_CLI_EXIT.usage);
   });
 
   /** The same key asks again after its verdict was lost: the host answers at once, with no confirm or review. */

@@ -17,7 +17,7 @@
     "@zeros/design-core": "workspace:*",
     "@zeros/design-web": "workspace:*",
     "@zeros/protocol": "workspace:*",
-    "parse5": "^7.3.0",
+    "parse5": "^8.1.1",
     "postcss": "^8.5.25",
     "smol-toml": "^1.9.0",
     "tailwindcss": "4.2.1",

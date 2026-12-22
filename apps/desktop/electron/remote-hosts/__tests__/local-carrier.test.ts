@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { hostServiceLabel, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
-import { discoverLocalProfile } from "../local-carrier";
+import { claimProfile } from "../../../src/engine/profile-owner";
+import { registerDirectHost } from "../../../src/engine/host/direct-registration";
+import { hostServiceLabel, hostServiceSpec, launchdPlist, systemdUnit } from "../../../src/engine/host/service-definition";
+import { discoverLocalProfile, openLocalHost } from "../local-carrier";
 
 it.runIf(process.platform === "darwin" || process.platform === "linux")(
   "discovers exactly one safe Local host registration without running its launcher", () => {
@@ -28,6 +30,11 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       const other = join(dir, hostServiceLabel(randomUUID()) + extension);
       writeFileSync(file, registration, { mode: 0o600 });
       expect(discoverLocalProfile()).toBe(id);
+      const settings = join(home, ".zeros-host");
+      mkdirSync(settings);
+      chmodSync(settings, 0o775);
+      expect(discoverLocalProfile()).toBe(id);
+      chmodSync(settings, 0o700);
       writeFileSync(other, "unreadable registration");
       expect(discoverLocalProfile()).toBeNull();
       unlinkSync(other);
@@ -53,6 +60,88 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       symlinkSync(external, file);
       expect(discoverLocalProfile()).toBeNull();
     } finally {
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+it.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "only discovers a live writer, refusing unsafe records and ambiguous service roots", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "host-direct-")));
+    vi.stubEnv("HOME", home);
+    const profile = join(home, "profile");
+    const data = join(profile, "data");
+    const profileId = randomUUID();
+    let writer = claimProfile(data, "host");
+    try {
+      const retire = registerDirectHost(profile, profileId);
+      const dir = join(home, ".zeros-host", "running");
+      const file = join(dir, readdirSync(dir)[0]!);
+      const record = readFileSync(file, "utf8");
+      expect(Object.keys(JSON.parse(record)).sort()).toEqual(["profileId", "profileRoot", "version", "writerBootId"]);
+      expect(discoverLocalProfile()).toBe(profileId);
+      chmodSync(file, 0o644);
+      expect(discoverLocalProfile()).toBeNull();
+      chmodSync(file, 0o600);
+      chmodSync(dir, 0o755);
+      expect(discoverLocalProfile()).toBeNull();
+      chmodSync(dir, 0o700);
+      unlinkSync(file);
+      const outside = join(home, "copy");
+      writeFileSync(outside, record, { mode: 0o600 });
+      symlinkSync(outside, file);
+      expect(discoverLocalProfile()).toBeNull();
+      unlinkSync(file);
+      writeFileSync(file, record, { mode: 0o600 });
+
+      const mac = process.platform === "darwin";
+      const manager = join(home, mac ? "Library/LaunchAgents" : ".config/systemd/user");
+      mkdirSync(manager, { recursive: true });
+      const service = join(manager, hostServiceLabel(profileId) + (mac ? ".plist" : ".service"));
+      const definition = (root: string) => (mac ? launchdPlist : systemdUnit)(hostServiceSpec(root, {
+        profileId, node: join(home, "node"), launcher: join(home, "launcher"),
+      }));
+      writeFileSync(service, definition(profile));
+      expect(discoverLocalProfile()).toBe(profileId);
+      for (const conflict of [definition(join(home, "other")), "invalid"]) {
+        writeFileSync(service, conflict);
+        expect(discoverLocalProfile()).toBeNull();
+        expect(openLocalHost(profileId)).toBeNull();
+      }
+      unlinkSync(service);
+      // A damaged or half-written record belongs to no running host, so it cannot hide this one.
+      for (const text of ["", "{", record.slice(0, 40), JSON.stringify({ ...JSON.parse(record), version: 2 })]) {
+        const damaged = join(dir, "0".repeat(64) + ".json");
+        writeFileSync(damaged, text, { mode: 0o600 });
+        expect(discoverLocalProfile(), JSON.stringify(text.slice(0, 12))).toBe(profileId);
+        unlinkSync(damaged);
+      }
+      writeFileSync(join(dir, "f".repeat(64) + ".json"), record, { mode: 0o600 });
+      expect(discoverLocalProfile()).toBe(profileId);
+      unlinkSync(join(dir, "f".repeat(64) + ".json"));
+      const second = join(home, "second");
+      const secondWriter = claimProfile(join(second, "data"), "host");
+      try {
+        for (const id of [randomUUID(), profileId]) {
+          const remove = registerDirectHost(second, id);
+          expect(discoverLocalProfile()).toBeNull();
+          if (id === profileId) expect(openLocalHost(profileId)).toBeNull();
+          remove();
+          expect(discoverLocalProfile()).toBe(profileId);
+        }
+      } finally {
+        secondWriter.release();
+      }
+      writer.release();
+      writer = claimProfile(data, "host");
+      expect(discoverLocalProfile()).toBeNull();
+      const next = registerDirectHost(profile, profileId);
+      retire();
+      expect(discoverLocalProfile()).toBe(profileId);
+      next();
+      expect(discoverLocalProfile()).toBeNull();
+    } finally {
+      writer.release();
       vi.unstubAllEnvs();
       rmSync(home, { recursive: true, force: true });
     }

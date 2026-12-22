@@ -415,8 +415,8 @@ describe("CI scope path ownership", () => {
     },
   );
 
-  it("exercises both engine runtimes when the profile rehearsal changes", () => {
-    const decision = decide([change("scripts/smoke-engine-profile.mjs")]);
+  it.each(["smoke-engine-profile", "smoke-profile-recovery", "smoke-profile-mounts", "profile-recovery-fixtures", "compare-engine-profiles"])("runs the engine build job when %s changes", name => {
+    const decision = decide([change(`scripts/${name}.mjs`)]);
     expect(decision.full).toBe(false);
     expect(selectChecks(POLICY, decision)).toContain("engine-and-electron-build");
     expect(decision.lanes.packaging).toBe(true);

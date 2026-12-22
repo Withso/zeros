@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { REMOTE_PAIRING_TTL_MS, type RemoteGrantSummary } from "@zeros/protocol/remote-pairing";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
-import type { DeviceApproval, HostControllers } from "./controllers";
+import { OutdatedControllerError, type DeviceApproval, type HostControllers } from "./controllers";
 
 /**
  * Pairing requests waiting for the host owner, for this boot only. Nothing
@@ -34,7 +34,7 @@ export interface PairingView {
 
 export type PairingApproval =
   | { ok: true; controllerId: string; grant: RemoteGrant }
-  | { ok: false; reason: "unknown" | "not-confirmed" | "final" | "expired" | "invalid-grant"; message?: string };
+  | { ok: false; reason: "unknown" | "not-confirmed" | "final" | "expired" | "invalid-grant" | "outdated-controller"; message?: string };
 
 interface Pairing {
   view: Omit<PairingView, "state">;
@@ -43,6 +43,7 @@ interface Pairing {
   /** The pairing's end on the monotonic clock; the wall-clock expiresAt is for display only. */
   deadline: number;
   listener: (final: PairingFinal) => void;
+  takesEmptyGrant: boolean | undefined;
 }
 
 export interface HostPairingsDeps {
@@ -74,7 +75,7 @@ export class HostPairings {
    * listener hears the single final state, whichever path reaches it.
    */
   open(
-    input: { controllerKey: string; controllerName: string; comparisonCode: (pairingId: string) => string },
+    input: { controllerKey: string; controllerName: string; takesEmptyGrant?: boolean; comparisonCode: (pairingId: string) => string },
     listener: (final: PairingFinal) => void,
   ): { ok: true; pairingId: string; expiresAt: number } | { ok: false; reason: "busy" } {
     this.expireIfDue();
@@ -91,6 +92,7 @@ export class HostPairings {
       timer: null,
       deadline: this.monotonic() + this.ttlMs,
       listener,
+      takesEmptyGrant: input.takesEmptyGrant,
     };
     pairing.timer = setTimeout(() => this.expireIfDue(), this.ttlMs);
     pairing.timer.unref?.();
@@ -120,7 +122,8 @@ export class HostPairings {
    * The owner approved. Effective only for a confirmed, unexpired pairing.
    * The controller registration and first grant commit in one transaction,
    * whose last step re-checks that this pairing is still the confirmed one; if
-   * anything fails, nothing is registered and the pairing stays confirmed.
+   * anything fails, nothing is registered and the pairing stays confirmed. A
+   * device too old for the grant is refused instead, so it hears an answer.
    */
   approve(pairingId: string, input: DeviceApproval): PairingApproval {
     this.expireIfDue();
@@ -132,13 +135,17 @@ export class HostPairings {
     let grant: RemoteGrant;
     try {
       grant = this.deps.controllers.register(
-        { deviceKey: pairing.view.controllerKey, displayName: pairing.view.controllerName, ...input },
+        { deviceKey: pairing.view.controllerKey, displayName: pairing.view.controllerName, ...input, takesEmptyGrant: pairing.takesEmptyGrant },
         () => {
           if (this.current !== pairing || pairing.state !== "confirmed" || this.monotonic() >= pairing.deadline)
             throw new Error("The pairing ended before approval committed.");
         },
       );
     } catch (error) {
+      if (error instanceof OutdatedControllerError) {
+        this.settle(pairing, { kind: "refused" });
+        return { ok: false, reason: "outdated-controller", message: error.message };
+      }
       return { ok: false, reason: "invalid-grant", message: (error as Error).message };
     }
     this.settle(pairing, {

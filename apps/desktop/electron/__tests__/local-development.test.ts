@@ -3,6 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { transformSync } from "esbuild";
 import { assertLocalAdmission, assertLocalOverrideIsolated } from "../storage-identity";
+import { assertInstalledDevProfile } from "../../shared/installed-dev-profile";
 import { CHANNELS, isChannel } from "../../src/engine/runtime";
 // @ts-expect-error The Node launcher is JavaScript; exercise its real boot environment.
 import { localEnvironment } from "../../../../scripts/electron-local.mjs";
@@ -14,14 +15,16 @@ afterEach(() => {
 });
 
 describe("native Local development admission", () => {
-  function initializeIdentity(local: boolean, env: Record<string, string | undefined>, baked = "") {
+  function initializeIdentity(local: boolean, env: Record<string, string | undefined>, baked = "", installed = false) {
     const source = fs.readFileSync("apps/desktop/electron/main.ts", "utf8");
     // Include the earlier environment authority, not only the sharing condition.
     const start = source.indexOf("const explicitDevEnv =");
     const end = source.indexOf('// Chromium cache', start);
     const sharedRoot = local ? "/data/com.zeros.local" : `/data/com.zeros.${env.ZEROS_CHANNEL}`;
     vm.runInNewContext(transformSync(source.slice(start, end), { loader: "ts" }).code, {
-      IS_DEV: env.ZEROS_CHANNEL === "dev", IS_LOCAL_DEVELOPMENT: local,
+      IS_DEV: !installed && env.ZEROS_CHANNEL === "dev", IS_LOCAL_DEVELOPMENT: local,
+      installedDevProfile: () => installed,
+      assertInstalledDevProfile: () => assertInstalledDevProfile(env),
       INSTANCE_NAME: "Fixture", INSTANCE_LABEL: "Fixture", INSTANCE_SLUG: env.ZEROS_INSTANCE ?? "",
       __ZEROS_CHANNEL_BAKED__: baked,
       assertLocalAdmission, assertLocalOverrideIsolated,
@@ -36,6 +39,16 @@ describe("native Local development admission", () => {
     });
     return env;
   }
+
+  it("keeps the installed Dev profile out of the shared checkout login store", () => {
+    const env = initializeIdentity(false, { ZEROS_SHARED_SECRETS_DIR: "/inherited" }, "dev", true);
+    expect(env.ZEROS_CHANNEL).toBe("dev");
+    expect(env.ZEROS_ISOLATE).toBe("1");
+    expect(env.ZEROS_SHARED_SECRETS_DIR).toBeUndefined();
+    for (const channel of ["stable", "alpha"]) {
+      expect(() => initializeIdentity(false, { ZEROS_CHANNEL: channel }, "dev", true)).toThrow(/Dev profile/);
+    }
+  });
 
   it.each([false, true])("shares the channel secret store across checkouts (local=%s)", (local) => {
     for (const slug of ["0123456789abcdef", "fedcba9876543210"]) {

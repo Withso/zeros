@@ -1,13 +1,18 @@
+import { installedDevProfile } from "../../shared/installed-dev-profile";
+import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { fstatSync, writeFileSync } from "node:fs";
+import { existsSync, fstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
 import { engineCliInvocation } from "./cli-invocation";
-import { zerosDataDir } from "./db/paths";
+import { zerosDataDir, zerosStateRoot } from "./db/paths";
 import { claimProfile, inspectProfileOwner } from "./profile-owner";
 import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
 import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
+import { holdPower } from "./power-assertion";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
+
+declare const __ZEROS_INSTALLED_DEV_ENGINE__: Record<string, string> | undefined;
 
 interface Launch {
   root: string;
@@ -30,17 +35,6 @@ function takeDesktopAccess(): DesktopAccess {
     renderer: take("ZEROS_DESIGN_CAPTURE_RENDERER"), recorder: take("ZEROS_DESIGN_CAPTURE_RECORDER"),
     vitePort: Number(process.env.ZEROS_VITE_PORT || 5193),
   };
-}
-
-function holdPower() {
-  if (process.platform !== "darwin") return;
-  // -s applies only on external power. -w also retires the assertion after
-  // an ungraceful owner exit, without requiring a desktop or display.
-  const child = spawn("/usr/bin/caffeinate", ["-s", "-w", String(process.pid)], {
-    env: { PATH: "/usr/bin:/bin" }, stdio: "ignore",
-  });
-  child.on("error", () => console.warn("Engine power assertion unavailable."));
-  return child;
 }
 
 async function serve(options: Launch) {
@@ -66,7 +60,7 @@ async function serve(options: Launch) {
       owner.verify();
       sealZerosDbForRuntimeHandoff();
       clearInterval(guard);
-      if (power && power.exitCode === null && power.signalCode === null) power.kill();
+      power.release();
       owner.release();
     },
     finished: clean => process.exit(clean ? 0 : 1),
@@ -94,21 +88,63 @@ function launch(options: Launch) {
   return child;
 }
 
+/** Why a desktop could not use the engine that owns its profile, for its log. */
+export class ProfileUpgradeError extends Error {
+  override name = "ProfileUpgradeError";
+}
+
+/**
+ * An installed owner outlives the app that started it, so a replaced app can
+ * find an earlier release holding the profile. True once that owner stopped;
+ * false while it still works. Never replaces an owner whose database this
+ * release may not open.
+ */
+export async function retireEarlierOwner(endpoint: ServiceEndpoint, refused: unknown): Promise<boolean> {
+  const current = await connectProfile(endpoint, "status").catch(() => { throw refused; });
+  current.close();
+  const { schema, protocol } = current.ready;
+  if (schema > endpoint.schema)
+    throw new ProfileUpgradeError("A newer Zeros version already opened this profile. Update this app, then reopen it.");
+  try {
+    (await connectProfile(endpoint, "retire")).close();
+    return true;
+  } catch {
+    // The same release refused for another reason, such as a desktop already attached.
+    if (schema === endpoint.schema && protocol === endpoint.protocol) throw refused;
+    return false;
+  }
+}
+
 async function desktop(options: Launch, access: DesktopAccess) {
   const data = zerosDataDir();
-  const deadline = Date.now() + 60_000;
-  const starter = !inspectProfileOwner(data) ? launch(options) : null;
-  if (starter) await once(starter, "spawn");
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + 60_000;
+  let starter: ReturnType<typeof launch> | null = null;
+  let retired: string | undefined;
+  let working = false;
+  let starting = false;
+  while (performance.now() < deadline) {
     const owner = inspectProfileOwner(data);
+    starting = false;
     if (!owner) {
-      if (!starter || starter.exitCode !== null || starter.signalCode !== null) break;
-    } else {
+      if (starter && (starter.exitCode !== null || starter.signalCode !== null)) break;
+      if (!starter) {
+        starter = launch(options);
+        await once(starter, "spawn");
+      }
+    } else if (owner.bootId !== retired) {
       if (owner.mode !== "service") throw new Error("Incompatible engine owner");
       let endpoint: ServiceEndpoint | undefined;
       try {
         endpoint = await discoverProfile(options.root, owner.bootId, options.allowUserFile);
-        const client = await connectProfile(endpoint, "attach", access);
+        let client: Awaited<ReturnType<typeof connectProfile>>;
+        try { client = await connectProfile(endpoint, "attach", access); }
+        catch (refused) {
+          if (starter) throw refused;
+          working = !await retireEarlierOwner(endpoint, refused);
+          if (!working) retired = owner.bootId;
+          await wait(working ? 2000 : 75);
+          continue;
+        }
         try {
           if (inspectProfileOwner(data)?.bootId !== owner.bootId) throw new Error("Engine owner changed");
           writeFileSync(3, JSON.stringify({ type: "engine.profileReady", pid: process.pid, ownerPid: owner.pid, instance: client.ready.instance, port: client.ready.port }) + "\n");
@@ -124,10 +160,13 @@ async function desktop(options: Launch, access: DesktopAccess) {
         } finally { client.close(); }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        starting = true;
       } finally { endpoint?.key.fill(0); }
     }
     await wait(75);
   }
+  if (working) throw new ProfileUpgradeError("The previous Zeros version is still running work in this profile. Let it finish or stop it, then reopen Zeros.");
+  if (starting && existsSync(options.root)) throw new ProfileUpgradeError("Zeros is still preparing this profile, which can take several minutes after an update. It continues in the background. Reopen Zeros to connect.");
   throw new Error("Engine did not accept attachment");
 }
 
@@ -146,8 +185,26 @@ async function forwardDesktop(send: (line: string) => void) {
   }
 }
 
+export function resolveProfileRoot(root: string | undefined, currentProject: () => string): string {
+  if (!installedDevProfile()) return path.resolve(root ?? currentProject());
+  const profileRoot = path.join(zerosStateRoot(), "default-project");
+  if (root !== undefined && path.resolve(root) !== profileRoot)
+    throw new Error("Use the installed profile root.");
+  return profileRoot;
+}
+
 export async function runProfileCommand(action: string | undefined, options: Launch) {
   requireProfileRuntime();
+  if (installedDevProfile()) {
+    if (options.allowUserFile) throw new Error("The installed profile requires Keychain.");
+    if (action === "start") {
+      if (typeof __ZEROS_INSTALLED_DEV_ENGINE__ !== "object" || !__ZEROS_INSTALLED_DEV_ENGINE__)
+        throw new Error("Missing installed Dev engine configuration.");
+      Object.assign(process.env, __ZEROS_INSTALLED_DEV_ENGINE__);
+      mkdirSync(options.root, { recursive: true, mode: 0o700 });
+    }
+    process.env.ZEROS_REQUIRE_ACCOUNT = "1";
+  }
   const access = takeDesktopAccess();
   const control = process.env.ZEROS_CONTROL_FD;
   delete process.env.ZEROS_CONTROL_FD;

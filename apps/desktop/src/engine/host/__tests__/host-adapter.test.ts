@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   canonicalRemoteOperationInput,
+  remoteHostOperationPermission,
   REMOTE_OPERATIONS,
   RemoteGrantSchema,
   type RemoteDestination,
@@ -267,10 +268,11 @@ describe("host adapter", () => {
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
-      "git.unstage", "messages.search", "messages.window",
+      "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
       "workspace.create", "workspace.get", "workspace.list",
     ]);
-    for (const name of HOST_IMPLEMENTED_OPERATIONS) expect(Object.hasOwn(REMOTE_OPERATIONS, name)).toBe(true);
+    for (const name of HOST_IMPLEMENTED_OPERATIONS)
+      expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
     const host = setup();
     const workspaceId = await createWorkspace(host);
     host.port.calls = [];
@@ -780,6 +782,24 @@ const deferred = () => {
 };
 
 describe("host adapter cancel", () => {
+  it("still answers and stops a turn after its owner's access grew under the same epoch", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    const { requestId } = permissionOf(host, turnId);
+    host.grants[ME] = grantFor(ME, { web: ALL, docs: ALL });
+    expect(await host.adapter.answer(me, {
+      principal: me, answer: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch: 1, turnId, kind: "permission" },
+      response: { decision: "allow" },
+    })).toMatchObject({ ok: true });
+    const next = await startTurn(host, workspaceId, await createChat(host, workspaceId));
+    host.grants[ME] = grantFor(ME, { web: ALL, docs: ALL, api: ALL });
+    const chat = permissionOf(host, next).chatId;
+    const cancel = request("AGENT_CANCEL", ws(workspaceId), { chatId: chat, turnId: next });
+    expect(await host.adapter.operate(me, cancel.input, cancel.params)).toMatchObject({ ok: true, result: { cancelled: true } });
+  });
+
   it("refuses to let another equally authorized controller cancel a turn", async () => {
     const host = setup({ [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) });
     const workspaceId = await createWorkspace(host);

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { acquireExclusiveLock, LockBusyError, lockOwnerIdentity, ownerAlive, pidAlive, readRegularFile } from "../../../../scripts/exclusive-file-lock.mjs";
+import { acquireExclusiveLock, leftByPowerCut, LockBusyError, ownerAlive, pidAlive, readRegularFile, writtenBeforeBoot } from "../../../../scripts/exclusive-file-lock.mjs";
 
 const ownerFile = "engine-owner.lock";
 const record = z.strictObject({
@@ -34,13 +34,9 @@ function checkedRecord(directory: string, raw: unknown): OwnerRecord {
   const expected = identity(directory);
   if (parsed.data.directory !== directory || parsed.data.inode !== expected.inode)
     throw new ProfileOwnerError("changed");
-  if (parsed.data.device !== expected.device) {
-    // Device numbers may change across boots. Never relax the check for a
-    // running or unknown boot, including an in-place remount.
-    const current = lockOwnerIdentity().machineBoot;
-    if (!current || !parsed.data.machineBoot || current === parsed.data.machineBoot)
-      throw new ProfileOwnerError("changed");
-  }
+  // A volume mounted again can get another device number. Only an owner proven
+  // to have ended lets the next one in; a running or unknown one never does.
+  if (parsed.data.device !== expected.device && ownerAlive(parsed.data)) throw new ProfileOwnerError("changed");
   return parsed.data;
 }
 
@@ -48,7 +44,7 @@ export function inspectProfileOwner(data: string) {
   try {
     const directory = realpathSync(data);
     const raw = readRegularFile(path.join(directory, ownerFile));
-    if (raw === null) return null;
+    if (raw === null || leftByPowerCut(path.join(directory, ownerFile))) return null;
     const owner = checkedRecord(directory, JSON.parse(raw));
     if (!ownerAlive(owner)) return null;
     return { pid: owner.pid, mode: owner.mode, bootId: owner.bootId };
@@ -71,6 +67,11 @@ function checkLegacyOwners(data: string, retired?: OwnerRecord): void {
     const file = path.join(engines, item.name, "engine.json");
     const raw = readRegularFile(file);
     if (raw === null) continue;
+    // Whatever its number names now, no process of this boot wrote it.
+    if (writtenBeforeBoot(file)) {
+      unlinkSync(file);
+      continue;
+    }
     const manifest = z.object({ pid: z.int().positive(), ownerBootId: z.uuid().optional() }).parse(JSON.parse(raw));
     // The profile lock can prove a recycled PID, but only for the exact
     // generation that wrote this manifest. Older manifests stay fail-closed.

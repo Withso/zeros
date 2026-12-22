@@ -67,12 +67,12 @@ export function writePrivateFile(root: string, name: string, text: string, optio
   const temp = path.join(root, "." + name + "." + randomUUID() + ".tmp");
   const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
-    writeFileSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    try {
+      writeFileSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     if ((deps.platform ?? process.platform) === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [temp]);
     // link(2) refuses a file already there in the same step that publishes this one.
     if (options.exclusive) linkSync(temp, file);
@@ -81,7 +81,7 @@ export function writePrivateFile(root: string, name: string, text: string, optio
     if (options.exclusive && (error as NodeJS.ErrnoException).code === "EEXIST") return "exists";
     throw error;
   } finally {
-    try { unlinkSync(temp); } catch { /* renamed, or already removed */ }
+    try { unlinkSync(temp); } catch { /* renamed */ }
   }
   // The new name is durable once the folder is; Windows has no folder handle to flush.
   if ((deps.platform ?? process.platform) !== "win32") {

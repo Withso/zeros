@@ -67,7 +67,7 @@ it("resumes a failed host migration without replaying interrupted work or losing
   expect(copies).toHaveLength(1);
   const probe = openSqlite(file, { fileMustExist: true });
   try {
-    expect(classifyDatabaseSchema(probe, latestHostSchemaVersion())).toEqual({ kind: "versioned", version: 16 });
+    expect(classifyDatabaseSchema(probe, latestHostSchemaVersion())).toEqual({ kind: "versioned", version: 1 });
     expect(new HostReceiptLedger(probe, oldBoot).get(interrupted.operationId)).toMatchObject(interrupted);
     probe.exec("DROP TRIGGER interrupt_upgrade");
   } finally { probe.close(); }

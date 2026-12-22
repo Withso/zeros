@@ -4,6 +4,7 @@ import {
   installQuitConfirmHost,
   isAskingBeforeQuit,
   quitConfirmDetail,
+  quitEngineDetail,
   reportWorkingAgents,
   resetQuitConfirmForTests,
   resumeQuitConfirm,
@@ -95,6 +96,121 @@ describe("quit confirm", () => {
     installQuitConfirmHost(host, false);
     reportWorkingAgents(2);
     expect(holdQuitForConfirm(quitEvent())).toBe(false);
+  });
+
+  describe("with an engine that outlives the app", () => {
+    let choice: "keep" | "stop" | null = "keep";
+    const engine = {
+      remembered: () => choice,
+      remember: vi.fn((next: "keep" | "stop") => { choice = next; }),
+      stop: vi.fn(async () => {}),
+    };
+    beforeEach(() => {
+      resetQuitConfirmForTests();
+      choice = "keep";
+      installQuitConfirmHost({ ...host, engine }, true);
+    });
+
+    it("asks on the first quit even when nothing is running, whatever the working-agents preference says", async () => {
+      resetQuitConfirmForTests();
+      choice = null;
+      installQuitConfirmHost({ ...host, engine }, false);
+      expect(holdQuitForConfirm(quitEvent())).toBe(true);
+      expect(host.ask).toHaveBeenCalledWith(0, false);
+      answer({ quit: false, dontAskAgain: false });
+      await settle();
+      expect(engine.remember).not.toHaveBeenCalled();
+      expect(holdQuitForConfirm(quitEvent())).toBe(true);
+    });
+
+    it("follows the last answer on later quits without Don't ask again", async () => {
+      choice = null;
+      holdQuitForConfirm(quitEvent());
+      answer({ quit: true, dontAskAgain: false, stopEngine: true });
+      await settle();
+      expect(engine.stop).toHaveBeenCalledOnce();
+      expect(host.saveAsking).not.toHaveBeenCalled();
+      // The next launch.
+      resetQuitConfirmForTests();
+      installQuitConfirmHost({ ...host, engine }, true);
+      expect(holdQuitForConfirm(quitEvent())).toBe(true);
+      await settle();
+      expect(host.ask).toHaveBeenCalledOnce();
+      expect(engine.stop).toHaveBeenCalledTimes(2);
+      expect(host.quit).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the engine running when the person chooses to", async () => {
+      reportWorkingAgents(1);
+      expect(holdQuitForConfirm(quitEvent())).toBe(true);
+      answer({ quit: true, dontAskAgain: true, stopEngine: false });
+      await settle();
+      expect(engine.stop).not.toHaveBeenCalled();
+      expect(engine.remember).toHaveBeenCalledWith("keep");
+      expect(host.quit).toHaveBeenCalledOnce();
+      expect(holdQuitForConfirm(quitEvent())).toBe(false);
+    });
+
+    it("quits only after the engine confirmed it stopped, and remembers that choice", async () => {
+      let stopped = () => {};
+      engine.stop.mockImplementationOnce(() => new Promise<void>(resolve => { stopped = resolve; }));
+      reportWorkingAgents(2);
+      holdQuitForConfirm(quitEvent());
+      answer({ quit: true, dontAskAgain: true, stopEngine: true });
+      await settle();
+      expect(engine.remember).toHaveBeenCalledWith("stop");
+      expect(host.quit).not.toHaveBeenCalled();
+      const again = quitEvent();
+      expect(holdQuitForConfirm(again)).toBe(true);
+      expect(again.preventDefault).toHaveBeenCalledOnce();
+      expect(engine.stop).toHaveBeenCalledOnce();
+      stopped();
+      await settle();
+      expect(host.quit).toHaveBeenCalledOnce();
+      expect(holdQuitForConfirm(quitEvent())).toBe(false);
+    });
+
+    it("applies a remembered stop without asking, even when idle", async () => {
+      resetQuitConfirmForTests();
+      choice = "stop";
+      installQuitConfirmHost({ ...host, engine }, false);
+      expect(holdQuitForConfirm(quitEvent())).toBe(true);
+      await settle();
+      expect(host.ask).not.toHaveBeenCalled();
+      expect(engine.stop).toHaveBeenCalledOnce();
+      expect(host.quit).toHaveBeenCalledOnce();
+    });
+
+    it("stays open and asks again when the engine could not finish saving", async () => {
+      engine.stop.mockRejectedValueOnce(new Error("pending save"));
+      reportWorkingAgents(1);
+      holdQuitForConfirm(quitEvent());
+      answer({ quit: true, dontAskAgain: false, stopEngine: true });
+      await settle();
+      expect(host.quit).not.toHaveBeenCalled();
+      expect(host.ask).toHaveBeenLastCalledWith(1, true);
+      answer({ quit: true, dontAskAgain: false, stopEngine: false });
+      await settle();
+      expect(host.quit).toHaveBeenCalledOnce();
+    });
+
+    it("never stops the engine for an update restart or an idle quit that keeps it", () => {
+      expect(holdQuitForConfirm(quitEvent())).toBe(false);
+      for (const next of ["stop", null] as const) {
+        resumeQuitConfirm();
+        choice = next;
+        skipQuitConfirm();
+        expect(holdQuitForConfirm(quitEvent())).toBe(false);
+      }
+      expect(engine.stop).not.toHaveBeenCalled();
+    });
+
+    it("never says that quitting stops the agents", () => {
+      expect(quitEngineDetail(1, false)).toBe("1 agent is still working. The engine can keep running after Zeros quits.");
+      expect(quitEngineDetail(2, true)).toBe("2 agents are still working. The engine couldn't finish saving, so it is still running.");
+      expect(quitEngineDetail(0, true)).toBe("The engine couldn't finish saving, so it is still running.");
+      expect(quitEngineDetail(0, false)).toBe("The engine can keep running after Zeros quits.");
+    });
   });
 
   it("ignores malformed counts", () => {

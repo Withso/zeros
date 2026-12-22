@@ -46,6 +46,24 @@ export const day = 86_400_000;
 export const domain = (name: string) =>
   utf8Encode("zeros.remote.v4/" + name + "\0");
 
+const emptyGrantTag = (nonce: Uint8Array) =>
+  sha256Hash(
+    concatBytes(domain("empty-grant-invitation"), nonce),
+  ).subarray(0, 8);
+/**
+ * An invitation id that tells a newer controller its host also takes
+ * version 5 beside 4: its second half is a hash of its first. Earlier
+ * controllers read it as any other id. It is public; the secret is separate.
+ */
+export function emptyGrantInvitationId() {
+  const nonce = randomBytes(8);
+  return toBase64(concatBytes(nonce, emptyGrantTag(nonce)));
+}
+export function acceptsEmptyGrant(invitationId: string) {
+  const id = fromBase64(encoded(16).parse(invitationId));
+  return toBase64(emptyGrantTag(id.subarray(0, 8))) === toBase64(id.subarray(8));
+}
+
 export function signedBytes(name: string, body: unknown, transcript?: string) {
   return concatBytes(
     domain(name),

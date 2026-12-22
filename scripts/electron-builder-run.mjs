@@ -1,34 +1,12 @@
 #!/usr/bin/env node
-// ──────────────────────────────────────────────────────────
-// electron-builder-run — channel-aware packaging entry
-// ──────────────────────────────────────────────────────────
-//
-// Packages the app with electron-builder, applying per-channel identity so an
-// Alpha build installs as a SEPARATE macOS app alongside the production app
-// (own appId → own bundle, own ~/Library/Application Support, own dock entry).
-//
-// Channel comes from ZEROS_CHANNEL (default "stable"):
-//   • stable → electron-builder.yml verbatim (appId com.zeros · "Zeros").
-//             ZERO overrides, so the proven prod artifacts are byte-identical.
-//   • alpha  → override appId/productName + a space-free artifact base so the
-//             filenames the alpha release uploads (and alpha-mac.yml references)
-//             stay clean: "Zeros-Alpha-<version>-<arch>.dmg". Alpha is the build
-//             cut from EVERY merge to main and must be installable alongside
-//             Production, which is why it owns an appId.
-//
-// electron-builder.yml is NOT templated — it stays usable on its own (release.yml,
-// scheduled.yml, and the asarUnpack/path checks all read it directly). All the
-// channel logic lives here. The ${version}/${arch}/${ext} tokens below are
-// electron-builder artifactName macros (NOT shell vars) — passed as discrete
-// argv entries so no shell expands them.
-//
-// Pass-through: any extra args go straight to electron-builder, e.g.
-//   node scripts/electron-builder-run.mjs --publish never
-//   ZEROS_CHANNEL=alpha node scripts/electron-builder-run.mjs --publish never
-
-import { spawnSync } from "node:child_process";
-
-const channel = process.env.ZEROS_CHANNEL || "stable";
+// ZEROS_CHANNEL=dev node scripts/electron-builder-run.mjs --dev-dir [--env <slot>/<lease>]
+// Only release channels forward extra arguments to electron-builder.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { previewControllerBuild, systemEnvironment } from "./dev-environment/state.mjs";
+import { fetchPreviewAuthEnvironment, parsePreviewTarget } from "./dev-preview-profile.mjs";
+import { acquireCheckoutLauncherLock } from "./exclusive-file-lock.mjs";
 
 const OVERRIDES = {
   // Production: no overrides — use electron-builder.yml exactly as written.
@@ -55,31 +33,73 @@ const OVERRIDES = {
   ],
 };
 
-const overrides = OVERRIDES[channel];
-if (!overrides) {
-  console.error(
-    `[electron-builder-run] cannot package channel "${channel}" — use one of: ` +
-      `${Object.keys(OVERRIDES).join(", ")} ` +
-      `(dev is unpackaged: run \`pnpm electron:dev\`).`,
-  );
-  process.exit(1);
+const root = fileURLToPath(new URL("..", import.meta.url));
+const devApp = ".tmp/dev-desktop/mac-arm64/Zeros Dev.app";
+
+export async function packagingPlan(args, source, fetchImpl = fetch) {
+  const channel = source.ZEROS_CHANNEL || "stable";
+  const builder = ["exec", "electron-builder", "--config"];
+  if (channel !== "dev") {
+    if (args.includes("--dev-dir")) throw new Error("--dev-dir requires ZEROS_CHANNEL=dev");
+    if (!Object.hasOwn(OVERRIDES, channel)) throw new Error("Expected stable, alpha or dev channel.");
+    return {
+      env: { ...source, ZEROS_CHANNEL: channel },
+      commands: [[...builder, "electron-builder.yml", ...OVERRIDES[channel], ...args]],
+    };
+  }
+
+  if (args[0] !== "--dev-dir" || !(args.length === 1 || (args.length === 3 && args[1] === "--env"))) {
+    throw new Error("Expected --dev-dir [--env <slot>/<lease>] for an internal Mac build.");
+  }
+  const controller = previewControllerBuild(source);
+  const target = args.length === 3 ? parsePreviewTarget(args[2]) : null;
+  const auth = target
+    ? await fetchPreviewAuthEnvironment(target, fetchImpl)
+    : { VITE_CONTROL_PLANE_URL: "https://control.invalid", VITE_APP_BASE_URL: "https://desktop.invalid" };
+  return {
+    env: {
+      ...systemEnvironment(source), ...auth,
+      ...(controller.ZEROS_CHANNEL ? controller : { ZEROS_INTERNAL_DIRECT_HOSTS: "1" }),
+      ZEROS_CHANNEL: "dev", VITE_ZEROS_CHANNEL: "dev", ZEROS_CLOUD_WORKSPACES_ENABLED: String(!!target),
+      VITE_POSTHOG_KEY_PROD: "", VITE_POSTHOG_KEY_DEV: "", CSC_IDENTITY_AUTO_DISCOVERY: "false",
+    },
+    // The checkout may contain a different channel's main, renderer or engine.
+    commands: [
+      ["build:ripgrep"], ["build:sidecar"], ["electron:compile"], ["build:ui"],
+      [...builder, "scripts/electron-builder-dev.cjs", "--mac", "--arm64", "--dir", "--publish", "never"],
+    ],
+  };
 }
 
-const passthrough = process.argv.slice(2);
-const args = [
-  "exec",
-  "electron-builder",
-  "--config",
-  "electron-builder.yml",
-  ...overrides,
-  ...passthrough,
-];
+async function run() {
+  const dev = process.env.ZEROS_CHANNEL === "dev";
+  if (dev && (process.platform !== "darwin" || process.arch !== "arm64")) {
+    throw new Error("The installed Dev desktop requires an Apple silicon Mac.");
+  }
+  const { env, commands } = await packagingPlan(process.argv.slice(2), process.env);
+  const release = dev ? acquireCheckoutLauncherLock(root, { launcher: "electron-builder-run --dev-dir" }) : null;
+  try {
+    console.log(`[electron-builder-run] channel=${env.ZEROS_CHANNEL}`);
+    for (const args of commands) {
+      const result = spawnSync("pnpm", args, { cwd: root, env, stdio: "inherit" });
+      if (result.error) throw result.error;
+      if (result.status !== 0) return result.status ?? 1;
+    }
+    if (dev) {
+      if (existsSync(new URL(`../${devApp}/Contents/Resources/app-update.yml`, import.meta.url)))
+        throw new Error("The internal Dev build must not contain an update feed.");
+      execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", devApp], { cwd: root, stdio: "inherit" });
+    }
+    return 0;
+  } finally {
+    release?.();
+  }
+}
 
-console.log(`[electron-builder-run] channel=${channel}`);
-const res = spawnSync("pnpm", args, {
-  stdio: "inherit",
-  // Re-export the resolved channel so the bake (electron:compile, if a caller
-  // chains it) and any nested tooling see the same value.
-  env: { ...process.env, ZEROS_CHANNEL: channel },
-});
-process.exit(res.status ?? 1);
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try { process.exitCode = await run(); }
+  catch (error) {
+    console.error(`[electron-builder-run] ${error.message}`);
+    process.exitCode = 1;
+  }
+}

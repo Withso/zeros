@@ -6,6 +6,7 @@ import { HostAdapter, type HostAgentEvent, type HostDiagnostic, type HostEngineP
 import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
+import { DesktopAttachment } from "./desktop-attachment";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
@@ -14,6 +15,7 @@ import { ensureHostIdentity, type HostIdentity } from "./host-db";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
+import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { HostWorkspaceAdmin } from "./workspace-removal";
 
@@ -45,6 +47,7 @@ export interface HostServeProfile {
   bootId: string;
   layout: { root: string; runtimeDir: string };
   hostDb: Database.Database;
+  verify(): void;
   release(): void;
 }
 
@@ -70,6 +73,10 @@ export interface HostServeSteps<P extends HostServeProfile, S extends HostServic
   uninstallChatWorkspaceResolver?(profile: P): void;
   /** How often unanswered prompts are checked for expiry. */
   expirySweepMs?: number;
+  /** How often the profile is checked to still be the folder this host owns. */
+  ownershipCheckMs?: number;
+  /** Ends the process once it is not; tests replace it. */
+  profileLost?(): void;
   /** Observes each step as it begins. */
   onStep?(step: HostServeStep): void;
 }
@@ -89,6 +96,13 @@ export interface RunningHost<P extends HostServeProfile, S extends HostServices>
 }
 
 const DEFAULT_EXPIRY_SWEEP_MS = 15_000;
+const DEFAULT_OWNERSHIP_CHECK_MS = 2_000;
+
+/** At once, closing nothing: another volume can be at the profile's path, and nothing on it may be written or removed. */
+function endWithoutProfile(): void {
+  console.error("The host stopped: its profile folder was unmounted, moved or replaced. Nothing at its path was changed. Restore the folder, then start the host again.");
+  process.exit(SERVICE_EXIT.failed);
+}
 
 /**
  * Starts a host profile in the one safe order: own the profile and open both
@@ -147,6 +161,14 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
       sweeping = pass;
     }, steps.expirySweepMs ?? DEFAULT_EXPIRY_SWEEP_MS);
     sweep.unref?.();
+    const checkOwnership = () => {
+      try { profile.verify(); } catch {
+        clearInterval(ownership);
+        (steps.profileLost ?? endWithoutProfile)();
+      }
+    };
+    const ownership = setInterval(checkOwnership, steps.ownershipCheckMs ?? DEFAULT_OWNERSHIP_CHECK_MS);
+    ownership.unref?.();
     let stopped = false;
     let stopping: Promise<void> | null = null;
     return {
@@ -158,7 +180,9 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
         if (stopped) return Promise.resolve();
         // Concurrent callers share one shutdown; a failed one can be retried.
         stopping ??= (async () => {
+          checkOwnership();
           clearInterval(sweep);
+          clearInterval(ownership);
           await unwind();
           stopped = true;
         })().finally(() => {
@@ -202,6 +226,8 @@ export interface ComposedHostServices extends HostServices {
  */
 export interface HostDeviceAdmissionOptions {
   store: HostKeyStore;
+  /** The Zeros account a Relay host is enrolled to, when it recorded one. */
+  enrolled?: string | null;
   /** Injected by the source harness only. The SSH host never installs it. */
   relay?: (
     controllers: HostControllers, signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner,
@@ -256,15 +282,23 @@ export function composeHostServices(
   const now = options.now ?? Date.now;
   const db = profile.hostDb;
   const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
+  const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
+    derived: controllerId => attachment?.derived(controllerId),
+    retired: repositoryId => repositories.isRetired(repositoryId),
   });
   // A missing or mismatched device key stops here, before anything listens.
   const signer = options.deviceAdmission ? hostDeviceSigner(db, options.deviceAdmission.store, now) : null;
   const pairings = signer ? new HostPairings({ controllers, hostKey: signer.publicKey, now }) : null;
+  const attachment = pairings ? new DesktopAttachment({
+    root: profile.layout.root, controllers, repositories, pairings, enrolled: options.deviceAdmission?.enrolled ?? null,
+    inUse: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0 || sink.adapter?.hasTurnFor(controllerId) === true,
+  }) : null;
+  // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
+  repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
-  const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
     repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );
@@ -295,13 +329,15 @@ export function composeHostServices(
       },
     } : {}),
   });
+  // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
+  controllers.onChange(controllerId => void adapter.endTurnsWithoutAccess(controllerId).catch(() => undefined));
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
   return {
     adapter, transport, controllers, repositories, port, pairings,
-    admin: createHostAdmin({ controllers, repositories, pairings, workspaces }),
+    admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment }),
   };
 }
 

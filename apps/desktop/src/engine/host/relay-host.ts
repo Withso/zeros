@@ -25,14 +25,19 @@ import {
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
+import { recordEnrolledAccount } from "./desktop-attachment";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
+import { parseAllowedSource } from "./repository-source";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
 
+declare const __ZEROS_HOST_PACKAGE__: boolean;
+
 export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile <folder> [--preview <slot>/<lease>] " +
-  "[--repository <id>=<folder>]... [--grant <capability,...>] [--own-workspaces] [--terminal] [--stored-unlock]";
+  "[--repository <id>=<folder>]... [--prepare <address>]... [--prepare-folder <folder>] [--grant <capability,...>] " +
+  "[--own-workspaces] [--terminal] [--stored-unlock]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
 export const RELAY_INVITE_USAGE = "Expected host invite --reentry --profile <folder>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
@@ -71,7 +76,7 @@ export type RelayHostDeps = {
   account?: CliAccountDependencies;
   /** Spreads long reconnection waits; `Math.random` by default. */
   random?: () => number;
-  /** What runs `host relay`: the parent's own signed launcher and flags by default. */
+  /** What runs `host relay`: this program again, with its flags, by default. */
   launch?: { file: string; execArgv: string[] };
   signal?: AbortSignal;
   /** Where `--stored-unlock` reads the profile's unlock key. */
@@ -80,7 +85,15 @@ export type RelayHostDeps = {
 type Options = {
   target: TestRelayTarget; origin: string; root: string; lease?: string; terminal: boolean; storedUnlock: boolean;
   repositories: Map<string, string>; grant: string[]; ownWorkspaces?: true;
+  /** Addresses a paired device may bring repositories from, and where they go. */
+  prepare: string[]; prepareFolder?: string;
 };
+/**
+ * An installed release runs the build its launcher verified and loaded here.
+ * The launcher itself would refuse: this process holds the installation's run
+ * lock, which also keeps that build from being replaced while the child runs.
+ */
+const ownProgram = () => typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ ? __filename : process.argv[1]!;
 /** A refusal the owner reads, with the exit code a service manager acts on. */
 class Refused extends Error {
   constructor(message: string, readonly exit: number = SERVICE_EXIT.failed) { super(message); }
@@ -88,7 +101,7 @@ class Refused extends Error {
 
 function parse(args: readonly string[]): Options | null {
   const seen = new Set<string>();
-  const options: Partial<Options> = { terminal: false, storedUnlock: false, repositories: new Map(), grant: ["read"] };
+  const options: Partial<Options> = { terminal: false, storedUnlock: false, repositories: new Map(), grant: ["read"], prepare: [] };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]!;
     if (flag === "--own-workspaces") {
@@ -103,11 +116,13 @@ function parse(args: readonly string[]): Options | null {
       continue;
     }
     const value = args[++i];
-    if (value === undefined || (flag !== "--repository" && seen.has(flag))) return null;
+    if (value === undefined || (flag !== "--repository" && flag !== "--prepare" && seen.has(flag))) return null;
     seen.add(flag);
     if (flag === "--relay") options.origin = value;
     else if (flag === "--profile" && isAbsolute(value)) options.root = value;
     else if (flag === "--preview" && lease.test(value)) options.lease = value;
+    else if (flag === "--prepare" && options.prepare!.length < 32 && parseAllowedSource(value)) options.prepare!.push(value);
+    else if (flag === "--prepare-folder" && isAbsolute(value)) options.prepareFolder = value;
     else if (flag === "--grant") {
       const grant = value.split(",");
       if (new Set(grant).size !== grant.length || !grant.every(c => RemoteCapabilitySchema.safeParse(c).success) ||
@@ -122,6 +137,8 @@ function parse(args: readonly string[]): Options | null {
     } else return null;
   }
   if (!options.origin || !options.root) return null;
+  if (options.prepareFolder && !options.prepare!.length) return null;
+  if (options.prepare!.length && !options.grant!.includes("create-workspace")) return null;
   // A Dev preview issues staging tickets only, so every host room is a staging room.
   options.target = { account: { origin: options.origin } };
   try { relayEndpoint(options.target); } catch { return null; }
@@ -303,11 +320,15 @@ async function provision(account: VerifiedCliAccount, options: Options, saved: R
   };
   // Saved before registration: a crash after it still holds the key that owns the room.
   save(record);
+  recordEnrolledAccount(options.root, account.accountId);
   const { ticket } = ticketReply.parse(await relay("ticket", { roomId, roomKey: signer.publicKey, slot: r.slot, issuedAt: r.issuedAt }));
   await registerDevRoom({ enabled: true, ...options.target, roomId, slot: r.slot, roomKey: signer, token: randomToken(32),
     runtimeDir: "", signal: AbortSignal.timeout(15_000) }, ticket);
   return { ...record, registered: true };
 }
+
+/** The host's own reason, written for its owner. */
+class HostRefusal extends Refused {}
 
 // The child refuses a command that arrives while another runs, so the
 // connection and pairing loops take turns. A waiter settles on its reply,
@@ -338,7 +359,7 @@ function childAdmin(child: ChildProcess) {
     const result = await reply;
     clearTimeout(timeout);
     waiting.delete(id);
-    if (!result?.ok) throw new Refused("The host refused " + action + ".");
+    if (!result?.ok) throw typeof result?.message === "string" ? new HostRefusal(result.message) : new Refused("The host refused " + action + ".");
     return result;
   };
   return {
@@ -422,7 +443,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const token = randomToken(32);
     // Its own process group on macOS and Linux: Ctrl-C reaches only this
     // parent, which then stops the host in order.
-    child = fork(deps.launch?.file ?? process.argv[1]!, ["host", "relay"], {
+    child = fork(deps.launch?.file ?? ownProgram(), ["host", "relay"], {
       serialization: "advanced", stdio: ["ignore", "ignore", "inherit", "ipc"], execArgv: deps.launch?.execArgv ?? process.execArgv,
       detached: process.platform !== "win32",
     });
@@ -436,8 +457,15 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const hostId = String((started.identity as { hostId?: unknown } | undefined)?.hostId ?? "");
     for (const [id, folder] of options.repositories) {
       try { await admin.send("approve-repository", { repositoryId: id, root: folder }); }
-      catch { err(`Repository ${id} was not approved. It may already be approved, or the folder is not a Git checkout.`); }
+      catch (error) { err(`Repository ${id} was not approved. ${error instanceof HostRefusal ? error.message : "The host did not answer."}`); }
     }
+    if (options.prepare.length) {
+      const chosen = (await admin.send("preparation-folder", options.prepareFolder ? { folder: options.prepareFolder } : {}).catch(() => null))
+        ?.preparation as { folder: string | null; usable: boolean } | undefined;
+      if (!chosen?.usable) err(chosen && !options.prepareFolder ? "No device can bring a repository yet: add --prepare-folder <folder> to choose where they go."
+        : "The clone folder can't be used. It must exist, belong to this account alone and be outside the host profile.");
+    }
+    const pairs = options.repositories.size > 0 || options.prepare.length > 0;
     let connected = false, gone = false;
     const room = { enabled: true, ...options.target, roomId: saved.roomId, slot: saved.slot, roomKey: signer, token,
       link, runtimeDir: "", signal: stop.signal };
@@ -454,7 +482,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
           connected = true;
           attempt = { kind: "connected" };
           if (!announced) out(`Host ${hostId} is online through Relay.` +
-            (options.repositories.size ? "" : " To pair a device, restart with --repository <id>=<folder>."));
+            (pairs ? "" : " To pair a device, restart with --repository <id>=<folder>, or let one bring its own with --prepare <address>."));
           else if (lost) out("Reconnected to Relay.");
           announced = true;
           lost = false;
@@ -490,7 +518,11 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const reader = lineReader(deps);
     const stopped = new Promise<null>(resolve => stop.signal.addEventListener("abort", () => resolve(null), { once: true }));
     const repositories = Object.fromEntries([...options.repositories.keys()].map(id => [id, options.grant]));
-    const summary = [...options.repositories.keys()].map(id => `${id} (${options.grant.join(", ")})`).join("; ");
+    const preparation = options.prepare.length ? { sources: options.prepare, capabilities: options.grant } : undefined;
+    const summary = [
+      ...[...options.repositories.keys()].map(id => `${id} (${options.grant.join(", ")})`),
+      ...(preparation ? [`repositories it brings from ${preparation.sources.join(", ")} (${options.grant.join(", ")})`] : []),
+    ].join("; ");
     const decide = async (offer: Offer) => {
       out(`Pairing request from "${offer.name}", device key ${deviceKeyFingerprint(String(offer.controllerKey))}, for ${summary}.`);
       if (options.ownWorkspaces) out(OWN_WORKSPACES_NOTICE);
@@ -515,19 +547,27 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
         return;
       }
       const code = normalizeCode(typeof line === "string" ? line : "");
+      let why = code ? "the code did not match, or the device disconnected. Someone else may be in the middle of this connection." : "";
       if (code) {
         try {
-          const approved = await admin.send("approve", { pairingId: offer.pairingId, code, repositories });
+          const approved = await admin.send("approve", { pairingId: offer.pairingId, code, repositories, ...(preparation && { preparation }) });
+          if (typeof approved.outdated === "string") {
+            await admin.send("refuse", { invitationId: offer.invitationId }).catch(() => {});
+            err(`Pairing refused: ${approved.outdated}`);
+            return;
+          }
           out("Approved device " + String(approved.controllerId) + ".");
           return;
-        } catch { /* refused below, as a mismatched code must be */ }
+        } catch (error) {
+          // Refused below, as a mismatched code must be.
+          if (error instanceof HostRefusal) why = error.message;
+        }
       }
       await admin.send("refuse", { invitationId: offer.invitationId }).catch(() => {});
-      err(code ? "Pairing refused: the code did not match, or the device disconnected. Someone else may be in the middle of this connection."
-        : "Pairing refused.");
+      err(why ? `Pairing refused: ${why}` : "Pairing refused.");
     };
     const pairing = (async () => {
-      if (!options.repositories.size) return;
+      if (!pairs) return;
       let invitedAt = -Infinity;
       while (!stop.signal.aborted && child!.exitCode === null) {
         try {

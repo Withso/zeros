@@ -1,0 +1,76 @@
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { inspectProfileOwner } from "../profile-owner";
+import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
+import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
+
+const registration = z.strictObject({
+  version: z.literal(1), profileId: z.uuid(), profileRoot: z.string().min(1).max(4096), writerBootId: z.uuid(),
+});
+const fileName = (root: string) => createHash("sha256").update(root).digest("hex") + ".json";
+const MAX_BYTES = 32 * 1024;
+
+function parseRegistration(text: string): z.infer<typeof registration> | null {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return null; }
+  return registration.safeParse(value).data ?? null;
+}
+
+function directory(create: boolean): string | null {
+  const home = homedir();
+  const base = join(home, ".zeros-host");
+  const dir = join(base, "running");
+  if (!create && !lstatSync(dir, { throwIfNoEntry: false })) return null;
+  for (const path of [home, base, dir]) {
+    if (create && path !== home) {
+      try { mkdirSync(path, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    }
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) return null;
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & (path === dir ? 0o077 : 0o022)))
+      throw new Error("Unsafe host discovery directory.");
+  }
+  return dir;
+}
+
+// The signed foreground host holds the profile lock through publication and removal.
+// This is only a locator: there is no program to launch or credential to reuse.
+export function registerDirectHost(profileRoot: string, profileId: string): () => void {
+  const owner = inspectProfileOwner(hostProfileLayout(profileRoot).dataDir);
+  if (!owner || owner.pid !== process.pid || owner.mode !== "host") throw new Error("Missing host writer.");
+  const dir = directory(true);
+  if (!dir) throw new Error("Host discovery unavailable.");
+  const name = fileName(profileRoot);
+  const text = JSON.stringify(registration.parse({ version: 1, profileId, profileRoot, writerBootId: owner.bootId }));
+  writePrivateFile(dir, name, text, { exclusive: false });
+  return () => {
+    if (directory(false) === dir && readPrivateFile(dir, name, MAX_BYTES) === text) removePrivateFile(dir, name);
+  };
+}
+
+export function runningDirectHosts(requested?: string) {
+  const dir = directory(false);
+  if (!dir) return [];
+  const hosts = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json")) continue;
+    const text = readPrivateFile(dir, name, MAX_BYTES);
+    if (text === null) continue;
+    // The name is the hash of the profile root, and a host replaces its record
+    // atomically: one that does not match its name cannot be a running host's.
+    const entry = parseRegistration(text);
+    if (!entry || fileName(entry.profileRoot) !== name) continue;
+    const layout = hostProfileLayout(entry.profileRoot);
+    if (layout.root !== entry.profileRoot) throw new Error("Invalid host registration.");
+    if (requested && requested !== entry.profileId) continue;
+    assertHostProfilePathsSafe(layout);
+    // A crash can leave the locator behind. A different writer in the same folder cannot inherit it.
+    const owner = inspectProfileOwner(layout.dataDir);
+    if (owner?.mode === "host" && owner.bootId === entry.writerBootId) hosts.push(entry);
+  }
+  return hosts;
+}

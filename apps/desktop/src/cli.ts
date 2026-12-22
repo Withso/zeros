@@ -12,6 +12,7 @@
 // ──────────────────────────────────────────────────────────
 
 import * as path from "node:path";
+import { installedDevProfile } from "../shared/installed-dev-profile";
 import { findProjectRoot } from "./engine/framework-detector";
 import { engineBasePort, ENGINE_PORT_SPAN } from "./engine/runtime";
 
@@ -171,8 +172,9 @@ function showHelp() {
 
   \x1b[1mCommands:\x1b[0m
     serve         Start the Zeros engine (design server)
-    engine        Start, check or stop the Local development service
-                  engine start|status|stop --root <dir>
+    engine        Manage the independent Local or installed Dev engine
+                  engine start|status|stop [--root <dir>]
+                  Installed Dev uses the app's profile root
                   Linux without secure storage needs explicit --allow-user-file
     status        Check if the engine is running
     design        Validate, capture or preview an authored Design frame
@@ -218,6 +220,8 @@ function getFlag(flag: string): string | undefined {
 }
 
 if (command === "serve" || command === "engine") {
+  // Without a channel, serve would open and upgrade the released app's profile.
+  if (installedDevProfile()) process.env.ZEROS_CHANNEL ??= "dev";
   const port = getFlag("--port")
     ? parseInt(getFlag("--port")!, 10)
     : engineBasePort();
@@ -229,17 +233,19 @@ if (command === "serve" || command === "engine") {
     : ENGINE_PORT_SPAN;
   const root = getFlag("--root");
   const start = command === "engine"
-    ? import("./engine/profile-launcher").then(({ runProfileCommand }) => runProfileCommand(args[1], {
-        root: path.resolve(root ?? findProjectRoot(process.cwd())), port, portStart, portSpan,
+    ? import("./engine/profile-launcher").then(({ runProfileCommand, resolveProfileRoot }) => runProfileCommand(args[1], {
+        root: resolveProfileRoot(root, () => findProjectRoot(process.cwd())), port, portStart, portSpan,
         allowUserFile: args.includes("--allow-user-file"),
       }))
     : runServe(process.cwd(), port, portStart, portSpan, root);
-  void start.catch(() => {
-    const error = command !== "engine"
-      ? "Could not start the engine. Check whether the profile already has an owner."
-      : args[1] === "stop"
-        ? "Engine shutdown unconfirmed. Reconnect the matching Local desktop, finish pending saves and retry."
-        : "Local engine unavailable. Check the checkout, profile owner, version and secure storage.";
+  void start.catch((reason: unknown) => {
+    const error = reason instanceof Error && reason.name === "ProfileUpgradeError"
+      ? reason.message
+      : command !== "engine"
+        ? "Could not start the engine. Check whether the profile already has an owner."
+        : args[1] === "stop"
+          ? "Engine shutdown unconfirmed. Reconnect the matching Local desktop, finish pending saves and retry."
+          : "Local engine unavailable. Check the checkout, profile owner, version and secure storage.";
     console.error(error);
     process.exit(1);
   });

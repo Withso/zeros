@@ -19,9 +19,9 @@ vi.mock("../../git/index-fingerprint", { spy: true });
 
 it("revalidates a private host checkout through creation, a fixture edit and diff", async () => {
   const helper = process.platform === "win32" ? process.env.ZEROS_TEST_WINDOWS_PTY : undefined;
-  const folder = mkdtempSync(join(realpathSync(tmpdir()), helper ? "win-shell-" : "hw-"));
+  const folder = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "hw-")));
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
-  const root = join(folder, helper ? "private" : "host");
+  const root = join(folder, "host");
   if (process.platform === "win32") createPrivateWindowsProfile(root);
   const repo = join(folder, "web");
   mkdirSync(repo);

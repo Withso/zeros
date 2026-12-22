@@ -4,6 +4,7 @@ import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
@@ -187,6 +188,12 @@ export interface RemoteHostsAuthorizer {
 
 const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | null) =>
   !!a && !!b && a.account === b.account && a.session === b.session;
+/** How the host lists this app; a person sees it in `zeros devices`. */
+const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
+const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
+/** Only the person can change these: a typed code, or pairing again what they chose to forget. */
+const LOCAL_FINAL: ReadonlySet<string> = new Set(["code-required", "declined"]);
+
 const identityKey = (identity: RemoteHostsIdentity) => JSON.stringify([identity.account, identity.session]);
 
 /** Entitles nobody. */
@@ -308,6 +315,12 @@ export class RemoteHostsService {
   private suspensions = 0;
   /** Each host's Connect in progress, with the generation and suspension count it started under. */
   private readonly connecting = new Map<string, { generation: number; suspensions: number; done: Promise<void> }>();
+  /** The host on this computer under the current admission: its attachment, and the connection main keeps to it. */
+  private local: { stop: AbortController; done: Promise<void> } | null = null;
+  /** Accounts whose app already took over from a key the host refused, in this launch. */
+  private readonly reattached = new Set<string>();
+  /** The role could not be read (offline): only a host on this computer that this account already paired is reachable. */
+  private localOnly = false;
   /** Add a Mac pairings in progress under the current generation, by the id main gave each. */
   private readonly pairings = new Map<string, PairingRun>();
 
@@ -369,19 +382,102 @@ export class RemoteHostsService {
     // A turn-on that waited for the entitlement read: a later request, or another account session, decides instead.
     const sameSession = request.identity === null ? identity === null : sameIdentity(request.identity, identity);
     if (request.number !== this.requests || !sameSession) return { enabled: false, reason: "superseded" };
-    if (this.owns(caller)) return { enabled: true };
+    if (this.owns(caller)) {
+      if (!this.localOnly || identity === null) return { enabled: true };
+      if (this.deps.authorizer.entitled(identity)) {
+        this.localOnly = false;
+        this.keepLocal();
+        return { enabled: true };
+      }
+      if (this.deps.authorizer.decided?.(identity) === false) return { enabled: true, reason: "entitlement-unknown" };
+      this.invalidate(true);
+      return { enabled: false, reason: "not-entitled" };
+    }
     if (!caller.appWindow || identity === null) return { enabled: false, reason: "not-authorized" };
     if (this.retiring.has(identityKey(identity))) return { enabled: false, reason: "signing-out" };
     if (!this.deps.authorizer.entitled(identity)) {
       // A role that could not be read is not a no: the window may ask again, and is never admitted meanwhile.
       const unknown = this.deps.authorizer.decided?.(identity) === false;
+      if (unknown) this.admit(caller, identity, true);
+      const controller = unknown ? this.current() : null;
+      if (controller?.attachesLocal && controller.paired().some(host => host.carrier === "local")) {
+        this.publish();
+        this.keepLocal();
+        return { enabled: true, reason: "entitlement-unknown" };
+      }
+      if (unknown) this.invalidate(false);
       return { enabled: false, reason: unknown ? "entitlement-unknown" : "not-entitled" };
     }
+    this.admit(caller, identity, false);
+    this.publish();
+    this.keepLocal();
+    return { enabled: true };
+  }
+
+  private admit(caller: RemoteHostsCaller, identity: RemoteHostsIdentity, localOnly: boolean): void {
     // An older document of the app window, or an older account, is replaced, never shared.
     if (this.owner) this.invalidate(false);
     this.owner = { contents: caller.contents, document: caller.document, account: identity.account, session: identity.session };
-    this.publish();
-    return { enabled: true };
+    this.localOnly = localOnly;
+  }
+
+  /**
+   * Attaches the host running on this computer and keeps it connected while
+   * this admission lasts, so its workspaces open without another step. A
+   * host that ended this app's access, or that needs a code, is left alone.
+   */
+  private keepLocal(): void {
+    const owner = this.owner;
+    const controller = this.current();
+    if (!owner || !controller?.attachesLocal) return;
+    this.local?.stop.abort();
+    const { generation } = this;
+    const caller: RemoteHostsCaller = { contents: owner.contents, document: owner.document, appWindow: true };
+    const stop = new AbortController();
+    const { signal } = stop;
+    const live = () => !signal.aborted && this.generation === generation;
+    const pause = (attempt: number) => delay(LOCAL_RETRY_MS[Math.min(attempt, LOCAL_RETRY_MS.length - 1)]!, undefined, { signal, ref: false }).catch(() => undefined);
+    // A host can start, or approve its first repository, while the app is open.
+    const run = async () => {
+      let refused: string | undefined;
+      for (let attempt = 0; live(); attempt++) {
+        await this.suspension?.settled;
+        if (!live()) return;
+        let hostId = controller.localHost();
+        if (!this.localOnly && (hostId === undefined || hostId === refused)) {
+          const attached = await controller.attachLocal({
+            account: owner.account, controllerName: LOCAL_CONTROLLER_NAME, signal, mayAct: this.mayActFor(caller, generation),
+            ...(refused === undefined ? {} : { replace: refused }),
+          });
+          if (!live() || (!attached.ok && LOCAL_FINAL.has(attached.reason))) return;
+          hostId = attached.ok ? attached.hostId : undefined;
+          if (attached.ok) {
+            if (refused !== undefined) this.reattached.add(owner.account);
+            refused = undefined;
+            this.publish();
+          }
+        }
+        // Paired over another route: only an explicit Connect reaches it.
+        if (hostId !== undefined && controller.paired().find(host => host.hostId === hostId)?.carrier !== "local") return;
+        if (hostId !== undefined) {
+          const connected = await this.connect(caller, hostId);
+          const session = this.sessions.get(hostId);
+          if (connected.ok && session) {
+            // Until the session ends, or the admission does, which ends its sessions.
+            await session.ended;
+            attempt = 0;
+          }
+          if (!live()) return;
+          if (await controller.localKeyRefused(hostId)) {
+            // Once for each launch: two apps of one account wait for each other and never take turns.
+            if (this.localOnly || this.reattached.has(owner.account)) return;
+            refused = hostId;
+          }
+        }
+        await pause(attempt);
+      }
+    };
+    this.local = { stop, done: run().catch(() => undefined) };
   }
 
   /** The owner's window started a new document or is gone. */
@@ -492,6 +588,9 @@ export class RemoteHostsService {
     suspension?.release();
     const controller = this.controller;
     this.controller = null;
+    this.local?.stop.abort();
+    this.local = null;
+    this.localOnly = false;
     this.sessions.clear();
     this.draftStreams.clear();
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
@@ -589,7 +688,8 @@ export class RemoteHostsService {
   }
 
   /**
-   * The only way admission starts: the owner's explicit Connect. Allowed
+   * How admission starts: the owner's explicit Connect, or {@link keepLocal}
+   * for the host on this computer. Allowed
    * under an expired grant, so a grant the host renewed is discovered; the
    * host decides admission and the views show the grant it confirmed.
    */
@@ -600,6 +700,7 @@ export class RemoteHostsService {
     if (!controller) return refuse("not-available");
     const host = controller.paired().find(entry => entry.hostId === hostId);
     if (!host) return refuse("not-paired");
+    if (this.localOnly && host.carrier !== "local") return refuse("entitlement-unknown");
     const existing = this.sessions.get(hostId);
     if (existing && host.grant.expiresAt !== undefined && host.grant.expiresAt <= this.now()) {
       // Admitted under a grant that has lapsed: only a fresh admission can show whether the host renewed it.
@@ -642,7 +743,7 @@ export class RemoteHostsService {
     let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["agent-sessions", "transcript-binding"],
+        announce: ["agent-sessions", "transcript-binding", "repository-preparation", "grant-updates"],
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
@@ -651,6 +752,8 @@ export class RemoteHostsService {
           // Numbered only once emitted: nothing dropped here leaves a gap the window would read as lost.
           if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) delivered = seq;
         },
+        // The list names what the host allows now. A revalidation publishes it again when it ends.
+        onGrant: () => { if (this.generation === generation) this.publish(); },
         onSync: sync => {
           // Refused the same way: the controller installs nothing and keeps its cursor, so the next Connect syncs again.
           // A revalidation that started and already ended while the snapshot was held still invalidates it.
@@ -694,6 +797,9 @@ export class RemoteHostsService {
         // Only this generation's current session for the host is removed, and the window hears the state it ended in.
         if (this.generation !== generation || this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
+        // On this the window drops the host's content, so a replay would have nothing to continue:
+        // it would ask for a second connection, and refuse work sent meanwhile.
+        controller.requireSnapshot(hostId);
         this.publish();
       });
     }
@@ -1043,6 +1149,7 @@ export class RemoteHostsService {
   async scanSshHost(caller: RemoteHostsCaller, target: { host: string; port: number }): Promise<RemoteCallResult> {
     const refused = this.refusal(caller);
     if (refused) return refused;
+    if (this.localOnly) return refuse("entitlement-unknown");
     if (!this.current() || !this.deps.scanSshHost) return refuse("not-available");
     const generation = this.generation;
     let scanned: SshScanResult;
@@ -1067,6 +1174,7 @@ export class RemoteHostsService {
   startPairing(caller: RemoteHostsCaller, request: PairRequest): RemoteCallResult & { pairingId?: string } {
     const refused = this.refusal(caller);
     if (refused) return refused;
+    if (this.localOnly) return refuse("entitlement-unknown");
     const controller = this.current();
     if (!controller) return refuse("not-available");
     if ("discover" in request) {
@@ -1168,6 +1276,7 @@ export class RemoteHostsService {
   async recoverPairing(caller: RemoteHostsCaller, alias: string, controllerId: string): Promise<RemoteCallResult> {
     const refused = this.refusal(caller);
     if (refused) return refused;
+    if (this.localOnly) return refuse("entitlement-unknown");
     const controller = this.current();
     if (!controller) return refuse("not-available");
     const generation = this.generation;

@@ -358,6 +358,14 @@ in `/opt/zeros/design-browsers`. Preserve the downloaded browser's license and
 third-party credits files when producing or distributing that image. This
 browser is a cloud image dependency; desktop Design capture uses Electron.
 
+### Standalone internal host
+
+The offline host installer built with `--standalone` includes the build
+platform's official Node.js 24 executable (MIT and bundled third-party
+terms). The installer and installed host contain its complete upstream
+`LICENSE` as `NODE-LICENSE`. Their signed `bootstrap.json` records the
+platform, architecture and SHA-256 digests of the runtime and license.
+
 ### Linux runtime archive
 
 The Cloud v2 runtime builder also ships Node.js 22.23.1 (MIT and bundled

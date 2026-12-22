@@ -1,6 +1,5 @@
-// One environment-specific web origin for every Electron main-process auth
-// handoff. The release workflow bakes this into main.cjs; explicit process env
-// values remain useful for local testing and take precedence.
+import { installedDevProfile } from "../shared/installed-dev-profile";
+import { PREVIEW_APP_ORIGIN } from "./dev-workos-auth-policy";
 
 declare const __ZEROS_APP_BASE_URL_BAKED__: string | undefined;
 
@@ -49,6 +48,11 @@ export function appBaseUrl(): string {
     typeof __ZEROS_APP_BASE_URL_BAKED__ === "string"
       ? __ZEROS_APP_BASE_URL_BAKED__
       : "";
+  if (installedDevProfile()) {
+    if (baked !== PREVIEW_APP_ORIGIN && baked !== "https://desktop.invalid")
+      throw new Error("An installed Dev build needs its Dev app origin.");
+    return baked;
+  }
   return resolveAppBaseUrl([
     process.env.ZEROS_APP_BASE_URL ?? "",
     process.env.VITE_APP_BASE_URL ?? "",

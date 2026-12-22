@@ -36,7 +36,8 @@ const tooOld = 'touch "$0.ran"; echo "bwrap: Unknown option --disable-userns" >&
 
 function folder() {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "zbs-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  // A check that a test only started can still be writing beside its stand-in.
+  onTestFinished(() => vi.waitFor(() => rmSync(dir, { recursive: true, force: true }), { timeout: 5_000 }));
   return dir;
 }
 
@@ -344,7 +345,7 @@ describe.runIf(linux)("the Bubblewrap a Linux host starts terminals with", () =>
   }, 30_000);
 });
 
-// Real builds, from the terminal checks: ZEROS_TEST_BWRAP works; ZEROS_TEST_OLD_BWRAP predates 0.8.
+// Real builds, from the terminal checks: ZEROS_TEST_BWRAP has --disable-userns; ZEROS_TEST_OLD_BWRAP, such as Ubuntu 22.04's 0.6.1, doesn't.
 describe.runIf(linux)("a private copy of a real Bubblewrap", () => {
   const privateCopy = (source: string) => {
     const file = join(folder(), "opt", "bwrap");
@@ -378,12 +379,22 @@ describe.runIf(linux)("a private copy of a real Bubblewrap", () => {
     await expect(again.open(owner, checkout, { cols: 80, rows: 24 }, () => true)).rejects.toThrow("terminal-unavailable");
   }, 20_000);
 
-  it.skipIf(!process.env.ZEROS_TEST_OLD_BWRAP)("is refused when older than 0.8", async () => {
+  it.skipIf(!process.env.ZEROS_TEST_OLD_BWRAP)("is set without --disable-userns and runs a real terminal", async () => {
     const host = await profile();
     const old = privateCopy(process.env.ZEROS_TEST_OLD_BWRAP!);
-    const refused = await host.run("set", "@", "--executable", old, "--sha256", digest(old));
-    expect(refused.code).toBe(1);
-    expect(refused.said).toMatch(/is older than 0\.8, which isolated terminals require \(bwrap: Unknown option --disable-userns\)\..* Nothing was changed\.$/);
-    expect(host.stored()).toBeNull();
-  });
+    expect((await host.run("set", "@", "--executable", old, "--sha256", digest(old))).code).toBe(0);
+    const reported: string[] = [];
+    const binary = (await linuxBubblewrap(host.root, line => reported.push(line), join(folder(), "none"))).confirm();
+    const checkout = join(folder(), "checkout");
+    mkdirSync(checkout);
+    writeFileSync(join(checkout, ".git"), "gitdir: private");
+    const pool = new HostTerminals(linuxWorkspaceShell(binary));
+    onTestFinished(() => pool.stop());
+    const owner = { controllerId: randomUUID(), grantEpoch: 1, workspaceId: randomUUID(), bindingGeneration: 1 };
+    const { terminalId } = await pool.open(owner, checkout, { cols: 80, rows: 24 }, () => true);
+    pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data: "echo $((5*11)) > hello\r" } });
+    await expect.poll(() => existsSync(join(checkout, "hello")) && readFileSync(join(checkout, "hello"), "utf8")).toBe("55\n");
+    await pool.stop();
+    expect(reported).toEqual([]);
+  }, 20_000);
 });

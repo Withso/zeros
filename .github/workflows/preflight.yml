@@ -470,6 +470,19 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - name: Recover profiles after kills, unmounts and full disks
+        # Node 24 is the host's runtime. The two scripts share nothing, so they run together.
+        run: |
+          set -euo pipefail
+          node scripts/smoke-profile-recovery.mjs &
+          recovery=$!
+          mounts=0
+          node scripts/smoke-profile-mounts.mjs || mounts=$?
+          wait "$recovery"
+          exit "$mounts"
+      - name: Interrupt and recover installed host updates
+        # The installed launcher refuses any other Node major, so the Node 22 test shards skip these cases.
+        run: pnpm exec vitest run apps/desktop/electron/remote-hosts/__tests__/internal-installer.test.ts apps/desktop/electron/remote-hosts/__tests__/relay-host.test.ts
       - name: Build and start the packaged internal host
         run: |
           set -euo pipefail

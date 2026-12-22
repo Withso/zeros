@@ -675,6 +675,7 @@ const LOCAL_REOWN_GRACE_MS = 30_000;
 /** Outlast the renderer's PROMPT_INACTIVITY_TIMEOUT_MS before retiring a silent,
  * ungated turn whose adapter promise never settles, so later sends are not blocked forever. */
 const PROMPT_STALE_AFTER_MS = 45 * 60_000;
+const BUSY_HEARTBEAT_MS = 10_000;
 
 /** Bound client-authored elapsed-time metadata before it reaches live state or
  * persistence. A renderer can legitimately wait through admission, retries,
@@ -2652,6 +2653,7 @@ export class ZerosEngine {
       port: this.actualPort,
       instance: this.local.instanceNonce,
       prepareShutdown: () => this.checkpointProfile(),
+      isIdle: () => this.isProfileIdle(),
       attach: (write: (line: string) => void, access: DesktopAccess): DesktopController => {
         if (!this.running || this.desktopWrite) throw new Error("Desktop already attached.");
         const port = access.vitePort ?? 5193;
@@ -2692,6 +2694,13 @@ export class ZerosEngine {
         };
       },
     };
+  }
+
+  /** No turn, request, terminal, setup or build would be lost by stopping now. */
+  private isProfileIdle(): boolean {
+    return this.running && this.activeAgentExecutionCount() === 0 && this.activityHeartbeat.idle &&
+      this.pty.list().length === 0 && ![...this.workspaceProcessStarts.values(), ...this.workspaceAgentAdmissions.values()].some(work => work.size) &&
+      !designBuildsInUse(() => true);
   }
 
   private writeHostControl(line: string): void {
@@ -9488,6 +9497,7 @@ export class ZerosEngine {
    *  published is never live, however fresh its last chunk was. */
   private activePromptIsLive(prompt: ActivePromptContext): boolean {
     if (prompt.terminalPublished) return false;
+    this.discountSleep();
     if (Date.now() - prompt.lastActivityAt < PROMPT_STALE_AFTER_MS) return true;
     return this.hasPendingAgentInteraction(prompt.sessionId);
   }
@@ -10294,6 +10304,7 @@ export class ZerosEngine {
   // have no watcher, so this marker is simply ignored there.
   private readonly activePrompts = new Set<ActivePromptContext>();
   private busyHeartbeat: ReturnType<typeof setInterval> | null = null;
+  private lastBusyBeatAt = 0;
 
   private busyFilePath(): string {
     return path.join(engineRuntimeDir(this.root), "busy");
@@ -10316,8 +10327,9 @@ export class ZerosEngine {
     if (this.activePrompts.has(prompt)) return;
     this.activePrompts.add(prompt);
     if (this.activePrompts.size === 1) {
+      this.lastBusyBeatAt = Date.now();
       this.touchBusy();
-      this.busyHeartbeat = setInterval(() => this.touchBusy(), 10_000);
+      this.busyHeartbeat = setInterval(() => this.touchBusy(), BUSY_HEARTBEAT_MS);
       this.busyHeartbeat.unref?.();
     }
     this.activityHeartbeat.refresh();
@@ -10334,7 +10346,18 @@ export class ZerosEngine {
     // its eventual finally is idempotent and cannot release a later turn.
     if (prompt) this.exitPrompt(prompt);
   }
+  /** Beats stop while the computer sleeps. A late one means the agents slept
+   * too, or the clock was set forward: neither is a turn's silence. */
+  private discountSleep(): void {
+    const now = Date.now();
+    const late = now - this.lastBusyBeatAt - BUSY_HEARTBEAT_MS;
+    this.lastBusyBeatAt = now;
+    if (late <= 0) return;
+    for (const prompt of this.activePrompts)
+      prompt.lastActivityAt = Math.min(now, prompt.lastActivityAt + late);
+  }
   private touchBusy(): void {
+    this.discountSleep();
     try {
       const dir = engineRuntimeDir(this.root);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });

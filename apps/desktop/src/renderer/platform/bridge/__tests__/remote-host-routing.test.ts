@@ -789,6 +789,29 @@ describe("routing follows the effective gate", () => {
     expect(rt.fake.read).not.toHaveBeenCalled();
     stop();
   });
+  it("keeps asking for the role while only this computer's host is available", async () => {
+    vi.useFakeTimers();
+    try {
+      const rt = runtime();
+      rt.value.retryDelaysMs = [10, 20];
+      let read = false;
+      rt.report.mockImplementation(async (enabled: boolean) => enabled ? { enabled: true, ...(read ? {} : { reason: "entitlement-unknown" }) } : {});
+      const stop = startRemoteWorkspaces(rt.value);
+      const asked = () => rt.report.mock.calls.filter(([enabled]) => enabled).length;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(asked()).toBeGreaterThan(5);
+      expect((remoteRouter() as RemoteHostBridge).host(HOST_A)).toBeDefined();
+      read = true;
+      await vi.advanceTimersByTimeAsync(20);
+      const settled = asked();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(asked()).toBe(settled);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks main again, a bounded number of times, only while main could not read the role", async () => {
     const rt = runtime();
     const answers: Array<Record<string, unknown> | Error> = [

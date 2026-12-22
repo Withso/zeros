@@ -1,14 +1,16 @@
 import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
+import { RemoteCapabilitySchema, RemotePreparationSchema } from "@zeros/protocol/remote-host";
 import { deviceKey, encoded, uuid } from "@zeros/protocol/relay/credentials";
 import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
 import type { RelayPairingAdmin } from "./admin";
 import { describeHost, HostAdminChannel } from "./admin-channel";
+import { enrolledAccount } from "./desktop-attachment";
+import { registerDirectHost } from "./direct-registration";
 import { cloudGrant, requestCloudText } from "./cloud-text";
-import type { DeviceApproval } from "./controllers";
+import { HostControllerError, OutdatedControllerError, type DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
 import { HostTerminals } from "./terminals";
 import { hostExecutable, installedAgent, installedTurns, verifiedExecutable } from "./installed-agent";
@@ -26,8 +28,12 @@ import {
   assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath,
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
+import { holdPower } from "../power-assertion";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
+import { HostRepositoryError } from "./stored-path";
 import { createPrivateWindowsProfile } from "./windows-profile";
+
+declare const __ZEROS_HOST_PACKAGE__: boolean;
 
 const request = z.strictObject({ channel: z.literal("host-admin"), id: z.uuid() });
 const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !path.includes("\0"));
@@ -47,10 +53,13 @@ const command = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("refuse"), invitationId: encoded(16) }),
   request.extend({ action: z.literal("approve-repository"), repositoryId: repo, root: folder }),
   request.extend({ action: z.literal("retire-repository"), repositoryId: repo }),
+  /** Chooses where repositories a device brings go, or only reports it. */
+  request.extend({ action: z.literal("preparation-folder"), folder: folder.optional() }),
   request.extend({ action: z.literal("revoke"), controllerId: uuid }),
   request.extend({
     action: z.literal("approve"), pairingId: uuid, code: z.string().min(6).max(7),
     repositories: z.record(repo, z.array(RemoteCapabilitySchema).min(1).max(16)),
+    preparation: RemotePreparationSchema.optional(),
     ownWorkspaces: z.literal(true).optional(),
     expiresAt: z.int().positive().optional(),
   }),
@@ -154,7 +163,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
       sessions.tripwire.addHostKeys({ unlock, store, invitationKey });
-      return { store, relay: controllers => ingress = new RelayIngress({
+      return { store, enrolled: enrolledAccount(root), relay: controllers => ingress = new RelayIngress({
         link, enabled: true, token, environment, roomId, roomKey, db, controllers, invitationKey,
       }) };
     },
@@ -165,7 +174,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   };
   const approve = (pairingId: string, code: string, input: DeviceApproval) =>
     ingress.authority.approve(pairingId, code, {
-      repositories: input.repositories, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
+      repositories: input.repositories, preparation: input.preparation, expiresAt: input.expiresAt, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces,
     });
   const execute = async (message: z.infer<typeof command>) => {
     switch (message.action) {
@@ -175,8 +184,14 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       case "refuse": ingress.authority.cancel(message.invitationId); break;
       case "approve-repository": admin.approveRepository(message.repositoryId, message.root); break;
       case "retire-repository": return { retired: admin.retireRepository(message.repositoryId) };
+      case "preparation-folder": return { preparation: message.folder === undefined ? admin.preparationFolder() : admin.setPreparationFolder(message.folder) };
       case "revoke": return { revoked: !!admin.revokeController(message.controllerId) };
-      case "approve": return approve(message.pairingId, message.code, message);
+      case "approve":
+        try { return approve(message.pairingId, message.code, message); }
+        catch (error) {
+          if (!(error instanceof OutdatedControllerError)) throw error;
+          return { outdated: error.message };
+        }
     }
     return {};
   };
@@ -187,9 +202,9 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       const offer = ingress.authority.review();
       if (offer?.state !== "connected" || offer.pairingId !== pairingId || !offer.confirmed) return "not-confirmed";
       try { return approve(pairingId, code, input); }
-      catch {
+      catch (error) {
         ingress.authority.cancel(offer.invitationId);
-        return "refused";
+        return error instanceof OutdatedControllerError ? "outdated-controller" : "refused";
       }
     },
     refuse: invitationId => ingress.authority.cancel(invitationId),
@@ -197,14 +212,19 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   let requestStop!: () => void;
   const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const startedAt = Date.now();
-  const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: false, relay: true });
+  const controllerSocket = service.services.transport.socketPath;
+  const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: controllerSocket !== null, relay: true });
   const channel = new HostAdminChannel({
     prepareUpdate: () => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate()),
-    profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, admin: { ...admin, relay }, requestStop,
+    profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, requestStop,
+    // The host's own limit holds on both pairing routes. Only this computer's desktop app is attached without it.
+    admin: { ...admin, relay, approvePairing: (pairingId, input) =>
+      admin.approvePairing(pairingId, { ...input, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces }) },
     status: () => describeHost({
-      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel.socketPath,
+      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket, adminSocket: channel.socketPath,
     }),
   });
+  const power = holdPower(line => process.stderr.write(`${line}\n`));
   let active: Promise<void> | undefined;
   function receive(value: unknown) {
     if (!value || typeof value !== "object" || !("channel" in value) || value.channel !== "host-admin") return;
@@ -217,11 +237,13 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     const message = parsed.data;
     active = execute(message).then(
       data => reply(message.id, { ok: true, ...data }),
-      () => reply(message.id, { ok: false }),
+      // The owner named that folder or grant on this terminal, so why it was refused is theirs to read.
+      error => reply(message.id, { ok: false,
+        ...(error instanceof HostRepositoryError || error instanceof HostControllerError ? { message: error.message } : {}) }),
     ).finally(() => { active = undefined; });
   }
+  let unregister: (() => void) | undefined;
   try {
-    if (service.services.transport.socketPath !== null) throw new Error();
     if (process.connected) {
       process.on("message", receive);
       const ended = new Promise<void>(resolve => process.once("disconnect", resolve));
@@ -229,12 +251,19 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       await channel.start().catch(() => {
         process.stderr.write("Commands from other terminals are unavailable for this host. Use this terminal, or stop the host first.\n");
       });
+      // Discovery needs both sockets: the desktop finds the host here and asks the admin channel to attach.
+      if (typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ && controllerSocket && channel.socketPath) {
+        try { unregister = registerDirectHost(service.profile.layout.root, service.profile.identity.profileId); }
+        catch { process.stderr.write("Local desktop discovery unavailable. The host still serves through Relay.\n"); }
+      }
       reply(id, { ok: true, identity: service.profile.identity });
       await Promise.race([ended, stopRequested]);
     }
     return 0;
   } finally {
     process.off("message", receive);
+    power.release();
+    try { unregister?.(); } catch { process.stderr.write("Could not remove the local desktop registration.\n"); }
     await channel.stop();
     link.close();
     await active;

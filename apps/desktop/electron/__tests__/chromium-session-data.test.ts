@@ -34,6 +34,7 @@ function relocate({
   cacheRoot,
   identity,
   local = false,
+  installedDev = false,
   localSession = null,
   channel,
   slug = "",
@@ -49,6 +50,7 @@ function relocate({
   cacheRoot: string;
   identity: string;
   local?: boolean;
+  installedDev?: boolean;
   localSession?: string | null;
   channel: string;
   slug?: string;
@@ -130,6 +132,7 @@ function relocate({
     appIdentity: () => identity,
     zerosLocalSessionDataDir: () => localSession,
     IS_LOCAL_DEVELOPMENT: local,
+    installedDevProfile: () => installedDev,
     INSTANCE_SLUG: slug,
     process: { platform, env: { ZEROS_CHANNEL: channel, ...(dataDirOverride ? { ZEROS_DATA_DIR: dataDirOverride } : {}) } },
     CHANNEL_NAME: "Zeros Alpha",
@@ -167,6 +170,20 @@ function relocate({
 }
 
 describe("Chromium session data before ready", () => {
+  it("opens installed Dev in its own session without importing a hosted Dev profile", () => {
+    const cacheRoot = scratch(), dataDir = scratch();
+    const prior = path.join(cacheRoot, "design.zeros.app.dev", "Local Storage");
+    fs.mkdirSync(prior, { recursive: true });
+    fs.writeFileSync(path.join(prior, "keep"), "unchanged");
+    const before = snapshotFiles(cacheRoot);
+    const result = relocate({ cacheRoot, identity: "com.zeros.dev._installed", platform: "darwin",
+      channel: "dev", dataDir, installedDev: true });
+    expect(result.sessionData).toBe(path.join(dataDir, "electron"));
+    expect(result.identityMigrations).toEqual([]);
+    expect(snapshotFiles(cacheRoot)).toEqual(before);
+    expect(snapshotFiles(dataDir)).toEqual([]);
+  });
+
   it("keeps startup performance marks absent outside benchmark mode", () => {
     const result = relocate({
       cacheRoot: scratch(),

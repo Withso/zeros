@@ -24,20 +24,10 @@ const path = require("node:path");
 
 const PLIST_BUDDY = "/usr/libexec/PlistBuddy";
 
-/** Non-stable packs reuse the base electron-builder.yml, whose mac.extendInfo
- *  declares `CFBundleURLSchemes: [zeros]`. Without this, an Alpha .app would
- *  register the SAME zeros:// scheme as Production, and macOS LaunchServices
- *  could route a Production sign-in to it. Rewrite the packaged Info.plist to the channel's own scheme + URL
- *  name here in afterPack, which runs BEFORE electron-builder's doSignAfterPack —
- *  so the Developer-ID signature seals this edit (a CLI `-c` override can't do it:
- *  yargs turns the numeric keypath into `{"0":…}` objects that malform the plist
- *  array). Fail LOUD if the expected entry is missing — silently shipping a
- *  non-stable channel on zeros:// would resurrect the collision this exists to fix.
- *
- *  Keep the scheme/name pairs in lockstep with apps/desktop/src/engine/runtime.ts's
- *  schemeForChannel() + apps/desktop/electron/main.ts's CHANNEL_DISPLAY_NAME. Stable is absent
- *  on purpose: it IS the base plist, so it needs no patch. */
+// Numeric keys passed to electron-builder become objects instead of plist arrays.
+// Patch the callback before signing so each channel owns only its own URL.
 const CHANNEL_PLIST = {
+  dev: { scheme: "zeros-dev", name: "Zeros Dev" },
   alpha: { scheme: "zeros-alpha", name: "Zeros Alpha" },
 };
 
@@ -101,13 +91,12 @@ exports.default = async function afterPack(context) {
     `${context.packager.appInfo.productFilename}.app`,
   );
 
-  // Non-stable channels: rewrite the URL scheme to the channel's own BEFORE any
-  // signing below (and before electron-builder's own doSignAfterPack), so the
-  // collision-free scheme is what gets sealed. Stable is skipped so its packs stay
-  // byte-identical to the base config. Mirrors ZEROS_CHANNEL, which
-  // scripts/electron-builder-run.mjs exports into electron-builder's env.
   const packChannel = process.env.ZEROS_CHANNEL;
-  if (packChannel && packChannel !== "stable" && packChannel !== "dev") {
+  if (packChannel === "dev" && (context.packager.appInfo.id !== "com.zeros.dev" ||
+      context.packager.appInfo.productFilename !== CHANNEL_PLIST.dev.name)) {
+    throw new Error("An internal Mac build requires the Dev identity.");
+  }
+  if (packChannel && packChannel !== "stable") {
     patchChannelUrlScheme(appPath, packChannel);
   }
 

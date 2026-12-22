@@ -21,6 +21,9 @@ export class HostProfileBusyError extends Error {
   readonly code = "HOST_PROFILE_BUSY";
 }
 
+/** A live owner holds the lock or is taking it over, so waiting can help. A damaged lock never clears by itself. */
+export class HostProfileHeldError extends HostProfileBusyError {}
+
 /**
  * One owner per host profile. A lock left by a run that ended (an earlier
  * boot, or a PID now used by a process that started later) is recovered;
@@ -48,7 +51,7 @@ export function acquireHostProfileLock(layout: HostProfileLayout): HostProfileOw
       changedMessage: `The host lock for ${layout.root} changed while starting; retry.`,
     });
   } catch (error) {
-    if (error instanceof LockBusyError) throw new HostProfileBusyError(error.message);
+    if (error instanceof LockBusyError) throw new HostProfileHeldError(error.message);
     throw error;
   }
   let token: string;

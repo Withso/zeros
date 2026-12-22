@@ -39,6 +39,7 @@ import { HostAgentSessions, type HostChatChoices, type HostSessionBindings } fro
 import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/remote-agents";
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
+import type { PrepareRepositoryRequest } from "./repository-preparation";
 import { hostProfileLayout } from "./profile";
 
 /** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
@@ -427,6 +428,26 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */
+  preparationOffered(): boolean {
+    return this.repositories.preparations.folder() !== null;
+  }
+
+  prepareRepository(request: PrepareRepositoryRequest) {
+    return this.repositories.preparations.prepare(request);
+  }
+
+  cancelPreparation(controllerId: string, operationId: string): boolean {
+    return this.repositories.preparations.cancel(controllerId, operationId);
+  }
+
+  stopPreparations(): void {
+    this.repositories.preparations.stop();
+  }
+
+  recoverPreparations(): void {
+    this.repositories.preparations.recover();
+  }
+
   repositoryApproved(repositoryId: string): boolean {
     return this.repositories.isActive(repositoryId);
   }

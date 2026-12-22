@@ -90,6 +90,19 @@ zeros machine approver forget --preview <slot>/<lease>
 
 `pair` prints a code to enter with `zeros connect` on the computer. It then shows the same comparison code as the app would, and confirms only after you type `yes`. The computer pins the approver's own key, sealed like the CLI login key (`<lease>.approver-key`, beside `<lease>.approver.json`). To Zeros the approver is an app install named "<computer> (Dev approver)". It never serves commands, so it is listed as a Mac that is never connected. `list` shows each waiting request's command, folder, time limit, description, reasons, platform and shell in full, escaped as above, with the workspace and chat by id. `approve` asks for `yes`, `always` asks for `always`, and `deny` sends at once. `forget` revokes the approver's key in Zeros, removes its registration and deletes both files.
 
+## Use a host with the Zeros app on the same computer
+
+On macOS and Linux a host, direct or through Relay, also opens a private controller socket and lists itself for the same OS user. An internal Zeros Dev app signed in on that computer finds the one running host and attaches without a typed code: only that OS user can reach the host's admin channel, which approves the request and compares its keys and code. Workspaces, chats and folders stay on the host under their own ids. Nothing is copied.
+
+- **Account:** a Relay host accepts the account that enrolled it. Otherwise the first account that attaches is recorded. Any other account needs a code.
+- **Access:** every approved repository, including ones approved later, whatever `--own-workspaces` says. Its grant epoch does not change when repositories do.
+- **One app at a time:** a second app of the account waits while the first is connected. Once it is closed, a reinstalled app, or one that lost its device key, attaches and ends the grant it replaces.
+- **Missing folders:** the app attaches with the repositories whose folders are there. The others return with their folders.
+- **Ending it:** after `zeros disconnect`, attaching again needs a code. Forget in the app is remembered by that app until it is paired again.
+- **Stopped host:** the app shows it as stopped and reconnects when it runs. It never starts one.
+
+`zeros engine status|start|stop [--app <path>]` manages the app's own engine on a Mac, on the app's own profile. It never creates another engine for that profile.
+
 ## Review an existing pairing
 
 Use the disposable SSH test setup in [the controller guide](../../../electron/remote-hosts/driver/README.md). Start the fixture host and approve a repository first. When the controller confirms its signed request, the owner can review it from the host terminal.
@@ -108,6 +121,26 @@ To limit a new pairing, run `zeros host pair <comparison-code> --profile <host-d
 For a foreground Relay host, `zeros host start --relay <origin> --profile <host-directory> --own-workspaces` applies this limit to every new pairing approved during that run, including approvals from another terminal. Restarting preserves the limit on those pairings. The option limits workspace visibility in the host protocol. Git history remains shared, and approved commands and agents still run as the host user. Only grant those capabilities to trusted devices.
 
 The devices and grants lists mark a restricted pairing as `own workspaces only` and include `ownWorkspaces: true` in its JSON entry. The devices list excludes revoked controllers. `zeros host grants list` includes their history. Disconnect permanently revokes the selected controller. Shutdown goes through the same private administrator channel. It acknowledges the request before the foreground host drains. Wait for that process to finish before restarting. These device commands apply to the Mac and Linux foreground host. Windows currently runs the separate inherited-channel harness.
+
+## Let a device bring its own repositories
+
+A paired device can use only what the owner granted. To let one start work in a repository the host doesn't have yet, choose where such repositories go, then give the device the permission. Without a folder the host doesn't offer it.
+
+```sh
+zeros host preparation folder <folder> --profile <host-directory>
+zeros host preparation allow <controller-id> --source https://<server>/<organization> --grant read,edit,create-workspace --profile <host-directory>
+zeros host preparation withdraw <controller-id> --profile <host-directory>
+```
+
+The folder must exist, belong to this account with no one else able to write to it, and be outside the host profile and every desktop profile. On Windows an ordinary folder takes its access from its parent, so name one that doesn't exist yet: the command makes it private to this account. `zeros host preparation show` reports it, and `folder --none` stops offering preparation. Once a folder is set, `zeros host pair` and `zeros host pairing review` ask for the same addresses and capabilities, so a host with no approved repository can pair. A device on an older version of Zeros can't take that pairing: it is refused, and the terminal says to update Zeros there or approve a repository first.
+
+An address allows itself and everything below it, compared by server, port and whole path parts: `https://git.example/org` doesn't allow `https://git.example/org-evil`. A `file:///<folder>` address needs its own `--source`. Plain HTTP works only for this computer. The host doesn't clone over SSH: clone such a repository by hand and approve its folder with `zeros host repositories approve`.
+
+The host reuses a checkout the device may already start workspaces in when its `origin` is the same address, or the same host and path over SSH as `git@<server>:<path>`, and asks the device once when several match. Otherwise it clones into a new folder named after the repository. The clone follows no redirect and runs no hook, template or submodule. It signs in only with what the host profile's own Git configuration holds, `state/git-home/gitconfig` in the profile: name a credential helper there by its absolute path, and a proxy if the host needs one. It never uses the account's own Git configuration, keychain settings, environment or agent. A shallow or empty repository is refused, and so is a `file://` folder whose repository is somewhere else, such as a linked worktree.
+
+The device then has the `--grant` capabilities in what it brought. `zeros host grants list` marks those repositories and shows the permission. Allowing other addresses or capabilities takes effect at once, on the connection the device has, and disturbs none of its work: it keeps everything it brought from an address still allowed. Withdrawing the permission, no longer allowing an address, or revoking the device ends that access, its agents there and a clone still running, and nothing of an unfinished clone is kept. Finished clones stay on disk and stay approved for the owner to grant or retire.
+
+For a foreground Relay host, add `--prepare <address>` (repeatable), `--prepare-folder <folder>` and `--grant` to `zeros host start --relay`.
 
 ## Retire and remove one workspace on an installed host
 
@@ -194,6 +227,10 @@ The target needs Node 24 and Git. Use `node --no-global-search-paths /absolute/p
 zeros host init --profile <new-absolute-folder>
 zeros host start --profile <absolute-folder>
 ```
+
+While a host serves on external power, it keeps the computer from sleeping; the display may still turn off. On battery the computer sleeps as usual. On Linux this uses a logind inhibitor. In a desktop session, choosing Suspend can then ask for an administrator until the host stops. Outside a login session, such as over SSH, logind allows blocking only idle sleep. If the computer cannot be kept awake, the host prints one line and keeps serving.
+
+A host stops within about two seconds when its profile folder is unmounted, moved or replaced, without changing anything at that path. Restore the folder, then start the host again.
 
 In a second terminal use the existing host repository and pairing commands. The restricted SSH command is `zeros host attach --profile <absolute-folder>` with absolute paths to the executable and launcher. It only reaches the controller socket. An optional `--terminal` on start enables the isolated backend for separately granted terminals. Linux requires Bubblewrap 0.8 or later at /usr/bin/bwrap: its isolation uses `--disable-userns`, which older releases, such as 0.6.1 on Ubuntu 22.04, reject. When the host starts with `--terminal`, it launches Bubblewrap once with that isolation in an empty private folder. If the launch fails, the host's console says why (missing, too old, or unable to create user namespaces) and repeats it each start until fixed; a controller is only told terminals are unavailable. Files, Git and chats keep working meanwhile, and nothing is installed or replaced: install a newer Bubblewrap yourself, then restart the host, or [use a private Bubblewrap](#use-a-private-bubblewrap-on-linux). On Windows direct SSH hosting is unavailable. Provisioning and Cloud device commands can run separately.
 
@@ -398,7 +435,7 @@ ZEROS_TEST_INSTALLED_RELAY=1 pnpm test:git installed-relay.test.ts
 ZEROS_TEST_INSTALLED_SSH=1 pnpm test:git installed-ssh.test.ts
 ```
 
-The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler and a disposable private worktree. The native helper refuses unrelated folders.
+The SSH test requires Linux and loopback sshd. To exercise the terminal with Relay, add `ZEROS_INSTALLED_TERMINAL=1` and the prerequisites in [terminal checks](terminal-proof.md). A private Linux build of Bubblewrap may be supplied with `ZEROS_TEST_BWRAP`. Windows requires the x64 Framework C# compiler. Its native helper serves only checkouts in the `workspaces` folder of a private host profile and refuses other folders.
 
 ### Remote Git checks
 

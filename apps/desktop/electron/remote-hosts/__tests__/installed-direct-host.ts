@@ -1,17 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node-pty";
 import { expect } from "vitest";
+import { offlineOpenCode } from "./scripted-opencode-model";
 
-export const offlineOpenCode = {
-  OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
-  NO_PROXY: "127.0.0.1",
-};
-
-export async function installedDirectHost({ localModel = false }: { localModel?: boolean } = {}) {
+export async function installedDirectHost({ localModel = false, terminals = false }: { localModel?: boolean; terminals?: boolean } = {}) {
   const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
   const folder = join(staging, "it's a folder");
   mkdirSync(folder);
@@ -25,8 +21,8 @@ export async function installedDirectHost({ localModel = false }: { localModel?:
   const phrase = randomBytes(32).toString("hex");
   const cli = (...args: string[]) => execFileSync(node, ["--no-global-search-paths", script, ...args, ...profileArgs], options);
   const procs = new Set<ReturnType<typeof spawn>>();
-  function terminal(args: string[], answers: [string, string][], launcher = script) {
-    const child = spawn(node, ["--no-global-search-paths", launcher, ...args, ...profileArgs], { cwd: folder, env, cols: 200 });
+  function terminal(args: string[], answers: [string, string][], launcher = script, flags: string[] = []) {
+    const child = spawn(node, ["--no-global-search-paths", launcher, ...args, ...profileArgs, ...flags], { cwd: folder, env, cols: 200 });
     procs.add(child);
     let log = "";
     child.onData(chunk => {
@@ -51,6 +47,9 @@ export async function installedDirectHost({ localModel = false }: { localModel?:
   }
   function cleanup() {
     for (const child of procs) child.kill();
+    if (!existsSync(staging)) return;
+    // Managed agents are installed read-only.
+    execFileSync("chmod", ["-R", "u+w", staging]);
     rmSync(staging, { recursive: true, force: true });
   }
   try {
@@ -76,7 +75,7 @@ export async function installedDirectHost({ localModel = false }: { localModel?:
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "test");
     expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]).exit).toBe(0);
     const start = async () => {
-      const host = terminal(["host", "start"], [["Host unlock phrase", phrase]]);
+      const host = terminal(["host", "start"], [["Host unlock phrase", phrase]], script, terminals ? ["--terminal"] : []);
       await expect.poll(host.ready, { timeout: 15000 }).toBe(true);
       return host;
     };

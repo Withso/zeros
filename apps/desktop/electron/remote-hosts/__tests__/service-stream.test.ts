@@ -4,10 +4,11 @@
 // The window can ask for a resync from a snapshot, and can follow up, retry
 // or dismiss an uncertain send by id; it never sees a send's parameters.
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import type { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
@@ -108,7 +109,7 @@ describe("the window's stream of a host's content", () => {
     expect(wire).not.toContain(principal.session.principal.profileId);
   });
 
-  it("starts a new stream on each connection: a replay continues from the cursor with no snapshot, numbered from 0 again", async () => {
+  it("starts a new stream from a snapshot after a lost connection, because the window dropped what it held", async () => {
     const { h, c, service, delivered } = await connected();
     const { turnId } = await startTurn(service);
     h.port.text(turnId, "first");
@@ -120,11 +121,40 @@ describe("the window's stream of a host's content", () => {
     const before = delivered().length;
     h.port.text(turnId, "while away");
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
-    await until(() => JSON.stringify(delivered().slice(before)).includes('"while away"'), "the replayed event");
+    await until(() => JSON.stringify(delivered().slice(before)).includes("while away"), "what happened meanwhile");
     const next = delivered().slice(before);
-    expect(next[0]).toMatchObject({ kind: "sync", seq: 0, mode: "replayed", snapshot: null });
+    expect(next[0]).toMatchObject({ kind: "sync", seq: 0, mode: "resynced", snapshot: expect.any(Object) });
     expect(next[0]!.stream).not.toBe(first);
     expect(next.slice(1).map(event => [event.stream, event.seq])).toEqual(next.slice(1).map((_, index) => [next[0]!.stream, index + 1]));
+  });
+
+  it("needs one connection to come back from a lost one, as the window reads what main sends", async () => {
+    const { h, c, service, emitted, sent } = await connected();
+    const { turnId } = await startTurn(service);
+    const resync = vi.fn(async () => ({ ok: true }));
+    const unused = async () => { throw new Error("The window sent this by itself."); };
+    const view = new RemoteHostBridge({ active: () => true, commands: {
+      list: async () => service.hosts(OWNER), connect: unused, read: unused, operate: unused, answer: unused, pending: unused,
+      resync, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+    } });
+    const show = () => { for (const event of emitted.splice(0)) view.apply(event as RemoteHostsMessage); };
+    show();
+    h.port.text(turnId, "first");
+    await until(() => emitted.some(event => event.kind === "event"), "an event");
+    show();
+    expect(JSON.stringify(view.content(HOST))).toContain("first");
+    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    live.session.close();
+    await until(() => emitted.some(event => event.kind === "hosts"), "the lost connection's report");
+    show();
+    expect(view.content(HOST)).toBeNull();
+    const hellos = () => sent.filter(frame => frame.type === "hello").length;
+    const before = hellos();
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    show();
+    expect(JSON.stringify(view.content(HOST))).toContain("first");
+    expect(resync).not.toHaveBeenCalled();
+    expect(hellos() - before).toBe(1);
   });
 
   it("resyncs from a fresh snapshot when the window asks, only for a host it connected, and only for the owner", async () => {

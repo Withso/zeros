@@ -3,6 +3,7 @@ import { runCloudCli } from "./cli-cloud";
 import { runMachineCli } from "./cli-device";
 import { runFileLinkCli } from "./cli-file-link";
 import { agentCli, hostDoctor } from "./engine/host/agent-cli";
+import { appEngineCli } from "./engine/host/app-engine";
 import { runHostAttach } from "./engine/host/attach";
 import { runDeviceCli } from "./engine/host/cli";
 import { runInternalHost } from "./engine/host/internal-launch";
@@ -22,6 +23,7 @@ async function main(args: string[]) {
     return runInternalHost(options);
   }
   if (action === "agents") return agentCli(options);
+  if (action === "engine") return appEngineCli(options);
   if (action === "mirror" && options[0] === "service") return manageMirrorService(options.slice(1));
   if (action === "link") return runFileLinkCli(options);
   if (action === "login" || action === "logout" || action === "whoami") return runCliAccount(args);
@@ -37,6 +39,7 @@ async function main(args: string[]) {
     "To start a host at sign-in or boot, use host service enable|status|start|stop|disable --profile <folder>.\n" +
     "For Linux terminals with a private Bubblewrap, use host bubblewrap set|status|clear --profile <folder>.\n" +
     "To keep a Cloud mirror running across sign-ins and reboots, use mirror service enable|status|start|stop|disable --cloud <id> --folder <folder>.\n" +
+    "To check, start or stop the engine of the Zeros app on this Mac, use engine status|start|stop.\n" +
     "To copy files between your own Cloud workspaces on the server, use link create|list|status|pause|resume|paths|remove --preview <slot>/<lease>.");
   return action === "--help" ? 0 : 2;
 }

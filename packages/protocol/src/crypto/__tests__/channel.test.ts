@@ -162,6 +162,20 @@ describe("EncryptedChannel", () => {
     expect(s.peerIdPublicKeyB64).toBe(clientIdB64);
   });
 
+  it("holds a pinned version to exactly that version at both ends", async () => {
+    const attempt = async (offered: number | undefined, accepted: number | undefined) => {
+      const [clientIO, serverIO] = makePipe();
+      const timeout = { handshakeTimeoutMs: 200 };
+      return Promise.allSettled([
+        clientHandshake(clientIO, { identityKeyPair: client, expectedServerIdPublicKeyB64: serverIdB64, protocolVersion: offered, ...timeout }),
+        serverHandshake(serverIO, { identityKeyPair: server, protocolVersion: accepted, ...timeout }),
+      ]);
+    };
+    expect((await attempt(90, 90)).map(end => end.status)).toEqual(["fulfilled", "fulfilled"]);
+    for (const [offered, accepted] of [[90, undefined], [undefined, 90], [90, 91]] as const)
+      expect((await attempt(offered, accepted)).map(end => end.status)).toEqual(["rejected", "rejected"]);
+  });
+
   // The client may sign with a non-extractable key through an asynchronous
   // signer that exposes only the public key + sign(), never the secret bytes.
   it("completes with an async identitySigner (non-extractable-key path)", async () => {

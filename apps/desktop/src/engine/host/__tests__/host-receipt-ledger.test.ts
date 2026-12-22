@@ -95,6 +95,14 @@ describe("host receipt ledger", () => {
     expect((host.db.prepare("SELECT COUNT(*) AS n FROM remote_receipts").get() as { n: number }).n).toBe(1);
   });
 
+  it("keeps an operation on the host itself apart from one on any repository", () => {
+    const host = open(tempFile());
+    const claimed = receipt({ target: { kind: "host" } });
+    expect(host.ledger.claim(claimed)).toBeUndefined();
+    expect(host.ledger.claim(claimed)).toMatchObject({ target: { kind: "host" }, state: "accepted" });
+    expect(host.ledger.get(OP)?.target).toEqual({ kind: "host" });
+  });
+
   it("refuses the same id with another payload, and from another controller", async () => {
     const host = open(tempFile());
     bound(host.bindings);
@@ -454,8 +462,8 @@ describe("host database migrations", () => {
 
   it("opens a new database at the latest version", () => {
     const host = open(tempFile());
-    expect(latestHostSchemaVersion()).toBe(18);
-    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+    expect(latestHostSchemaVersion()).toBe(20);
+    expect(versions(host.db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     expect(tables(host.db)).toEqual(expect.arrayContaining(["host_controllers", "host_repositories", "remote_workspace_reservations"]));
   });
 
@@ -477,7 +485,7 @@ describe("host database migrations", () => {
     const db = openHostStateDb(file, { bootId: nextBoot, ledgerId, now: () => NOW + 5 });
     handles.push(db);
     const host = { db, bootId: nextBoot, ledger: new HostReceiptLedger(db, nextBoot), bindings: new HostWorkspaceBindings(db, () => NOW) };
-    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+    expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     expect(readHostLedgerId(db)).toBe(ledgerId);
     expect(fs.readdirSync(path.dirname(file)).filter(name => /^host\.db\.pre-migration-v1-.*\.bak$/.test(name))).toHaveLength(1);
     expect(await accept(host)).toEqual({ action: "replay", receipt: settled });

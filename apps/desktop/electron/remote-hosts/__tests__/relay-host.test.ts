@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { relayIssuer, type RelayIssuer } from "../../../../control-plane/src/remote-hosts/relay-issuer";
@@ -21,7 +22,10 @@ import type { CliAccountDependencies } from "../../../src/cli-account";
 import { accountControllerProfile, sealedPairingKeys } from "../controller-identity";
 import { DevControllerRelay } from "../controller-relay";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
-import { directController } from "../direct-controller";
+import { RemoteHostController } from "../controller";
+import { controllerResources, directController } from "../direct-controller";
+import { localHostOwner } from "../local-attachment";
+import { openHostAt } from "../local-carrier";
 import { internalController } from "../internal-controller";
 import { PairedHostStore } from "../paired-hosts";
 import type { TestRelayTarget } from "../relay-target";
@@ -241,12 +245,77 @@ it.skipIf(process.env.ZEROS_TEST_RELAY_ACCOUNT !== "1")("does the same through t
   expect(done.done ? null : JSON.parse(done.value)).toEqual({ disabled: true });
 }, 600_000);
 
+it("pairs a controller with an empty host through Relay, which brings a repository and works in it", async () => {
+  const w = await setup();
+  const owner = terminal();
+  const folder = join(w.dir, "code"), source = pathToFileURL(w.repo).href;
+  mkdirSync(folder);
+  const run = w.run([...w.base, "--preview", LEASE, "--prepare", source, "--prepare-folder", folder, "--grant", "read,create-workspace"], { lines: owner.lines });
+  onTestFinished(async () => { await run.stop(); });
+  await expect.poll(() => w.output.find(line => line.startsWith("{")), { timeout: 30_000 }).toBeTruthy();
+  expect(w.errors).toEqual([]);
+  const controller = internalController(join(w.dir, "peer"), "peer", fixtureSealing(), w.target);
+  onTestFinished(() => controller.shutdown());
+  let code = "";
+  const pairing = controller.pairRelay({ invitation: JSON.parse(w.output.find(line => line.startsWith("{"))!), label: "Host", source: "copied-text",
+    controllerName: "Peer", confirmCode: async view => { code = view.code; return true; } });
+  await expect.poll(() => w.output.some(line => line.startsWith('Pairing request from "Peer"')), { timeout: 15_000 }).toBe(true);
+  expect(w.output.find(line => line.startsWith("Pairing request"))).toContain(`for repositories it brings from ${source} (read, create-workspace).`);
+  owner.type(code);
+  const paired = await pairing;
+  if (!paired.ok) throw new Error(paired.reason);
+  const { hostId } = paired.host;
+  expect(paired.host.grant.repositories).toEqual({});
+  const connected = await controller.connect(hostId, { announce: ["repository-preparation", "grant-updates"] });
+  if (!connected.ok) throw new Error(connected.reading.state);
+  const prepared = await connected.session.operate("repository.prepare", { kind: "host", hostId }, { source });
+  expect(prepared).toMatchObject({ ok: true, result: { state: "ready", origin: "cloned" } });
+  const { repositoryId } = prepared.result as { repositoryId: string };
+  expect(readdirSync(folder)).toEqual([repositoryId]);
+  const created = await connected.session.operate("workspace.create", { kind: "repository", hostId, repositoryId }, {});
+  expect(created).toMatchObject({ ok: true });
+  // The owner allows more while it is connected: the same session may edit at once.
+  expect(await callHostAdmin(w.root, { op: "preparation.allow", controllerId: paired.host.controllerId,
+    preparation: { sources: [source], capabilities: ["read", "create-workspace", "edit"] } })).toMatchObject({ ok: true, grant: { epoch: 1 } });
+  await expect.poll(() => connected.session.grant.repositories[repositoryId]).toContain("edit");
+  expect(await connected.session.operate("checkout.create", { kind: "workspace", hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId },
+    { path: "allowed.txt", text: "now" })).toMatchObject({ ok: true });
+  expect(await run.stop()).toBe(0);
+}, 120_000);
+
+// Builds and launches a release, which needs Node 24. CI's build job runs this file with it.
+it.runIf(process.platform === "linux" && process.versions.node.startsWith("24."))("serves from an installed release, whose own lock its Relay process meets", async () => {
+  const w = await setup();
+  const reserved = w.run([...w.base, "--preview", LEASE]);
+  onTestFinished(async () => { await reserved.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("is online through Relay")), { timeout: 30_000 }).toBe(true);
+  expect(await reserved.stop()).toBe(0);
+  await w.storeUnlock();
+  const release = join(w.dir, "release"), installed = join(w.dir, "installed"), home = join(w.dir, "installed-home");
+  mkdirSync(home, { mode: 0o700 });
+  const env = { PATH: process.env.PATH, HOME: home };
+  execFileSync(process.execPath, ["scripts/build-internal-release.mjs", "1", release], { env, timeout: 60_000, stdio: ["pipe", "ignore", "inherit"],
+    input: generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }) });
+  execFileSync(process.execPath, [join(release, "manager.cjs"), "install", installed, release], { env, timeout: 60_000, stdio: "ignore" });
+  const host = spawn(process.execPath, ["--no-global-search-paths", join(installed, "zeros.cjs"), "host", "start", ...w.base, "--stored-unlock"],
+    { env, stdio: ["ignore", "pipe", "pipe"] });
+  let said = "";
+  for (const stream of [host.stdout, host.stderr]) stream.on("data", chunk => { said += String(chunk); });
+  const exited = new Promise<number | null>(resolve => host.once("exit", resolve));
+  onTestFinished(() => { host.kill("SIGKILL"); });
+  await Promise.race([exited, expect.poll(() => said, { timeout: 30_000 }).toContain("is online through Relay")]);
+  expect(said).toContain("is online through Relay");
+  host.kill("SIGTERM");
+  expect(await exited).toBe(0);
+}, 180_000);
+
 it("needs host init, the profile's phrase, a preview login and a staff account before reserving", async () => {
   const w = await setup();
   expect(await w.run(["--relay", w.origin]).done).toBe(2);
   expect(w.errors.pop()).toBe(RELAY_HOST_USAGE);
   for (const args of [["--relay", "https://example.com"], ["--relay", "http://localhost:1"], ["--grant", "everything"],
-    ["--repository", "web=relative"], ["--preview", "zd-1/short"], ["--terminal", "--terminal"], ["--own-workspaces", "--own-workspaces"]])
+    ["--repository", "web=relative"], ["--preview", "zd-1/short"], ["--terminal", "--terminal"], ["--own-workspaces", "--own-workspaces"],
+    ["--prepare", "git@git.example:org/web"], ["--prepare", "https://git.example/org"], ["--prepare-folder", "/code"]])
     expect(await w.run([...w.base, ...args]).done).toBe(2);
   expect(await w.run([...w.base.slice(0, 2), "--profile", join(w.dir, "missing")]).done).toBe(1);
   expect(await w.run(w.base, { phrase: "not the host phrase" }).done).toBe(1);
@@ -597,7 +666,9 @@ it("takes pairing, workspace and stop commands from another terminal while the R
   onTestFinished(async () => { await run.stop(); });
   await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
   const status = await callHostAdmin(w.root, { op: "status" });
-  expect(status).toMatchObject({ ok: true, status: { profileRoot: w.root, controllerSocket: null, adminSocket: expect.any(String) } });
+  expect(status).toMatchObject({ ok: true, status: {
+    profileRoot: w.root, controllerSocket: process.platform === "win32" ? null : expect.any(String), adminSocket: expect.any(String),
+  } });
 
   const invite = async () => {
     const invited = await callHostAdmin(w.root, { op: "relay.invite" });
@@ -664,4 +735,61 @@ it("takes pairing, workspace and stop commands from another terminal while the R
   expect(await callHostAdmin(w.root, { op: "stop" })).toEqual({ ok: true, stopping: true });
   expect(await run.done).toBe(0);
   await expect(callHostAdmin(w.root, { op: "status" })).rejects.toThrow(HostNotRunningError);
+}, 120_000);
+
+it.skipIf(process.platform === "win32")("attaches this computer's desktop to a Relay host, for the account that enrolled it", async () => {
+  const w = await setup();
+  const args = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo];
+  const online = () => expect.poll(() => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length, { timeout: 30_000 });
+  const run = w.run(args);
+  onTestFinished(async () => { await run.stop(); });
+  await online().toBe(1);
+  const profileId = (await callHostAdmin(w.root, { op: "status" }) as { status: { profileId: string } }).status.profileId;
+  const attach = (name: string, account: string) => {
+    const controller = new RemoteHostController({
+      ...controllerResources(join(w.dir, name), account, fixtureSealing()),
+      discoverLocalProfile: () => profileId, openLocal: () => openHostAt(w.root), localOwner: localHostOwner(() => w.root),
+    });
+    onTestFinished(() => controller.shutdown());
+    return { controller, attached: controller.attachLocal({ account, controllerName: name, signal: new AbortController().signal, mayAct: () => true }) };
+  };
+  expect(await attach("Other", randomUUID()).attached).toEqual({ ok: false, reason: "code-required" });
+  const desktop = attach("Desktop", w.accountId);
+  const attached = await desktop.attached;
+  if (!attached.ok) throw new Error(attached.reason);
+  const connection = await desktop.controller.connect(attached.hostId);
+  if (!connection.ok) throw new Error(connection.reading.state);
+  expect(await connection.session.operate("workspace.create", { kind: "repository", hostId: attached.hostId, repositoryId: "web" }))
+    .toMatchObject({ ok: true });
+  expect(await run.stop()).toBe(0);
+
+  // A host enrolled by an earlier release recorded no account: the first desktop account is recorded instead.
+  rmSync(join(w.root, "enrolled-account"));
+  rmSync(join(w.root, "desktop-attachment"));
+  const earlier = w.run([...args, "--own-workspaces"]);
+  onTestFinished(async () => { await earlier.stop(); });
+  await online().toBe(2);
+  const first = attach("Earlier", w.accountId);
+  expect(await first.attached).toEqual(attached);
+  expect(await attach("Late", randomUUID()).attached).toEqual({ ok: false, reason: "code-required" });
+  const grants = async () => (await callHostAdmin(w.root, { op: "grants.list" }) as { grants: { controllerId: string; ownWorkspaces?: true; revokedAt?: number }[] }).grants;
+  // The host's own-workspaces limit is for other devices, on either route. This computer's app sees all of its work.
+  expect((await grants()).filter(grant => grant.ownWorkspaces)).toEqual([]);
+  const open = await first.controller.connect(attached.hostId);
+  if (!open.ok) throw new Error(open.reading.state);
+  expect(await open.session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [expect.anything()] } });
+
+  const local = new RemoteHostController({ ...controllerResources(join(w.dir, "limited"), "limited", fixtureSealing()), openLocal: () => openHostAt(w.root) });
+  onTestFinished(() => local.shutdown());
+  const paired = local.pair({ carrier: "local", profileId, controllerName: "Limited", confirmCode: async () => true, onWaiting: view => {
+    void (async () => {
+      for (;;) {
+        const listed = await callHostAdmin(w.root, { op: "pairing.pending" }) as { pairings: { pairingId: string; controllerKey: string; state: string }[] };
+        const waiting = listed.pairings.find(entry => entry.controllerKey === view.controllerKey && entry.state === "confirmed");
+        if (waiting) return callHostAdmin(w.root, { op: "pairing.approve", pairingId: waiting.pairingId, repositories: { web: ["read"] } });
+      }
+    })();
+  } });
+  expect(await paired).toMatchObject({ ok: true });
+  expect((await grants()).filter(grant => grant.ownWorkspaces)).toHaveLength(1);
 }, 120_000);

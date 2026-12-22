@@ -129,8 +129,16 @@ describeDirectHost("a host process makes no network attempt", () => {
   it.skipIf(!STRACE)("shows no inet socket, connection or lookup in any process of the tree, Git included", async () => {
     const trace = path.join(tempDir("zh-strace-"), "trace.log");
     const run = await serveOneTurn(["strace", "-f", "-qq", "-e", "trace=socket,connect,bind,listen,sendto,sendmsg,execve", "-o", trace]);
-    const log = fs.readFileSync(trace, "utf8");
+    const whole = fs.readFileSync(trace, "utf8");
     const layout = hostProfileLayout(run.world.profile);
+    // The helper that keeps the computer awake asks logind over the system bus: a local request, and its only one.
+    const awake = new Set([...whole.matchAll(/^(\d+) +execve\("[^"]*\/systemd-inhibit"/gm)].map(match => match[1]));
+    const by = (line: string) => awake.has(line.slice(0, line.indexOf(" ")));
+    const log = whole.split("\n").filter(line => !by(line)).join("\n");
+    const helper = whole.split("\n").filter(by).join("\n");
+    expect(helper.match(/\b(?:AF|PF)_(?:INET6?|PACKET)\b.*/g) ?? []).toEqual([]);
+    for (const [, target] of helper.matchAll(/connect\(\d+, \{sa_family=AF_UNIX, sun_path="([^"]+)"/g))
+      expect(target).toMatch(/^(?:\/var)?\/run\/(?:dbus\/system_bus_socket|nscd\/socket|systemd\/)/);
 
     // The trace covered Git: at least one Git child ran under it.
     expect(log).toMatch(/execve\("[^"]*\/git"/);

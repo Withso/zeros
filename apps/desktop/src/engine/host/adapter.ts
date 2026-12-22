@@ -6,7 +6,9 @@ import {
   acceptRemoteOperation,
   authorizeRemote,
   authorizeRemoteAnswer,
+  authorizeRemoteHost,
   lookupRemoteOperationStatus,
+  remoteHostOperationPermission,
   remoteOperationCapability,
   RemoteDestinationSchema,
   RemoteOperationRequestSchema,
@@ -17,6 +19,7 @@ import {
   type RemoteDenial,
   type RemoteEventScope,
   type RemoteGrant,
+  type RemoteHostPermission,
   type RemoteOperationLedger,
   type RemoteReceiptReader,
   type RemoteOperationOutcome,
@@ -26,6 +29,7 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import { REPOSITORY_PREPARE_FAILURES, RepositoryPrepareResultSchema, type RepositoryPrepareResult } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults,
   remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
@@ -41,6 +45,7 @@ import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
 } from "./operation-params";
+import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
 /**
@@ -106,6 +111,15 @@ export interface HostEnginePort {
   workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState>;
   /** The host administrator's approval is current and still names its recorded checkout. */
   repositoryApproved(repositoryId: string): boolean;
+  /** Whether the owner chose a usable folder for the repositories a controller brings. */
+  preparationOffered?(): boolean;
+  /** Finds a checkout the controller may use or clones one; a clone is kept only while `permission` allows its address. */
+  prepareRepository?(request: PrepareRepositoryRequest): Promise<PreparedRepository>;
+  cancelPreparation?(controllerId: string, operationId: string): boolean;
+  /** Ends every clone, and starts no other: the host is stopping. */
+  stopPreparations?(): void;
+  /** Removes what clones an earlier run never finished left on disk. */
+  recoverPreparations?(): void;
   getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null>;
   /** The native workspace a chat belongs to, or null for an unknown or unbound chat. */
   chatWorkspace(chatId: string): Promise<string | null>;
@@ -340,6 +354,7 @@ const FAILURES = {
   "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
   "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
   ...CHECKOUT_REFUSALS,
+  ...REPOSITORY_PREPARE_FAILURES,
 } as const;
 type FailureCode = keyof typeof FAILURES;
 
@@ -357,7 +372,8 @@ class AccessChanged extends HostFailure {
 }
 
 const failureOutcome = (error: unknown): RemoteOperationOutcome => {
-  const code: FailureCode = error instanceof HostFailure ? error.failure : error instanceof CheckoutRefused ? error.code : "host-operation-failed";
+  const code: FailureCode = error instanceof HostFailure ? error.failure 
+    : error instanceof CheckoutRefused || error instanceof RepositoryPrepareRefused ? error.code : "host-operation-failed";
   return { error: { code, message: FAILURES[code] } };
 };
 
@@ -418,7 +434,9 @@ const refuse = (reason: HostRefusal): HostResult => ({ ok: false, reason });
 /** The engine may or may not have kept what it started; only the host administrator can tell. */
 class OutcomeUnknown extends Error {}
 
-const workspaceTarget = (binding: RemoteWorkspaceBinding): RemoteResolvedTarget => ({
+type WorkspaceTarget = Extract<RemoteResolvedTarget, { kind: "workspace" }>;
+
+const workspaceTarget = (binding: RemoteWorkspaceBinding): WorkspaceTarget => ({
   kind: "workspace", repositoryId: binding.repositoryId,
   nativeWorkspaceId: binding.nativeWorkspaceId, bindingGeneration: binding.generation,
 });
@@ -552,8 +570,8 @@ export class HostAdapter {
 
   private operationGrant(session: RemotePrincipal, request: RemoteOperationRequest): RemoteGrant | undefined {
     const grant = this.deps.grant(session.controllerId);
-    if (!this.deps.access || !grant) return grant;
     const { destination } = request;
+    if (!this.deps.access || !grant || destination.kind === "host") return grant;
     const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
     const repository = destination.kind === "repository" ? destination.repositoryId : binding?.repositoryId;
     const capability = remoteOperationCapability(request.operation);
@@ -574,6 +592,7 @@ export class HostAdapter {
         !this.deps.port.publishingEnabled) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
+    if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
 
     if (expectedBindingGeneration !== undefined && request.operation !== "AGENT_PROMPT") return refuse("invalid-request");
     const decision = await acceptRemoteOperation({
@@ -601,9 +620,9 @@ export class HostAdapter {
         // read again after it: a settled outcome is kept, never re-executed,
         // and never returned to a grant that expired meanwhile.
         const { receipt } = decision;
-        const capability = remoteOperationCapability(request.operation);
-        if (!capability) return refuse("unknown-operation");
-        const current = this.recheck(session, capability, receipt.target, workspaceId);
+        const authority = remoteOperationCapability(request.operation) ?? remoteHostOperationPermission(request.operation);
+        if (!authority) return refuse("unknown-operation");
+        const current = this.standing(session, authority, receipt.target, workspaceId);
         if (!current.ok) return refuse(current.reason);
         if (receipt.state !== "succeeded")
           return { ok: false, reason: "failed", error: receipt.outcome?.error ?? fixedError("host-operation-failed") };
@@ -614,7 +633,7 @@ export class HostAdapter {
     }
 
     const { target, capability } = decision;
-    const queued = this.deps.access && request.operation === "AGENT_PROMPT";
+    const queued = this.deps.access && request.operation === "AGENT_PROMPT" && capability !== "prepare-repository";
     let outcome: RemoteOperationOutcome;
     let changed: HostRefusal | undefined;
     try {
@@ -639,7 +658,7 @@ export class HostAdapter {
     }
     await this.deps.ledger.settle(request.operationId, outcome.error ? "failed" : "succeeded", this.now(), outcome);
     if (changed) return refuse(changed);
-    const after = this.recheck(session, capability, target, workspaceId);
+    const after = this.standing(session, capability, target, workspaceId);
     if (!after.ok) return refuse(after.reason);
     return outcome.error ? { ok: false, reason: "failed", error: outcome.error } : { ok: true, result: outcome.result ?? null };
   }
@@ -674,7 +693,7 @@ export class HostAdapter {
     if (!found.ok) return refuse(found.reason);
     const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
     // Repository verification can run Git; recheck reads the grant again after it.
-    const current = this.recheck(session, found.capability, found.target, workspaceId);
+    const current = this.standing(session, found.capability, found.target, workspaceId);
     if (!current.ok) return refuse(current.reason);
     const { status } = found;
     if (status.state === "succeeded") return { ok: true, result: { state: "succeeded", result: status.outcome.result ?? null } };
@@ -945,6 +964,11 @@ export class HostAdapter {
     return [...this.turns.values()].some(turn => turn.nativeWorkspaceId === nativeWorkspaceId);
   }
 
+  /** A turn this controller started has not finished: only it can approve or stop it. */
+  hasTurnFor(controllerId: string): boolean {
+    return [...this.turns.values()].some(turn => turn.ownerId === controllerId);
+  }
+
   /**
    * Records one transcript entry in the same synchronous step that publishes
    * it. An entry that can't be written never stops the turn or its live
@@ -1032,20 +1056,29 @@ export class HostAdapter {
    */
   async expirePending(): Promise<number> {
     const now = this.now();
-    if (this.deps.access) {
-      for (const turn of [...this.turns.values()]) {
-        const owner = { hostId: this.deps.hostId, profileId: this.deps.profileId,
-          controllerId: turn.ownerId, grantEpoch: turn.grantEpoch };
-        const target: RemoteResolvedTarget = { kind: "workspace", repositoryId: turn.repositoryId,
-          nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration };
-        if (!this.finalCheck(owner, "run-agent", target, turn.workspaceId).ok ||
-            !this.finalCheck(owner, "read", target, turn.workspaceId).ok)
-          await this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId);
-      }
-    }
+    if (this.deps.access) await this.endTurnsWithoutAccess();
     const expired = [...this.pending.values()].filter(pending => pending.expiresAt <= now);
     for (const pending of expired) await this.expire(pending);
     return expired.length;
+  }
+
+  /**
+   * Ends every turn whose owner may no longer run it, of one controller or of
+   * all: nobody could approve, answer or stop it. Run when a grant changes,
+   * and by {@link expirePending} where an account directory can change access
+   * with no grant change.
+   */
+  async endTurnsWithoutAccess(controllerId?: string): Promise<void> {
+    for (const turn of [...this.turns.values()]) {
+      if (controllerId !== undefined && turn.ownerId !== controllerId) continue;
+      const owner = { hostId: this.deps.hostId, profileId: this.deps.profileId,
+        controllerId: turn.ownerId, grantEpoch: turn.grantEpoch };
+      const target: RemoteResolvedTarget = { kind: "workspace", repositoryId: turn.repositoryId,
+        nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration };
+      if (!this.finalCheck(owner, "run-agent", target, turn.workspaceId).ok ||
+          !this.finalCheck(owner, "read", target, turn.workspaceId).ok)
+        await this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId);
+    }
   }
 
   /** The default response window, never longer than the owner's grant or the provider's own deadline. */
@@ -1074,6 +1107,7 @@ export class HostAdapter {
    * the run that claimed it is gone.
    */
   async reconcileReservations(): Promise<{ bound: number; abandoned: number; unresolved: number }> {
+    this.deps.port.recoverPreparations?.();
     const counts = { bound: 0, abandoned: 0, unresolved: 0 };
     for (const reservation of this.deps.bindings.unboundReservations(this.deps.hostId, this.deps.profileId)) {
       if (this.creating.has(reservation.operationId)) continue;
@@ -1102,8 +1136,8 @@ export class HostAdapter {
    */
   private async collectWorkspaces(
     session: RemotePrincipal, withChats: boolean,
-  ): Promise<Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView; chats: HostChatView[] }>> {
-    const collected: Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView; chats: HostChatView[] }> = [];
+  ): Promise<Array<{ workspaceId: string; target: WorkspaceTarget; view: HostWorkspaceView; chats: HostChatView[] }>> {
+    const collected: Array<{ workspaceId: string; target: WorkspaceTarget; view: HostWorkspaceView; chats: HostChatView[] }> = [];
     const collecting = this.approvalOnce();
     for (const binding of this.deps.bindings.list(this.deps.hostId, this.deps.profileId)) {
       const target = workspaceTarget(binding);
@@ -1427,6 +1461,7 @@ export class HostAdapter {
     session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null,
     approved: (repositoryId: string) => boolean = id => this.deps.port.repositoryApproved(id),
   ): Allowed {
+    if (target.kind === "host") return { ok: false, reason: "invalid-request" };
     const authorized = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
     if (!authorized.ok) return authorized;
     const binding = workspaceId ? this.visibleBinding(session, workspaceId) : undefined;
@@ -1442,6 +1477,54 @@ export class HostAdapter {
     if (this.deps.access && (!this.permits(session, target.repositoryId, capability, binding) ||
       (binding && !this.permits(session, target.repositoryId, "read", binding)))) return { ok: false, reason: "capability-not-granted" };
     return authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
+  }
+
+  /** `recheck` for any operation, one on the host itself included. */
+  private standing(
+    session: RemotePrincipal, authority: RemoteCapability | RemoteHostPermission, target: RemoteResolvedTarget, workspaceId: string | null,
+  ): Allowed {
+    if (authority !== "prepare-repository") return this.recheck(session, authority, target, workspaceId);
+    return authorizeRemoteHost(this.deps.grant(session.controllerId), session, authority, this.now());
+  }
+
+  private offersPreparation(): boolean {
+    return !!this.deps.port.prepareRepository && this.deps.port.preparationOffered?.() === true;
+  }
+
+  /** Whether a session may negotiate `repository-preparation`: the host offers it, and its controller holds the permission. */
+  mayPrepareRepositories(session: RemotePrincipal): boolean {
+    return authorizeRemoteHost(this.deps.grant(session.controllerId), session, "prepare-repository", this.now()).ok && this.offersPreparation();
+  }
+
+  /**
+   * A checkout this controller may already start work in, or a clone. With a
+   * directory of accounts and projects (an organization's machine), nothing
+   * is cloned: the directory places no new repository in a project, so only
+   * what the administrator approved and placed there is offered.
+   */
+  private async prepareRepository(
+    operationId: string, params: z.infer<(typeof HOST_OPERATION_PARAMS)["repository.prepare"]>, session: RemotePrincipal,
+  ): Promise<RepositoryPrepareResult> {
+    const allowed = () => authorizeRemoteHost(this.deps.grant(session.controllerId), session, "prepare-repository", this.now());
+    const before = allowed();
+    if (!before.ok) throw new AccessChanged(before.reason);
+    if (!this.deps.port.prepareRepository) throw new HostFailure("host-operation-failed");
+    const usable = (repositoryId: string) => this.finalCheck(session, "create-workspace", { kind: "repository", repositoryId }, null).ok;
+    let prepared: PreparedRepository;
+    try {
+      prepared = await this.deps.port.prepareRepository({
+        operationId, controllerId: session.controllerId, grantEpoch: session.grantEpoch, ...params,
+        usable, reuseOnly: !!this.deps.access,
+        permission: () => allowed().ok ? this.deps.grant(session.controllerId)?.preparation : undefined,
+      });
+    } catch (error) {
+      const after = allowed();
+      throw after.ok ? error : new AccessChanged(after.reason);
+    }
+    if ("choices" in prepared)
+      return RepositoryPrepareResultSchema.parse({ state: "choose", choices: prepared.choices.map(id => ({ repositoryId: id, name: id })) });
+    const capabilities = this.deps.grant(session.controllerId)?.repositories[prepared.repositoryId];
+    return RepositoryPrepareResultSchema.parse({ state: "ready", ...prepared, capabilities });
   }
 
   /**
@@ -1520,6 +1603,7 @@ export class HostAdapter {
   }
 
   stopQueuedTurns(): void {
+    this.deps.port.stopPreparations?.();
     this.queueClosed = true;
     for (const waiting of this.waiting.values()) for (const resume of waiting) resume(false);
     this.waiting.clear();
@@ -1550,8 +1634,15 @@ export class HostAdapter {
     target: RemoteResolvedTarget,
     session: RemotePrincipal,
     workspaceId: string | null,
-    capability: RemoteCapability,
+    capability: RemoteCapability | RemoteHostPermission,
   ): Promise<unknown> {
+    if (operation === "repository.prepare")
+      return this.prepareRepository(operationId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["repository.prepare"]>, session);
+    if (operation === "repository.cancelPrepare") {
+      const { operationId: preparing } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["repository.cancelPrepare"]>;
+      return { cancelled: this.deps.port.cancelPreparation?.(session.controllerId, preparing) === true };
+    }
+    if (capability === "prepare-repository") throw new HostFailure("host-operation-failed");
     this.assertAccess(session, capability, target, workspaceId);
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");

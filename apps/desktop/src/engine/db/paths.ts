@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { installedDevProfile } from "../../../shared/installed-dev-profile";
 import { channel, isLocalDevelopmentRuntime } from "../runtime";
 import {
   developmentLayout,
@@ -66,7 +67,10 @@ function dataDirForInstance(inst: string): string {
 }
 
 function dataDirSlug(): string {
-  return channel() === "dev" ? devInstanceSlug() : "";
+  if (channel() !== "dev") return "";
+  const slug = devInstanceSlug();
+  // Hosted instance names cannot start with an underscore.
+  return installedDevProfile() ? "_installed" + (slug && "." + slug) : slug;
 }
 
 /** Electron userData and the engine database must use the same instance identity. */
@@ -146,6 +150,7 @@ export function appIdentity(): string {
 /** Every channel needs its own dot-dir so settings and single-instance locks cannot cross channels. */
 export function zerosDotDirName(): string {
   if (isLocalDevelopmentRuntime()) return ".zeros-local";
+  if (installedDevProfile()) return ".zeros-dev-" + dataDirSlug();
   const ch = channel();
   return ch === "stable" ? ".zeros" : `.zeros-${ch}`;
 }
@@ -188,7 +193,7 @@ export function zerosWorkspacesRoot(): string {
       ? "zeros"
       : `zeros-${ch}`;
   // Dev instances must not write worktrees into another instance's registry root.
-  const inst = ch === "dev" ? devInstanceSlug() : "";
+  const inst = dataDirSlug();
   const dir = inst ? `${base}-${inst}` : base;
   return path.join(homedir(), dir, "workspaces");
 }

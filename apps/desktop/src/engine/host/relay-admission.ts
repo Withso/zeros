@@ -94,9 +94,9 @@ export class HostRelayAdmission {
     const a = this.attempt;
     check(a && a.live() && a.confirmed && a.pairingId === pairingId);
     check(comparisonCode(a.request.transcript, pairingId) === code);
-    const { controllerName, controllerKey } = a.request;
+    const { controllerName, controllerKey, emptyGrant } = a.request;
     const grant = this.options.controllers.register({
-      ...input, displayName: controllerName, deviceKey: controllerKey,
+      ...input, displayName: controllerName, deviceKey: controllerKey, takesEmptyGrant: emptyGrant,
     }, registered => {
       check(this.attempt === a && a.live());
       this.assertGrant(registered);

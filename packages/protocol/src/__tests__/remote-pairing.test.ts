@@ -12,6 +12,7 @@ import {
   REMOTE_FIXTURE_VERSION,
   REMOTE_REFUSAL_FALLBACK_TEXT,
   REMOTE_SIGNATURE_CONTEXTS,
+  REMOTE_EMPTY_GRANT_VERSION,
   REMOTE_STRUCTURED_REFUSALS_VERSION,
   remoteComparisonCode,
   remoteHandshakeTranscript,
@@ -362,7 +363,8 @@ describe('remote controller signing needs a validated pin', () => {
 
 describe('remote version negotiation', () => {
   it('negotiates only versions this code implements, never one both sides merely offer', () => {
-    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION]);
+    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION, REMOTE_EMPTY_GRANT_VERSION]);
+    expect(REMOTE_EMPTY_GRANT_VERSION).toBe(5);
     expect(REMOTE_STRUCTURED_REFUSALS_VERSION).toBe(3);
     // What a version 2 controller shows for a refusal: fixed, and part of the version 3 contract.
     expect(REMOTE_REFUSAL_FALLBACK_TEXT).toBe('Edit was not granted for this turn.');
@@ -377,7 +379,7 @@ describe('remote version negotiation', () => {
   });
 
   it('settles on version 3 when both sides offer it, and on version 2 when either side offers only 2', () => {
-    const v3 = { ...identity, versions: REMOTE_DEVICE_KEY_VERSIONS };
+    const v3 = { ...identity, versions: [2, 3] };
     // New controller, new host.
     expect(issueRemoteChallenge(intro({ versions: [2, 3] }), v3, nonce(9), NOW)!.challenge).toMatchObject({ version: 3, hostVersions: [2, 3] });
     // Version 2 controller, new host.
@@ -393,6 +395,18 @@ describe('remote version negotiation', () => {
     expect(downgraded).not.toBe(honest);
     // The fixture version is still never a candidate.
     expect(issueRemoteChallenge(intro({ versions: [1] }), { ...identity, versions: [1, 2, 3] }, nonce(9), NOW)).toBeNull();
+  });
+});
+
+describe('grants that name no repository', () => {
+  it('are taken only from version 5, which either older side leaves unchosen', () => {
+    const current = { ...identity, versions: REMOTE_DEVICE_KEY_VERSIONS };
+    expect(negotiateDeviceKeyVersion(REMOTE_DEVICE_KEY_VERSIONS, REMOTE_DEVICE_KEY_VERSIONS)).toBe(REMOTE_EMPTY_GRANT_VERSION);
+    expect(issueRemoteChallenge(intro({ versions: [2, 3] }), current, nonce(9), NOW)!.challenge).toMatchObject({ version: 3, hostVersions: [2, 3, 5] });
+    const introduction = intro({ versions: [...REMOTE_DEVICE_KEY_VERSIONS] });
+    const older = issueRemoteChallenge(introduction, { ...identity, versions: [2, 3] }, nonce(9), NOW)!.challenge;
+    expect(older).toMatchObject({ version: 3, hostVersions: [2, 3] });
+    expect(acceptRemoteChallenge(introduction, older, pinned)).toMatchObject({ ok: true });
   });
 });
 

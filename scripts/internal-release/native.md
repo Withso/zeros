@@ -1,0 +1,74 @@
+# Disposable native host checks
+
+Only run these checks on designated test machines. Use a clean account without a previous `.local-zeros`, the checkout at the revision under test, frozen dependencies built for that OS, Git, the bootstrap verifier and the official standalone Node 24 distribution with its license. The test harness builds the signed releases. The consumer bootstrap uses bundled Node. The checks use their own test issuer, Git checkout and unlock phrase. They opt in to storing that test unlock key for the service, including private file storage on older Ubuntu systems.
+
+Each controller prints one JSON object and exits nonzero on a failed check or cleanup. Keep the controller outside any session being ended. A local process cannot survive its own OS reboot or desktop logout. The guest helper refuses to adopt an existing installation. Cleanup checks the run ID and installation identity before disabling the service, removing the stored key and deleting the test tree. If connectivity is lost, restore access to that same guest before cleaning up. The run-specific home directory is named `.batch-<id>`. The guest cleanup command is `node --import tsx scripts/internal-release/native-host.mjs cleanup <id>` in the original account.
+
+On failure, `step` identifies the controller phase. For a child failure, `exitCode` is the child status (null if unavailable) and `lastStep` is the last recognized checkpoint. Windows may also include a fixed error category. Share only the JSON summary. Raw test output can include local paths and identifiers.
+
+## Ubuntu
+
+**This requests a real reboot.** Run the controller from a separate machine. Provide a preconfigured SSH alias for an administrator with noninteractive sudo and a pinned host key, a different unprivileged disposable account with no sessions, the guest checkout and Node executable, and the expected guest machine ID. The guest needs systemd, loginctl, a writable user manager and the [Linux terminal prerequisites](../../apps/desktop/src/engine/host/terminal-proof.md). The checkout and builder must be available to the test user after reboot.
+
+```sh
+node scripts/internal-release/native-ubuntu.mjs --reboot-disposable-ubuntu "$ADMIN_ALIAS" "$TEST_USER" "$GUEST_REPO" "$GUEST_NODE" "$EXPECTED_MACHINE_ID"
+```
+
+The controller verifies the Ubuntu VM and machine ID, enables lingering only if needed and waits for a different kernel boot ID. It checks the registered unit from the admin session before running a program as the test user. It then checks the same host and profile on a different boot, pairs a test controller, reads a unique checkout file in the real terminal, upgrades to version 2 and exercises automatic rollback from a signed version 3 with a deliberate start failure. It restores the original lingering setting.
+
+## Mac
+
+Use an ordinary disposable GUI account on AC power with the login Keychain unlocked and a working LaunchAgent domain.
+
+```sh
+node scripts/internal-release/native-mac.mjs --disposable-mac
+```
+
+The local run checks the LaunchAgent, the host PID’s caffeinate process and power assertion, upgrade and rollback. It reports sign-in as unverified. To add a real session change, run the controller outside the GUI session and pass an absolute lab driver path as the final argument. The driver receives a verb and a random run ID. For `prepare`, `verify` and `cleanup` it runs `node --import tsx scripts/internal-release/native-host.mjs <verb> <id>` in the guest checkout under the GUI user and returns that command’s JSON. For `cycle` it must complete logout and login of that same disposable account and return JSON with `ok`, `beforeSession` and `afterSession` from actual OS session identifiers. The host must come up again with its original identity and a fresh boot ID.
+
+## Windows
+
+Use 64-bit Windows PowerShell as an administrator in a persistent controller session on a disposable Windows machine with ConPTY, Git for Windows and a checkout and runtime accessible to ordinary users. The controller account creates and removes the test user. Bootstrap, DPAPI, the scheduled task and all host operations run in the new standard account. The checkout may be read-only. Ensure the account can read the dependencies themselves, including the targets of any links. The runner uses a private temporary Vite cache and disables tsx caching.
+
+```powershell
+& .\scripts\internal-release\native-windows.ps1 -DisposableWindows -SessionDriver $AbsoluteLabDriver
+```
+
+The required interactive lab driver is external. It receives `-Action SignIn` or `-Action SignOut` and an in-memory `-Credential` PSCredential for the temporary account. It must finish within a bounded interval, throw on failure, leave the controller session running, and never persist or log credentials. The script checks for the actual user desktop, its disappearance, a second logon trigger, a new host boot and a connection to the original Relay room using the existing pairing. The standard user then updates the running service to version 2 and checks automatic rollback of a signed version 3 that refuses service startup. Each restart must preserve the host, profile, controller and workspace, with a fresh boot and a successful Relay read. A ten-minute limit after the second login covers both updates and cleanup. The test process stays in the controller session under the standard user's identity so its loopback Relay survives logout. A synthetic account uses the repository’s test issuer. No hosted preview or real provider is contacted. No autologon or machine login policy changes are made.
+
+## The installed app and two hosts through the staging Relay
+
+One signed-in installed app on a disposable Mac works on a Linux and a Windows host at the same time. The staging Relay answers for six minutes, so everything slow happens before it opens, and only two files per host cross machines while it is open. The device tells each host to restart and to revoke it through files in its own workspace.
+
+Every handover is a file in one folder per machine, readable and writable by its account alone (`0600`). Copy each one whole to the same name on the other machine and remove the original.
+
+| File | From | To | When |
+|---|---|---|---|
+| `sign-in-<name>.json` | host | whoever signs in: open `url`, enter `code` | before |
+| `account.json`, `role.json` | operator | Mac | before |
+| `invitation-<name>.json` | host | Mac | while Relay answers |
+| `code-<name>.json` | Mac | host | while Relay answers |
+
+**Each host** needs this checkout with its dependencies installed, Git, the official Node 24 distribution and, on Linux, the [terminal prerequisites](../../apps/desktop/src/engine/host/terminal-proof.md). Use an ordinary account whose Zeros login may reserve Relay rooms on that preview. `<name>` is `linux` or `windows`.
+
+```sh
+node --import tsx apps/desktop/electron/remote-hosts/__tests__/relay-journey-host.ts --name <name> --relay <staging origin> --preview <slot>/<lease> --handover <folder>
+```
+
+It builds, installs and initializes a host in a home of its own, installs OpenCode with a loopback model, writes the sign-in file and waits up to 40 minutes (`--wait-minutes`) for Relay. Its window starts with Relay's first answer and lasts 315 seconds (`--window-seconds`), because the Worker's own six minutes start before its deployment finishes. Progress goes to stderr, and one JSON summary with what is on disk goes to stdout.
+
+**The Mac** needs an app built with `ZEROS_CHANNEL=dev ZEROS_INTERNAL_RELAY_ORIGIN=<staging origin>` for that preview.
+
+```sh
+ZEROS_TEST_INSTALLED_APP='<Zeros Dev.app>' ZEROS_TEST_RELAY_HOSTS=linux,windows ZEROS_TEST_HANDOVER=<folder> pnpm test:git apps/desktop/electron/remote-hosts/__tests__/installed-desktop.test.ts --disable-console-intercept
+```
+
+Open Relay once the Mac says `ready for linux and windows` and both hosts say `wait for Relay`. Compare each `[relay-journey]` line's `files` with the same host's `disk.workspaces[0].files`: only `in-terminal.txt` is the host's alone.
+
+Each side ends by itself when Relay never answers, a host never pairs or the window closes, removes what it made and names the step it reached. A host stops 25 seconds before its window ends to free its Relay room. If it says `left to expire`, the room ends with the Worker's window.
+
+`ZEROS_TEST_RELAY_JOURNEY=1 pnpm test:git apps/desktop/electron/remote-hosts/__tests__/relay-journey.test.ts` rehearses all of it on Linux with two real hosts, the local Relay and the app's main service in place of its window. `ZEROS_JOURNEY_DELAY=45` adds that many seconds to every handover. `ZEROS_TEST_BWRAP=<file>` uses a private Bubblewrap.
+
+## Local fixture checks
+
+`node scripts/internal-release/check-native.mjs` checks argument refusal and the Mac driver contract. On an isolated Linux user with the terminal prerequisites add `--foreground` to exercise the signed direct host and terminal without enabling a service. Run `pnpm exec vitest run --config scripts/internal-release/native.config.mjs` on Linux to exercise the signed loopback Relay peer, resume and terminal. These fixture checks cannot establish boot or logon behavior.

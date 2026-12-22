@@ -13,3 +13,10 @@ export function acquireExclusiveLock(options: {
   changedMessage?: string;
 }): () => void;
 export function readRegularFile(file: string): string | null;
+/** Whether `file` is there and holds only what a power cut before this boot left of it. */
+export function leftByPowerCut(file: string): boolean;
+/** Whether `file` was last written before this boot. */
+export function writtenBeforeBoot(file: string): boolean;
+/** Whether a write failed because the disk is full, over quota or read-only. */
+export function diskRefused(error: unknown): boolean;
+export function lockOwnerState(file: string): "absent" | "live" | "unknown";

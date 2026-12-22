@@ -1164,17 +1164,17 @@ describe("an authorization change being revalidated", () => {
     expect(c.controller.status(HOST).connected).toBe(true);
   });
 
-  it("signs nothing for a challenge held across a revalidation, and sends no catch-up for a held resume answer", async () => {
-    for (const held of ["challenge", "resume"] as const) {
+  it("signs nothing for a challenge held across a revalidation, and sends no catch-up for a held snapshot", async () => {
+    for (const held of ["challenge", "snapshot"] as const) {
       const { service, c, sent, hold, carrier, events } = await setup();
       expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
-      if (held === "resume") {
-        // A first admission leaves a cursor, so the next one resumes.
+      if (held === "snapshot") {
+        // A lost connection first, so that this one follows a session that worked.
         expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
         const first = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
         first.session.close();
         await until(() => !c.controller.status(HOST).connected, "the first session to end");
-        hold.type = "resume";
+        hold.type = "snapshot";
       } else {
         hold.inbound = "challenge";
       }
