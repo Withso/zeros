@@ -73,6 +73,12 @@ export class RemoteTranscripts {
     return held.messages;
   }
 
+  /** What it last read of a chat, without asking. */
+  held(chatKey: string): AgentMessage[] | null {
+    const messages = this.chats.get(chatKey)?.messages;
+    return messages?.length ? messages : null;
+  }
+
   receive(hostId: string, received: RemoteChatEvent): void {
     const key = remoteScopedId({ hostId, workspaceId: received.workspaceId }, received.chatId);
     const chat = this.chats.get(key);
