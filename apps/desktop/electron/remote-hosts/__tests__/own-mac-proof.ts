@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
-import { packagedWriter, showMachines } from "./installed-own-mac";
+import { packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
 import { offlineOpenCode } from "./scripted-opencode-model";
 
 export function connectorPid(listing: string, parent: number, engine: string) {
@@ -136,11 +136,7 @@ function readLocal(data: string, chatId: string) {
   } finally { db.close(); }
 }
 
-export async function selectModel(page: Page, data: string, chatId: string) {
-  await page.locator("[data-composer-ask] [data-model-pill-label]:visible").click({ timeout });
-  const picker = page.locator("[data-model-picker-panel]");
-  await picker.getByPlaceholder("Search models").fill("Local Qwen", { timeout });
-  await picker.locator('[data-value="opencode:localtest/qwenlocal"]').click({ timeout });
+export async function storedWorkspace(data: string, chatId: string) {
   await until(() => {
     const row = readLocal(data, chatId);
     return row?.agent === "opencode" && row.model === "localtest/qwenlocal";
@@ -243,7 +239,7 @@ export async function runOwnMacProof(input: {
     stage("local");
     await local.click({ timeout });
     await dock.waitFor({ state: "hidden", timeout });
-    await page.locator(`[data-chat-id="${chatId}"]:visible`).first().waitFor({ timeout });
+    if (await visibleLocalChat(page) !== chatId) throw new Error("Different Local chat selected");
     await visibleOnce(page, model.reply);
     await visibleOnce(page, model.prompt);
     if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Unexpected delivery");

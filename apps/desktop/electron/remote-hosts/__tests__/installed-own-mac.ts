@@ -30,10 +30,23 @@ export async function showMachines(page: Page) {
   await page.getByRole("heading", { ...exact("Machines"), level: 1 }).waitFor(click);
 }
 
-export async function createPersonalChat(page: Page, root: string): Promise<string> {
+export async function visibleLocalChat(page: Page) {
+  const active = page.locator([
+    '[data-session-switcher] [data-session-crumb]:visible',
+    '[role="tab"][aria-selected="true"][data-chat-id]:visible',
+    '[data-pane-session-bar][data-focused="true"][data-chat-id]:visible',
+  ].join(", ")).last();
+  await active.waitFor(click);
+  const id = await active.getAttribute("data-session-crumb") ?? await active.getAttribute("data-chat-id");
+  if (!id) throw new Error("No Local chat selected");
+  return id;
+}
+
+export async function createPersonalChat(page: Page, root: string, stage: (name: string) => void = () => {}): Promise<string> {
   await rail(page).getByRole("button", exact("Create workspace")).click(click);
   const create = page.locator('main[aria-labelledby="create-workspace-title"]');
   await create.waitFor(click);
+  stage("chat-opened");
   const runOn = create.getByRole("button", exact("Run on"));
   if (await runOn.isVisible()) {
     await runOn.click(click);
@@ -53,13 +66,18 @@ export async function createPersonalChat(page: Page, root: string): Promise<stri
   if (await publish.getAttribute("aria-checked") !== "false") throw new Error("GitHub publishing is not off");
   await dialog.getByRole("button", exact("Create")).click(click);
   await dialog.waitFor({ state: "hidden", ...click });
+  await picker.filter({ hasText: "local-proof" }).waitFor(click);
   if ((await picker.innerText()).trim() !== "local-proof") throw new Error("Local project not selected");
+  stage("repository-made");
+  await create.locator("[data-model-pill-label]:visible").click(click);
+  const models = page.locator("[data-model-picker-panel]");
+  await models.getByPlaceholder("Search models").fill("Local Qwen", click);
+  await models.locator('[data-value="opencode:localtest/qwenlocal"]').click(click);
+  await models.waitFor({ state: "hidden", ...click });
   await create.getByRole("button", exact("Create")).click(click);
-  const tab = page.locator('[role="tab"][aria-selected="true"][data-chat-id]:visible, [data-pane-session-bar][data-focused="true"][data-chat-id]:visible').first();
-  await tab.waitFor(click);
-  const id = await tab.getAttribute("data-chat-id");
-  if (!id) throw new Error("No Local chat selected");
-  return id;
+  await page.locator('[data-workspace-tab][data-workspace-id][data-active="true"]:visible').first().waitFor(click);
+  stage("workspace-made");
+  return visibleLocalChat(page);
 }
 
 /** macOS lsof -Fpfa, including read-only observers of the same file. */

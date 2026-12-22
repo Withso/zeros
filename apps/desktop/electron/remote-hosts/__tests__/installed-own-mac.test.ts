@@ -2,7 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, it } from "vitest";
 import { assignedLaunch, createPersonalChat, ownMacSignIn, showMachines, soleWriter } from "./installed-own-mac";
 
-function windowActions(options: { staff?: boolean; remote?: boolean; publishing?: boolean } = {}) {
+function windowActions(options: { staff?: boolean; remote?: boolean; publishing?: boolean; crumb?: boolean } = {}) {
   const actions: string[] = [];
   let remote = !!options.remote, publishing = options.publishing ?? true;
   const item = (name: string): Locator => ({
@@ -14,12 +14,15 @@ function windowActions(options: { staff?: boolean; remote?: boolean; publishing?
       if (name === "Create a private GitHub repo") publishing = !publishing;
     },
     async getAttribute(key: string) {
-      if (key === "data-chat-id") return "existing-chat";
+      if (key === (options.crumb ? "data-session-crumb" : "data-chat-id") && (!options.crumb || name.includes("data-session-crumb"))) return "existing-chat";
       if (key === "aria-checked") return String(name === "Remote workspaces" ? remote : publishing);
       return null;
     },
     async fill(value: string) { actions.push(name + "=" + value); },
+    getByPlaceholder: (name: string) => item(name),
     first: () => item(name),
+    last: () => item(name),
+    filter: () => item(name),
     async waitFor() {},
     async isVisible() { return false; },
     async innerText() { return "local-proof"; },
@@ -49,7 +52,8 @@ it.each([true, false])("creates a Local project and chat without publishing when
   const { page, actions } = windowActions({ publishing });
   expect(await createPersonalChat(page, "/scratch")).toBe("existing-chat");
   expect(actions).toEqual(["Create workspace", "Choose project", "Start from scratch",
-    "Parent folder=/scratch", "Project name=local-proof", ...(publishing ? ["Create a private GitHub repo"] : []), "Create", "Create"]);
+    "Parent folder=/scratch", "Project name=local-proof", ...(publishing ? ["Create a private GitHub repo"] : []), "Create",
+    "[data-model-pill-label]:visible", "Search models=Local Qwen", '[data-value="opencode:localtest/qwenlocal"]', "Create"]);
 });
 
 it("needs one matching writer even when Local opens the same database twice", () => {
@@ -77,4 +81,9 @@ it("uses the preview account when handed over and still accepts a one-use assign
   expect(ownMacSignIn(assigned)).toBe("assignment");
   expect(ownMacSignIn({ ZEROS_TEST_HANDOVER: "/tests/handover" })).toBe("account");
   expect(ownMacSignIn({ ...assigned, ZEROS_TEST_HANDOVER: "/tests/handover" })).toBe("account");
+});
+
+it("recognizes a single session in the workspace header without a split pane or a chat tab", async () => {
+  const { page } = windowActions({ crumb: true });
+  expect(await createPersonalChat(page, "/scratch")).toBe("existing-chat");
 });

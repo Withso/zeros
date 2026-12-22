@@ -1,0 +1,77 @@
+import { lstatSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+
+const labels = new Set([
+  "Home", "Workspaces", "My workspaces", "Create workspace", "Create a workspace", "Customize", "Settings",
+  "Switch organization", "Close", "Back", "Next", "Skip", "Get started", "Sign in", "Continue", "Cancel",
+  "Create", "Create project", "Choose project", "Start from scratch", "Start from scratch Start a fresh repo",
+  "Open project", "Open GitHub project", "Browse", "Parent folder", "Project name", "This Mac", "Run on",
+  "Cloud", "Publish", "Open", "New tab", "New chat", "Session actions", "Show sidebar", "Hide sidebar",
+  "Configure", "Configure models", "Save models", "OpenCode", "Search models", "Agents", "Internal",
+  "Remote workspaces", "Machines", "Add machine", "Remote access", "Allow", "Connect", "Invitation",
+  "Send message", "Message", "Search", "Done", "Create a private GitHub repo?", "Initialize Git",
+]);
+const controls = [
+  ["data-session-crumb", "Active Local chat"], ["data-workspace-tab", "Local workspace"],
+  ["data-model-pill-label", "Model picker"], ["localtest/qwenlocal", "Local Qwen"],
+  ["data-remote-chat-dock", "Remote chat"], ["create-workspace-title", "Create a workspace"],
+  ["data-composer-ask", "Local composer"], ["data-app-rail", "App rail"],
+] as const;
+const known = new Set([
+  "GitHub publishing is not off", "Local project not selected", "No Local chat selected", "Different Local chat selected",
+  "Missing Local service owner", "The packaged engine is not the sole Local writer", "Step unavailable",
+  "Invitation unavailable", "Missing confirmation", "Pairing refused", "Duplicate message", "Expected a fresh profile",
+  "No packaged connector", "Unexpected delivery", "Connector replaced", "Writer changed",
+]);
+
+// Playwright's message can include the filled value, DOM fragments and a whole
+// call log. Only recognized literals and the first test source location leave here.
+export function describeFailure(error: unknown, buttons: string[], dialogs: string[]) {
+  const raw = error instanceof Error ? error : new Error();
+  const first = raw.message.split("\n")[0]!.trim();
+  const timeout = first.match(/^(?:locator\.[a-zA-Z]+: )?Timeout \d+ms exceeded\.$/)?.[0];
+  const waiting = raw.message.split("\n").find(line => line.includes("waiting for ")) ?? first;
+  const target = [...waiting.matchAll(/(?:name: |getByPlaceholder\()['"]([^'"]+)['"]/g)].at(-1)?.[1];
+  const fixed = (values: string[]) => [...new Set(values.filter(value => labels.has(value)))];
+  return {
+    type: /^(?:Error|TypeError|RangeError|TimeoutError|AssertionError|SqliteError|SyntaxError|TargetClosedError)$/.test(raw.name) ? raw.name : "Error",
+    source: raw.stack?.match(/(?:^|[\\/])((?:installed-own-mac|installed-desktop\.test|own-mac-proof)\.ts:\d+):\d+/m)?.[1] ?? "unknown",
+    message: known.has(first) ? first : timeout ?? (first.includes("strict mode violation") ? "More than one control matched" :
+      raw.name === "AssertionError" ? "Assertion failed" : "Action failed"),
+    control: target && labels.has(target) ? target : controls.find(([key]) => waiting.includes(key))?.[1] ??
+      (waiting.includes("getByRole('switch')") ? "Create a private GitHub repo" : "unknown"),
+    buttons: fixed(buttons), dialogs: fixed(dialogs),
+  };
+}
+
+export async function saveWindow(page: Page, folder?: string) {
+  if (!folder) return false;
+  try {
+    const stat = lstatSync(folder);
+    if (!stat.isDirectory() || stat.uid !== process.getuid!() || (stat.mode & 0o022)) return false;
+    const bytes = await page.screenshot({
+      timeout: 5000, animations: "disabled",
+      mask: [page.locator('input,textarea,[contenteditable=true],[data-session-crumb],[data-chat-id],[data-remote-chat-dock],.font-mono,[data-sonner-toast]')],
+      style: '[data-app-rail] img, [role="log"], [data-message-id], [data-workspace-tab], [data-session-switcher] { visibility: hidden !important }',
+    });
+    writeFileSync(join(folder, "own-mac-window.png"), bytes, { flag: "wx", mode: 0o600 });
+    return true;
+  } catch { return false; }
+}
+
+export async function reportOwnMacFailure(error: unknown, page: Page | undefined, folder?: string) {
+  const names = async (selector: string) => page?.locator(selector).evaluateAll(nodes => nodes.map(node => {
+    const label = node.getAttribute("aria-labelledby");
+    return (node.getAttribute("aria-label") || (label && node.ownerDocument.getElementById(label)?.textContent) ||
+      node.textContent || "").trim().replace(/\s+/g, " ");
+  })).catch(() => []) ?? [];
+  const [buttons, dialogs] = await Promise.all([
+    names('button:visible,[role=button]:visible'), names('[role=dialog]:visible,[role=alertdialog]:visible'),
+  ]);
+  const detail = describeFailure(error, buttons, dialogs);
+  const saved = page && await saveWindow(page, folder);
+  const picture = saved ? "own-mac-window.png saved privately for the operator to inspect and delete" : "unavailable";
+  process.stderr.write("\nzeros-own-mac-failure " + JSON.stringify({ ...detail, picture }) + "\n");
+  return new Error([detail.type, detail.message, detail.source, detail.control].join(" | "));
+}

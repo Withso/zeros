@@ -25,7 +25,8 @@ import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } fro
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { assignedLaunch, createPersonalChat, localChatStored, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
-import { chooseModel, localModel, runOwnMacProof, selectModel, type Model } from "./own-mac-proof";
+import { reportOwnMacFailure } from "./own-mac-diagnostics";
+import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
@@ -325,6 +326,8 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     XDG_DATA_HOME: join(root, "data"), XDG_CONFIG_HOME: join(root, "config"),
     XDG_CACHE_HOME: join(root, "cache"), XDG_STATE_HOME: join(root, "state"),
   });
+  const assignment = process.env.ZEROS_DEV_SESSION_ASSIGNMENT;
+  const pictureFolder = process.env.ZEROS_TEST_HANDOVER || (assignment && dirname(assignment));
   const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
   const workspaces = join(homedir(), `zeros-dev-_installed.${basename(root).toLowerCase()}`);
   try {
@@ -355,7 +358,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
-    if (ownMac) throw new Error("Installed Local preparation failed");
+    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder);
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
     step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
     throw error;
@@ -397,9 +400,10 @@ it.runIf(ownMac)("sends once through the installed Mac window and keeps Local af
       stage("model");
       await chooseModel(app.window);
       stage("chat");
-      const chatId = await createPersonalChat(app.window, root);
+      const chatId = await createPersonalChat(app.window, root, stage);
       await expect.poll(() => localChatStored(data, root, chatId), { timeout: 60_000 }).toBe(true);
-      const localWorkspace = await selectModel(app.window, data, chatId);
+      stage("chat-stored");
+      const localWorkspace = await storedWorkspace(data, chatId);
       await runOwnMacProof({ page: app.window, data, app: bundle, owner, login, chatId, localWorkspace, model, stage });
       stage("cleanup");
     }, model);
