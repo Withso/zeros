@@ -12,6 +12,7 @@ import { relayEndpoint, relayHeaders, type TestRelayTarget } from "../../../elec
 import { CliLoginEnded, CliLoginPending, runCliAccount, type CliAccountDependencies, type VerifiedCliAccount } from "../../cli-account";
 import { hiddenLine } from "../../cli-vault";
 import { RelayChildLink } from "../transport/relay-child";
+import { inviteMachine } from "./machine-invite";
 import { OWN_WORKSPACES_NOTICE } from "./approval-args";
 import { deviceSigner, generateDeviceKey } from "./device-keys";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
@@ -40,7 +41,7 @@ export const RELAY_HOST_USAGE = "Expected host start --relay <origin> --profile 
   "[--repository <id>=<folder>]... [--prepare <address>]... [--prepare-folder <folder>] [--grant <capability,...>] " +
   "[--own-workspaces] [--terminal] [--stored-unlock]";
 export const RELAY_REMOVE_USAGE = "Expected host remove-room --relay <origin> --profile <folder> --preview <slot>/<lease> [--stored-unlock]";
-export const RELAY_INVITE_USAGE = "Expected host invite --reentry --profile <folder>";
+export const RELAY_INVITE_USAGE = "Expected host invite [--profile <folder>] or host invite --reentry --profile <folder>";
 /** `host start --relay` ended because Relay no longer knows its room. Restarting it unchanged cannot help. */
 export const RELAY_ROOM_GONE_EXIT = SERVICE_EXIT.relayRoomGone;
 const ROOM_FILE = "relay-room";
@@ -624,9 +625,12 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
  * the room was registered again. It cannot pair a new device, so the host asks
  * no one to approve it.
  */
-export async function inviteRelayDevice(args: readonly string[], deps: Pick<RelayHostDeps, "out" | "err"> = {}): Promise<number> {
+export async function inviteRelayDevice(args: readonly string[], deps: Pick<RelayHostDeps, "out" | "err"> & { prompt?: (question: string) => Promise<string> } = {}): Promise<number> {
   const out = deps.out ?? console.log, err = deps.err ?? console.error;
   const at = args.indexOf("--profile"), root = args[at + 1];
+  if ((args.length === 0 || (args.length === 2 && at === 0 && root && isAbsolute(root))) &&
+      (deps.prompt || (process.stdin.isTTY && process.stdout.isTTY)))
+    return inviteMachine(root, { out, err, prompt: deps.prompt });
   if (args.length !== 3 || !args.includes("--reentry") || at < 0 || !root || !isAbsolute(root)) { err(RELAY_INVITE_USAGE); return 2; }
   try {
     const reply = await callHostAdmin(root, { op: "relay.invite", mode: "reentry" });

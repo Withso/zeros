@@ -338,3 +338,14 @@ it("deletes a suspended proof on deadline even if the person leaves Machines clo
     expect(next.pendingRelayPairings()).toEqual([]);
   } finally { vi.useRealTimers(); }
 });
+
+it("delivers Cancel after confirmation so the host can stop asking its owner", async () => {
+  const c = await setup();
+  const stop = new AbortController();
+  const pairing = c.controller.pairRelay({ ...c.input, signal: stop.signal });
+  await c.confirm();
+  stop.abort();
+  expect(await pairing).toMatchObject({ ok: false, reason: "cancelled" });
+  await expect.poll(() => c.authority.review()).toBeUndefined();
+  expect(c.controller.pendingRelayPairings()).toEqual([]);
+});

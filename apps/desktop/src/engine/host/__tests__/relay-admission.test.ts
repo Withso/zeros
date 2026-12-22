@@ -25,7 +25,7 @@ const passOf = (answer: { pass: Pass } | { current: true }) => {
   return answer.pass;
 };
 
-function fixture() {
+function fixture(directory?: NonNullable<ConstructorParameters<typeof HostControllers>[2]>["directory"]) {
   const folder = mkdtempSync(path.join(os.tmpdir(), "relay-"));
   const file = path.join(folder, "host.db");
   const clock = { time: Date.now() };
@@ -46,7 +46,7 @@ function fixture() {
   const start = () => {
     const bootId = randomUUID();
     const db = openHostStateDb(file, { bootId, now });
-    const controllers = new HostControllers(db, id, { now });
+    const controllers = new HostControllers(db, id, { now, directory });
     const auth = new HostRelayAdmission({
       enabled: true, db, controllers, signer: host, invitationKey, host: { ...pin, bootId }, broker, roomId: room.roomId, now,
     });
@@ -172,6 +172,30 @@ it("preserves only the claim and deadline across restart, requires a new confirm
   expect(() => requestPair(inv, key)).toThrow("no-challenge");
   await current.auth.flush();
   expect(revoked).toContain(inv.pass.passId);
+});
+
+it("does not deliver project names lost while a Relay reply was in flight in the same grant epoch", async () => {
+  let listed = true;
+  const machine = randomUUID();
+  const { current, invite, requestPair, admit, broker } = fixture(() => ({
+    acceptsOrganization: id => id === machine, organizationProjects: (): Record<string, "read"[]> => listed ? { web: ["read"] } : {},
+  }));
+  const key = device();
+  const grant = current.controllers.register({ repositories: {}, organizationMachine: machine, takesEmptyGrant: true,
+    deviceKey: key.publicKey, displayName: "Mac" });
+  const c = requestPair(await invite("reentry"), key);
+  const issue = broker.issue;
+  broker.issue = async (...args) => { listed = false; return issue(...args); };
+  const result = await c.authenticate();
+  result.current();
+  const body = c.verify(result.reply);
+  if (body.type !== "pair-verdict") throw Error("no verdict");
+  expect(body.grant).toEqual({ grantEpoch: 1, repositories: {} });
+  listed = true;
+  broker.issue = issue;
+  const next = await admit(body.session, key, grant.controllerId).authenticate();
+  listed = false;
+  expect(() => next.current()).toThrow();
 });
 
 it("resumes a registered SSH device, renews via reentry without a session and refuses a different key", async () => {

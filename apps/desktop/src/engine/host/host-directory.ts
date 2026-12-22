@@ -99,6 +99,18 @@ export class HostDirectory implements HostAccessDirectory {
     return this.listed.has(this.deps.devices.deviceKey(controllerId) ?? "") ? "not-a-member" : "device-not-listed";
   }
 
+  acceptsOrganization(machineId: string): boolean {
+    return this.held?.machine.kind === "organization" && this.machineId === machineId && this.age.within(this.held.maxAgeMs);
+  }
+
+  organizationProjects(controllerId: string) {
+    if (this.held?.machine.kind !== "organization" || this.refusal(controllerId)) return {};
+    return Object.fromEntries([...this.store.placed().keys()].flatMap(id => {
+      const member = this.member(controllerId, id);
+      return member ? [[id, [...member.capabilities]]] : [];
+    }));
+  }
+
   member(controllerId: string, repositoryId: string): HostMember | undefined {
     const person = this.person(controllerId);
     if (person && this.held?.machine.kind === "personal")
