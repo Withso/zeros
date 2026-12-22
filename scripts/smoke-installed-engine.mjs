@@ -206,6 +206,17 @@ async function smoke(bundle) {
     return app.firstWindow({ timeout: 60_000 });
   }
 
+  /** The person's answer to the quit dialog; null when it must not appear. */
+  async function answerQuit(button) {
+    await bounded(app.evaluate(({ dialog }, wanted) => {
+      dialog.showMessageBox = async (...args) => {
+        const response = args.at(-1).buttons.indexOf(wanted);
+        if (response < 0) throw new Error("Unexpected quit dialog");
+        return { response, checkboxChecked: false };
+      };
+    }, button));
+  }
+
   async function quit() {
     const child = app.process();
     const exited = new Promise(resolve => child.once("exit", resolve));
@@ -275,12 +286,7 @@ async function smoke(bundle) {
     ]));
     assert.deepEqual(await windowOwner(next), live);
     console.log("[installed] first quit asks, then quit and reattach");
-    await bounded(app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async (...args) => {
-        const { buttons } = args.at(-1);
-        return { response: buttons.indexOf("Keep Running"), checkboxChecked: false };
-      };
-    }));
+    await answerQuit("Keep Running");
     await quit();
     assert.deepEqual(await owner(live.port), live);
     assert.deepEqual(await windowOwner(await launch()), live);
@@ -294,17 +300,27 @@ async function smoke(bundle) {
     await stop();
     assert.deepEqual(storedWorkspace(fixture), snapshot);
     console.log("[installed] stop the engine with the app when that choice is remembered");
-    const quitWith = async choice => {
+    const quitWhileWorking = async button => {
       const win = await launch();
       const live = await windowOwner(win);
-      await bounded(win.evaluate(value => globalThis.__ZEROS_NATIVE__.invoke("app_setting_set", { key: "engineAfterQuit", value }), choice));
+      await answerQuit(button);
+      await bounded(win.evaluate(() => globalThis.__ZEROS_NATIVE__.invoke("quit_confirm_report", { working: 1 })));
       await quit();
       return live;
     };
-    await quitWith("stop");
-    assert(!existsSync(lockFile) && command("status") === "Engine stopped");
-    assert.deepEqual(storedWorkspace(fixture), snapshot);
-    const kept = await quitWith("keep");
+    const stoppedWithApp = () => {
+      assert(!existsSync(lockFile));
+      assert.equal(command("status"), "Engine stopped");
+      assert.deepEqual(storedWorkspace(fixture), snapshot);
+    };
+    await quitWhileWorking("Stop and Quit");
+    stoppedWithApp();
+    // Nothing is running, so this quit follows that answer without asking.
+    await windowOwner(await launch());
+    await answerQuit(null);
+    await quit();
+    stoppedWithApp();
+    const kept = await quitWhileWorking("Keep Running");
     assert.deepEqual(await owner(kept.port), kept);
     await stop();
     console.log("[installed] start with CLI and attach the signed app");
