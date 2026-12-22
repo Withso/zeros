@@ -1,13 +1,12 @@
 import { z } from "zod";
-import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
-import type { SessionNotification } from "@zeros/protocol/agent-events";
-import { answersRemoteSearch, RemoteMessageSearchParamsSchema, remoteTranscriptPrefix, type RemoteAgentUpdate, type RemoteMessageSearchResult } from "@zeros/protocol/remote-agents";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { answersRemoteSearch, RemoteMessageSearchParamsSchema, remoteTranscriptPrefix, type RemoteMessageSearchResult } from "@zeros/protocol/remote-agents";
 import { fileMediaType } from "@zeros/protocol/file-media";
 import { parseRemoteScopedId, remoteScopedId, remoteWorkspaceKey, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import { base64Bytes, MAX_TRANSFER_BYTES } from "../../../../shared/remote-checkout-contract";
-import type { RemoteTranscriptEntry } from "./remote-host-stream";
 import { RemoteRefusedError, remoteTooLargeError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import type { RemoteWireRecord } from "./remote-router";
+import { olderMessages, type RemoteTranscripts } from "./remote-transcripts";
 
 /** What the shared panels ask a workspace runtime, answered with what a host offers. A request only partly answerable is refused as a whole. */
 
@@ -18,14 +17,13 @@ export interface PanelHost {
   bindingGeneration(): Promise<number>;
   /** The names this window knows the host's shells by. */
   terminals(terminalIds: string[]): Promise<{ sessionId: string; exited?: true }[]>;
+  transcripts: Pick<RemoteTranscripts, "latest">;
 }
 
 const PAGE = 200;
 const FILE_LIMIT = 20_000;
 /** Pages asked for at once. */
 const PAGES = 4;
-/** How far back one transcript page goes to find the prompt its first turn began with. */
-const TURN_PAGES = 10;
 
 const id = z.string();
 const flag = z.boolean().optional();
@@ -75,8 +73,8 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   "git.changeLineCounts": host => host.read("git.changeLineCounts"),
   "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed }),
   "git.diff": (host, { filePath }) => diff(host, filePath),
-  "messages.window": async (host, { chatId }) => ({ messages: await transcript(host, chatIn(host, chatId)) }),
-  "messages.windowOlder": async (host, { chatId, beforeMsgId }) => ({ messages: await transcript(host, chatIn(host, chatId), beforeMsgId) }),
+  "messages.window": async (host, { chatId }) => ({ messages: (await host.transcripts.latest(host, chatIn(host, chatId))).map(keptRow) }),
+  "messages.windowOlder": async (host, { chatId, beforeMsgId }) => ({ messages: (await olderMessages(host, chatIn(host, chatId), beforeMsgId)).map(storedRow) }),
   "messages.search": (host, params) => search(host, params),
 };
 
@@ -173,67 +171,9 @@ function chatIn({ target }: PanelHost, key: string): string {
 }
 
 const storedRow = (message: AgentMessage) => ({ msgId: message.id, kind: message.kind, createdAt: message.createdAt, payload: JSON.stringify(message) });
-
-/** Goes back to the prompt its first turn began with, so that a row keeps its id and its whole content on every page. */
-async function transcript(host: PanelHost, chatId: string, beforeMsgId?: string) {
-  const prefix = remoteTranscriptPrefix(host.target.hostId, host.target.workspaceId, await host.bindingGeneration(), chatId);
-  let before: number | undefined;
-  if (beforeMsgId !== undefined) {
-    before = beforeMsgId.startsWith(prefix) && /^[1-9]\d{0,15}$/.test(beforeMsgId.slice(prefix.length)) ? Number(beforeMsgId.slice(prefix.length)) : undefined;
-    if (before === undefined) throw new RemoteRefusedError("stale-cursor");
-    if (before === 1) return [];
-  }
-  let entries: RemoteTranscriptEntry[] = [];
-  for (let page = 0; page < TURN_PAGES; page += 1) {
-    const window = await host.read<{ chatId: string; entries: RemoteTranscriptEntry[]; hasOlder: boolean }>("messages.window", {
-      chatId, limit: PAGE, ...(before === undefined ? {} : { before }),
-    });
-    if (window.chatId !== chatId) throw new RemoteRefusedError("invalid-response");
-    entries = [...window.entries, ...entries];
-    before = entries[0]?.seq;
-    if (!window.hasOlder || !window.entries.length || entries[0]!.kind === "user") break;
-  }
-  return messagesOf(entries, prefix).map(storedRow);
-}
-
-/** Folded by the same code as a Local chat's updates. */
-export function messagesOf(entries: readonly RemoteTranscriptEntry[], prefix: string): AgentMessage[] {
-  let messages: AgentMessage[] = [];
-  for (const entry of entries) {
-    const at = entry.recordedAt;
-    const row = { id: prefix + entry.seq, turnId: entry.turnId, createdAt: at };
-    if (entry.kind === "user") messages = [...messages, { ...row, kind: "text", role: "user", text: entry.text }];
-    else if (entry.kind === "gap") messages = [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
-    else if (entry.kind === "text" || entry.kind === "update") {
-      const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
-      const before = messages;
-      messages = applyUpdate(before, { turnId: entry.turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
-        if (message === before[index]) return message;
-        return index < before.length ? { ...message, updatedAt: at } : { ...message, ...row };
-      });
-    }
-  }
-  return messages;
-}
-
-function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
-  switch (update.sessionUpdate) {
-    case "agent_message_chunk":
-    case "agent_thought_chunk": {
-      const { text, ...rest } = update;
-      return { ...rest, content: { type: "text", text } };
-    }
-    case "tool_call":
-    case "tool_call_update": {
-      const { todos, content, ...rest } = update;
-      return {
-        ...rest, at, ...(todos && { rawInput: { todos } }),
-        ...(content && { content: content.map(item => item.type === "text" ? { type: "content", content: item } : item) }),
-      };
-    }
-    default: return update;
-  }
-}
+const rows = new WeakMap<AgentMessage, ReturnType<typeof storedRow>>();
+/** A long chat is asked for again and again while its turn runs, and only its last messages change. */
+const keptRow = (message: AgentMessage) => rows.get(message) ?? rows.set(message, storedRow(message)).get(message)!;
 
 async function search(host: PanelHost, { folder, query, limit }: Params<"messages.search">) {
   if (folder !== remoteWorkspaceKey(host.target)) throw remoteUnavailableError();

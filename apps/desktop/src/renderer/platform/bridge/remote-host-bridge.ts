@@ -18,6 +18,7 @@ import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
+import { RemoteTranscripts, type RemoteTurnEvent } from "./remote-transcripts";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
 import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
@@ -33,8 +34,8 @@ import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRec
  * dropped. An operation's or answer's outcome is still handed back then,
  * since it happened on the host, but only the outcome: whatever content it
  * carried (a created workspace's id to open) is dropped. A read whose host
- * grant lapsed by the time it lands is refused. Replies are never cached:
- * the next read goes to the host again.
+ * grant lapsed by the time it lands is refused. Replies are never cached,
+ * except a chat's transcript while its events keep it current.
  */
 
 /** A paired host as main reports it (see electron/remote-hosts/service.ts). */
@@ -61,9 +62,6 @@ export type RemoteHostsMessage =
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
-
-/** What the stream has already checked of each event. */
-type RemoteTurnEvent = { workspaceId: string; chatId: string; kind: string };
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
 
@@ -110,7 +108,7 @@ export interface RemoteHostBridgeDeps {
   now?: () => number;
 }
 
-/** While a turn runs, its chat is read again at most this often. */
+/** While a turn runs, its chat is shown again at most this often. */
 const TURN_REREAD_MS = 1_000;
 
 /**
@@ -283,6 +281,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
 
   readonly terminals = new RemoteTerminals(this);
+  private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
@@ -298,7 +297,7 @@ export class RemoteHostBridge implements RemoteRouter {
     if (!this.live() || !this.hosts.has(hostId)) return;
     const { content, outcome } = applyRemoteStream(this.streams.get(hostId) ?? null, message);
     if (outcome.kind === "resync") {
-      this.streams.delete(hostId);
+      this.unfollow(hostId);
       if (this.recovering.has(hostId)) return;
       // Main may still be publishing Connect. It waits for that attempt and never dials a disconnected host.
       const pending = this.deps.commands.resync(hostId).catch(() => {}).finally(() => {
@@ -309,9 +308,20 @@ export class RemoteHostBridge implements RemoteRouter {
       this.streams.set(hostId, content);
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
-      if (message.kind === "sync") this.reread(hostId);
-      else this.changed(hostId, message.event as RemoteTurnEvent);
+      if (message.kind === "sync") {
+        if (message.mode === "resynced") this.transcripts.forget(hostId);
+        this.reread(hostId);
+      } else {
+        const event = message.event as RemoteTurnEvent;
+        this.transcripts.receive(hostId, event);
+        this.changed(hostId, event);
+      }
     }
+  }
+
+  private unfollow(hostId: string): void {
+    this.streams.delete(hostId);
+    this.transcripts.forget(hostId);
   }
 
   private changed(hostId: string, { workspaceId, chatId, kind }: RemoteTurnEvent): void {
@@ -354,7 +364,7 @@ export class RemoteHostBridge implements RemoteRouter {
       for (const held of this.connections.values()) if (held.hostId === hostId) held.connection.close();
       // Main delivers the initial sync before announcing the connected session.
       if (before && !before.connected && after?.connected && before.pairing === after.pairing && before.carrier === after.carrier) continue;
-      this.streams.delete(hostId);
+      this.unfollow(hostId);
       this.recovering.delete(hostId);
     }
     this.enabled = message.enabled;
@@ -371,6 +381,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.enabled = false;
     this.hosts = new Map();
     this.streams.clear();
+    this.transcripts.forget();
     this.recovering.clear();
     for (const held of this.connections.values()) held.connection.close();
     this.connections.clear();
@@ -483,6 +494,7 @@ export class RemoteHostBridge implements RemoteRouter {
       read: async <T>(operation: string, params?: Record<string, unknown>) =>
         (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T,
       terminals: ids => this.terminals.named(target, ids),
+      transcripts: this.transcripts,
       bindingGeneration: async () => {
         const scope = await this.connection(target).scope();
         if ("reason" in scope) throw new RemoteRefusedError(scope.reason);
