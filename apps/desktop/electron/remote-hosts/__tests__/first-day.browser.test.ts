@@ -463,7 +463,9 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     const elsewhere = page.locator("main[aria-labelledby=create-workspace-title]:not([data-remote-create])");
     for (const end = Date.now() + 20_000; !await sent.isVisible() && !await open.isVisible(); await page.waitForTimeout(50)) {
       if (await elsewhere.isVisible()) throw new Error("Create is set to another place, without the text");
-      if (await create.isVisible() && !await prompt.inputValue().catch(() => TEXT) && !await open.isVisible() && await create.isVisible()) throw new Error("Create lost the text");
+      const empty = async () => await create.isVisible() && await prompt.inputValue({ timeout: 500 }).catch(() => TEXT) === "" && !await open.isVisible();
+      // A toast takes a moment to be drawn.
+      if (await empty() && (await page.waitForTimeout(400), await empty())) throw new Error("Create lost the text");
       if (Date.now() > end) throw new Error("It never went on");
     }
     if (!await sent.isVisible()) await open.click();

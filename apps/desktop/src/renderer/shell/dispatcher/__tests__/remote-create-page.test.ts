@@ -94,6 +94,21 @@ it("makes the workspace and its chat, gives the first message to that chat's que
   expect(createDrafts.size()).toBe(0);
 });
 
+it("stays busy with its text until the new workspace is on screen", async () => {
+  let opened!: () => void;
+  h.open.mockImplementationOnce(() => new Promise<boolean>(resolve => { opened = () => resolve(true); }));
+  await show();
+  await write("Fix the menu");
+  await click("Create");
+  expect(c.saved).toHaveLength(1);
+  expect([prompt().value, prompt().readOnly]).toEqual(["Fix the menu", true]);
+  await click("Create");
+  expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
+  opened();
+  await settle();
+  expect(createDrafts.size()).toBe(0);
+});
+
 it("sends the first message with the mode shown, and keeps it for the chat", async () => {
   await show();
   await click("Permission mode: Default").catch(async () => click([...document.querySelectorAll("button")].find(element => /default/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!));

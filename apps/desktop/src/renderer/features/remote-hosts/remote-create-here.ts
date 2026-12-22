@@ -174,11 +174,12 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
     } catch { /* It waits in the chat's message box instead. */ }
     if (!saved) bridge.queues.drafts.set(chatKey, text);
   }
-  if (createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
   const here = shown === remoteDraftKey(scope);
+  // Create holds its text until the workspace takes its place.
+  if (here) await openRemoteWorkspace(chatKey).catch(() => false);
+  if (createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
   creates.abandon(scope);
   toast.dismiss(toastOf(flow));
   changed();
-  if (here) return void openRemoteWorkspace(chatKey);
-  toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(chatKey) } });
+  if (!here) toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(chatKey) } });
 }
