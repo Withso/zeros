@@ -2573,6 +2573,34 @@ describe("shared host turns", () => {
       run, send, stop, steer, start, prompts, finish, answer };
   }
 
+  it.each([false, true])("starts the waiting message immediately after compaction, failure=%s", async failure => {
+    const host = await sharedChat(undefined, false);
+    host.finish();
+    await flush();
+    const gate = deferred();
+    const params = { chatId: host.chatId, turnId: host.turnId };
+    let compacting = false;
+    Object.assign(host.port, { sessionCommand: async () => {
+      compacting = true;
+      await gate.promise;
+      compacting = false;
+      if (failure) throw new Error("interrupted");
+      return { ...params, started: true };
+    } });
+    const compact = host.run(request("AGENT_COMPACT", host.destination, params));
+    await flush();
+    expect(compacting).toBe(true);
+    host.start.mockResolvedValueOnce(false);
+    await host.run(host.send(me, "after"));
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    gate.release();
+    expect((await compact).ok).toBe(!failure);
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+    expect(host.port.provider.invocations).toBe(2);
+  });
+
   it.each([true, false])("pauses before Stop and keeps follow-ups behind the stopper's send, enrolled=%s", async enrolled => {
     const host = await sharedChat(undefined, enrolled);
     const next = host.send(other, "next");

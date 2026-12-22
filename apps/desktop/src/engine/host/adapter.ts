@@ -2252,7 +2252,10 @@ export class HostAdapter {
       if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK") {
         const command = { operation, params } as SessionCommand;
         const value = await this.deps.port.sessionCommand!(native, session.controllerId, command, authorize)
-          .catch(() => { throw new OutcomeUnknown(); });
+          .catch(() => { throw new OutcomeUnknown(); })
+          .finally(() => {
+            if (operation === "AGENT_COMPACT") this.prompts?.recheck();
+          });
         if (!value) throw new HostFailure("turn-not-owned");
         const response = sessionResponses[operation].safeParse(value);
         if (!response.success) throw new OutcomeUnknown();
