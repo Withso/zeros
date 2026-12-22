@@ -41,6 +41,23 @@ export function OfflineChatsGroup({ enabled, onChange, busy, saved, prohibited =
   );
 }
 
+export function StopSavingChats({ count, onAnswer }: { count: number; onAnswer(stop: boolean): void }) {
+  return (
+    <Dialog open onOpenChange={open => { if (!open) onAnswer(false); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Stop saving chats?</DialogTitle>
+          <DialogDescription>This deletes the {count === 1 ? "chat" : `${count} chats`} saved on this Mac. The chats on your machines stay.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="secondary" onClick={() => onAnswer(false)}>Cancel</Button>
+          <Button variant="destructive" onClick={() => onAnswer(true)}>Delete</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function MachinePermissionDialog({ request, onAnswer }: {
   request: { kind: "untracked" } | { kind: "terminal"; device: string };
   onAnswer(allow: boolean): void;
