@@ -38,7 +38,7 @@ export const promptQueueKey = ({ workspaceId, chatId, target }: PromptChat) =>
   JSON.stringify([workspaceId, target.bindingGeneration, target.repositoryId, target.nativeWorkspaceId, chatId]);
 type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
 type QueueHooks = {
-  allowed(message: HostPrompt): boolean;
+  allowed(message: HostPrompt): boolean | "waiting";
   start(message: RunningPrompt): Promise<boolean>;
   interrupted(message: RunningPrompt): void;
   publish(change: Change): void;
@@ -112,7 +112,7 @@ export class HostPromptQueue {
     const { workspaceId, chatId, target, sender } = message;
     const chat = this.chats.get(promptQueueKey(message)) ?? { workspaceId, chatId, target, waiting: [] };
     const first = chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
-    if (chat.waiting.length >= 32 && chat.active) return null;
+    if (chat.waiting.length >= 32 && (chat.active || this.hooks.allowed(chat.waiting[0]!) === "waiting")) return null;
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
     const result = this.advance({ ...chat, waiting, pause: undefined }, [], message);
     if (result.active?.sender.operationId === sender.operationId)
@@ -169,6 +169,9 @@ export class HostPromptQueue {
       }
       if (chat.active && this.finishing.has(chat.active.turnId))
         this.finish(chat.active, this.finishing.get(chat.active.turnId));
+      const current = this.chats.get(promptQueueKey(chat));
+      if (current && !current.active && !current.pause && current.waiting.length &&
+          this.hooks.allowed(current.waiting[0]!) !== "waiting") this.advance(current);
     }
   }
 
@@ -198,8 +201,11 @@ export class HostPromptQueue {
     if (!this.closed && !chat.active && !chat.pause) {
       const waiting = [...chat.waiting];
       while (waiting.length) {
-        const message = waiting.shift()!;
-        if (!this.revoked.has(message.sender.operationId) && this.hooks.allowed(message)) {
+        const message = waiting[0]!;
+        const allowed = !this.revoked.has(message.sender.operationId) && this.hooks.allowed(message);
+        if (allowed === "waiting") break;
+        waiting.shift();
+        if (allowed) {
           started = { ...message, turnId: this.hooks.newId() };
           changes.push({ message, state: "running", turnId: started.turnId });
           break;

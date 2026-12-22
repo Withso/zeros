@@ -1,5 +1,5 @@
 import { hostGitActor, sameGitActor, type HostGitActor } from "./git-actor";
-import { REMOTE_AUTHORITY_REFUSALS, type RemoteQueueEventSchema, type RemoteMessageEventSchema } from "@zeros/protocol/remote-authority";
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
@@ -321,7 +321,7 @@ export interface HostAdapterDeps {
   profileId: string;
   /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
-  access?: HostAccessDirectory;
+  access?: HostAccessDirectory & { refusal?(controllerId: string): RemoteAuthorityRefusal | null };
   promptStore?: HostPromptStore;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
@@ -404,6 +404,7 @@ type Turn = {
   bindingGeneration: number;
   sender: HostSender;
   queued?: RunningPrompt;
+  interrupted?: boolean;
   grantEpoch: number;
   /** The receipt of the operation that started the turn. */
   operationId: string;
@@ -502,7 +503,7 @@ export class HostAdapter {
       pauseChanged: ({ workspaceId, chatId, target }, paused) => this.deps.publish?.({
         hostId: deps.hostId, profileId: deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
       }, { kind: "queue", workspaceId, chatId, paused }, { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: 0 }),
-      allowed: message => this.promptAllowed(message),
+      allowed: message => this.directoryPending(message.sender.controllerId) ? "waiting" : this.promptAllowed(message),
       start: async message => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
           this.originalPrincipal(message), message.workspaceId, "run-agent", message);
@@ -537,6 +538,11 @@ export class HostAdapter {
     } catch {
       return false;
     }
+  }
+
+  private directoryPending(controllerId: string) {
+    const reason = this.deps.access?.refusal?.(controllerId);
+    return reason === "directory-required" || reason === "directory-expired" || reason === "device-not-listed";
   }
 
   private promptAllowed(message: HostPrompt): boolean {
@@ -867,6 +873,8 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
+    if (event.kind === "done" && (turn.interrupted || this.directoryPending(turn.sender.controllerId)))
+      event = { ...event, stopReason: "interrupted" };
     // Completion can arrive during start. Drop any pending asks now, but
     // release the chat only after the buffered transcript has been flushed.
     if (event.kind === "done") this.forgetTurn(turn.turnId, !this.starting.has(turn.turnId));
@@ -1143,7 +1151,7 @@ export class HostAdapter {
       controllerId: turn.sender.controllerId, grantEpoch: turn.grantEpoch };
     const target: WorkspaceTarget = { kind: "workspace", repositoryId: turn.repositoryId,
       nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration };
-    return this.accountCurrent(turn.sender, turn.repositoryId) &&
+    return !this.directoryPending(turn.sender.controllerId) && this.accountCurrent(turn.sender, turn.repositoryId) &&
       this.finalCheck(origin, "run-agent", target, turn.workspaceId).ok && this.finalCheck(origin, "read", target, turn.workspaceId).ok;
   }
 
@@ -1180,8 +1188,10 @@ export class HostAdapter {
     this.prompts?.recheck();
     for (const turn of [...this.turns.values()]) {
       if (controllerId !== undefined && turn.sender.controllerId !== controllerId) continue;
-      if (!this.turnAuthorized(turn))
+      if (!this.turnAuthorized(turn)) {
+        if (this.directoryPending(turn.sender.controllerId)) turn.interrupted = true;
         await this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId);
+      }
     }
   }
 
@@ -1876,7 +1886,9 @@ export class HostAdapter {
       const chat = { workspaceId, chatId, target };
       if (operation === "AGENT_RESUME_QUEUE") return { resumed: this.prompts.resume(chat) };
       const binding = this.visibleBinding(session, workspaceId);
-      const owner = !!binding && !!sender.accountId && this.deps.access?.sharing(binding)?.ownerId === sender.accountId;
+      const sharing = binding && this.deps.access?.sharing(binding);
+      const owner = !!sender.accountId && !!sharing &&
+        ("owner" in sharing ? sharing.owner : sharing.ownerId) === sender.accountId;
       const removed = this.prompts.remove(chat, (params as { operationId: string }).operationId, sender, owner);
       if (removed === "denied") throw new HostFailure("turn-not-owned");
       return { removed };

@@ -2718,6 +2718,40 @@ describe("shared host turns", () => {
     expect((commit.mock.calls[0]![3] as () => boolean)()).toBe(false);
   });
 
+  it("interrupts on directory expiry, holds the backlog, then rechecks it when the directory returns", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "revoked while offline"));
+    await host.run(host.send(second, "eligible"));
+    let expired = true;
+    Object.assign(host.directory, { refusal: () => expired ? "directory-expired" : null });
+    await host.adapter.endTurnsWithoutAccess();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "done", turnId: host.turnId, stopReason: "interrupted",
+    }));
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_prompt_queue WHERE turn_id IS NULL").get()).toEqual({ n: 2 });
+    host.accounts.delete(OTHER);
+    expired = false;
+    await host.adapter.expirePending();
+    await flush();
+    expect(host.prompts()).toEqual(["first", "eligible"]);
+  });
+
+  it("preserves an away pause even if the directory returns before anyone resumes", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "old"));
+    clock.now += 86_400_000;
+    let offline = true;
+    Object.assign(host.directory, { refusal: () => offline ? "directory-required" : null });
+    await host.adapter.expirePending();
+    await flush();
+    offline = false;
+    await host.adapter.expirePending();
+    expect(await queueOf(host)).toMatchObject({ paused: { reason: "away" }, waiting: [{ text: "old" }] });
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
   it("records and publishes the authenticated sender for a started prompt", async () => {
     const host = await sharedChat();
     const { workspaceId, chatId, turnId } = host;
