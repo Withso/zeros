@@ -321,6 +321,16 @@ describe("what a device is told", () => {
     expect((await arun.access(mine)).accessRevision).toBe(before);
   });
 
+  it("hears how long it may now keep working each time the host proved its list again, though nothing changed", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const arun = await connect(host, "arun"), before = arun.frames().length;
+    host.at.sleep(2 * HOUR);
+    await vi.waitFor(() => expect(arun.frames().length).toBeGreaterThan(before), { timeout: 5_000 });
+    expect(arun.frames().at(-1)!.expiresInMs).toBeGreaterThan(DAY - 60_000);
+    expect(host.told).not.toContain(host.people.arun.controllerId);
+  });
+
   it("keeps the revision while only what it may do changes, or only someone else's access does", async () => {
     const host = await enrolledHost();
     host.plane.publish({ members: [host.arun, host.priya, { ...host.priya, accountId: SAM, name: "Sam", devices: [] }] });

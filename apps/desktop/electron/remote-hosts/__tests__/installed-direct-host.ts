@@ -7,7 +7,7 @@ import { spawn } from "node-pty";
 import { expect } from "vitest";
 import { offlineOpenCode } from "./scripted-opencode-model";
 
-export async function installedDirectHost({ localModel = false, terminals = false }: { localModel?: boolean; terminals?: boolean } = {}) {
+export async function installedDirectHost({ localModel = false, terminals = false, env: extra = {} }: { localModel?: boolean; terminals?: boolean; env?: Record<string, string> } = {}) {
   const staging = mkdtempSync(join(realpathSync("/tmp"), "zi-"));
   const folder = join(staging, "it's a folder");
   mkdirSync(folder);
@@ -15,7 +15,7 @@ export async function installedDirectHost({ localModel = false, terminals = fals
   const pkg = join(folder, "pkg");
   const script = join(pkg, "zeros.cjs");
   const profileArgs = ["--profile", profile];
-  const env = { ...(localModel ? offlineOpenCode : {}), PATH: process.env.PATH!, HOME: folder };
+  const env = { ...(localModel ? offlineOpenCode : {}), PATH: process.env.PATH!, HOME: folder, ...extra };
   const options = { cwd: folder, env, timeout: 30000, encoding: "utf8" as const };
   const node = process.execPath;
   const phrase = randomBytes(32).toString("hex");
@@ -81,7 +81,7 @@ export async function installedDirectHost({ localModel = false, terminals = fals
     };
     const host = await start();
     cli("host", "repositories", "approve", "web", repo);
-    return { staging, folder, profile, node, script, profileArgs, cli, terminal, git, repo, host, start, competingStart, cleanup };
+    return { staging, folder, profile, node, script, profileArgs, env, phrase, cli, terminal, git, repo, host, start, competingStart, cleanup };
   } catch (error) {
     cleanup();
     throw error;
