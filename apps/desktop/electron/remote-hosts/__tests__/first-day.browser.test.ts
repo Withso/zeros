@@ -194,6 +194,8 @@ interface Day {
   host: Awaited<ReturnType<typeof installedDirectHost>>; commands: Record<string, (args: never) => unknown>;
   main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>;
 }
+/** What the scripted agent wrote into README.md, there and nowhere on this Mac. */
+const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
 async function walk({ page, step, terminal, host, commands, main, preview }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
   await step("switch it on", async () => {
@@ -218,13 +220,15 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     return invite.text().split(/\r?\n/).filter(line => !line.startsWith("{")).join(" / ").slice(-300);
   });
   const sidebar = () => page.getByRole("region", { name: /^Workspaces/ }).innerText().then(text => text.replace(/\s*\n\s*/g, " | "));
+  const machines = () => page.getByRole("region", { name: "Machines" }).or(page.locator("section[aria-label=Machines]")).first();
+  const conversation = () => page.locator("[data-transcript-content-id]"), panel = (type: string) => page.locator(`[data-workbench-frame=${type}]`);
   const row = () => page.getByRole("button", { name: /^Open workspace .*, studio/i }).or(page.getByRole("button", { name: /^Open workspace .*, / })).first();
-  await step("it is connected once added", async () => { await page.getByText("Online", { exact: true }).waitFor({ timeout: 6_000 }); });
+  await step("it is connected once added", async () => { await machines().getByText("Online", { exact: true }).waitFor({ timeout: 6_000 }); });
   await step("connect it", async () => {
-    if (await page.getByText("Online", { exact: true }).isVisible()) return "already";
+    if (await machines().getByText("Online", { exact: true }).isVisible()) return "already";
     await page.getByRole("button", { name: /^More actions for/ }).click();
     await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
-    await page.getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
+    await machines().getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
   });
   const { hosts } = await commands.remote_hosts_list!({} as never) as { hosts: { hostId: string }[] };
   const hostId = hosts[0]?.hostId ?? "";
@@ -257,15 +261,19 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   await step("answer the approval", async () => {
     await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click();
     await page.locator("[data-permission-card]").waitFor({ state: "hidden" });
-    await page.getByText("Finished").first().waitFor({ timeout: 40_000 });
+    await conversation().getByText("Finished").first().waitFor({ timeout: 40_000 });
   });
   await step("send a message", async () => {
     await box().fill("And once more");
     await page.getByRole("button", { name: /^(Send|Queue)/ }).last().click();
+    await conversation().getByText("And once more", { exact: true }).waitFor({ timeout: 20_000 });
   });
   await step("see the diff", async () => {
     await page.getByText("Changes", { exact: true }).first().click();
-    await page.getByText("README.md").first().waitFor({ timeout: 10_000 });
+    const file = panel("changes").getByText("README.md", { exact: true }).first();
+    await file.waitFor({ timeout: 10_000 });
+    await file.click();
+    await panel("changes").getByText(CONTENT).first().waitFor({ timeout: 10_000 });
   });
   await step("open a terminal", async () => {
     // The tools' own "+", beside Files, Changes and Agents.
@@ -277,7 +285,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.locator(".xterm").first().waitFor({ timeout: 10_000 });
     await page.keyboard.type("cat README.md");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(1500);
+    await page.locator(".xterm-rows").getByText(CONTENT).first().waitFor({ timeout: 10_000 });
   });
   await step("share it", async () => {
     await row().click({ button: "right" });
@@ -308,7 +316,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByRole("button", { name: "Add machine" }).waitFor();
     await page.getByRole("button", { name: /^More actions for/ }).click();
     await page.getByRole("menuitem", { name: "Disconnect" }).click();
-    await page.getByRole("region", { name: "Machines" }).or(page.locator("section[aria-label=Machines]")).first().getByText("Offline", { exact: true }).waitFor({ timeout: 10_000 });
+    await machines().getByText("Offline", { exact: true }).waitFor({ timeout: 10_000 });
   });
   await step("reopen the app, and find the workspace again", async () => {
     await page.reload({ timeout: 60_000 });
@@ -325,7 +333,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByText("Machines", { exact: true }).first().click();
     await page.getByRole("button", { name: /^More actions for/ }).click();
     await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
-    await page.getByText("Online", { exact: true }).first().waitFor({ timeout: 20_000 });
+    await machines().getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
   });
   await createWithTrouble({ page, step, commands, settings });
   void main;
@@ -384,9 +392,10 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
   });
   await step("connect again, and have the one workspace with its message", async () => {
     await machine("Connect", "Online");
-    const open = page.getByRole("button", { name: "Open", exact: true });
-    await create.waitFor({ state: "hidden", timeout: 20_000 }).catch(async error => { if (!await open.isVisible()) throw error; await open.click(); await create.waitFor({ state: "hidden" }); });
-    await page.locator("[data-message-role=user], main").getByText("Kept through a lost answer").first().waitFor({ timeout: 20_000 });
+    // It goes on while Machines is open, so the app says so there instead of moving the person.
+    await page.getByRole("button", { name: "Open", exact: true }).click({ timeout: 20_000 });
+    await create.waitFor({ state: "hidden" });
+    await page.locator("[data-transcript-content-id]").getByText("Kept through a lost answer", { exact: true }).waitFor({ timeout: 20_000 });
     const made = await workspaces() - before;
     if (made !== 1) throw new Error(`${made} workspaces made, asked ${asked} times`);
     return `asked ${asked} times`;
