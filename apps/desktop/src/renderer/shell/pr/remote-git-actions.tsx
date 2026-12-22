@@ -1,32 +1,70 @@
 import { showPendingChange } from "./pending-remote-change";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { ChevronDown, GitCommitVertical, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, GitCommitVertical, GitMergeConflict } from "lucide-react";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { useInternalFeatureActive } from "../../features/settings/internal-features";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import type { PanelActions } from "../../platform/bridge/remote-panel-actions";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
-import { gitFetch, gitPull, gitPush, type Workspace } from "../../platform/git";
+import { panelFailure, REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
+import { gitPull, gitPush, type Workspace } from "../../platform/git";
 import { Button, Tooltip } from "../../shared/ui/primitives";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useWorkspaceStore } from "../../state/store";
 import { selectActiveChatForFolder, selectMostRecentChatForFolder } from "../../state/workspace-store";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkspaceBranchLabel, renameCheckedOutBranch, useCheckedOutBranch } from "../conversation/workspace-branch-label";
+import { UnavailableCreatePrButton } from "./create-pr-button";
+import { AGENT_WORKING_REASON } from "./use-agent-working";
 import { buildActionPrompt } from "./pr-action-prompts";
 import { claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim } from "./workspace-git-action-claims";
 
-type Action = "commit" | "push" | "pull" | "fetch";
+const ACTIONS = {
+  resolve: { label: "Resolve", Icon: GitMergeConflict },
+  commit: { label: "Commit", Icon: GitCommitVertical },
+  pull: { label: "Pull", Icon: ArrowDown },
+  push: { label: "Push", Icon: ArrowUp },
+} as const;
+type Action = keyof typeof ACTIONS;
 
-export function RemoteGitActions({ workspace, active, hover, onMenuOpenChange }: {
-  workspace: Workspace; active: boolean; hover?: boolean; onMenuOpenChange?: (open: boolean) => void;
-}) {
+interface Checkout {
+  action: Action | null;
+  commit: boolean;
+  publish: boolean;
+  pull: boolean;
+  merge: boolean;
+  rename: boolean;
+}
+
+/** What the workspace needs next, and what this device may do about it. */
+async function readCheckout(host: PanelActions): Promise<Checkout> {
+  const [{ github, may }, push, fetch, merge, rename, { changed }, status, { commits }, counts] = await Promise.all([
+    host.access(), host.supports("git.push", 2), host.supports("git.fetch", 2), host.supports("git.merge", 2),
+    host.supports("git.renameBranch", 1), host.read<{ changed: boolean }>("git.hasChanges"),
+    host.read<{ operation?: unknown; files: { index: string; worktree: string }[] }>("git.status", { includeOperation: true }),
+    host.read<{ commits: { sha: string }[] }>("git.log", { limit: 1 }),
+    host.read<{ all: number }>("git.changeCounts"),
+  ]);
+  const { publication } = host, known = !!github && publication.project === github;
+  // Until this computer has asked GitHub, a branch with work of its own counts as unpublished.
+  const unpublished = known && publication.sha ? commits[0]?.sha !== publication.sha : counts.all > 0;
+  const stopped = !!status.operation || status.files.some(({ index, worktree }) => index === "U" || worktree === "U" || (index === worktree && "AD".includes(index)));
+  const commit = may.capabilities.includes("commit-local");
+  return {
+    action: stopped ? "resolve" : changed ? "commit" : known && publication.newer ? "pull" : unpublished ? "push" : null,
+    commit: commit && may.agents, publish: push && fetch && !!github && may.capabilities.includes("push-publish"),
+    pull: commit, merge, rename: rename && commit,
+  };
+}
+
+/** The workspace's one Git action, where a Local workspace has Create PR. */
+export function RemoteGitActions({ workspace, active, hover }: { workspace: Workspace; active: boolean; hover?: boolean }) {
   const enabled = useInternalFeatureActive("remoteWorkspaces");
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
   const { id, path } = workspace;
   const scope = useSyncExternalStore(onRemoteRouterChange, () => bridge?.accessKey(id), () => undefined);
-  const live = enabled && active && id === path && workspace.placement === "remote" && bridge?.connected(id);
+  const connected = useSyncExternalStore(onRemoteRouterChange, () => !!bridge?.connected(id), () => false);
+  const live = enabled && active && id === path && workspace.placement === "remote" && connected;
   const chat = useWorkspaceStore(s => selectActiveChatForFolder(s, id) ?? selectMostRecentChatForFolder(s, id));
   const queues = bridge?.queues;
   const working = useSyncExternalStore(
@@ -36,61 +74,63 @@ export function RemoteGitActions({ workspace, active, hover, onMenuOpenChange }:
   const claimed = useWorkspaceGitActionClaim(id);
   const refresh = useGitRefreshKey(path, id, !!live);
   const checked = useCheckedOutBranch(path, id, !!live && !hover);
-  const [ready, setReady] = useState<{ scope: typeof scope; commit: boolean; changes: boolean; publish: boolean; pull: boolean; rename: boolean }>();
+  const [checkout, setCheckout] = useState<Checkout & { scope: typeof scope }>();
   useEffect(() => {
     if (!live || !bridge) return;
     let current = true;
-    const host = bridge.panelHost(id);
-    void Promise.all([host.access(), host.supports("git.push", 2), host.supports("git.fetch", 2),
-      host.supports("git.merge", 2), host.supports("git.renameBranch", 1), host.read<{ changed: boolean }>("git.hasChanges")])
-      .then(([{ github, may }, push, fetch, merge, rename, changes]) => {
-        const commit = may.capabilities.includes("commit-local");
-        if (current) setReady({ scope, commit: commit && may.agents, changes: changes.changed,
-          publish: push && fetch && !!github && may.capabilities.includes("push-publish"), pull: merge && commit, rename: rename && commit });
-      }).catch(() => { if (current) setReady(undefined); });
+    void readCheckout(bridge.panelHost(id)).then(next => { if (current) setCheckout({ ...next, scope }); },
+      () => { if (current) setCheckout(undefined); });
     return () => { current = false; };
   }, [live, bridge, id, scope, refresh, working]);
   if (!enabled) return null;
-  const access = live && ready?.scope === scope ? ready : null;
+  const access = live && checkout?.scope === scope ? checkout : null;
   const branch = checked?.data;
-  const send = async (kind: Action) => {
-    if (!access || !bridge || bridge.accessKey(id) !== scope || !bridge.connected(id)) return;
-    const claim = claimWorkspaceGitAction(id, { kind, behavior: kind === "commit" ? "prompt" : kind === "pull" ? "pull" : "push" });
+  // The last known action stays in place while the computer is away.
+  const action = checkout?.action ?? null;
+  const offline = connected ? undefined : "Connect to the other computer first.";
+  const refusal = () => {
+    if (offline) return offline;
+    if (claimed) return "Another Git action is running.";
+    if (working) return AGENT_WORKING_REASON;
+    if (!access) return undefined;
+    if (action === "resolve" || action === "commit")
+      return !access.commit ? "This device needs permission to commit and run an agent." : !chat ? REMOTE_UNSUPPORTED_MESSAGE : undefined;
+    if (!access.publish) return "This computer needs a GitHub repository and permission to publish.";
+    if (action === "pull") return !access.pull ? panelFailure("capability-not-granted").message : !access.merge ? REMOTE_UNSUPPORTED_MESSAGE : undefined;
+  };
+  const reason = refusal(), unavailable = !access || !!reason;
+  const send = async () => {
+    if (unavailable || !action || !bridge || bridge.accessKey(id) !== scope || !bridge.connected(id)) return;
+    const prompt = action === "commit" ? "commit-and-push" : action === "resolve" ? "resolve" : null;
+    const claim = claimWorkspaceGitAction(id, { kind: action, behavior: prompt ? "prompt" : action === "pull" ? "pull" : "push" });
     if (!claim) return;
     try {
-      if (kind === "commit") {
+      if (prompt) {
         const parsed = chat && parseRemoteScopedId(chat);
-        if (!chat || !parsed || remoteWorkspaceKey(parsed) !== id || working || !access.commit || !access.changes) return;
+        if (!chat || !parsed || remoteWorkspaceKey(parsed) !== id) return;
         await bridge.queues.act(chat, { do: "save", operationId: crypto.randomUUID(),
-          text: buildActionPrompt("commit-and-push", { baseBranch: workspace.baseBranch, commitOnly: true })!,
+          text: buildActionPrompt(prompt, { baseBranch: workspace.baseBranch, commitOnly: true })!,
           ...bridge.queues.view(chat)?.choice });
-      } else if (kind === "push") await gitPush({ workspaceId: id });
-      else if (kind === "pull") await gitPull({ workspaceId: id });
-      else await gitFetch({ workspaceId: id });
-      triggerGitRefresh(id);
+      } else if (action === "push") await gitPush({ workspaceId: id });
+      else await gitPull({ workspaceId: id });
     } catch (error) {
-      if (kind === "push" && showPendingChange(error, id, "Push")) return;
+      if (action === "push" && showPendingChange(error, id, "Push")) return;
+      if (action === "pull" && showPendingChange(error, id, "Pull")) return;
       toast.error(error instanceof Error ? error.message : REMOTE_UNSUPPORTED_MESSAGE);
-    } finally { releaseWorkspaceGitAction(claim); }
+    } finally {
+      releaseWorkspaceGitAction(claim);
+      triggerGitRefresh(id);
+    }
   };
+  const control = action && ACTIONS[action];
   return <>
     {!hover && <WorkspaceBranchLabel branch={workspace.branch} checkedOutBranch={branch}
       onRename={branch && access?.rename ? name => renameCheckedOutBranch(path, id, branch, name) : undefined} />}
     {!hover && <div className="flex-1" />}
-    <Tooltip label={access && !access.commit ? "This device needs permission to commit and run an agent." : access && !access.changes ? "No changes to commit." : undefined}>
-      <Button disabled={!chat || working || !!claimed || !access?.commit || !access.changes} onClick={() => void send("commit")}><GitCommitVertical />Commit</Button>
-    </Tooltip>
-    <Tooltip label={access && !access.publish ? "This computer needs a GitHub repository and permission to publish." : undefined}>
-      <Button disabled={!!claimed || !access?.publish} onClick={() => void send("push")}><Upload />Push</Button>
-    </Tooltip>
-    <DropdownMenu onOpenChange={onMenuOpenChange}>
-      <DropdownMenuTrigger asChild><Button aria-label="More Git actions"><ChevronDown /></Button></DropdownMenuTrigger>
-      <DropdownMenuContent>
-        <DropdownMenuItem disabled={!!claimed || !access?.publish || !access.pull} onSelect={() => void send("pull")}>Pull</DropdownMenuItem>
-        <DropdownMenuItem disabled={!!claimed || !access?.publish} onSelect={() => void send("fetch")}>Fetch</DropdownMenuItem>
-        {["Change target branch", "Continue on new branch", "Create pull request"].map(label =>
-          <Tooltip key={label} label={REMOTE_UNSUPPORTED_MESSAGE}><span><DropdownMenuItem disabled>{label}</DropdownMenuItem></span></Tooltip>)}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    {control ? (
+      <Tooltip label={reason}>
+        <Button loading={claimed?.kind === action} aria-disabled={unavailable || undefined} onClick={() => void send()}><control.Icon />{control.label}</Button>
+      </Tooltip>
+    ) : <UnavailableCreatePrButton reason={offline ?? REMOTE_UNSUPPORTED_MESSAGE} />}
   </>;
 }

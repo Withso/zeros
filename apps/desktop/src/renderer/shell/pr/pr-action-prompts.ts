@@ -59,6 +59,7 @@ export function buildActionPrompt(
   const fork = forkNotice(ctx.fork);
   switch (kind) {
     case "resolve":
+      if (ctx.commitOnly) return "Resolve the merge conflicts in this workspace. Then, commit your changes.";
       return fork
         ? `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit your changes.${fork}`
         : `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes${publish ? "." + publish : ""}`;
