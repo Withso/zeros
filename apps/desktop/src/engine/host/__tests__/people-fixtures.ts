@@ -41,7 +41,7 @@ export async function connectDevice(socketPath: string, key: ReturnType<typeof g
  * An enrolled organization machine with the host's own engine and real Git,
  * its directory asked over loopback, and named people who each paired a device.
  */
-export async function peopleOnOneHost<N extends string>(names: readonly N[], after: (clean: () => unknown) => void) {
+export async function peopleOnOneHost<N extends string>(names: readonly N[], after: (clean: () => unknown) => void, options: Pick<Parameters<typeof composeHostServices>[1], "createPort"> = {}) {
   const parent = fs.realpathSync(tempDir("zhp-")), repo = path.join(parent, "web"), remote = path.join(parent, "origin.git"), root = path.join(parent, "host");
   after(() => fs.rmSync(parent, { recursive: true, force: true }));
   fs.mkdirSync(repo);
@@ -78,7 +78,7 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
   } finally { setup.release(); }
 
   const running = await serveHost({ ...steps, composeServices: profile => composeHostServices(profile, {
-    ...profile.identity, deviceAdmission: { store }, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
+    ...profile.identity, ...options, deviceAdmission: { store }, directory: { ask: askDirectoryAt(plane.origin), timing: { look: 50, held: 50 } },
   }) });
   after(() => running.stop());
   const { services } = running, db: Database.Database = running.profile.hostDb;

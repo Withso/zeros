@@ -16,7 +16,7 @@ node scripts/internal-release/native-shared.mjs
 
 The command builds and installs one signed standalone release in a temporary home. It pairs three controllers over a local Relay, serves signed directory updates on loopback and runs real OpenCode against a scripted model. The controllers use test accounts and test key storage. The host restarts with a paused message while the directory is unreachable. The last check removes a member during an open permission request with another message from that member waiting. Their turn ends, their message drops and the next eligible sender runs once. No OS service, logout or reboot is required.
 
-Share only the single JSON line. A successful run has `ok`, `cleaned` and every value under `checks` set to true. A false check failed or was never reached. `checks.terminal` verifies the untrusted member’s terminal policy. `terminalOpened` records whether it actually opened and must be false on Windows, macOS and Linux without proven isolation. The runner stops the test after 13 minutes to leave time for cleanup.
+Share only the single JSON line. A successful run has `ok`, `cleaned` and every value under `checks` set to true. A false check failed or was never reached. `checks.terminal` verifies that an untrusted member gets no terminal, on any system. The runner stops the test after 13 minutes to leave time for cleanup.
 
 ## Ubuntu
 
