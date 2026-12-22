@@ -10,7 +10,7 @@ import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { lockHostInstallation } from "./host-install";
-import { serviceAwareUpdate, UpdateRefused, type PublishedVersion } from "./internal-service-update";
+import { PENDING_UPDATE, UPDATE_ID, recordServiceStop, serviceAwareUpdate, UpdateRefused, type PublishedVersion, type UpdateBuild } from "./internal-service-update";
 
 declare const __ZEROS_INTERNAL_ISSUER__: string;
 declare const __ZEROS_INTERNAL_STANDALONE__: boolean;
@@ -149,7 +149,10 @@ function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
   const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, ...bootstrapNames];
-  const versions = entries.filter(name => !fixed.includes(name) && (removing || !unfinished(root, name))).map(name => {
+  const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
+    z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && lstatSync(join(root, name)).isFile();
+  const versions = entries.filter(name => !fixed.includes(name) &&
+    (removing || (name !== PENDING_UPDATE && name !== UPDATE_ID && !temporary(name) && !unfinished(root, name)))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -160,7 +163,7 @@ function installedVersions(root: string, removing = false) {
   const dir = join(root, "build-" + latest);
   const manifest = inspect(dir, true);
   if (manifest.version !== latest) throw unavailable();
-  return { versions, latest, dir };
+  return { versions, latest, dir, digest: digest(manifest.record) };
 }
 
 /** Runs `step` holding the installation lock and the run lock, which a running host holds. */
@@ -198,8 +201,13 @@ function readRejected(root: string) {
 }
 
 function writeRejected(root: string, version: number | null) {
-  try { unlinkSync(join(root, REJECTED)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  if (version !== null) save(join(root, REJECTED), Buffer.from(JSON.stringify({ version, at: new Date().toISOString() })));
+  if (version === null) {
+    try { unlinkSync(join(root, REJECTED)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  } else {
+    const temp = join(root, "." + REJECTED + "." + randomUUID() + ".tmp");
+    save(temp, Buffer.from(JSON.stringify({ version, at: new Date().toISOString() })));
+    renameSync(temp, join(root, REJECTED));
+  }
   if (!windows) syncDirectory(root);
 }
 
@@ -224,7 +232,12 @@ function rollBack(root: string, expected?: { version: number; dev: bigint; ino: 
     const now = lstatSync(path, { bigint: true });
     if (rejected?.version !== newest || (expected && (expected.version !== newest || now.dev !== expected.dev || now.ino !== expected.ino)))
       throw unavailable();
-    removeVersion(path, newest, owned);
+    // A crash during cleanup must not leave a partially deleted build selected by the launcher.
+    const retired = join(root, ".stage-" + randomUUID());
+    owned();
+    renameSync(path, retired);
+    if (!windows) syncDirectory(root);
+    removeVersion(retired, newest, owned);
     if (!windows) syncDirectory(root);
   });
 }
@@ -234,13 +247,14 @@ function rollBack(root: string, expected?: { version: number; dev: bigint; ino: 
  * refused unless `retry`. `reject` records it, then takes back exactly that
  * version while it is still the newest.
  */
-function publishNext(root: string, source: string, retry: boolean): PublishedVersion {
+function publishNext(root: string, source: string, retry: boolean, expected?: UpdateBuild): PublishedVersion {
   // Keep the outcome through both lock releases, which can fail after publication.
   const publication: { version?: number } = {};
   try {
     return locked(root, (owned, latest) => {
       const rejected = readRejected(root);
       const next = inspect(source, false);
+      if (expected && (next.version !== expected.version || digest(next.record) !== expected.digest)) throw unavailable();
       if (rejected?.version === next.version && !retry) {
         throw new UpdateRefused(`Version ${next.version} was rolled back at ${rejected.at} because a service did not serve on it. ` +
           "Add --retry to try it again.");
@@ -263,6 +277,41 @@ function publishNext(root: string, source: string, retry: boolean): PublishedVer
   }
 }
 
+function releases(root: string, source: string) {
+  return {
+    current(previous?: UpdateBuild) {
+      const { lock, owned } = lockHostInstallation(root, false);
+      try {
+        const installed = installedVersions(root);
+        if (previous && previous.version !== installed.latest &&
+            (installed.versions.at(-2) !== previous.version ||
+             digest(inspect(join(root, "build-" + previous.version), true).record) !== previous.digest)) throw unavailable();
+        owned();
+        return { version: installed.latest, digest: installed.digest };
+      } finally { lock.release(); }
+    },
+    candidate() {
+      const next = inspect(source, false);
+      return { version: next.version, digest: digest(next.record) };
+    },
+    accept(version: number) {
+      const rejected = readRejected(root);
+      if (rejected && version >= rejected.version) writeRejected(root, null);
+    },
+    reject(expected: UpdateBuild) {
+      const made = locked(root, (owned, latest) => {
+        const path = join(root, "build-" + latest);
+        if (latest !== expected.version || digest(inspect(path, true).record) !== expected.digest) throw unavailable();
+        const stat = lstatSync(path, { bigint: true });
+        owned();
+        writeRejected(root, latest);
+        return { version: latest, dev: stat.dev, ino: stat.ino };
+      });
+      rollBack(root, made);
+    },
+  };
+}
+
 function main(args: string[]) {
   if (process.versions.node.split(".")[0] !== "24") throw unavailable();
   const [action, dest, source] = args;
@@ -270,12 +319,17 @@ function main(args: string[]) {
     const root = dirname(__filename);
     if (args.length === 2 && dest === "--roll-back") {
       const release = updateLock(root);
-      try { rollBack(root); } finally { release(); }
+      try {
+        if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false }))
+          throw new UpdateRefused("Retry the interrupted update with its release directory to recover the services first.", 8);
+        rollBack(root);
+      } finally { release(); }
       return console.log("Removed the rejected version. Start each stopped service again, for example zeros host service start --profile <folder>.");
     }
     const retry = args.length === 3 && source === "--retry";
     if (dest && (args.length === 2 || retry))
-      return console.log("Installed internal host version", serviceAwareUpdate(root, () => publishNext(root, dest, retry), { lock: () => updateLock(root) }));
+      return console.log("Installed internal host version", serviceAwareUpdate(root, expected => publishNext(root, dest, retry, expected),
+        { lock: () => updateLock(root), releases: releases(root, dest) }));
   }
   const installing = action === "install" && args.length === 3;
   const root = installing ? dest! : dirname(__filename);
@@ -302,6 +356,15 @@ function main(args: string[]) {
     const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
     if (action === "build-version" && args.length === 1) return console.log("Internal host version", latest);
+    if (((action === "host" || action === "mirror") && dest === "service" && source === "stop" ||
+        action === "host" && dest === "stop") && lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) {
+      let parent;
+      try { parent = JSON.parse(read(join(root, UPDATE_LOCK)).toString()).pid; } catch { /* no active updater */ }
+      if (parent !== process.ppid) {
+        const release = updateLock(root);
+        try { recordServiceStop(root, args); } finally { release(); }
+      }
+    }
     // Pairing approval must reach the host that already holds run.lock.
     const holding = (action === "host" && (dest === "relay" || dest === "start")) ||
       (action === "connect" && !hostApprovalCode(args));
