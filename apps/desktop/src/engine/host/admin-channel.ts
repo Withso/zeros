@@ -267,6 +267,8 @@ export class HostAdminChannel {
 
   constructor(private readonly deps: {
     prepareUpdate?: () => boolean;
+    /** The app exposes invitation actions only. Null means access has ended. */
+    macProjects?: () => readonly string[] | null;
     profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus; requestStop?: () => void; idleMs?: number;
   }) {}
 
@@ -279,7 +281,7 @@ export class HostAdminChannel {
   }
 
   async start(): Promise<void> {
-    if (this.server) return;
+    if (this.server || this.deps.macProjects?.() === null) return;
     const windows = process.platform === "win32";
     const { dir, tokenFile, endpointFile } = hostAdminPaths(this.deps.runtimeDir);
     const location = windows ? windowsPipe(dir) : preparePrivateSocket(this.deps.runtimeDir, ADMIN_DIR, ADMIN_SOCKET, LABEL);
@@ -427,6 +429,9 @@ export class HostAdminChannel {
 
   private async handle(request: AdminRequest, socket: Socket): Promise<HostAdminResult> {
     try {
+      const mac = this.deps.macProjects?.();
+      if (this.deps.macProjects && (!mac || !["relay.invite", "relay.review", "relay.approve", "relay.refuse"].includes(request.op)))
+        return { ok: false, reason: "not-available" };
       switch (request.op) {
         case "stop":
           return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
@@ -574,14 +579,21 @@ export class HostAdminChannel {
             ? { ok: true, removal: await this.deps.admin.workspaces.remove(workspaceId, generation, { deleteBranch, discardChanges }) }
             : { ok: false, reason: "not-available" };
         }
-        case "relay.invite":
-          return this.deps.admin.relay ? { ok: true, invitation: await this.deps.admin.relay.invite(request.mode ?? "pair") } : { ok: false, reason: "not-available" };
+        case "relay.invite": {
+          const relay = this.deps.admin.relay;
+          if (!relay || (mac && request.mode === "reentry")) return { ok: false, reason: "not-available" };
+          const invitation = await relay.invite(request.mode ?? "pair");
+          if (mac && (!this.server || !this.deps.macProjects?.())) return { ok: false, reason: "not-available" };
+          return { ok: true, invitation };
+        }
         case "relay.review":
           return this.deps.admin.relay ? { ok: true, offer: this.deps.admin.relay.review() ?? null } : { ok: false, reason: "not-available" };
         case "relay.approve": {
           if (!this.deps.admin.relay) return { ok: false, reason: "not-available" };
           const { pairingId, code, repositories, preparation, expiresAt, ownWorkspaces } = request;
-          const paired = this.deps.admin.relay.approve(pairingId, code, {
+          const paired = this.deps.admin.relay.approve(pairingId, code, mac ? {
+            repositories: Object.fromEntries(mac.map(repository => [repository, ["read", "run-agent"]])),
+          } : {
             repositories, ...(preparation && { preparation }), ...(expiresAt === undefined ? {} : { expiresAt }), ...(ownWorkspaces && { ownWorkspaces }),
           });
           if (paired === "outdated-controller") return { ok: false, reason: paired };

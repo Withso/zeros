@@ -1243,3 +1243,48 @@ posixOnly("zeros host pairing review and repositories", () => {
     expect(() => parseHostArgs(["repositories", "confirm", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
   });
 });
+
+posixOnly("Mac invitation endpoint", () => {
+  it("opens only for the local user with Remote access on, refuses host controls and grants only the current Mac projects", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const { runtimeDir } = hostProfileLayout(profile);
+    const { socketPath, tokenFile, dir } = hostAdminPaths(runtimeDir);
+    let selected: readonly string[] | null = null;
+    const approve = vi.fn(() => ({ controllerId: randomUUID(), grantEpoch: 1 }));
+    const invite = vi.fn(async () => "offer");
+    const status = vi.fn(() => ({}) as HostStatus);
+    const channel = new HostAdminChannel({
+      profileRoot: profile, runtimeDir, status, admin: { relay: { approve, invite } } as unknown as HostAdmin,
+      macProjects: () => selected,
+    });
+    running.push(() => channel.stop());
+    await channel.start();
+    expect(fs.existsSync(socketPath)).toBe(false);
+    expect(fs.existsSync(tokenFile)).toBe(false);
+    selected = ["first"];
+    await channel.start();
+    expect(fs.statSync(dir).mode & 0o077).toBe(0);
+    expect(fs.statSync(tokenFile).mode & 0o077).toBe(0);
+    expect(fs.statSync(dir).uid).toBe(process.getuid!());
+    expect(await callHostAdmin(profile, { op: "relay.invite" })).toEqual({ ok: true, invitation: "offer" });
+    for (const op of ["status", "stop", "workspaces.list", "pairing.pending", "grants.list"] as const)
+      expect(await callHostAdmin(profile, { op })).toEqual({ ok: false, reason: "not-available" });
+    expect(status).not.toHaveBeenCalled();
+    expect(await callHostAdmin(profile, { op: "desktop.standing", account: randomUUID() })).toEqual({ ok: false, reason: "not-available" });
+    expect(await callHostAdmin(profile, { op: "relay.invite", mode: "reentry" })).toEqual({ ok: false, reason: "not-available" });
+    invite.mockImplementationOnce(async () => { selected = null; return "late"; });
+    expect(await callHostAdmin(profile, { op: "relay.invite" })).toEqual({ ok: false, reason: "not-available" });
+    selected = ["second"];
+    const pairingId = randomUUID();
+    const command = { op: "relay.approve" as const, code: "TEST01", pairingId, repositories: { first: FULL }, ownWorkspaces: true as const };
+    expect(await callHostAdmin(profile, command)).toMatchObject({ ok: true });
+    expect(approve).toHaveBeenCalledExactlyOnceWith(pairingId, "TEST01", { repositories: { second: ["read", "run-agent"] } });
+    selected = null;
+    expect(await callHostAdmin(profile, command)).toEqual({ ok: false, reason: "not-available" });
+    expect(approve).toHaveBeenCalledTimes(1);
+    await channel.stop();
+    expect(fs.existsSync(socketPath)).toBe(false);
+    expect(fs.existsSync(tokenFile)).toBe(false);
+  });
+});
