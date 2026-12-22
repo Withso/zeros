@@ -436,8 +436,8 @@ export const remoteHostsPairAbandon: CommandHandler = (args, event) => {
   return service.abandonPairing(callerOf(event), alias);
 };
 export const remoteHostsForget: CommandHandler = (args, event) => {
-  const { hostId } = parsed(HostArgs, args);
-  return service.forget(callerOf(event), hostId);
+  const { hostId, pairing } = parsed(HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]{32}$/).optional() }), args);
+  return service.forget(callerOf(event), hostId, pairing);
 };
 
 export const remoteHostsResync: CommandHandler = (args, event) => {
