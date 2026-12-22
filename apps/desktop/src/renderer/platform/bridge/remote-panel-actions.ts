@@ -1,4 +1,4 @@
-import { scriptParams, scriptRequest } from "./remote-panel-scripts";
+import { scriptParams, scriptRequest, type ScriptOutput } from "./remote-panel-scripts";
 import { z } from "zod";
 import type { RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
@@ -11,6 +11,8 @@ export interface PanelActions extends PanelHost {
   access(): Promise<RemoteWorkspaceAccess>;
   change(operation: string, params: Record<string, unknown>): Promise<unknown>;
   publication: { project?: string; sha?: string | null };
+  logs: Map<string, ScriptOutput>;
+  checkPending(operation: string): Promise<void>;
 }
 
 const workspaceId = z.string();
@@ -43,8 +45,19 @@ async function transfer(host: PanelActions, op: string) {
   const expectedHead = await head(host);
   const branch = "zeros/" + host.target.workspaceId;
   const publication = host.publication;
+  const fetch = async () => {
+    const result = checkoutWriteResults["git.fetch"].parse(await host.change("git.fetch", { project }));
+    if (result.project !== project || result.branch !== branch) throw panelFailure("invalid-response");
+    Object.assign(publication, { project, sha: result.sha });
+    return result;
+  };
   if (push) {
-    const expectedRemote = publication.project === project ? publication.sha ?? null : null;
+    let expectedRemote = publication.project === project ? publication.sha : undefined;
+    if (expectedRemote === undefined) {
+      if (!await host.supports("git.fetch", 2)) throw remoteUnsupportedError(op);
+      await host.checkPending("git.push");
+      expectedRemote = (await fetch()).sha;
+    }
     const result = checkoutWriteResults["git.push"].parse(await host.change("git.push", { project, expectedHead, expectedRemote }));
     if (result.project !== project || result.branch !== branch) throw panelFailure("invalid-response");
     if (result.state !== "published") throw new Error("The branch wasn’t pushed. Fetch and review its changes first.");
@@ -52,9 +65,7 @@ async function transfer(host: PanelActions, op: string) {
     Object.assign(publication, { project, sha: result.sha });
     return { remoteRef: branch, ahead: 0, behind: 0 };
   }
-  const result = checkoutWriteResults["git.fetch"].parse(await host.change("git.fetch", { project }));
-  if (result.project !== project || result.branch !== branch) throw panelFailure("invalid-response");
-  Object.assign(publication, { project, sha: result.sha });
+  const result = await fetch();
   if (!pull) return { summary: result.state === "missing" ? "This branch hasn’t been published." : "Fetched" };
   if (!result.sha) throw new Error("This branch hasn’t been published.");
   if (result.sha === expectedHead) return { applied: 0, conflicts: [] };
