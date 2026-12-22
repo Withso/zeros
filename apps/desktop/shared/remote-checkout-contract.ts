@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
 import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
@@ -74,7 +75,9 @@ const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
 const remoteBranch = { branch: publishedBranch, project: publishProject };
 
 export const checkoutWrites = {
-  "git.fetch": empty,
+  // `intent` is required on an enrolled host. Every other host refuses it, so it is sent only after an `access` frame that names a machine.
+  "git.fetch": z.strictObject({ project: publishProject, intent: RemoteSignedIntentSchema }).partial()
+    .refine(params => (params.project === undefined) === (params.intent === undefined)),
   // `merge` also joins diverged histories, and may stop with conflicts to resolve, then continue or abort.
   // `includeUntracked` asks for the `untracked` reply, which older controllers cannot parse; without it they are told `dirty`.
   // Older hosts refuse the field as invalid params, so a controller sends it only to a host whose protocol version accepts it.
@@ -84,7 +87,7 @@ export const checkoutWrites = {
   // Both name the in-progress operation and the index the controller reviewed, as `git.status` reported them.
   "git.continue": z.strictObject({ kind: z.literal("merge"), expectedTarget: oid, expectedIndexFingerprint: digest }),
   "git.abort": z.strictObject({ kind: abortable, expectedTarget: oid, expectedIndexFingerprint: digest }),
-  "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject }),
+  "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject, intent: RemoteSignedIntentSchema.optional() }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
   "git.tagCreate": createRef,

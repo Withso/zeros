@@ -134,13 +134,17 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'directory-required': 'This computer has not received its list of people yet. Try again when it is online.',
   'directory-expired': 'This computer has been offline too long to check who may use it. Connect it to the internet, then try again.',
   'isolation-unavailable': 'This computer can’t keep that separate from other people’s work, so only people its administrator trusts can use it.',
+  'full-terminal-required': 'This needs a full terminal, which the owner of this computer has not allowed for this device.',
   'owner-required': 'Only the owner of this workspace can change who sees it.',
   'access-changed': 'Who can see this workspace changed. Check it, then try again.',
   'workspace-limit': 'You have reached the number of workspaces you can have in this project on this computer.',
   'queue-full': 'This chat already has 32 waiting messages.',
   'payer-unavailable': 'The sign-in this chat uses is not available on this computer. Nothing was sent.',
   'git-actor-missing': 'Connect your GitHub account to Zeros so your commits here carry your name.',
-  'github-app-required': 'Connect the Zeros GitHub App to push from this computer.',
+  'github-app-required': 'Connect the Zeros GitHub App to use GitHub from this computer.',
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
+  'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
+  'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
+  'device-clock-wrong': 'The clock on this device is wrong. Correct it, then try again.',
 } as const;
 export type RemoteAuthorityRefusal = keyof typeof REMOTE_AUTHORITY_REFUSALS;
