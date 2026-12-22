@@ -6,18 +6,18 @@ import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
 import type { RemoteAccessFrame, RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
-import { REMOTE_PROTOCOL, type RemoteCapability, type RemotePrincipal } from "@zeros/protocol/remote-host";
-import { signRemoteAdmission, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
+import type { RemoteCapability, RemotePrincipal } from "@zeros/protocol/remote-host";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
-import { Client, HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir, workspaceDestination } from "../../transport/__tests__/remote-host-fixtures";
+import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir, workspaceDestination } from "../../transport/__tests__/remote-host-fixtures";
 import { hostDeviceSigner, type HostKeyStore } from "../device-key-store";
-import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-keys";
+import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
 import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type DirectoryProblem } from "../directory-requests";
 import { openHostStateDb } from "../host-db";
 import { HostDirectory } from "../host-directory";
 import { composeHostServices, serveHost, type ComposedHostServices, type HostServeProfile } from "../serve";
 import { loopbackDirectory } from "./directory-fixtures";
+import { connectDevice } from "./people-fixtures";
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const ORG = randomUUID(), MACHINE = randomUUID(), WEB = randomUUID();
@@ -253,17 +253,9 @@ describe("an enrolled host", () => {
 });
 
 /** A device's own connection, through its key: what it hears is what its app would. */
-async function connect(host: Host, who: "arun" | "priya") {
-  const principal = host.people[who], key = host.keys[who], client = await Client.connect(host.services.transport.socketPath!);
+async function connect(host: Host, who: "arun" | "priya", announce = ["authority"]) {
+  const principal = host.people[who], client = await connectDevice(host.services.transport.socketPath!, host.keys[who], principal, host.hostKey, announce);
   cleanups.push(() => client.close());
-  const intro: RemoteIntroduction = { type: "introduce", protocol: REMOTE_PROTOCOL, mode: "admit", versions: [2], nonce: newRemoteNonce() };
-  client.send(intro);
-  const challenge = await client.waitFor(frame => frame.type === "challenge") as never;
-  const signed = signRemoteAdmission(nodeRemoteCrypto, key, intro, challenge, { hostId: HOST, profileId: PROFILE, hostKey: host.hostKey }, principal.controllerId);
-  if (!signed.ok) throw new Error("the host's challenge was refused");
-  client.send(signed.hello);
-  await client.waitFor(frame => frame.type === "welcome");
-  await client.call("read", { request: { principal, operation: "session.capabilities", params: { announce: ["authority"] } } });
   const frames = () => client.frames.filter(frame => frame.type === "access") as unknown as RemoteAccessFrame[];
   const moved = () => frames().flatMap(frame => [...frame.changed.map(row => ({ changed: row.workspaceId })), ...frame.removed.map(id => ({ removed: id }))]);
   const read = async (operation: string, workspaceId?: string) => {
@@ -346,6 +338,43 @@ describe("what a device is told", () => {
     expect((await priya.access(id)).accessRevision).toBe(theirs);
     expect(arun.moved()).toEqual([]);
     expect(priya.moved()).toEqual([]);
+  });
+});
+
+describe("a running turn in a shared workspace", () => {
+  it.each<[string, (host: Host, id: string, owner: Awaited<ReturnType<typeof connect>>) => unknown]>([
+    ["off the organization", host => host.plane.publish({ members: [host.arun] })],
+    ["without this device", host => host.plane.publish({ members: [host.arun, { ...host.priya, devices: [] }] })],
+    ["off the project", host => host.plane.publish({ members: [host.arun, { ...host.priya, projects: [] }] })],
+    ["left with only their own work", host => host.plane.publish({ members: [host.arun, { ...host.priya, projects: [{ ...host.priya.projects[0]!, revision: 2, otherWorkspaces: false }] }] })],
+    ["no longer shared with", (_host, id, owner) => owner.share(id, "private")],
+  ])("is heard live no longer by someone %s, nor from their old place, and goes on for its owner", async (_how, lose) => {
+    const host = await enrolledHost();
+    await answered(host);
+    const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun"), priya = await connect(host, "priya");
+    await arun.share(id, "shared", [PRIYA]);
+    for (const { client } of [arun, priya]) expect(await client.call("snapshot", {})).toMatchObject({ ok: true });
+    const { turnId } = await turnOf(host, host.people.arun, id);
+    host.port.text(turnId, "seen");
+    const heard = (client: typeof arun.client) => client.events().flatMap(({ event }) => event.kind === "text" ? [event.text] : []);
+    await vi.waitFor(() => expect(heard(priya.client)).toEqual(["seen"]));
+    const { cursor } = priya.client.events().at(-1)!;
+
+    const from = performance.now();
+    await lose(host, id, arun);
+    await vi.waitFor(() => expect(priya.moved().at(-1)).toEqual({ removed: id }), { interval: 10 });
+    expect(performance.now() - from).toBeLessThan(2_000);
+    host.port.text(turnId, "after");
+    await vi.waitFor(() => expect(heard(arun.client)).toEqual(["seen", "after"]));
+    expect(heard(priya.client)).toEqual(["seen"]);
+    await priya.client.close();
+    const back = await connect(host, "priya");
+    await back.client.call("resume", { bootId: cursor.bootId, cursor });
+    host.port.text(turnId, "later");
+    await vi.waitFor(() => expect(heard(arun.client)).toContain("later"));
+    expect(heard(back.client)).toEqual([]);
+    expect(JSON.stringify(await back.client.call("snapshot", {}))).not.toContain(id);
+    expect(host.port.turns.get(turnId)?.running).toBe(true);
   });
 });
 
@@ -447,6 +476,27 @@ describe("a workspace", () => {
     expect((await create()).ok).toBe(true);
   });
 
+  it("made just before the host died belongs to who asked for it, and to nobody else", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const { arun, priya } = host.people;
+    const make = host.port.createWorkspace.bind(host.port);
+    let release = () => {};
+    const dead = new Promise<void>(resolve => { release = resolve; });
+    host.port.createWorkspace = async input => { await make(input); await dead; throw new Error("the host died"); };
+    const asked = operation(arun, "workspace.create", repoDestination("web"), {});
+    void host.services.adapter.operate(arun, asked.request, asked.params).catch(() => undefined);
+    await vi.waitFor(() => expect(host.port.workspaces.size).toBe(1));
+    await host.services.transport.stop();
+    const again = await host.serve();
+    cleanups.push(release);
+    expect(await again.services.adapter.operate(arun, asked.request, asked.params)).toEqual({ ok: false, reason: "outcome-unknown" });
+    const mine = await list(again, arun);
+    expect(mine).toMatchObject({ ok: true, result: { workspaces: [{ access: { owner: { accountId: ARUN }, visibility: "private" } }] } });
+    expect(await list(again, priya)).toEqual({ ok: true, result: { workspaces: [] } });
+    expect(host.port.workspaces.size).toBe(1);
+  });
+
   it("is no longer shared with someone who lost the project, even once they have it again", async () => {
     const host = await enrolledHost();
     await answered(host);
@@ -475,6 +525,50 @@ it("lets only an administrator change the agent sign-ins everyone here uses", as
     else expect(reply).toMatchObject({ ok: false, error: { code: "sign-in-administrators-only" } });
   }
   expect(signIns).toEqual([host.people.arun.controllerId]);
+});
+
+it("gives the app on the computer itself only what its person may see", async () => {
+  const host = await enrolledHost();
+  await answered(host);
+  const hidden = await workspaceOf(host, host.people.arun);
+  const key = generateDeviceKey().signer.publicKey, opened = host.services.pairings!.open({ controllerKey: key, controllerName: "This Mac", comparisonCode: () => "ABC123" }, () => undefined);
+  if (!opened.ok) throw new Error(opened.reason);
+  host.services.pairings!.confirm(opened.pairingId);
+  const attached = host.services.admin.desktop!.attach({ pairingId: opened.pairingId, controllerKey: key, account: PRIYA });
+  if (!attached.ok) throw new Error(attached.reason);
+  const app = { hostId: HOST, profileId: PROFILE, controllerId: attached.controllerId, grantEpoch: host.services.controllers.grant(attached.controllerId)!.epoch };
+  expect(host.services.controllers.grant(app.controllerId)!.repositories).toHaveProperty("web");
+  expect(await list(host, app)).toEqual({ ok: false, reason: "device-not-listed" });
+  host.plane.publish({ members: [host.arun, { ...host.priya, devices: [...host.priya.devices, key] }] });
+  await answered(host);
+  expect(await list(host, app)).toEqual({ ok: true, result: { workspaces: [] } });
+  expect(await run(host, app, "chats.upsert", workspaceDestination(hidden), { chat: { chatId: randomUUID() } })).toEqual({ ok: false, reason: "unknown-workspace" });
+});
+
+it("tells only an administrator when someone last signed an agent in", async () => {
+  const host = await enrolledHost();
+  host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
+  await answered(host);
+  const codex = { provider: "codex", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] };
+  const lastSignIn = { outcome: "signed-in", at: 1 };
+  Object.assign(host.port, { listAgents: async () => ({ checkedAt: 1, agents: [{ ...codex, lastSignIn }] }) });
+  const agents = (principal: RemotePrincipal) => host.services.adapter.read(principal, { principal, operation: "agents.list", params: {} });
+  expect(await agents(host.people.arun)).toEqual({ ok: true, result: { checkedAt: 1, agents: [{ ...codex, lastSignIn }] } });
+  expect(await agents(host.people.priya)).toEqual({ ok: true, result: { checkedAt: 1, agents: [codex] } });
+});
+
+it("answers a device that doesn't speak of people only that it must update", async () => {
+  const host = await enrolledHost();
+  await answered(host);
+  const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun", []), principal = host.people.arun;
+  const old = { ok: false, reason: "update-required" };
+  for (const read of [{ operation: "workspace.list" }, { operation: "agents.list" }, { operation: "chats.list", destination: workspaceDestination(id) }])
+    expect(await arun.client.call("read", { request: { principal, ...read } })).toEqual(old);
+  for (const asked of ["snapshot", "pending", "resume"] as const) expect(await arun.client.call(asked, {})).toEqual(old);
+  const sent = operation(principal, "chats.upsert", workspaceDestination(id), { chat: { chatId: randomUUID() } });
+  expect(await arun.client.call("operate", sent)).toEqual(old);
+  expect(await arun.client.call("status", sent)).toEqual(old);
+  expect(arun.frames()).toEqual([]);
 });
 
 describe("a host that can't ask", () => {
@@ -599,12 +693,13 @@ describe("an answer", () => {
   });
 });
 
-it("asks at least every five minutes while it is refused, so a removal is not an hour late afterwards", async () => {
+// A Dev preview answers 410 while its lease is being renewed.
+it.each([403, 410])("asks at least every five minutes while it is refused with %i, so a removal is not an hour late afterwards", async status => {
   vi.useFakeTimers();
   try {
     let asked = 0, refused = true;
     const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
-      async () => { asked++; if (refused) throw new DirectoryNotAnswered(403); return {}; }, { random: () => 1 });
+      async () => { asked++; if (refused) throw new DirectoryNotAnswered(status); return {}; }, { random: () => 1 });
     requests.start();
     await vi.advanceTimersByTimeAsync(2.5 * HOUR);
     refused = false;
@@ -646,4 +741,81 @@ describe("a personal machine", () => {
     const principal = { ...host.people.arun, grantEpoch: grant.epoch };
     expect(await run(host, principal, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: false });
   });
+});
+
+it("withdraws both machine sign-ins, their links and last outcome on demotion", async () => {
+  const host = await enrolledHost();
+  host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
+  await answered(host);
+  const principal = host.people.arun, destination = workspaceDestination(await workspaceOf(host, principal));
+  const signInId = randomUUID(), allowed: (() => boolean)[] = [];
+  const signInLinkState = vi.fn(() => ({ state: "checking" }));
+  const agent = { provider: "codex", installed: null, runtime: null, signIn: "unavailable", allowed: true, unavailable: ["not-installed"] };
+  const lastSignIn = { outcome: "signed-out", at: 1 };
+  host.port.terminalIsolation = "anyone";
+  Object.assign(host.port, {
+    listAgents: async () => ({ checkedAt: 1, agents: [{ ...agent, lastSignIn }] }),
+    signIn: async (...args: [unknown, unknown, unknown, unknown, () => boolean]) => {
+      allowed.push(args[4]);
+      return { terminalId: randomUUID() };
+    },
+    signInLink: async (...args: [unknown, unknown, unknown, unknown, () => boolean]) => {
+      allowed.push(args[4]);
+      return { signInId, expiresAt: Date.now() + 60_000 };
+    },
+    signInLinkState,
+  });
+  const agents = () => host.services.adapter.read(principal, { principal, operation: "agents.list", params: {} });
+  const state = () => host.services.adapter.read(principal, { principal, destination, operation: "agents.signIn", params: { signInId } });
+  expect(await agents()).toMatchObject({ result: { agents: [{ lastSignIn }] } });
+  expect(await run(host, principal, "AGENT_SIGN_IN", destination, { provider: "codex", cols: 80, rows: 24 })).toMatchObject({ ok: true });
+  expect(await run(host, principal, "AGENT_SIGN_IN_LINK", destination, { provider: "codex" })).toMatchObject({ ok: true });
+  expect(await state()).toMatchObject({ ok: true });
+  expect(allowed.map(check => check())).toEqual([true, true]);
+  host.plane.publish({ members: [host.arun, host.priya] });
+  await answered(host);
+  expect.soft(allowed.map(check => check())).toEqual([false, false]);
+  expect.soft(await state()).toMatchObject({ ok: false, reason: "capability-not-granted" });
+  expect.soft(signInLinkState).toHaveBeenCalledOnce();
+  expect.soft(await agents()).toEqual({ ok: true, result: { checkedAt: 1, agents: [agent] } });
+  for (const [operation, params] of [["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId }]] as const)
+    expect(await run(host, principal, operation, destination, params)).toMatchObject({ error: { code: "sign-in-administrators-only" } });
+});
+
+it.each(["personal", "organization"] as const)("allows agent choices and the login's own terminal without shell access (%s)", async kind => {
+  const host = await enrolledHost({ kind });
+  if (kind === "organization") host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
+  await answered(host);
+  const principal = host.people.arun, id = await workspaceOf(host, principal), destination = workspaceDestination(id);
+  const { chatId } = await turnOf(host, principal, id);
+  const terminalId = randomUUID(), signInId = randomUUID();
+  const check = (...args: unknown[]) => expect((args.at(-1) as () => boolean)()).toBe(true);
+  const choice = async (...args: unknown[]) => { check(...args); return "saved"; };
+  Object.assign(host.port, {
+    setChatMode: choice, setChatModel: choice,
+    signIn: async (...args: unknown[]) => { check(...args); return { terminalId }; },
+    signInEnded: (id: string) => id === terminalId ? Promise.resolve() : null,
+    signInLink: async (...args: unknown[]) => { check(...args); return { signInId, expiresAt: Date.now() + 60_000 }; },
+    signInLinkState: () => ({ state: "checking" }),
+    cancelSignInLink: () => true,
+    terminal: async (...args: unknown[]) => {
+      check(...args);
+      const command = args[3] as { operation: string; params: { terminalId: string } };
+      expect(command.params.terminalId).toBe(terminalId);
+      return command.operation === "PTY_LIST" ? { terminalId, output: "", next: 0, gap: false } : { terminalId };
+    },
+  });
+  const size = { cols: 80, rows: 24 };
+  const read = (operation: string, params: object) => host.services.adapter.read(principal, { principal, destination, operation, params });
+  for (const [operation, params] of [
+    ["AGENT_SET_MODE", { chatId, modeId: "plan" }], ["AGENT_SET_MODEL", { chatId, modelId: "next" }],
+    ["AGENT_SIGN_IN", { provider: "codex", ...size }], ["PTY_WRITE", { terminalId, data: "x" }],
+    ["PTY_RESIZE", { terminalId, ...size }], ["PTY_KILL", { terminalId }],
+    ["AGENT_SIGN_IN_LINK", { provider: "codex" }], ["AGENT_SIGN_IN_CANCEL", { signInId }],
+  ] as const) expect.soft(await run(host, principal, operation, destination, params), operation).toMatchObject({ ok: true });
+  expect.soft(await read("PTY_LIST", { terminalId })).toMatchObject({ ok: true });
+  expect.soft(await read("agents.signIn", { signInId })).toMatchObject({ ok: true });
+  expect(await read("PTY_LIST", {})).toMatchObject({ ok: false });
+  expect(await run(host, principal, "PTY_WRITE", destination, { terminalId: randomUUID(), data: "x" })).toMatchObject({ ok: false });
+  expect(await run(host, principal, "PTY_CREATE", destination, size)).toMatchObject({ ok: false, reason: "isolation-unavailable" });
 });

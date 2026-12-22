@@ -7,6 +7,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../auth.js";
 import { ed25519Verified } from "../cloud/local-commands/machines.js";
+import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
@@ -187,7 +188,7 @@ suite("computers people control from another device", () => {
     expect((await w.device(w.owner, machineId, phone)).reply.body).toMatchObject({ error: { code: "machine_device_taken" } });
     for (let n = 1; n < 20; n++) expect((await w.device(w.priya, machineId)).reply.status).toBe(204);
     expect((await w.device(w.priya, machineId)).reply.body).toMatchObject({ error: { code: "machine_limit" } });
-    expect((await w.as(w.owner, "DELETE", `/${machineId}/devices/${phone.key}`)).status).toBe(204);
+    expect((await w.as(w.owner, "POST", `/${machineId}/devices/remove`, { deviceKey: phone.key })).status).toBe(204);
     expect((await directory(w)).members.find(row => row.accountId === w.priya)!.devices).not.toContain(phone.key);
   });
 
@@ -202,10 +203,10 @@ suite("computers people control from another device", () => {
 
     const stolen = pair(), own = pair();
     for (const key of [stolen, own]) expect((await again(key)).status).toBe(204);
-    expect((await w.as(w.admin, "DELETE", `/${machineId}/devices/${stolen.key}`)).status).toBe(204);
+    expect((await w.as(w.admin, "POST", `/${machineId}/devices/remove`, { deviceKey: stolen.key })).status).toBe(204);
     expect(await again(stolen)).toMatchObject(gone);
     expect(await again(stolen, w.owner)).toMatchObject(gone);
-    expect((await w.as(w.priya, "DELETE", `/${machineId}/devices/${own.key}`)).status).toBe(204);
+    expect((await w.as(w.priya, "POST", `/${machineId}/devices/remove`, { deviceKey: own.key })).status).toBe(204);
     expect(await again(own)).toMatchObject(gone);
     expect(await devices()).toEqual([]);
 
@@ -430,6 +431,34 @@ suite("computers people control from another device", () => {
       db.close();
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+
+  it("lets any number of computers behind one address ask, and stops one that asks too often or has no proof", async () => {
+    const w = await setup(), hosts = [w.host, ...Array.from({ length: 2 }, () => ({ ...pair(), hostId: randomUUID(), profileId: randomUUID() }))];
+    for (const by of hosts) expect((await w.as(w.admin, "POST", "", w.enrollment(w.admin, w.org, {}, by))).status).toBe(201);
+    const from = (address: string) => async (value: unknown) => (await w.app.request(DIRECTORY_PATH, { method: "POST", body: JSON.stringify(value), headers: { "X-Real-IP": address } })).status;
+    const office = from("192.0.2.10"), statuses: number[] = [];
+    for (let round = 0; round < 100; round++) statuses.push(...await Promise.all(hosts.map(by => office(w.question(null, {}, by)))));
+    expect(new Set(statuses)).toEqual(new Set([200]));
+    for (let extra = 0; extra < 20; extra++) await office(w.question(null));
+    expect(await office(w.question(null))).toBe(429);
+    expect(await office(w.question(null, {}, hosts[1]))).toBe(200);
+    const forger = from("192.0.2.66"), forged = () => w.question(null, {}, { ...pair(), hostId: hosts[2]!.hostId, profileId: hosts[2]!.profileId });
+    for (let tries = 0; tries < 240; tries++) expect(await forger(forged())).toBe(403);
+    expect(await forger(forged())).toBe(429);
+    expect(await office(w.question(null, {}, hosts[2]))).toBe(200);
+  }, 60_000);
+
+  it("is not reported as slow for the time it was meant to wait", async () => {
+    const w = await setup({ holdMs: 300 }), said: string[] = [];
+    await w.enrolled();
+    const { revision } = await directory(w), app = new Hono();
+    app.use("*", requestTiming({ slowMs: 200, log: line => { said.push(line); } }));
+    app.route("/", w.app);
+    const from = performance.now(), reply = await app.request(DIRECTORY_PATH, { method: "POST", body: JSON.stringify(w.question(revision)) });
+    expect(await reply.json()).toEqual({ state: "unchanged" });
+    expect(performance.now() - from).toBeGreaterThan(290);
+    expect(said).toEqual([]);
   });
 
   it("never passes a name that hides or reorders text, and never an email address", async () => {

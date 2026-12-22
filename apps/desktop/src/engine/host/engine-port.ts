@@ -16,7 +16,7 @@ import { changeReviewedFiles, isFileChange } from "./checkout-edits";
 import { branchChange, observeBranches, rememberBranches } from "./observed-branch";
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
-import { branchShown, bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
+import { branchStart, bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
 import { pathspecBatches } from "./checkout-pathspecs";
 import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
@@ -247,12 +247,15 @@ export class RealHostEnginePort implements HostEnginePort {
    * that id is the record of how far this operation got. */
   async createWorkspace(input: {
     operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
-    baseBranch?: string; prompt?: string; agentId?: string;
+    baseBranch?: string; prompt?: string; agentId?: string; seen?: SeenWorkspaces;
   }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT && !(this.sessions && isHostSessionProvider(input.agentId)))
       throw new HostEnginePortError("This host runs the fixture agent only.");
     const repoRoot = this.repositories.root(input.repositoryId);
     if (!repoRoot) throw new HostEnginePortError("That repository isn't approved on this host.");
+    const shown = this.shown(input.repositoryId, input.seen);
+    const baseBranch = shown && input.baseBranch ? await branchStart(repoRoot, shown, input.baseBranch) : input.baseBranch;
+    if (baseBranch === null) throw new HostEnginePortError("That branch isn't here.");
     const created = await createWorkspace({
       repoRoot,
       repoSlug: hostRepositorySlug(input.repositoryId),
@@ -264,7 +267,7 @@ export class RealHostEnginePort implements HostEnginePort {
       agentId: FIXTURE_AGENT,
       preparedId: input.nativeWorkspaceId,
       hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
-      ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+      ...(baseBranch ? { baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
     });
     this.pinWorktree(created.workspaceId, input.repositoryId);
@@ -273,7 +276,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return { nativeWorkspaceId: created.workspaceId };
   }
 
-  async createFromBranch(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean) {
+  async createFromBranch(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: SeenWorkspaces) {
     const { repositoryId, nativeWorkspaceId } = reservation;
     const root = this.repositories.root(repositoryId);
     if (!root) throw new HostEnginePortError("Repository unavailable.");
@@ -286,7 +289,11 @@ export class RealHostEnginePort implements HostEnginePort {
           throw new HostEnginePortError("Branch or access changed.");
       };
       const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref]);
-      if (stdout !== ref + "\0" + input.expectedTarget + "\0\0\n") throw new HostEnginePortError("Branch unavailable.");
+      const shown = this.shown(repositoryId, seen);
+      const start = shown ? await branchStart(root, shown, input.branch) : ref;
+      if (!start || stdout !== ref + "\0" + input.expectedTarget + "\0\0\n" ||
+          (start !== ref && (await runGitRead(root, ["rev-parse", "--verify", start])).stdout.trim() !== input.expectedTarget))
+        throw new HostEnginePortError("Branch unavailable.");
       await createHostWorkspaceFromBranch(root, hostRepositorySlug(repositoryId), input.branch,
         { ...reservation, expectedTarget: input.expectedTarget, agentId: FIXTURE_AGENT, check });
       this.pinWorktree(nativeWorkspaceId, repositoryId);
@@ -1059,7 +1066,8 @@ export class RealHostEnginePort implements HostEnginePort {
           const read = async (...args: string[]) => (await runGitRead(proof.path, args, { timeoutMs: 15_000 })).stdout.trim();
           await read("check-ref-format", ref);
           const shown = this.shown(repositoryId, scope?.seen);
-          if (shown && !(await branchShown(proof.path, shown))(name)) return null;
+          const start = shown && await branchStart(proof.path, shown, name);
+          if (start === null || (start && start !== ref && await read("rev-parse", "--verify", start) !== expectedTarget)) return null;
           const from = getWorkspaceById(nativeWorkspaceId)?.branch;
           const branch = proof.detached ? null : await read("symbolic-ref", "--quiet", "HEAD");
           if (!from || (branch && branch !== "refs/heads/" + from) ||

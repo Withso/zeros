@@ -2,7 +2,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
-import type { RemoteChatEvent } from "../remote-transcripts";
 import { setRemoteRouter } from "../remote-router";
 import { bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
@@ -80,19 +79,22 @@ function setup() {
     const entries = entriesOf(chatId);
     entries.push({ seq: (entries.at(-1)?.seq ?? 0) + 1, turnId: TURN(turn), recordedAt: 1_000 + entries.length, ...body });
   };
-  const say = (turn: number, body: { kind: string; [field: string]: unknown }, chatId = CHAT) => {
-    record(turn, body, chatId);
+  const deliver = (event: Record<string, unknown>) => {
     sent += 1;
     bridge.apply({ kind: "event", hostId: HOST, stream: STREAM(stream), seq: sent, order: { bootId: BOOT, sequence: sent + 1 },
-      event: { workspaceId: WS, chatId, turnId: TURN(turn), ...body } });
+      event: { workspaceId: WS, chatId: CHAT, ...event } });
+  };
+  const say = (turn: number, body: { kind: string; [field: string]: unknown }, chatId = CHAT) => {
+    record(turn, body, chatId);
+    deliver({ chatId, turnId: TURN(turn), ...body });
   };
   /** What a host with `authority` says of a person's message. It records the prompt in the step that gives it to an agent. */
   const message = (turn: number | null, value: string, state: "queued" | "running" | "dropped") => {
     const sender = { accountId: null, controllerId: id(6, 3), operationId: id(7, 1), name: null };
-    if (state === "running") record(turn!, { kind: "user", text: value });
-    bridge["transcripts"].receive(HOST, { kind: "message", workspaceId: WS, chatId: CHAT, operationId: sender.operationId, turnId: turn === null ? null : TURN(turn), sender, text: value, state } as RemoteChatEvent);
+    if (state === "running") record(turn!, { kind: "user", text: value, sender });
+    deliver({ kind: "message", operationId: sender.operationId, turnId: turn === null ? null : TURN(turn), sender, text: value, state });
   };
-  const paused = (value: unknown) => bridge["transcripts"].receive(HOST, { kind: "queue", workspaceId: WS, chatId: CHAT, paused: value } as RemoteChatEvent);
+  const paused = (value: unknown) => deliver({ kind: "queue", paused: value });
   /** Holds every answer back until the returned function is called; the host has read it already. */
   const slow = () => {
     let release!: () => void;

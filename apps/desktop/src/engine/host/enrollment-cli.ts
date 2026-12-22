@@ -279,8 +279,9 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
               out(`${before.name} can no longer use this computer. What they were running ends.`);
             } else {
               await machine.setPerson(command.accountId, command.person);
-              const name = before?.name ?? (await machine.detail()).people.find(person => person.accountId === command.accountId)?.name ?? "They";
+              const now = (await machine.detail()).people.find(person => person.accountId === command.accountId), name = now?.name ?? before?.name ?? "They";
               out(`${name} may now use ${plural(command.person.projects.length, "project")} here${command.person.trusted ? ", trusted" : ""}${command.person.fullTerminal ? ", with a full terminal on devices this host allows it for" : ""}.`);
+              if (now?.devices === 0) out("A device removed here before must be paired again.");
             }
             if (before && !before.trusted && (command.kind === "people-remove" || command.person.trusted)) warnOf(before.name, could, out);
           }

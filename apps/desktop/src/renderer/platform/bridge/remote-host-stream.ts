@@ -1,5 +1,8 @@
 import { z } from "zod";
 import {
+  RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteSenderSchema, RemoteWorkspaceAccessSummarySchema,
+} from "@zeros/protocol/remote-authority";
+import {
   RemoteAgentUpdateSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 
@@ -18,6 +21,7 @@ const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][
 const time = z.number().nonnegative().finite();
 const count = z.number().int().nonnegative().safe();
 export const RemoteWorkspaceRowSchema = z.object({
+  access: RemoteWorkspaceAccessSummarySchema.optional(),
   workspaceId: uuid,
   branch: z.string(),
   title: z.string().nullable(),
@@ -27,7 +31,7 @@ export const RemoteWorkspaceRowSchema = z.object({
 export const RemoteChatRowSchema = z.object({ chatId: uuid, title: z.string().nullable(), agentId: z.string().nullable(), updatedAt: time }).strict();
 const entry = { seq: count, turnId: uuid, recordedAt: time };
 export const RemoteTranscriptEntrySchema = z.discriminatedUnion("kind", [
-  z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("user"), text: z.string(), sender: RemoteSenderSchema.nullable().optional() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
   z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
@@ -43,6 +47,7 @@ const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("question"), prompt: z.string() }).strict(),
 ]);
 const HostEventSchema = z.discriminatedUnion("kind", [
+  RemoteMessageEventSchema, RemoteQueueEventSchema,
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
@@ -165,6 +170,7 @@ export function applyRemoteStream(
   if (data.seq > content.nextSeq) return { content, outcome: { kind: "resync", reason: "gap" } };
   const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
   const event = data.event;
+  if (event.kind === "message" || event.kind === "queue") return { content: next, outcome: { kind: "applied" } };
   const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
   if (turn.workspaceId !== event.workspaceId || turn.chatId !== event.chatId)
     return { content, outcome: { kind: "resync", reason: "invalid" } };

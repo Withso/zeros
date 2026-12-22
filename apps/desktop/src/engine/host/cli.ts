@@ -529,6 +529,10 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
       "or let the device bring its own: choose where they go with `zeros host preparation folder`.");
   io.out(`Capabilities: ${RemoteCapabilitySchema.options.join(", ")}. Each is separate; none is implied by another.`);
   io.out(ownWorkspaces ? OWN_WORKSPACES_NOTICE : REMOTE_READ_SCOPE_NOTICE);
+  const status = await callHostAdmin(layout.root, { op: "enrollment.show" });
+  if (!status.ok || !("enrollment" in status)) return refuse("this host could not confirm its enrollment.");
+  const missingAgentGrants = (caps: readonly string[]) => status.enrollment !== null &&
+    caps.includes("run-agent") && (!caps.includes("edit") || !caps.includes("terminal"));
   const repositories: RemoteGrant["repositories"] = {};
   for (const row of active) {
     const typed = await prompt(`Capabilities for ${row.repositoryId} (Enter for none): `);
@@ -536,6 +540,8 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
     if (!capabilities) return refuse(`"${typed.trim()}" is not a list of capabilities.`);
     if (capabilities.includes("run-agent") && !capabilities.includes("read"))
       return refuse(`run-agent on ${row.repositoryId} needs read on the same repository. Choose both, or neither.`);
+    if (missingAgentGrants(capabilities))
+      return refuse(`run-agent on ${row.repositoryId} also needs edit and terminal on this enrolled host.`);
     if (capabilities.length) repositories[row.repositoryId] = capabilities;
   }
   let preparation: RemotePreparation | undefined;
@@ -546,6 +552,7 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
       const capabilities = parseCapabilities(typed);
       if (!capabilities) return refuse(`"${typed.trim()}" is not a list of capabilities.`);
       if (!capabilities.includes("create-workspace")) return refuse("bringing repositories needs create-workspace among the capabilities it gives.");
+      if (missingAgentGrants(capabilities)) return refuse("run-agent also needs edit and terminal on this enrolled host.");
       preparation = { sources, capabilities };
     }
   }

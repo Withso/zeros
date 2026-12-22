@@ -160,15 +160,37 @@ export async function stageArguments(root: string, paths: string[], stage: boole
 /** On a machine several people share: what was made in workspaces this person may see. */
 export interface ShownNames { branch: ReadonlySet<string>; tag: ReadonlySet<string> }
 
+/** Branch names on the repository's remotes, each with the ref that holds what was pushed. */
+async function published(root: string): Promise<Map<string, string>> {
+  const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3) %(refname)%(if)%(symref)%(then) symbolic%(end)", "refs/remotes/"], options);
+  const refs = new Map<string, string>();
+  for (const [name, ref, symbolic] of stdout.split("\n").map(line => line.split(" ")))
+    if (name && ref && !symbolic && (!refs.has(name) || ref.startsWith("refs/remotes/origin/"))) refs.set(name, ref);
+  return refs;
+}
+/** The branch the repository's main folder has open. */
+const openInMain = async (root: string) => /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
+
 /**
  * Whether a branch may be named to them: one of those, one on the
  * repository's own remote, or the one its main folder has open. Any other is
  * someone else's work, or the owner's, and is left out as if it were not there.
  */
 export async function branchShown(root: string, shown: ShownNames): Promise<(name: string) => boolean> {
-  const published = new Set((await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/"], options)).stdout.split("\n"));
-  const main = /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
-  return name => shown.branch.has(name) || published.has(name) || name === main;
+  const pushed = await published(root), main = await openInMain(root);
+  return name => shown.branch.has(name) || pushed.has(name) || name === main;
+}
+
+/**
+ * The one ref whose commits they may start from when they name a branch, or
+ * null as for one that does not exist. A branch they know only from the remote
+ * gives what was pushed: its newer commits here are still someone's own. The
+ * ref is whole, since Git reads a short name as a tag first.
+ */
+export async function branchStart(root: string, shown: ShownNames, name: string): Promise<string | null> {
+  const theirs = shown.branch.has(name) || name === await openInMain(root), local = `refs/heads/${name}`;
+  if (theirs && (await runGitRead(root, ["for-each-ref", "--format=%(refname)", local], options)).stdout.split("\n").includes(local)) return local;
+  return (await published(root)).get(name) ?? null;
 }
 
 export async function readCheckout(
