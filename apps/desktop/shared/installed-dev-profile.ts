@@ -2,7 +2,7 @@ declare const __ZEROS_INSTALLED_DEV_PROFILE__: boolean | undefined;
 
 export function installedDevProfile(): boolean {
   return typeof __ZEROS_INSTALLED_DEV_PROFILE__ !== "undefined" &&
-    __ZEROS_INSTALLED_DEV_PROFILE__ === true && process.platform === "darwin" &&
+    __ZEROS_INSTALLED_DEV_PROFILE__ === true &&
     !(process as NodeJS.Process & { defaultApp?: boolean }).defaultApp;
 }
 

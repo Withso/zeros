@@ -29,11 +29,11 @@ const repoRoot = resolve(__dirname, "..");
 // Map Node's `process.arch` to the Rust host triple + Bun target flag.
 const archMap = {
   arm64: { rustTriple: "aarch64-apple-darwin", bunTarget: "bun-darwin-arm64" },
-  x64: { rustTriple: "x86_64-apple-darwin", bunTarget: "bun-darwin-x64" },
+  x64: { rustTriple: "x86_64-apple-darwin", bunTarget: "bun-linux-x64" },
 };
 
 const platform = process.platform;
-if (platform !== "darwin") {
+if (platform !== "linux") {
   console.error(
     `build-sidecar: currently only macOS is supported (got ${platform}).`,
   );

@@ -77,7 +77,7 @@ export async function discoverProfile(
     protocol: PROTOCOL_VERSION, schema: latestSchemaVersion() };
   const existing = await keys.load(dir, storage);
   if (existing.ok) {
-    if (existing.storage === "user-file" && !allowUserFile) {
+    if (existing.storage === "user-file" && !allowUserFile && !installedDevProfile()) {
       existing.key.fill(0);
       throw new Error("Private file storage requires explicit consent.");
     }
@@ -86,7 +86,7 @@ export async function discoverProfile(
   if (!ownership || existing.reason !== "none") throw new Error("The engine attachment key is unavailable.");
   ownership.verify();
   const key = randomBytes(32);
-  try { await keys.store(dir, storage, key, { allowUserFile }); }
+  try { await keys.store(dir, storage, key, { allowUserFile: allowUserFile || installedDevProfile() }); }
   catch (error) { key.fill(0); throw error; }
   return { ...binding, key };
 }

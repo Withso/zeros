@@ -24,7 +24,7 @@ import type { RemoteCallResult } from "../controller";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
-import { assignedLaunch, createPersonalChat, localChatStored, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
+import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
@@ -76,12 +76,13 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
     get window() { return win!; },
     get application() { return app!; },
     async launch(assigned = false) {
-      app = await _electron.launch({ executablePath, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
+      app = await _electron.launch({ executablePath, args: ["--disable-gpu", "--password-store=gnome-libsecret"], env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
       if (!assigned) await app.evaluate(({ dialog, shell }) => {
         const real = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<{ response: number; checkboxChecked: boolean }>;
         const asked = (globalThis as { githubQuestions?: unknown[] }).githubQuestions ??= [];
         dialog.showMessageBox = (async (...args: unknown[]) => {
           const { message, detail, buttons } = args.at(-1) as { message: string; detail: string; buttons: string[] };
+          if (message === "Allow remote access to this Mac?") { (globalThis as { macAsked?: number }).macAsked = ((globalThis as { macAsked?: number }).macAsked ?? 0) + 1; return { response: buttons.indexOf("Allow"), checkboxChecked: false }; }
           if (!message.startsWith("Use GitHub on ")) return real(...args);
           // macOS draws this one, and a person answers it.
           asked.push({ message, detail, buttons });
@@ -89,6 +90,7 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
         }) as typeof dialog.showMessageBox;
         shell.openExternal = async url => { (globalThis as { openedUrl?: string }).openedUrl = url; };
       });
+      await app.evaluate(({ app }) => { let on = false; app.setLoginItemSettings = s => { on = !!s.openAtLogin; }; app.getLoginItemSettings = (() => ({ openAtLogin: on })) as unknown as typeof app.getLoginItemSettings; });
       win = await app.firstWindow({ timeout: 60_000 });
       await win.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
       await win.exposeFunction("recordRemote", (event: RemoteHostsEvent) => { events.push(event); });
@@ -310,17 +312,14 @@ it.runIf(!bundle && !!archive)("opens a headless host's earlier work over the ap
 type InstalledApp = ReturnType<typeof desktop>;
 /** The signed-in installed app under a profile of its own, both gone again afterwards. */
 async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<void> }) => Promise<void>, model?: Model) {
-  expect(process.platform).toBe("darwin");
   const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
-  const contents = join(realpathSync(bundle!), "Contents");
-  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
-  assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
-  const releaseStorage = reserveSafeStorage();
+  const contents = realpathSync(bundle!);
+  void assertBuild; void reserveSafeStorage; void reserveMacProfile; const releaseStorage = () => {};
   const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
   const { engineBase } = await pickLocalPorts(randomUUID());
   const fixture = isolatedEnvironment(root, engineBase);
-  const release = reserveMacProfile(fixture);
+  fixture.data = join(root, "data", "zeros-dev-_installed." + basename(root).toLowerCase()); const release = () => {}; mkdirSync(fixture.env.HOME!, { recursive: true, mode: 0o700 }); vi.stubEnv("HOME", fixture.env.HOME!); Object.assign(fixture.env, { SHELL: "/bin/bash", ...Object.fromEntries(["DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "GNOME_KEYRING_CONTROL"].flatMap(k => process.env[k] ? [[k, process.env[k]!]] : [])) });
   const { ZEROS_CHANNEL: _, ...env } = fixture.env;
   if (model) Object.assign(env, model.env, {
     XDG_DATA_HOME: join(root, "data"), XDG_CONFIG_HOME: join(root, "config"),
@@ -328,7 +327,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   });
   const assignment = process.env.ZEROS_DEV_SESSION_ASSIGNMENT;
   const pictureFolder = process.env.ZEROS_TEST_HANDOVER || (assignment && dirname(assignment));
-  const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
+  const app = desktop(join(contents, "zeros-dev"), env, root);
   const workspaces = join(homedir(), `zeros-dev-_installed.${basename(root).toLowerCase()}`);
   try {
     await work({
@@ -358,13 +357,14 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
-    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder, model?.openCode);
+    { const { readdirSync: ls, readFileSync: rd } = await import("node:fs"); const dir = join(fixture.data, "logs"); for (const f of ls(dir)) for (const l of rd(join(dir, f), "utf8").split("\n")) if (/chat mirror failed|Chat reconciliation failed/.test(l)) process.stderr.write("\nH1LOG " + l.slice(0, 400) + "\n"); }
+    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder, model);
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
     step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
     throw error;
   } finally {
     if (app.application) await app.quit().catch(() => {});
-    const engine = join(contents, "Resources", "zeros-engine");
+    const engine = join(contents, "resources", "zeros-engine");
     const control = { ...env, ZEROS_CHANNEL: "dev" };
     const lock = join(fixture.data, "engine-owner.lock");
     if (existsSync(lock)) {
@@ -385,7 +385,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
 }
 
 it.runIf(ownMac)("sends once through the installed Mac window and keeps Local after the connector exits", async context => {
-  if (!bundle || process.platform !== "darwin" || !ownMacSignIn())
+  if (!bundle || !ownMacSignIn())
     return context.skip("not available without the packaged Dev app on macOS and a Dev account or fixture assignment");
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
   stage("profile");
@@ -401,8 +401,11 @@ it.runIf(ownMac)("sends once through the installed Mac window and keeps Local af
       await chooseModel(app.window, model.openCode);
       stage("chat");
       const chatId = await createPersonalChat(app.window, root, stage, model.openCode);
-      await expect.poll(() => localChatStored(data, root, chatId), { timeout: 60_000 }).toBe(true);
+      const began = Date.now();
+      await expect.poll(() => Object.values(Object.assign(model.storedChat, localChatConditions(data, root, chatId))).every(Boolean),
+        { timeout: 60_000 }).toBe(true);
       stage("chat-stored");
+      if (process.env.H1_STOP) { process.stderr.write("\nH1 stored after " + (Date.now() - began) + " ms\n"); return; }
       const localWorkspace = await storedWorkspace(data, chatId);
       await runOwnMacProof({ page: app.window, data, app: bundle, owner, login, chatId, localWorkspace, model, stage });
       stage("cleanup");

@@ -93,7 +93,7 @@ export async function localModel() {
     provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
       options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
   };
-  return { prompt, reply, local, again, openCode: openCodeState(), count: () => seen,
+  return { prompt, reply, local, again, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
     env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }
@@ -164,7 +164,7 @@ export async function storedWorkspace(data: string, chatId: string) {
 async function invite(page: Page, engine: string) {
   // script supplies the real terminal required by host invite. /dev/null
   // discards its transcript. The invitation is never a command argument.
-  const term = spawn("/usr/bin/script", ["-q", "/dev/null", engine, "host", "invite", "--app"], {
+  const term = spawn("/usr/bin/script", ["-q", "-c", `"${engine}" host invite --app`, "/dev/null"], {
     cwd: "/", env: { HOME: process.env.HOME, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TERM: "dumb", ZEROS_CHANNEL: "dev" },
     stdio: ["pipe", "pipe", "ignore"],
   });
@@ -220,7 +220,7 @@ export async function runOwnMacProof(input: {
   stage(step: string): void;
 }) {
   const { page, data, app, owner, localWorkspace, chatId, model, login, stage } = input;
-  const engine = realpathSync(join(app, "Contents", "Resources", "zeros-engine"));
+  const engine = realpathSync(join(app, "resources", "zeros-engine"));
   const local = page.locator(`[data-workspace-tab][data-workspace-id="${localWorkspace}"]`);
   const toggle = page.getByRole("switch", exact("Remote access"));
   await showMachines(page);
