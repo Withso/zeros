@@ -91,9 +91,10 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   expect(await runCliAccount(["login", "--preview", LEASE], { home: appHome, secret: async () => ownLogin,
     out: line => { const code = /enter ([A-Z]{4}-[A-Z]{4})/.exec(line)?.[1]; if (code) preview.approve(code, "a"); } })).toBe(0);
   const me = preview.people.a.id;
-  const main = peer({ home: appHome, lease: LEASE, login: ownLogin, account: me, relay: relay.origin, ask: async (...question) => { githubQuestionText(...question); return true; } });
+  const questions: string[] = [];
+  const main = peer({ home: appHome, lease: LEASE, login: ownLogin, account: me, relay: relay.origin, ask: async (...question) => { questions.push(githubQuestionText(...question).message); return true; } });
   onTestFinished(() => main.close());
-  const { page, commands } = await appWindow({ main, preview, lease: LEASE });
+  const { page, commands, operated } = await appWindow({ main, preview, lease: LEASE });
 
   // ── The walk ──
   const found: { step: string; ok: boolean; note?: string }[] = [];
@@ -105,7 +106,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
     const last = found.at(-1)!;
     console.log(`[walk] ${last.ok ? "ok  " : "GAP "} ${last.step}${last.note ? `: ${last.note}` : ""}`);
   };
-  await walk({ page, step, terminal, host, commands, main, preview });
+  await walk({ page, step, terminal, host, commands, main, preview, questions, operated });
   console.log(`[walk] ${JSON.stringify(found)}`);
   // No message for another computer goes to Zeros, not even to name its chat.
   expect(preview.asked.filter(({ path, body }) => path === "/v1/chat-titles" || body.includes(promptFor("allow"))).map(({ path }) => path)).toEqual([]);
@@ -117,11 +118,13 @@ interface Day {
   terminal(args: string[], answers?: [string, string][]): { exit: Promise<number>; text(): string; type(line: string): void };
   host: Awaited<ReturnType<typeof installedDirectHost>>; commands: Record<string, (args: never) => unknown>;
   main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>;
+  /** What macOS asked about GitHub, and what the window asked other computers to do. */
+  questions: readonly string[]; operated: readonly string[];
 }
 /** What the scripted agent wrote into README.md, there and nowhere on this Mac. */
 const EDIT = randomUUID();
 const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
-async function walk({ page, step, terminal, host, commands, main, preview }: Day) {
+async function walk({ page, step, terminal, host, commands, main, preview, questions, operated }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
   await step("switch it on", async () => {
     await settings();
@@ -278,20 +281,37 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await row().click();
     await tab("Changes");
   });
-  host.cli("host", "repositories", "github", "web", "acme/web");
+  const why = async (name: string, reason: string) => {
+    await expect.poll(() => button(name).getAttribute("aria-disabled")).toBe("true");
+    await page.mouse.move(0, 0);
+    await button(name).hover();
+    await page.getByRole("tooltip").filter({ hasText: reason }).first().waitFor({ state: "attached" });
+  };
   await step("commit with the agent", async () => {
     await button("Commit").click();
     await page.getByText("Commit all changes.", { exact: true }).first().waitFor();
-    await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click({ timeout: 30_000 });
+    const approve = page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ });
+    await approve.waitFor({ timeout: 30_000 });
+    await why("Commit", "Agent is working — available when the turn finishes");
+    await approve.click();
     await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe("Walk");
     await button("Push").waitFor();
   });
+  await step("see why Push is off, until the computer's owner names its GitHub repository", async () => {
+    await why("Push", "This computer needs a GitHub repository and permission to publish.");
+    host.cli("host", "repositories", "github", "web", "acme/web");
+    await expect.poll(() => button("Push").getAttribute("aria-disabled"), { timeout: 20_000 }).toBe(null);
+  });
   await step("push up to the preview GitHub refusal", async () => {
     const requests = () => preview.asked.filter(request => request.path === "/v1/remote-hosts/github-access").length;
-    const before = requests();
+    const before = requests(), from = operated.length;
+    expect(questions).toEqual([]);
     await button("Push").click();
     await page.getByText(/Zeros could not check your GitHub access/).first().waitFor();
     expect(requests()).toBe(before + 1);
+    // GitHub is asked through a fetch first, so its refusal means nothing was pushed.
+    expect(operated.slice(from).filter(operation => operation.startsWith("git."))).toEqual(["git.fetch"]);
+    expect(questions).toHaveLength(1);
   });
   const contents = async () => (await read("checkout.read", { path: "README.md" }))?.text;
   await step("edit and save a tracked file", async () => {

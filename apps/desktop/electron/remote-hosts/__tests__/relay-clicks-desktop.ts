@@ -3,6 +3,7 @@
 // costs only itself. relay-journey-host.ts --clicks is each machine's half.
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
+import { githubQuestionText } from "../../../shared/remote-github-confirmation";
 import { machineClicks, TITLE, escaped } from "./machine-clicks";
 import { before, handover, printOf, TYPED, type Confirmed, type Pasted } from "./relay-journey-handover";
 import { promptFor } from "./scripted-opencode-model";
@@ -14,15 +15,15 @@ export interface ClickOutcome {
   /** Prints of what was typed and saved there, to compare with the machine's own summary. */
   note: string; saved: string;
 }
-const CLOSING = 30_000;
+const CLOSING = 30_000, ASKING = 15_000;
 /** A person looks before they click. A menu opened while the window still changes workspaces closes again. */
 const SETTLING = 1_000;
 
 export async function clickJourney(page: Page, names: readonly string[], options: {
   handover: string; waitMs: number; windows: 1 | 2; windowSeconds?: number;
   say(line: string): void; picture(name: string): Promise<unknown>;
-  /** The person at this Mac allows the system's GitHub question, if it shows one. */
-  allow?(): void;
+  /** The system's GitHub questions so far, and the person at this Mac allowing the next one. */
+  questions: { asked(): Promise<readonly string[]>; allow(): void };
 }): Promise<{ hosts: ClickOutcome[]; secrets: string[] }> {
   const files = handover(options.handover), clicks = machineClicks(page), { say } = options, secrets: string[] = [];
   const hosts = names.map((name): ClickOutcome => ({ name, machine: name, ok: true, step: "wait for the invitation", seconds: {}, note: "", saved: "" }));
@@ -104,7 +105,19 @@ export async function clickJourney(page: Page, names: readonly string[], options
       await terminal.shows(new RegExp(escaped(secrets.at(-2)!)));
     });
     await step(host, "commit", () => clicks.commit());
-    await step(host, "push up to GitHub's answer", async () => { options.allow?.(); await (await clicks.push())(); });
+    await step(host, "push up to GitHub's answer", async () => {
+      const { questions } = options, before = (await questions.asked()).length, asked = async () => (await questions.asked()).slice(before);
+      questions.allow();
+      const close = await clicks.push(async () => {
+        for (const until = Date.now() + ASKING; !(await asked()).length;) {
+          if (Date.now() > until) throw new Error("The first press of Push showed no GitHub question.");
+          await page.waitForTimeout(200);
+        }
+      });
+      const all = await asked();
+      if (all.length !== 1 || all[0] !== githubQuestionText(host.machine, "", "").message) throw new Error(`Push asked: ${all.join(" | ")}`);
+      await close();
+    });
     await step(host, "save a file, then discard it", async () => {
       const text = token(`saved-on-${host.name}`);
       host.saved = printOf(text);

@@ -38,9 +38,10 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS ===
   await import(PRELOAD);
   expect(await runCliAccount(["login", "--preview", LEASE], { home: appHome, secret: async () => login,
     out: line => { const code = /enter ([A-Z]{4}-[A-Z]{4})/.exec(line)?.[1]; if (code) preview.approve(code, "a"); } })).toBe(0);
-  const main = peer({ home: appHome, lease: LEASE, login, account: preview.people.a.id, relay: relay.origin, ask: async (...question) => { githubQuestionText(...question); return true; } });
+  const questions: string[] = [];
+  const main = peer({ home: appHome, lease: LEASE, login, account: preview.people.a.id, relay: relay.origin, ask: async (...question) => { questions.push(githubQuestionText(...question).message); return true; } });
   onTestFinished(() => main.close());
-  const { page } = await appWindow({ main, preview, lease: LEASE, personal: randomUUID() });
+  const { page, operated } = await appWindow({ main, preview, lease: LEASE, personal: randomUUID() });
   await turnOnRemote(page);
 
   let moving = true;
@@ -74,7 +75,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS ===
       ended: new Promise<Summary>(done => child.once("close", () => { print(printed.trim()); done(JSON.parse(printed) as Summary); })) };
   });
   const all = (line: string) => expect.poll(() => machines.every(machine => machine.said(line) || machine.said("stopped at")), { timeout: 10 * 60_000 }).toBe(true);
-  const running = clickJourney(page, NAMES, { handover: desktop, waitMs: 15 * 60_000, windows: WINDOWS, say: line => print(`[app] ${line}`), picture: picturesOf(page, resolve(".context/tmp/relay-clicks")) });
+  const running = clickJourney(page, NAMES, { handover: desktop, waitMs: 15 * 60_000, windows: WINDOWS, say: line => print(`[app] ${line}`), picture: picturesOf(page, resolve(".context/tmp/relay-clicks")),
+    questions: { asked: async () => questions, allow: () => {} } });
   await all("wait for Relay");
   await relay.start();
   const first = Date.now();
@@ -94,6 +96,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS ===
   expect(hosts.map(({ name, ok, step, reason }) => ({ name, ok, step, reason }))).toEqual(NAMES.map(name => ({ name, ok: true, step: "done", reason: undefined })));
   for (const [index, summary] of summaries.entries())
     expect(summary).toMatchObject({ ok: true, step: "done", room: "removed", released: true, signedOut: true, cleaned: true, clicked: { note: hosts[index]!.note, saved: hosts[index]!.saved } });
+  // Each push asks GitHub through a fetch first, and this preview refuses it there.
+  expect(operated.filter(operation => /^git\.(fetch|push)$/.test(operation))).toEqual(NAMES.map(() => "git.fetch"));
   expect(preview.asked.filter(({ path }) => path === "/v1/remote-hosts/github-access")).toHaveLength(NAMES.length);
   for (const item of handed) expect(output.join("\n").includes(item), "a private value was printed").toBe(false);
   for (const { mine } of machines) expect(readdirSync(mine)).toEqual([]);

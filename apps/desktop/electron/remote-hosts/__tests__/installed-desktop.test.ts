@@ -423,7 +423,11 @@ function macQuestions(app: InstalledApp, shots: string): Questions & { refresh()
     answer(choice) {
       const from = asked.length;
       void (async () => {
-        while (asked.length === from) { await new Promise(resolve => setTimeout(resolve, 200)); await refresh(); }
+        // A question that never came is not answered with the next one.
+        for (const until = Date.now() + 60_000; asked.length === from; await refresh()) {
+          if (Date.now() > until) return;
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
         await new Promise(resolve => setTimeout(resolve, 700));
         try { execFileSync("/usr/sbin/screencapture", ["-x", join(shots, `question-${from + 1}.png`)], { timeout: 10_000, stdio: "ignore" }); } catch { /* not allowed to look */ }
         try {
@@ -459,7 +463,8 @@ it.runIf(!!bundle && process.env.ZEROS_TEST_RELAY_CLICKS === "1" && relayHosts.l
   const questions = macQuestions(app, folder);
   // Beside the handover, not in it: what is handed over is removed, these stay for whoever looks.
   const { hosts, secrets } = await clickJourney(app.window, relayHosts, { handover: folder, waitMs: 40 * 60_000, windows: 2, say: step,
-    picture: picturesOf(app.window, `${folder}-pictures`), allow: () => questions.answer("Allow") });
+    picture: picturesOf(app.window, `${folder}-pictures`), 
+    questions: { asked: async () => { await questions.refresh(); return questions.asked().map(({ message }) => message); }, allow: () => questions.answer("Allow") } });
   for (const host of hosts) console.log(`[relay-clicks] ${JSON.stringify(host)}`);
   console.log(`[relay-clicks] ${JSON.stringify({ pressed: questions.pressed })}`);
   await app.quit();

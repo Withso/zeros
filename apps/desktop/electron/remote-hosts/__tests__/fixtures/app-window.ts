@@ -18,6 +18,8 @@ const src = "/apps/desktop/src/renderer";
 /** The window of person `a`, whose device `main` is. `personal`: their Personal, which for a signed-in person is an organization with an id of its own. */
 export async function appWindow({ main, preview, lease, personal }: { main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>; lease: string; personal?: string }) {
   const { service, caller } = main, me = preview.people.a.id;
+  /** What the window asked other computers to do, in order. */
+  const operated: string[] = [];
   type Args = Record<string, never>;
   const commands: Record<string, (args: Args) => unknown> = {
     remote_hosts_feature: args => service.setEnabled(caller, args.enabled!),
@@ -76,6 +78,7 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
       // As main does before anything else. A call that fails here fails for everyone in the installed app.
       const allowed = REMOTE_HOSTS_ARGS[op]?.safeParse(args);
       if (allowed && !allowed.success) throw new Error("Invalid remote host request");
+      if (op === "remote_hosts_operate") operated.push(args.operation!);
       const value = await commands[op](args) ?? null, reply = value as { ok?: boolean; reason?: string; error?: { code: string } } | null;
       if (reply?.ok === false) console.log(`[refused] ${args.operation ?? op}${args.operation === "checkout.read" ? ` ${JSON.stringify(args.params).slice(0, 120)}` : ""}: ${reply.error?.code ?? reply.reason}`);
       return { value };
@@ -101,5 +104,5 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
   });
   await page.goto(`${origin}/app.html`, { timeout: 120_000 });
   await page.getByText("Create a workspace").or(page.getByText("My workspaces")).first().waitFor({ timeout: 60_000 });
-  return { page, commands };
+  return { page, commands, operated };
 }

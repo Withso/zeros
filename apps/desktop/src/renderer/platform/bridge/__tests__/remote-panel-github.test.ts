@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { REMOTE_HOSTS_ARGS } from "../../../../../electron/ipc/commands/remote-hosts-args";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remotePanelAction, type PanelActions } from "../remote-panel-actions";
 import { PendingPanelChange } from "../remote-unavailable";
@@ -6,7 +7,7 @@ import { PendingPanelChange } from "../remote-unavailable";
 const target = { hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const project = "acme/web", branch = `zeros/${target.workspaceId}`;
 
-/** One checkout on another computer, its branch on GitHub, and the devices that use them. The computer keeps the host's own rules. */
+/** One checkout on another computer, its branch on GitHub, and the devices that use them. Main and the computer keep their own rules. */
 function world() {
   const parents = new Map<string, string[]>();
   let next = 0;
@@ -24,6 +25,7 @@ function world() {
       checkPending: async () => { if (lost.pending) throw lost.pending; },
       change: async (operation: string, params: Record<string, string | null>) => {
         await host.checkPending(operation);
+        REMOTE_HOSTS_ARGS.remote_hosts_operate!.parse({ hostId: target.hostId, operation, destination: { kind: "workspace", ...target }, params });
         sent.push(operation);
         const result = run(operation, params);
         if (lost.on !== operation) return result;
