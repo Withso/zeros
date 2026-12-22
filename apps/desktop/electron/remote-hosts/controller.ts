@@ -3,7 +3,7 @@ import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
-  RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
+  REMOTE_AUTHORITY_REFUSALS, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
@@ -1523,7 +1523,9 @@ export class RemoteHostController {
       if (!started.ok || session.closed) {
         session.close();
         const reading = await session.ended;
-        const settled = !started.ok && reading.state === "unreachable" && reading.cause === "disconnected"
+        // What the host answered outlasts how its connection then ended, which each carrier names its own way.
+        const settled = !started.ok && reading.state === "unreachable" &&
+          (reading.cause === "disconnected" || Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, started.reason))
           ? { state: "unreachable" as const, cause: started.reason } : reading;
         return this.settle(hostId, settled, generation);
       }
