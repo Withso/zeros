@@ -1047,6 +1047,9 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         owner_account      TEXT NOT NULL CHECK (owner_account = lower(owner_account)),
         owner_revision     INTEGER NOT NULL DEFAULT 1 CHECK (owner_revision > 0),
         visibility         TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'shared', 'project')),
+        -- The workspace's revision when its visibility last changed, so a new
+        -- owner is no new access for the people in its project.
+        visible_since      INTEGER NOT NULL DEFAULT 1 CHECK (visible_since > 0),
         revision           INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
       ) WITHOUT ROWID;
       CREATE TRIGGER remote_workspace_access_forward BEFORE UPDATE ON remote_workspace_access

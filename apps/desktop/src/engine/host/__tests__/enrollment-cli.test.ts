@@ -131,6 +131,7 @@ it("takes exactly the commands it documents", () => {
     ["people", "set", PRIYA, "--full-terminal", ...signed], ["people", "set", PRIYA, "--project", `${WEB}=run-agent`, ...signed], ["people", "set", PRIYA, "--project", `${WEB}=everything`, ...signed],
     ["people", "set", PRIYA, "--project", `${WEB}=read`, "--project", `${WEB}=edit`, ...signed], ["people", "set", PRIYA, "--limit", "-1", ...signed], ["people", "set", "priya", ...signed],
     ["people", "remove", PRIYA, "--trusted", ...signed], ["people", "trust", "maybe", ...signed], ["people", ...signed], ["projects", "create", " ", ...signed],
+    ["workspaces", "assign", WEB, ...at], ["workspaces", "assign", "web", "--to", PRIYA, ...at], ["workspaces", "assign", WEB, "--to", "priya", ...at], ["workspaces", "owners", WEB, ...at],
     ["repositories", "place", "web", ...at], ["repositories", "place", "web", "--none", "--project", WEB, ...at], ["repositories", "place", "web", "--project", "web", ...at],
   ]) expect(parseEnrollment(args), args.join(" ")).toBeNull();
 });
@@ -206,6 +207,59 @@ describe("enrolling", () => {
     expect(await host.run("release", "--preview", LEASE)).toEqual({ code: 1, said: ["! This host is running. Stop it first: zeros host stop."] });
     await running.stop();
   }, 30_000);
+});
+
+describe("a workspace whose owner is gone", () => {
+  itDirectHost("is listed without its content and given an owner at the machine, running or not", async () => {
+    const host = await profile(), folder = host.repository("web");
+    await host.run("enroll", "--organization", ORG, "--preview", LEASE);
+    const orphan = randomUUID(), before = randomUUID(), retired = randomUUID();
+    const running = await host.serve(), { hostDb } = running.profile;
+    running.services.repositories.approve("web", folder);
+    await vi.waitFor(async () => expect((await host.run("enrollment")).said[0]).toContain("organization"), { timeout: 5_000 });
+    await host.run("repositories", "place", "web", "--project", WEB);
+    for (const [index, id] of [orphan, before, retired].entries()) hostDb.prepare(`INSERT INTO remote_workspace_bindings (workspace_id, host_id, profile_id, repository_id, native_workspace_id, generation, created_at, updated_at)
+      VALUES (?, ?, ?, 'web', ?, 1, 0, 0)`).run(id, running.profile.identity.hostId, running.profile.identity.profileId, `ws_abc12${index}-secret-branch`);
+    hostDb.prepare("INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account, visibility) VALUES (?, ?, ?, 'project')").run(orphan, ARUN, ARUN);
+    hostDb.prepare("INSERT INTO host_people VALUES (?, 'Arun') ON CONFLICT DO NOTHING").run(ARUN);
+    hostDb.prepare("INSERT INTO remote_workspace_retirements (workspace_id, retired_at) VALUES (?, 0)").run(retired);
+
+    const listed = await host.run("workspaces", "owners");
+    expect(listed.said.sort()).toEqual([`${orphan}  web  Arun (${ARUN}), no longer here`, `${before}  web  nobody: made before this host was enrolled`].sort());
+    expect(listed.said.join()).not.toContain("secret-branch");
+    expect(await host.run("workspaces", "assign", orphan, "--to", PRIYA)).toMatchObject({ code: 1, said: [expect.stringContaining("can't see workspaces of this project")] });
+    await host.run("people", "set", PRIYA, "--project", `${WEB}=read,edit`, "--preview", LEASE);
+    await vi.waitFor(() => expect(hostDb.prepare("SELECT document FROM host_directory").pluck().get()).toContain(PRIYA), { timeout: 5_000 });
+    const phone = generateDeviceKey().signer.publicKey, { controllerId } = running.services.controllers.register({ deviceKey: phone, displayName: "Phone", repositories: { web: ["read"] } });
+    host.service.plane().publish({ members: host.service.plane().facts.members.map(member => ({ ...member, devices: [phone] })) });
+    const principal = { ...running.profile.identity, controllerId, grantEpoch: 1 }, told: string[] = [];
+    running.services.controllers.onChange(id => told.push(id));
+    const allowed = (id: string) => running.services.adapter.workspaceRevision(principal, id) !== null;
+    await vi.waitFor(() => expect(allowed(orphan)).toBe(true), { timeout: 5_000 });
+    expect(allowed(before)).toBe(false);
+    told.length = 0;
+    expect((await host.run("workspaces", "assign", before, "--to", PRIYA)).said).toEqual([`Workspace ${before} is Priya's now.`, expect.stringContaining("Look at what is in it")]);
+    expect(allowed(before)).toBe(true);
+    expect(told).toEqual([controllerId]);
+    for (const id of [retired, randomUUID()]) expect(await host.run("workspaces", "assign", id, "--to", PRIYA)).toMatchObject({ code: 1, said: [expect.stringContaining("No such workspace")] });
+
+    await running.stop();
+    expect((await host.run("workspaces", "assign", orphan, "--to", PRIYA)).code).toBe(0);
+    expect(host.records(db => db.prepare("SELECT workspace_id, creator_account, owner_account, owner_revision, visibility FROM remote_workspace_access ORDER BY owner_revision").all())).toEqual([
+      { workspace_id: before, creator_account: PRIYA, owner_account: PRIYA, owner_revision: 1, visibility: "private" },
+      { workspace_id: orphan, creator_account: ARUN, owner_account: PRIYA, owner_revision: 2, visibility: "project" },
+    ]);
+    expect((await host.run("workspaces", "owners")).said.every(line => line.endsWith(`Priya (${PRIYA})`))).toBe(true);
+  }, 30_000);
+
+  itDirectHost("has no other owner to give on a personal computer", async () => {
+    const host = await profile(), id = randomUUID();
+    host.records(db => new HostWorkspaceBindings(db).create({ ...readHostIdentity(db)!, workspaceId: id, repositoryId: "web", nativeWorkspaceId: "ws_abc123-old" }));
+    expect(await host.run("workspaces", "assign", id, "--to", PRIYA)).toMatchObject({ code: 1, said: [expect.stringContaining("not enrolled")] });
+    await host.run("enroll", "--personal", "--preview", LEASE);
+    expect(await host.run("workspaces", "assign", id, "--to", PRIYA)).toMatchObject({ code: 1 });
+    expect(host.records(db => db.prepare("SELECT owner_account FROM remote_workspace_access").pluck().all())).toEqual([ARUN]);
+  });
 });
 
 describe("releasing", () => {

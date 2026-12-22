@@ -36,7 +36,7 @@ export interface HostAdmin {
   approvePairing(pairingId: string, input: DeviceApproval): PairingApproval;
   refusePairing(pairingId: string): boolean;
   /** What this host records of its enrollment. Who its people are comes from the control plane. */
-  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable">;
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
   /** Absent when device admission is off. */
   desktop?: { standing(account: string): DesktopStanding; attach(input: AttachDesktopInput): AttachDesktopResult };
   /** Absent when the host's engine cannot remove checkouts. */
@@ -66,7 +66,7 @@ export function createHostAdmin(stores: {
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
   attachment?: Pick<DesktopAttachment, "standing" | "attach"> | null;
-  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable">;
+  enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
 }): HostAdmin {
   const { controllers, repositories, pairings, workspaces, attachment, enrollment } = stores;
   const { preparations } = repositories;

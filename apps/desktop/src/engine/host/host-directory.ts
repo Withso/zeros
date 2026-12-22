@@ -15,7 +15,7 @@ import type { WorkspaceReservation } from "./bindings";
 import { DirectoryAge, type DirectoryClock } from "./directory-age";
 import { HostDirectoryStore } from "./directory-store";
 import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
-import { decideLaunch, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
+import { decideLaunch, mayReceive, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
 
 type Person = RemoteDirectory["members"][number];
@@ -144,7 +144,7 @@ export class HostDirectory implements HostAccessDirectory {
     const since = sharing.owner === person.accountId ? ["owner", row.owner_revision]
       : sharing.visibility === "shared" ? ["shared", this.deps.db.prepare("SELECT since FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?")
         .pluck().get(workspaceId, person.accountId) as number]
-        : ["project", row.revision];
+        : ["project", row.visible_since];
     const project = person.projects.find(row => row.projectId === sharing.projectId);
     return createHash("sha256").update(canonicalRemoteJson([workspaceId, generation, person.accountId, sharing.projectId, project?.revision ?? null, since])).digest("hex");
   }
@@ -179,8 +179,9 @@ export class HostDirectory implements HostAccessDirectory {
     return this.changeWorkspace(controllerId, binding, sharing => {
       const { workspaceId } = binding, { db } = this.deps;
       if (accounts.some(id => id === sharing.owner || !this.mayReceive(id, sharing.projectId!))) return "access-changed";
-      const moved = db.prepare("UPDATE remote_workspace_access SET visibility = ?, revision = revision + 1 WHERE workspace_id = ? AND revision = ?")
-        .run(visibility, workspaceId, expectedRevision).changes;
+      const moved = db.prepare(`UPDATE remote_workspace_access SET visible_since = CASE WHEN visibility = @visibility THEN visible_since ELSE revision + 1 END,
+        visibility = @visibility, revision = revision + 1 WHERE workspace_id = @workspaceId AND revision = @expectedRevision`)
+        .run({ visibility, workspaceId, expectedRevision }).changes;
       if (!moved) return "access-changed";
       for (const id of sharing.sharedWith) if (!accounts.includes(id))
         db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(workspaceId, id);
@@ -215,10 +216,8 @@ export class HostDirectory implements HostAccessDirectory {
     return failure;
   }
 
-  /** Someone who would see a workspace of this project if it were theirs or shared with them. */
   private mayReceive(accountId: string, projectId: string): boolean {
-    return this.held?.members.some(member => member.accountId === accountId && member.projects.some(project =>
-      project.projectId === projectId && project.otherWorkspaces && project.capabilities.includes("read"))) ?? false;
+    return mayReceive(this.held?.members ?? [], accountId, projectId);
   }
 
   /** Workspaces they own in this project here, a create still under way included. */
@@ -247,6 +246,7 @@ export class HostDirectory implements HostAccessDirectory {
       const lost = rows.filter(row => !this.mayReceive(row.account_id, row.project_id));
       for (const row of lost) db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(row.workspace_id, row.account_id);
       for (const id of new Set(lost.map(row => row.workspace_id))) db.prepare(`UPDATE remote_workspace_access SET revision = revision + 1,
+        visible_since = CASE WHEN EXISTS (SELECT 1 FROM remote_workspace_shares WHERE workspace_id = @id) THEN visible_since ELSE revision + 1 END,
         visibility = CASE WHEN EXISTS (SELECT 1 FROM remote_workspace_shares WHERE workspace_id = @id) THEN visibility ELSE 'private' END WHERE workspace_id = @id`).run({ id });
     });
   }
@@ -258,7 +258,8 @@ export class HostDirectory implements HostAccessDirectory {
   }
 
   private recorded(workspaceId: string) {
-    return this.deps.db.prepare("SELECT owner_revision, revision FROM remote_workspace_access WHERE workspace_id = ?").get(workspaceId) as { owner_revision: number; revision: number };
+    return this.deps.db.prepare("SELECT owner_revision, revision, visible_since FROM remote_workspace_access WHERE workspace_id = ?").get(workspaceId) as
+      { owner_revision: number; revision: number; visible_since: number };
   }
 
   private named(accountId: string) {

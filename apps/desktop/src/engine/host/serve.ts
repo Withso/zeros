@@ -368,7 +368,7 @@ export function composeHostServices(
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
   const enrollment = new HostEnrollments(db, now);
-  enrollment.onPlaced = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
+  enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
     adapter, transport, controllers, repositories, port, pairings,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,

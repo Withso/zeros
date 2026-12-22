@@ -89,6 +89,11 @@ export function untrustedCanEdit(directory: { machine: Pick<RemoteDirectory["mac
   return !workspace || directory.members.some(person => !person.trusted && canEdit(person, workspace));
 }
 
+/** Someone who would see a workspace of this project if it were theirs or shared with them. */
+export const mayReceive = (members: RemoteDirectory["members"], accountId: string, projectId: string): boolean =>
+  members.some(member => member.accountId === accountId && member.projects.some(project =>
+    project.projectId === projectId && project.otherWorkspaces && project.capabilities.includes("read")));
+
 export const canEdit = (person: RemoteDirectory["members"][number], workspace: WorkspaceSharing): boolean =>
   person.projects.some(project => project.projectId === workspace.projectId && project.capabilities.includes("edit") &&
     (person.accountId === workspace.owner || (project.otherWorkspaces && sharedWith(workspace, person.accountId))));

@@ -6,8 +6,8 @@ import {
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { VerifiedCliAccount } from "../../cli-account";
 import { HostDirectoryStore } from "./directory-store";
-import type { HostIdentity } from "./host-db";
-import { canEdit } from "./launch-decision";
+import { withImmediate, type HostIdentity } from "./host-db";
+import { canEdit, mayReceive } from "./launch-decision";
 
 /** A reason written for the person at the terminal. */
 export class EnrollmentError extends Error {}
@@ -23,11 +23,15 @@ export interface EnrollmentView {
   repositories: Array<{ repositoryId: string; projectId: string | null }>;
 }
 export interface EditableWorkspace { workspaceId: string; repositoryId: string }
+/** Null `owner`: made before this host was enrolled. `here`: still one of its people. Never a title, branch or path. */
+export interface OwnedWorkspace extends EditableWorkspace { owner: { accountId: string; name: string | null; here: boolean } | null }
+/** `trusted`: whoever had it last is trusted here, so what they left needs no second look. */
+export interface Assigned { name: string; trusted: boolean }
 
 /** The enrollment as `host.db` records it, for a host that is running or not. */
 export class HostEnrollments {
-  /** After a repository moved to another project: who may use its workspaces changed. */
-  onPlaced: () => void = () => undefined;
+  /** After a repository moved to another project, or a workspace to another owner: who may use it changed. */
+  onChanged: () => void = () => undefined;
   private readonly store: HostDirectoryStore;
 
   constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {
@@ -50,7 +54,7 @@ export class HostEnrollments {
     if (held.directory?.machine.kind === "personal") throw new EnrollmentError("A personal computer has no projects: its owner sees every workspace on it.");
     if (!this.approved().includes(repositoryId)) throw new EnrollmentError(`No approved repository ${repositoryId} is on this host.`);
     this.store.place(repositoryId, projectId, this.now());
-    this.onPlaced();
+    this.onChanged();
   }
 
   /** Workspaces here that this person can change files in now. */
@@ -67,6 +71,50 @@ export class HostEnrollments {
       projectId: placed.get(row.repository_id) ?? "", owner: row.owner_account, visibility: row.visibility,
       sharedWith: (shares.all(row.workspace_id) as { account_id: string }[]).map(share => share.account_id),
     })).map(row => ({ workspaceId: row.workspace_id, repositoryId: row.repository_id }));
+  }
+
+  /** Every workspace still in use here and whose it is, for this computer's administrator. */
+  owners(): OwnedWorkspace[] {
+    const members = this.enrolledHost().directory?.members ?? [];
+    return (this.db.prepare(`SELECT b.workspace_id, b.repository_id, a.owner_account, p.name FROM remote_workspace_bindings b
+      LEFT JOIN remote_workspace_access a ON a.workspace_id = b.workspace_id LEFT JOIN host_people p ON p.account_id = a.owner_account
+      WHERE NOT EXISTS (SELECT 1 FROM remote_workspace_retirements t WHERE t.workspace_id = b.workspace_id) ORDER BY b.repository_id, b.workspace_id`).all() as
+      Array<{ workspace_id: string; repository_id: string; owner_account: string | null; name: string | null }>).map(row => ({
+      workspaceId: row.workspace_id, repositoryId: row.repository_id,
+      owner: row.owner_account === null ? null : { accountId: row.owner_account, name: row.name, here: members.some(member => member.accountId === row.owner_account) },
+    }));
+  }
+
+  /**
+   * This computer's administrator gives a workspace an owner: one its owner
+   * left behind, or one made before the host was enrolled. Remotely only its
+   * owner can. Their own limit does not stop it, and who else sees it stays.
+   */
+  assign(workspaceId: string, accountId: string): Assigned {
+    const { directory } = this.enrolledHost();
+    if (directory?.machine.kind !== "organization") throw new EnrollmentError("Every workspace on a personal computer is its owner's.");
+    const workspace = this.owners().find(row => row.workspaceId === workspaceId);
+    if (!workspace) throw new EnrollmentError(`No such workspace ${workspaceId} is in use on this host. List them with zeros host workspaces owners.`);
+    const project = this.store.placed().get(workspace.repositoryId);
+    if (!project) throw new EnrollmentError(`Repository ${workspace.repositoryId} is in no project, so nobody would see it. Place it first with zeros host repositories place.`);
+    const person = directory.members.find(member => member.accountId === accountId);
+    if (!person || !mayReceive(directory.members, accountId, project))
+      throw new EnrollmentError("That person can't see workspaces of this project here. Let them in first with zeros host people set.");
+    const before = directory.members.find(member => member.accountId === workspace.owner?.accountId);
+    withImmediate(this.db, () => {
+      this.db.prepare("INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account) VALUES (?, ?, ?) ON CONFLICT DO NOTHING").run(workspaceId, accountId, accountId);
+      this.db.prepare("UPDATE remote_workspace_access SET owner_account = ?, owner_revision = owner_revision + 1, revision = revision + 1 WHERE workspace_id = ? AND owner_account <> ?")
+        .run(accountId, workspaceId, accountId);
+      this.db.prepare("DELETE FROM remote_workspace_shares WHERE workspace_id = ? AND account_id = ?").run(workspaceId, accountId);
+    });
+    this.onChanged();
+    return { name: person.name, trusted: workspace.owner?.accountId === accountId || before?.trusted === true };
+  }
+
+  private enrolledHost() {
+    const held = this.store.read();
+    if (!held) throw new EnrollmentError("This host is not enrolled. Each paired device's own access decides.");
+    return held;
   }
 
   private approved(): string[] {
