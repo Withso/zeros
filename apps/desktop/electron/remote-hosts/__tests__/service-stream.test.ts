@@ -455,3 +455,20 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(ask).toHaveBeenCalledTimes(3);
   expect(transfers()).toHaveLength(2);
 });
+
+it("reports a connection ending during GitHub consent without blaming the person or sending a push", async () => {
+  const { service, h, c, sent } = await connected({ shared: "enrolled" });
+  const { workspaceId } = await startTurn(service);
+  const project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  const session = sessionOf(service);
+  const result = await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId),
+    { project, expectedHead: "a".repeat(40), expectedRemote: null }, async () => {
+      session.close();
+      await session.ended;
+      return true;
+    });
+  expect(result).toMatchObject({ ok: false, reason: "not-connected" });
+  expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  expect(sent.some(frame => frame.type === "operate" && (frame.request as { operation: string }).operation === "git.push")).toBe(false);
+});

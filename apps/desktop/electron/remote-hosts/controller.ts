@@ -2527,8 +2527,11 @@ export class RemoteHostSession {
         const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
         return await ask(this.host.label, name, project) && !this.refusal();
       });
-      if (!await this.controller.github.allows({ ...agreement, project: github }, confirm))
+      if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
+        const ended = this.refusal();
+        if (ended) return denied(ended.reason ?? "not-connected");
         return { ...denied(githubDeclined.code), error: githubDeclined };
+      }
       const latest = await this.read("workspace.access", destination);
       if (!latest.ok || RemoteWorkspaceAccessSchema.parse(latest.result).github !== github || !this.access?.account ||
           !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
