@@ -14,12 +14,13 @@ const revision = z.int().positive();
 const name = z.string().min(1).max(200);
 const people = z.array(uuid).max(200).refine(ids => new Set(ids).size === ids.length, 'A person is named twice');
 
-export const RemotePersonSchema = z.strictObject({ accountId: uuid, name });
+/** `name`: the last one this host knew, also for someone who left. Null: it never knew one. */
+export const RemotePersonSchema = z.strictObject({ accountId: uuid, name: name.nullable() });
 export type RemotePerson = z.infer<typeof RemotePersonSchema>;
 
 /** Taken by the host from the authenticated session. A request that names one is refused. */
 export const RemoteSenderSchema = z.strictObject({
-  accountId: uuid.nullable(), controllerId: uuid, operationId: uuid, name: name.optional(),
+  accountId: uuid.nullable(), controllerId: uuid, operationId: uuid, name: name.nullable(),
 });
 export type RemoteSender = z.infer<typeof RemoteSenderSchema>;
 
@@ -34,7 +35,8 @@ export const RemoteWorkspaceAccessSchema = z.strictObject({
   workspaceId: uuid, accessRevision: RemoteAccessRevisionSchema,
   /** Null on a host nobody enrolled. */
   sharing: z.strictObject({
-    projectId: uuid, creator: RemotePersonSchema, owner: RemotePersonSchema, ownerRevision: revision,
+    /** Null on a personal machine: project rules don't apply there, and the device's own grant decides. */
+    projectId: uuid.nullable(), creator: RemotePersonSchema, owner: RemotePersonSchema, ownerRevision: revision,
     visibility: RemoteVisibilitySchema, sharedWith: z.array(RemotePersonSchema).max(200), revision,
   }).nullable(),
   /** What this person may do here now. */
@@ -80,6 +82,27 @@ export const RemoteUnqueueResultSchema = z.strictObject({ removed: z.boolean() }
 export const RemoteResumeQueueParamsSchema = z.strictObject({ chatId: uuid });
 export const RemoteResumeQueueResultSchema = z.strictObject({ resumed: z.boolean() });
 
+/**
+ * Why nothing waiting in a chat starts. `stopped`: someone stopped it. `away`:
+ * the host could not run for a day, and starts no old message by itself.
+ */
+export const RemoteQueuePauseSchema = z.discriminatedUnion('reason', [
+  z.strictObject({ reason: z.literal('stopped'), by: RemoteSenderSchema.omit({ operationId: true }) }),
+  z.strictObject({ reason: z.literal('away') }),
+]);
+export const REMOTE_QUEUE_TEXT_LENGTH = 2048;
+/** `chats.queue`: what an app that was not there needs, since events are only sent live. */
+export const RemoteChatQueueSchema = z.strictObject({
+  chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
+  /** In order. `cut`: the text is longer than what is shown here. */
+  waiting: z.array(z.strictObject({ sender: RemoteSenderSchema, text: z.string().max(REMOTE_QUEUE_TEXT_LENGTH), cut: z.boolean() })).max(32),
+});
+export type RemoteChatQueue = z.infer<typeof RemoteChatQueueSchema>;
+/** The queue was paused, or goes on (`null`). */
+export const RemoteQueueEventSchema = z.strictObject({
+  kind: z.literal('queue'), workspaceId: uuid, chatId: uuid, paused: RemoteQueuePauseSchema.nullable(),
+});
+
 /** A person's message, to everyone who may read the chat. */
 export const RemoteMessageEventSchema = z.strictObject({
   kind: z.literal('message'), workspaceId: uuid, chatId: uuid, operationId: uuid, turnId: uuid.nullable(),
@@ -93,8 +116,8 @@ export const RemoteAccessFrameSchema = z.strictObject({
   type: z.literal('access'),
   account: RemotePersonSchema.nullable(),
   machine: z.strictObject({ kind: z.enum(['personal', 'organization']), offlineHistory: z.enum(['allowed', 'prohibited']) }).nullable(),
-  /** When this host stops without another answer, by its own count, as this device's clock would show it. Null: never. */
-  expiresAt: z.int().nonnegative().nullable(),
+  /** How long this host may still work without another answer, counted from when it sent this. Null: no limit. */
+  expiresInMs: z.int().nonnegative().nullable(),
   /** Workspaces this session was shown whose access moved: content kept under the earlier revision is no longer valid. */
   changed: z.array(z.strictObject({ workspaceId: uuid, accessRevision: RemoteAccessRevisionSchema })).max(1000),
   /** Workspaces this session was shown and may no longer see. */
@@ -105,6 +128,8 @@ export type RemoteAccessFrame = z.infer<typeof RemoteAccessFrameSchema>;
 /** Why a host refused, with what a person can do about it. None names anything the caller could not already see. */
 export const REMOTE_AUTHORITY_REFUSALS = {
   'update-required': 'This computer now checks who is using it. Update Zeros on this device, then connect again.',
+  // The app keeps what it has and tries again: the next directory names the device.
+  'device-not-listed': 'This device was just added. Its access arrives in a moment.',
   'not-a-member': 'Your account no longer has access to this computer. Ask its administrator.',
   'directory-required': 'This computer has not received its list of people yet. Try again when it is online.',
   'directory-expired': 'This computer has been offline too long to check who may use it. Connect it to the internet, then try again.',
@@ -115,6 +140,7 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'queue-full': 'This chat already has 32 waiting messages.',
   'payer-unavailable': 'The sign-in this chat uses is not available on this computer. Nothing was sent.',
   'git-actor-missing': 'Connect your GitHub account to Zeros so your commits here carry your name.',
+  'github-app-required': 'Connect the Zeros GitHub App to push from this computer.',
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
 } as const;
 export type RemoteAuthorityRefusal = keyof typeof REMOTE_AUTHORITY_REFUSALS;

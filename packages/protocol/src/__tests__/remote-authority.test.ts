@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  REMOTE_AUTHORITY_REFUSALS, RemoteAccessFrameSchema, RemoteMessageEventSchema, RemotePromptResultSchema, RemotePromptStatusSchema, RemoteSteerResultSchema,
+  REMOTE_AUTHORITY_REFUSALS, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptResultSchema, RemotePromptStatusSchema,
+  RemoteQueueEventSchema, RemoteSteerResultSchema,
   RemoteWorkspaceAccessSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
 } from '../remote-authority';
 import { acceptedSessionCapabilities, RemoteSessionCapabilitySchema } from '../remote-agents';
@@ -41,14 +42,31 @@ describe('people on a host', () => {
     for (const value of [{ state: 'running', turnId: null }, { state: 'dropped', turnId: uuid(1) }, { state: 'queued' }]) expect(ok(RemotePromptStatusSchema, value)).toBe(false);
     const message = { kind: 'message', workspaceId: uuid(4), chatId: uuid(5), operationId: uuid(3), turnId: null, sender, text: 'hello', state: 'queued' };
     expect(ok(RemoteMessageEventSchema, message)).toBe(true);
-    expect(ok(RemoteMessageEventSchema, { ...message, sender: { ...sender, accountId: null, name: undefined } })).toBe(true);
+    expect(ok(RemoteMessageEventSchema, { ...message, sender: { ...sender, accountId: null, name: null } })).toBe(true);
     expect(ok(RemoteMessageEventSchema, { ...message, sender: { ...sender, email: 'p@example.invalid' } })).toBe(false);
+  });
+
+  it('shows a paused queue to an app that was not there, and why it waits', () => {
+    const queue = { chatId: uuid(5), paused: { reason: 'stopped', by: { accountId: uuid(1), controllerId: uuid(2), name: null } }, waiting: [{ sender, text: 'hello', cut: false }] };
+    expect(ok(RemoteChatQueueSchema, queue)).toBe(true);
+    expect(ok(RemoteChatQueueSchema, { ...queue, paused: { reason: 'away' }, waiting: [] })).toBe(true);
+    expect(ok(RemoteChatQueueSchema, { ...queue, paused: { reason: 'away', by: queue.paused.by } })).toBe(false);
+    expect(ok(RemoteChatQueueSchema, { ...queue, waiting: [{ sender, text: 'x'.repeat(2049), cut: true }] })).toBe(false);
+    expect(ok(RemoteQueueEventSchema, { kind: 'queue', workspaceId: uuid(4), chatId: uuid(5), paused: null })).toBe(true);
+    expect(remoteOperationCapability('chats.queue')).toBe('read');
+  });
+
+  it('describes a personal machine, and people whose name it never knew', () => {
+    const person = { accountId: uuid(1), name: null };
+    const sharing = { projectId: null, creator: person, owner: person, ownerRevision: 1, visibility: 'private', sharedWith: [], revision: 1 };
+    const may = { capabilities: ['read'], share: true, agents: true, terminal: 'full', untrackedFiles: true };
+    expect(ok(RemoteWorkspaceAccessSchema, { workspaceId: uuid(4), accessRevision: 'a1', sharing, may })).toBe(true);
   });
 
   it('describes a host nobody enrolled without inventing people', () => {
     const may = { capabilities: ['read'], share: false, agents: false, terminal: 'none', untrackedFiles: false };
     expect(ok(RemoteWorkspaceAccessSchema, { workspaceId: uuid(4), accessRevision: 'a1', sharing: null, may })).toBe(true);
-    const frame = { type: 'access', account: null, machine: null, expiresAt: null, changed: [], removed: [] };
+    const frame = { type: 'access', account: null, machine: null, expiresInMs: null, changed: [], removed: [] };
     expect(ok(RemoteAccessFrameSchema, frame)).toBe(true);
     expect(ok(RemoteAccessFrameSchema, { ...frame, changed: [{ workspaceId: uuid(4), accessRevision: 'has space' }] })).toBe(false);
   });

@@ -305,7 +305,7 @@ describe('remote operation registry', () => {
   it('offers exactly the expected operations, each with its one capability', () => {
     const expected: Record<RemoteCapability, string[]> = {
       read: [
-        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.list', 'chats.titleSeeds', 'chats.summariesForFolder',
+        'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.list', 'chats.queue', 'chats.titleSeeds', 'chats.summariesForFolder',
         'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
         'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList',

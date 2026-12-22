@@ -912,17 +912,43 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
           OR NEW.prompt IS NOT OLD.prompt OR (OLD.turn_id IS NOT NULL AND NEW.turn_id IS NOT OLD.turn_id)
         BEGIN SELECT RAISE(ABORT, 'A waiting message keeps what was sent'); END;
 
-      -- A chat someone stopped. Nothing waiting there starts until someone
-      -- resumes it or sends to it, which removes the row.
+      -- A chat whose waiting messages don't start until someone resumes it or
+      -- sends to it, which removes the row. 'stopped': by the person named.
+      -- 'away': by the host itself, which could not run for over a day (see
+      -- host_running), so that no old message starts an agent on its own.
       CREATE TABLE host_prompt_pauses (
         workspace_id       TEXT NOT NULL,
         binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
         chat_id            TEXT NOT NULL,
         paused_account     TEXT CHECK (paused_account = lower(paused_account)),
-        paused_controller  TEXT NOT NULL,
-        operation_id       TEXT NOT NULL REFERENCES remote_receipts(operation_id),
-        PRIMARY KEY (workspace_id, binding_generation, chat_id)
+        reason             TEXT NOT NULL CHECK (reason IN ('stopped', 'away')),
+        paused_controller  TEXT,
+        operation_id       TEXT REFERENCES remote_receipts(operation_id),
+        PRIMARY KEY (workspace_id, binding_generation, chat_id),
+        CHECK ((reason = 'stopped') = (paused_controller IS NOT NULL)),
+        CHECK ((reason = 'stopped') = (operation_id IS NOT NULL)),
+        CHECK (reason = 'stopped' OR paused_account IS NULL)
       ) WITHOUT ROWID;
+      -- When this host last ran, written at most every five minutes.
+      CREATE TABLE host_running (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        at        INTEGER NOT NULL
+      );
+
+      -- Whose sign-in each turn used, fixed when it starts. 'machine': the
+      -- host's own, so it names nobody.
+      CREATE TABLE host_turn_payers (
+        turn_id  TEXT PRIMARY KEY CHECK (turn_id = lower(turn_id)),
+        source   TEXT NOT NULL CHECK (source IN ('machine', 'personal', 'organization')),
+        payer_id TEXT CHECK (payer_id = lower(payer_id)),
+        provider TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 64),
+        revision INTEGER CHECK (revision > 0),
+        CHECK ((source = 'machine') = (payer_id IS NULL))
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_turn_payers_fixed BEFORE UPDATE ON host_turn_payers
+        BEGIN SELECT RAISE(ABORT, 'A turn keeps who paid for it'); END;
+      CREATE TRIGGER host_turn_payers_kept BEFORE DELETE ON host_turn_payers
+        BEGIN SELECT RAISE(ABORT, 'A turn keeps who paid for it'); END;
 
       -- Who sent each 'user' entry: a steer can share a turn with someone
       -- else's prompt. Beside the transcript, whose rows never change. An
@@ -949,7 +975,7 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         key_sequence INTEGER NOT NULL CHECK (key_sequence > 0),
         key          TEXT NOT NULL CHECK (length(key) = 43),
         revision     INTEGER CHECK (revision > 0),
-        document     TEXT CHECK (json_valid(document) AND length(CAST(document AS BLOB)) <= 524288),
+        document     TEXT CHECK (json_valid(document) AND length(CAST(document AS BLOB)) <= 2097152),
         -- NULL: unknown, so it counts as over until the host is answered again.
         age_ms       INTEGER CHECK (age_ms >= 0),
         age_at       INTEGER,
@@ -971,7 +997,15 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         WHEN EXISTS (SELECT 1 FROM host_controllers WHERE revoked_at IS NULL)
         BEGIN SELECT RAISE(ABORT, 'End every device''s access before this host is released'); END;
 
-      -- The project each repository's workspaces belong to. An unplaced one is in none.
+      -- The last name this host knew for each account it met, kept after that
+      -- person leaves, so what they made, own or wrote can still be read.
+      CREATE TABLE host_people (
+        account_id TEXT PRIMARY KEY CHECK (account_id = lower(account_id)),
+        name       TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200)
+      ) WITHOUT ROWID;
+
+      -- The project each repository's workspaces belong to. An unplaced one is
+      -- in none. A personal machine has no projects and needs no rows here.
       CREATE TABLE host_repository_projects (
         repository_id TEXT PRIMARY KEY REFERENCES host_repositories(repository_id),
         project_id    TEXT NOT NULL CHECK (project_id = lower(project_id)),
@@ -979,7 +1013,9 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ) WITHOUT ROWID;
 
       -- Who made, owns and may see a workspace, written with the workspace's
-      -- reservation. One without a row is seen by nobody on an enrolled host.
+      -- reservation. Enrolling a personal machine writes one for every workspace
+      -- it has, owned by its owner, in the same transaction. On an organization's
+      -- machine a workspace without a row is seen by nobody.
       CREATE TABLE remote_workspace_access (
         workspace_id       TEXT PRIMARY KEY CHECK (workspace_id = lower(workspace_id)),
         creator_account    TEXT NOT NULL CHECK (creator_account = lower(creator_account)),

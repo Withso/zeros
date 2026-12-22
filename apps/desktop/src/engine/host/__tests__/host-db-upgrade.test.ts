@@ -175,7 +175,7 @@ describe("host.db upgrades from every schema version", () => {
   it("gives a schema 20 host no people, no wider access and nothing waiting", () => {
     const { db, controllerId } = peopled();
     for (const table of ["host_directory", "remote_workspace_access", "remote_workspace_shares", "host_repository_projects", "host_workspace_refs",
-      "host_device_consents", "host_prompt_states", "host_prompt_queue", "host_prompt_pauses", "host_transcript_senders", "host_clone_key"])
+      "host_device_consents", "host_prompt_states", "host_prompt_queue", "host_prompt_pauses", "host_transcript_senders", "host_people", "host_turn_payers", "host_running", "host_clone_key"])
       expect(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT repositories, grant_epoch, revoked_at FROM host_controllers WHERE controller_id = ?").get(controllerId))
       .toEqual({ repositories: '{"web":["read"]}', grant_epoch: 1, revoked_at: null });
@@ -220,6 +220,25 @@ describe("host.db upgrades from every schema version", () => {
     expect(() => db.prepare("DELETE FROM host_prompt_states").run()).toThrow("as long as its receipt");
     expect(db.prepare("SELECT operation_id, state, turn_id FROM host_prompt_states ORDER BY state DESC").all().filter(row => (row as { state: string }).state !== "queued"))
       .toEqual([{ operation_id: first, state: "running", turn_id: turn }, { operation_id: second, state: "dropped", turn_id: null }]);
+  });
+
+  it("pauses a chat for a person or for the host itself, and keeps who paid for a turn", () => {
+    const { db, controllerId, receipt } = peopled();
+    const pause = (reason: string, controller: string | null, operation: string | null) => db.prepare(`INSERT INTO host_prompt_pauses
+      (workspace_id, binding_generation, chat_id, reason, paused_controller, operation_id) VALUES (?, 1, ?, ?, ?, ?)`).run(randomUUID(), randomUUID(), reason, controller, operation);
+    pause("stopped", controllerId, receipt());
+    pause("away", null, null);
+    expect(() => pause("stopped", null, null)).toThrow(/CHECK/);
+    expect(() => pause("stopped", controllerId, null)).toThrow(/CHECK/);
+    expect(() => pause("away", controllerId, null)).toThrow(/CHECK/);
+
+    const pay = (source: string, id: string | null) => db.prepare("INSERT INTO host_turn_payers (turn_id, source, payer_id, provider) VALUES (?, ?, ?, 'claude')").run(randomUUID(), source, id);
+    pay("machine", null);
+    pay("personal", randomUUID());
+    expect(() => pay("machine", randomUUID())).toThrow(/CHECK/);
+    expect(() => pay("organization", null)).toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE host_turn_payers SET source = 'machine', payer_id = NULL").run()).toThrow("keeps who paid");
+    expect(() => db.prepare("DELETE FROM host_turn_payers").run()).toThrow("keeps who paid");
   });
 
   it("keeps one sender for each message of a turn", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { RemoteDirectoryReplySchema, RemoteDirectoryRequestSchema, RemoteDirectorySchema, type RemoteDirectory } from '../remote-directory';
+import { REMOTE_DIRECTORY_MAX_BYTES, RemoteDirectoryReplySchema, RemoteDirectoryRequestSchema, RemoteDirectorySchema, type RemoteDirectory } from '../remote-directory';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const key = (letter: string) => letter.repeat(43);
@@ -23,7 +23,18 @@ describe('a directory', () => {
   it('describes an organization machine, one with trusted people, and a personal one', () => {
     expect(accepts(() => {})).toBe(true);
     expect(accepts(value => { Object.assign(value.members[0]!, { trusted: true, fullTerminal: true, git: null }); })).toBe(true);
-    expect(accepts(value => { value.machine.kind = 'personal'; value.machine.ownerId = uuid(6); value.maxAgeMs = null; })).toBe(true);
+    expect(accepts(value => { value.machine.kind = 'personal'; value.machine.ownerId = uuid(6); value.maxAgeMs = null; value.projects = []; value.members[0]!.projects = []; })).toBe(true);
+  });
+
+  it('fits two hundred people in twenty projects each', () => {
+    const value = directory();
+    value.projects = Array.from({ length: 200 }, (_, n) => ({ projectId: uuid(1000 + n), name: `Project ${n}` }));
+    value.members = Array.from({ length: 200 }, (_, n) => ({
+      ...value.members[0]!, accountId: uuid(5000 + n), devices: [0, 1, 2].map(d => `${n}-${d}`.padEnd(43, 'A')),
+      projects: Array.from({ length: 20 }, (_, p) => ({ projectId: uuid(1000 + ((n + p) % 200)), revision: 1, capabilities: ['read', 'edit', 'commit-local', 'create-workspace', 'terminal', 'run-agent', 'push-publish'], otherWorkspaces: true, workspaceLimit: 10 })),
+    })) as RemoteDirectory['members'];
+    expect(RemoteDirectorySchema.safeParse(value).error?.issues ?? []).toEqual([]);
+    expect(Buffer.byteLength(JSON.stringify(value))).toBeLessThan(REMOTE_DIRECTORY_MAX_BYTES);
   });
 
   it.each<[string, (value: RemoteDirectory) => void]>([
@@ -36,6 +47,7 @@ describe('a directory', () => {
     ['an organization machine that never expires', value => { value.maxAgeMs = null; }],
     ['an age past the longest allowed', value => { value.maxAgeMs = 8 * 86_400_000; }],
     ['a personal machine with someone else', value => { value.machine.kind = 'personal'; }],
+    ['a personal machine with projects', value => { value.machine.kind = 'personal'; value.machine.ownerId = uuid(6); value.maxAgeMs = null; }],
     ['trust where the machine allows none', value => { value.machine.trustedPeople = false; value.members[0]!.trusted = true; }],
     ['a full terminal without trust', value => { value.members[0]!.fullTerminal = true; }],
     ['a name that hides its direction', value => { value.members[0]!.name = 'Priya\u202e'; }],
@@ -49,6 +61,7 @@ describe('a directory', () => {
     const request = { hostId: uuid(1), profileId: uuid(2), nonce: key('n'), at: 1, formats: { oldest: 1, newest: 1 }, keySequence: 1, after: null };
     expect(RemoteDirectoryRequestSchema.safeParse(request).success).toBe(true);
     expect(RemoteDirectoryRequestSchema.safeParse({ ...request, formats: { oldest: 2, newest: 1 } }).success).toBe(false);
-    expect(RemoteDirectoryReplySchema.safeParse({ directory: { payload: '{}', keyId: 'k'.repeat(16), signature: 's'.repeat(86) }, keys: [] }).success).toBe(true);
+    expect(RemoteDirectoryReplySchema.safeParse({ state: 'directory', directory: { payload: '{}', keyId: 'k'.repeat(16), signature: 's'.repeat(86) }, keys: [] }).success).toBe(true);
+    expect(RemoteDirectoryReplySchema.safeParse({ state: 'unchanged' }).success).toBe(true);
   });
 });
