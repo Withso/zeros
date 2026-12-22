@@ -1,4 +1,4 @@
-import type { StoredPromptQueue } from "./workspace-storage";
+import { promptQueueKey, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
 import { answersStashPage, type StashPage, base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
@@ -2341,8 +2341,9 @@ export class RemoteHostSession {
           scope.repositoryId !== this.controller.repositoryOf(scope.hostId, scope.workspaceId)) return refuse("identity-changed");
       return this.refusal() ?? this.authorizeLocally(operation, destination);
     };
-    if (this.delivering.has(key)) return refuse("superseded");
-    this.delivering.add(key);
+    const chat = promptQueueKey(scope);
+    if (this.delivering.has(chat)) return refuse("superseded");
+    this.delivering.add(chat);
     try {
       const blocked = check();
       if (blocked) return blocked;
@@ -2351,6 +2352,7 @@ export class RemoteHostSession {
       if (changed) return changed;
       if (!head || (retryId !== undefined && (head.state !== "uncertain" || retryId !== head.operationId)))
         return refuse("unknown-operation");
+      if (head.held) return refuse(head.held === "pairing-changed" ? "identity-changed" : "binding-changed");
       const { operationId, text } = head;
       const params = { chatId: scope.chatId, prompt: text };
       if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
@@ -2396,7 +2398,7 @@ export class RemoteHostSession {
       }
       return check() ?? reply;
     } finally {
-      this.delivering.delete(key);
+      this.delivering.delete(chat);
     }
   }
 

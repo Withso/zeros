@@ -950,6 +950,7 @@ export class RemoteHostsService {
         putUnsent: (draft: { operationId: string; text: string }) =>
           guard(async () => { await queue.putUnsent(scope, draft, writable); return true; }, false),
         cancelUnsent: (id: string) => guard(() => queue.cancelUnsent(scope, id, writable), false),
+        dismissUncertain: (id: string) => guard(() => queue.dismissUncertain(scope, id, writable), false),
         failedDrafts: () => guard(() => queue.failedDrafts(scope), null),
         dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id, writable), false),
         deliver: (retryId?: string) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId),

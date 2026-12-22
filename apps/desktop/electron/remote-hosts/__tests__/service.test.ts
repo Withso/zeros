@@ -470,17 +470,21 @@ describe("main-process draft attachments", () => {
     expect((await service.pending(OWNER, HOST)).ok).toBe(true);
   });
 
-  it("keeps drafts with the verified binding and retires the previous connection on a fresh sync", async () => {
-    const { service, h, drafts, view, current } = await open();
+  it("holds a draft written for the previous binding after a fresh sync until it is saved again", async () => {
+    const { service, h, drafts, draft, view, current } = await open();
     const old = h.bindings.get(view.workspaceId)!;
     h.bindings.remap(view.workspaceId, old.generation, { repositoryId: view.repositoryId, nativeWorkspaceId: old.nativeWorkspaceId });
     expect(await service.resync(OWNER, HOST)).toMatchObject({ ok: true });
     const next = await service.openPromptQueue(OWNER, current);
     if (!next) throw new Error("missing new binding");
-    expect(await next.list()).toEqual([]);
+    expect(await next.list()).toEqual([{ ...draft, state: "unsent", held: "workspace-changed" }]);
+    expect(await next.deliver()).toMatchObject({ ok: false, reason: "binding-changed" });
     expect(await drafts.list()).toBeNull();
     expect(await drafts.deliver()).toMatchObject({ ok: false });
     expect(h.port.turns.size).toBe(0);
+    expect(await next.putUnsent(draft)).toBe(true);
+    expect(await next.deliver()).toMatchObject({ ok: true });
+    expect(h.port.turns.size).toBe(1);
   });
 
   it("reconciles the original receipt after the document closes before the reply arrives", async () => {

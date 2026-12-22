@@ -777,7 +777,7 @@ describe("account-bound queued delivery", () => {
     const back = createWorkspaceStorage(c.profile.root, c.sealing).queue;
     expect(await back.list(scope)).toEqual([{ ...later, state: "unsent" }]);
     expect(await back.failedDrafts(scope)).toEqual([draft]);
-    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([]);
+    expect(await back.failedDrafts({ ...scope, grantEpoch: 2 })).toEqual([draft]);
     expect(await back.dismissFailedDraft(scope, draft.operationId)).toBe(true);
     expect(await queue.failedDrafts(scope)).toEqual([]);
   });
@@ -796,6 +796,35 @@ describe("account-bound queued delivery", () => {
     expect(await session.deliverQueuedPrompt(raced, scope, () => scope)).toMatchObject({ ok: false, reason: "superseded" });
     expect(s.sent.operate).toBe(count);
     expect(await other.list(scope)).toEqual([{ ...edited, state: "unsent" }]);
+  });
+
+  it.each(["unsent", "accepted"] as const)("follows a %s prompt through a changed grant without sending it twice", async state => {
+    const { h, s, c, session, scope, draft, queue } = await queued();
+    const next = { operationId: randomUUID(), text: "next" };
+    const count = s.sent.operate!;
+    await queue.putUnsent(scope, draft);
+    await queue.putUnsent(scope, next);
+    if (state === "accepted") {
+      s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+      expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toMatchObject({ ok: false });
+    }
+    h.controllers.regrant(scope.deviceId, { repositories: { web: FULL } });
+    await session.ended;
+    const back = await connected(c);
+    await back.read("workspace.list");
+    const changed = { ...scope, grantEpoch: back.principal.grantEpoch, accessRevision: "r2" };
+    expect(changed.grantEpoch).toBe(scope.grantEpoch + 1);
+    if (state === "accepted") {
+      // The earlier receipt is readable only under the access it was accepted with.
+      for (const retry of [undefined, draft.operationId])
+        expect(await back.deliverQueuedPrompt(queue, changed, () => changed, retry)).toMatchObject({ ok: false });
+      expect(await queue.dismissUncertain(changed, draft.operationId)).toBe(true);
+    } else expect(await back.deliverQueuedPrompt(queue, changed, () => changed)).toMatchObject({ ok: true });
+    expect(s.sent.operate).toBe(count + 1);
+    expect(await back.deliverQueuedPrompt(queue, changed, () => changed)).toMatchObject({ ok: true });
+    expect(await queue.list(changed)).toEqual([]);
+    const said = h.db.prepare("SELECT body FROM host_transcript WHERE chat_id = ? AND kind = 'user'").all(scope.chatId);
+    expect(said.map(row => (row as { body: string }).body).sort()).toEqual([next.text, draft.text].sort());
   });
 
   it("delivers a full host prompt without cutting a multibyte character", async () => {
