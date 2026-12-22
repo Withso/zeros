@@ -2,7 +2,7 @@
 // Run on a disposable macOS account with an unlocked login Keychain.
 import assert from "node:assert/strict";
 import { basename, dirname, join, resolve } from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir, userInfo } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -63,6 +63,26 @@ export function reserveMacProfile({ data, project, env }) {
     release();
     throw error;
   }
+}
+
+const SAFE_STORAGE = "Zeros Dev Safe Storage";
+const MISSING_ITEM = 44;
+
+/**
+ * Chromium keeps one Keychain item for the app's name. Each ad hoc build has
+ * its own signature, so an item an earlier build left makes macOS ask for a
+ * password before any window opens. Refuses to start with one there, and
+ * removes the one this run creates.
+ */
+export function reserveSafeStorage(security = args => spawnSync("/usr/bin/security", args, { stdio: "ignore", timeout: 10_000 }).status) {
+  const find = () => security(["find-generic-password", "-s", SAFE_STORAGE]);
+  if (find() !== MISSING_ITEM)
+    throw new Error(`This Mac still has the "${SAFE_STORAGE}" Keychain item of an earlier build. Check that a test created it, remove it, then run this again.`);
+  return () => {
+    if (find() === MISSING_ITEM) return;
+    assert.equal(security(["delete-generic-password", "-s", SAFE_STORAGE]), 0);
+    assert.equal(find(), MISSING_ITEM);
+  };
 }
 
 export async function readOwnerHealth(base, port, published) {
@@ -234,7 +254,9 @@ async function smoke(bundle) {
   }
 
   let release;
+  let releaseStorage;
   try {
+    releaseStorage = reserveSafeStorage();
     release = reserveMacProfile(fixture);
     console.log("[installed] prepare isolated worktree");
     profileTask("seed");
@@ -304,6 +326,7 @@ async function smoke(bundle) {
       assert(!existsSync(keyFile) && !existsSync(lockFile));
       release();
     }
+    releaseStorage?.();
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -316,6 +339,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } catch (error) {
     const reason = error?.name === "TimeoutError" ? "timed out" : error instanceof assert.AssertionError ? "mismatched state" : "failed";
     const line = error?.stack?.match(/smoke-installed-engine\.mjs:(\d+):/)?.[1];
+    if (error?.message?.includes(SAFE_STORAGE)) console.error("[installed] " + error.message);
     console.error(`[installed] ${reason}${line ? " at line " + line : ""}. Use node scripts/smoke-installed-engine.mjs --disposable-mac '<Dev app>.app' on a disposable Apple Silicon Mac.`);
     process.exitCode = 1;
   }

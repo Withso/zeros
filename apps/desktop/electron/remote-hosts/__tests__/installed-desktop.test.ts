@@ -27,6 +27,7 @@ interface Installed {
   assertBuild(plist: unknown): void;
   isolatedEnvironment(root: string, port: number): { data: string; project: string; env: Record<string, string> };
   reserveMacProfile(fixture: unknown): () => void;
+  reserveSafeStorage(): () => void;
 }
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
@@ -143,11 +144,12 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
 
 it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in installed app", async () => {
   expect(process.platform).toBe("darwin");
-  const { assertBuild, isolatedEnvironment, reserveMacProfile } = await script<Installed>("smoke-installed-engine.mjs");
+  const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
   const contents = join(realpathSync(bundle!), "Contents");
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
   assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
+  const releaseStorage = reserveSafeStorage();
   const host = await installedDirectHost({ localModel: true });
   const openCode = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! });
   const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
@@ -248,6 +250,7 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
     const control = { ...env, ZEROS_CHANNEL: "dev" };
     try { execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, timeout: 45_000 }); } catch { /* it never started */ }
     release();
+    releaseStorage();
     rmSync(root, { recursive: true, force: true });
     expect(basename(root)).toMatch(/^zeros-installed-/);
   }

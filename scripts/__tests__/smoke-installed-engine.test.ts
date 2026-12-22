@@ -9,6 +9,7 @@ import {
   isolatedEnvironment,
   readOwnerHealth,
   reserveMacProfile,
+  reserveSafeStorage,
   storedWorkspace,
 } from "../smoke-installed-engine.mjs";
 
@@ -92,6 +93,31 @@ describe("installed Mac engine rehearsal", () => {
     expect(existsSync(fixture.data)).toBe(false);
     expect(readFileSync(join(keep, "old"), "utf8")).toBe("existing");
     expect(() => reserveMacProfile({ ...fixture, data: keep })).toThrow();
+  });
+
+  it("starts only without an earlier build's Keychain item, and removes the one it made", () => {
+    let present = true;
+    const calls: string[] = [];
+    const security = ([command, , name]: string[]) => {
+      expect(name).toBe("Zeros Dev Safe Storage");
+      calls.push(command!);
+      if (!present) return 44;
+      if (command === "delete-generic-password") present = false;
+      return 0;
+    };
+    expect(() => reserveSafeStorage(security)).toThrow("Keychain item of an earlier build");
+    // A locked Keychain or a missing tool is not proof that it is absent.
+    expect(() => reserveSafeStorage(() => null)).toThrow();
+    expect(calls).toEqual(["find-generic-password"]);
+    present = false;
+    const release = reserveSafeStorage(security);
+    release();
+    expect(calls).not.toContain("delete-generic-password");
+    present = true;
+    release();
+    expect(present).toBe(false);
+    present = true;
+    expect(() => reserveSafeStorage((args: string[]) => args[0] === "find-generic-password" ? 44 : 1)).not.toThrow();
   });
 
   it("requires matching service lock, discovery, health and renderer identity", () => {
