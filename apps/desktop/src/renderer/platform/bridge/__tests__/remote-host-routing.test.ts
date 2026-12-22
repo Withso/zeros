@@ -158,6 +158,50 @@ describe("what a chat's next message runs with", () => {
   });
 });
 
+describe("a workspace whose access changed on a connected computer", () => {
+  const chat = (n: number) => `4444444${n}-4444-4444-8444-444444444444`;
+  const workspace = (workspaceId: string, n: number) => ({
+    ...hostRead("workspace.get", 1) as object, workspaceId, chats: [{ chatId: chat(n), title: null, agentId: null, updatedAt: 1 }],
+  });
+  const snapshot = () => ({
+    order: { bootId: CHAT, sequence: 1 }, workspaces: [workspace(WS, 1), workspace(WS2, 2)], requests: [], transcriptsTruncated: false, workspacesTruncated: false,
+    transcripts: [[WS, 1], [WS2, 2]].map(([workspaceId, n]) => ({ workspaceId, chatId: chat(n as number), entries: WINDOW_ENTRIES, hasOlder: false })),
+  });
+  const prompt = (workspaceId: string, n: number) => ({
+    workspaceId, chatId: chat(n), turnId: CHAT, kind: "permission", requestId: `6666666${n}-6666-4666-8666-666666666666`, resolverEpoch: 1, expiresAt: 9_999, title: "Run",
+  });
+  function shown() {
+    const answers: (() => void)[] = [];
+    const held = commands();
+    const { instance } = bridge({ commands: { ...held, read: vi.fn(async (host: string, operation: string, _to?: unknown, params?: Record<string, unknown>) => {
+      if (operation === "git.diff") await new Promise<void>(resolve => { answers.push(resolve); });
+      return { ok: true, result: hostRead(operation, 1, params) };
+    }) } });
+    instance.apply({ kind: "sync", hostId: HOST_A, stream: CHAT, seq: 0, mode: "resynced", snapshot: snapshot(), requests: [prompt(WS, 1), prompt(WS2, 2)] });
+    return { instance, answers };
+  }
+  const key2 = remoteWorkspaceKey({ hostId: HOST_A, workspaceId: WS2 });
+
+  it.each(["removed", "changed"] as const)("drops what it held of that one and every late answer, and nothing of another (%s)", async how => {
+    const { instance, answers } = shown();
+    const late = instance.diff(remoteKey), other = instance.diff(key2);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    instance.apply({ kind: "access", hostId: HOST_A, changed: [], removed: [], [how]: [WS] });
+    for (const answer of answers) answer();
+    await expect(late).rejects.toMatchObject({ reason: "host-changed" });
+    expect((await other).key).toBe(key2);
+    const content = instance.content(HOST_A)!;
+    expect(Object.keys(content.transcripts)).toEqual([chat(2)]);
+    expect(Object.keys(content.workspaces).sort()).toEqual(how === "removed" ? [WS2] : [WS, WS2]);
+    expect(Object.values(content.prompts).map(ask => ask.workspaceId).sort()).toEqual(how === "removed" ? [WS2] : [WS, WS2]);
+    // The stream goes on, and what is still seen can be read again.
+    const again = instance.diff(remoteKey);
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[2]!();
+    expect((await again).key).toBe(remoteKey);
+  });
+});
+
 describe("the one remote workspace a request names", () => {
   it("is the same in every identity, or the request is refused", () => {
     expect(remoteRequestTarget(getWorkspace)).toMatchObject({ hostId: HOST_A, workspaceId: WS });

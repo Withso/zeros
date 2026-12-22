@@ -4,7 +4,7 @@ import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
-  RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
+  type RemoteAccessFrame, RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
@@ -254,8 +254,8 @@ export interface ConnectOptions {
   pendingRevalidation?: () => Promise<void> | undefined;
   /** The host changed what this controller may do, on the same grant epoch and connection. */
   onGrant?: () => void;
-  /** Workspaces this person can no longer see. */
-  onRemoved?: (workspaceIds: readonly string[]) => void;
+  /** What the host says of this person's access: at the start, then whenever something in it changes. */
+  onAccess?: (access: RemoteAccessFrame) => void;
 }
 
 /**
@@ -1545,7 +1545,7 @@ export class RemoteHostController {
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         ...(options.onGrant ? { onGrant: options.onGrant } : {}),
-        ...(options.onRemoved ? { onRemoved: options.onRemoved } : {}),
+        ...(options.onAccess ? { onAccess: options.onAccess } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
         },
@@ -1627,6 +1627,11 @@ export class RemoteHostController {
   /** @internal */
   repositoryOf(hostId: string, workspaceId: string): string | undefined {
     return this.workspaceRepositories.get(hostId)?.get(workspaceId)?.repositoryId;
+  }
+
+  /** A read that answers for one of these afterwards is dropped with it. */
+  forgetWorkspaces(hostId: string, workspaceIds: readonly string[]): void {
+    for (const workspaceId of workspaceIds) this.workspaceRepositories.get(hostId)?.delete(workspaceId);
   }
 
   nextWorkspaceRequest(): number {
@@ -1810,7 +1815,7 @@ export interface RemoteHostSessionOptions {
   mayDispatch?: ConnectOptions["mayDispatch"];
   pendingRevalidation?: ConnectOptions["pendingRevalidation"];
   onGrant?: ConnectOptions["onGrant"];
-  onRemoved?: ConnectOptions["onRemoved"];
+  onAccess?: ConnectOptions["onAccess"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
 
@@ -2060,7 +2065,7 @@ export class RemoteHostSession {
   replayed = 0;
   /** The host's state at the snapshot's cursor; in memory only, frozen. */
   snapshot: RemoteHostSnapshot | null = null;
-  private access: z.infer<typeof RemoteAccessFrameSchema> | null = null;
+  private access: RemoteAccessFrame | null = null;
   private accessEnded: RemoteHostStateReading | null = null;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
@@ -2234,7 +2239,10 @@ export class RemoteHostSession {
           (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.link.close();
       else {
         this.access = update.data;
-        if (update.data.removed.length && this.options.alive()) this.options.onRemoved?.(update.data.removed);
+        if (this.options.alive()) {
+          this.controller.forgetWorkspaces(this.host.hostId, update.data.removed);
+          this.options.onAccess?.(update.data);
+        }
       }
       return true;
     }
