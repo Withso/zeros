@@ -797,6 +797,9 @@ export class RemoteHostsService {
         // Only this generation's current session for the host is removed, and the window hears the state it ended in.
         if (this.generation !== generation || this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
+        // On this the window drops the host's content, so a replay would have nothing to continue:
+        // it would ask for a second connection, and refuse work sent meanwhile.
+        controller.requireSnapshot(hostId);
         this.publish();
       });
     }
