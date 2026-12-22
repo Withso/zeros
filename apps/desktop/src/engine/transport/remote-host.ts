@@ -17,6 +17,7 @@
 // no frame here at all; it is an in-process API of the host.
 // ──────────────────────────────────────────────────────────
 
+import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, chmodSync, unlinkSync, type Stats } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -65,7 +66,7 @@ import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
-import { eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
+import { resultForSession, eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
 
 export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
@@ -255,7 +256,8 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "mayPrepareRepositories" | "operationCatalog">>;
+  directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "workspaceRevision" | "operationCatalog">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -318,6 +320,9 @@ interface ControlEndpoint {
 type Endpoint = Socket | ControlEndpoint;
 type SignedEnd = (reason: RemoteAccessEndedReason) => RemoteAccessEnded | { body: object; signature: string };
 
+const destinationOf = (request: ControllerFrame): unknown =>
+  "request" in request ? (request.request as { destination?: { workspaceId?: unknown } | null } | null | undefined)?.destination?.workspaceId : undefined;
+
 /** The direct host owns sessions and replay. An optional private listener
  * authenticates devices and supplies the channel-bound termination proof. */
 export interface ControllerSessionHost {
@@ -357,6 +362,9 @@ type Session = {
   agentSessions: boolean;
   /** This session already sent `session.capabilities`: it is answered once. */
   negotiated?: boolean;
+  authority?: boolean;
+  /** Workspaces it was shown, each under the revision it was shown at. */
+  shown?: Map<string, string>;
   transcriptBinding?: boolean;
   /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
   relayRecovery?: boolean;
@@ -546,14 +554,21 @@ export class RemoteHostTransport {
       const grant = this.deps.authority.grant(controllerId);
       if (!grant) continue;
       const principal = principalOf(grant);
-      if (isPrompt(scope) && routing.turnGrantEpoch !== grant.epoch) continue;
-      if (!remoteEventVisible(grant, principal, scope, this.now()).ok) continue;
+      let recipient = scope;
+      if (isPrompt(scope)) {
+        if (event.kind !== "permission" && event.kind !== "question") continue;
+        if (this.deps.adapter.promptRecipient) {
+          if (!this.deps.adapter.promptRecipient(principal, event.requestId)) continue;
+          recipient = { ...scope, turnOwnerId: controllerId };
+        } else if (routing.turnGrantEpoch !== grant.epoch) continue;
+      }
+      if (!remoteEventVisible(grant, principal, recipient, this.now()).ok) continue;
       if (this.deps.adapter.eventAllowed?.(principal, scope, routing.workspaceId) === false) continue;
       const current = this.deps.authority.grant(controllerId);
       const now = this.now();
-      if (!remoteEventVisible(current, principal, scope, now).ok || !this.promptCurrent(event, now)) continue;
+      if (!remoteEventVisible(current, principal, recipient, now).ok || !this.promptCurrent(event, now)) continue;
       const stream = this.stream(controllerId, grant.epoch);
-      const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope, event, routing };
+      const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope: recipient, event, routing };
       stream.entries.push(entry);
       if (stream.entries.length > this.replayLimit) stream.entries.splice(0, stream.entries.length - this.replayLimit);
       for (const session of this.sessions.get(controllerId) ?? []) if (session.live) this.deliver(session, entry, approved);
@@ -865,6 +880,11 @@ export class RemoteHostTransport {
       this.sendGrant(session);
       return;
     }
+    const reason = this.deps.directory && (!session.authority ? "update-required" : this.deps.directory.refusal(session.principal.controllerId));
+    if (reason) {
+      this.send(session, { type: "result", id: request.id, result: { ok: false, reason } });
+      return;
+    }
     if (request.type === "resume") {
       this.send(session, { type: "result", id: request.id, result: this.resume(session, request) });
       return;
@@ -894,7 +914,9 @@ export class RemoteHostTransport {
       .then(result => {
         session.inFlight -= 1;
         // The work settles whatever became of the session; an ended one hears nothing after its last frame.
-        if (!session.ended) this.send(session, { type: "result", id: request.id, result }, urgent);
+        if (session.ended) return;
+        this.noteShown(session, result, destinationOf(request));
+        this.send(session, { type: "result", id: request.id, result }, urgent);
       })
       .finally(() => this.outstanding.delete(work));
     this.outstanding.add(work);
@@ -916,23 +938,24 @@ export class RemoteHostTransport {
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate": {
-        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
-          session.principal, request.request, request.params, request.expectedBindingGeneration,
-        );
+          session.principal, request.request, request.params, request.expectedBindingGeneration, !!session.authority,
+        ).then(result => resultForSession(request.request, result, !!session.authority));
       }
       case "status": {
-        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
-        return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params, !!session.authority)
+          .then(result => resultForSession(request.request, result, !!session.authority, true));
       }
       case "read": {
         if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
         if (isCatalogRead(request.request)) return Promise.resolve(this.catalog(session, request.request));
-        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         if (request.includeTranscriptBinding && !session.transcriptBinding)
           return Promise.resolve({ ok: false, reason: "not-available" });
         return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding)
-          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions));
+          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority));
       }
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
@@ -994,7 +1017,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession(captured.result as object, session.structuredRefusals, session.agentSessions),
+              ...snapshotForSession(captured.result as object, session.structuredRefusals, session.agentSessions, session.authority),
             },
           },
         });
@@ -1002,6 +1025,7 @@ export class RemoteHostTransport {
         failed("failed");
         return;
       }
+      this.noteShown(session, captured);
       if (this.write(session, frame)) session.live = true;
       return;
     }
@@ -1027,11 +1051,12 @@ export class RemoteHostTransport {
     const { admission } = this.deps;
     const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
     const offered = this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES;
-    const implemented = offered
+    const implemented = (this.deps.adapter.supportsAuthority && this.deps.sessionCapabilities === undefined ? [...offered, "authority" as const] : offered)
       .filter(name => name !== "relay-recovery" || recovers)
       .filter(name => name !== "operation-catalog" || !!this.deps.adapter.operationCatalog)
       .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
+    session.authority = accepted.includes("authority");
     session.agentSessions = accepted.includes("agent-sessions");
     session.transcriptBinding = accepted.includes("transcript-binding");
     session.relayRecovery = accepted.includes("relay-recovery");
@@ -1142,7 +1167,13 @@ export class RemoteHostTransport {
   private deliver(session: Session, entry: Entry, approved: (repositoryId: string) => boolean): boolean {
     const { principal } = session;
     if (entry.grantEpoch !== principal.grantEpoch) return false;
-    if (isPrompt(entry.scope) && entry.routing.turnGrantEpoch !== principal.grantEpoch) return false;
+    const recipientCurrent = () => {
+      if (!isPrompt(entry.scope)) return true;
+      if (entry.event.kind !== "permission" && entry.event.kind !== "question") return false;
+      return this.deps.adapter.promptRecipient?.(principal, entry.event.requestId) ??
+        entry.routing.turnGrantEpoch === principal.grantEpoch;
+    };
+    if (!recipientCurrent()) return false;
     // Checked before verification too, so an event this controller can't see never costs a Git probe.
     if (this.deps.adapter.eventAllowed?.(principal, entry.scope, entry.routing.workspaceId) === false) return false;
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, this.now()).ok) return false;
@@ -1151,14 +1182,15 @@ export class RemoteHostTransport {
     const grant = this.deps.authority.grant(principal.controllerId);
     const now = this.now();
     if (!remoteEventVisible(grant, principal, entry.scope, now).ok) return false;
-    if (!this.promptCurrent(entry.event, now)) return false;
+    if (!recipientCurrent() || !this.promptCurrent(entry.event, now)) return false;
     // A content-free hint can overtake a stalled read. Only the ordered
     // event carries prompt details or advances the owner's cursor.
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
-    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions);
+    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority);
     if (!event) return false;
+    this.noteShown(session, null, entry.routing.workspaceId);
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }
 
@@ -1166,7 +1198,50 @@ export class RemoteHostTransport {
     return !!session.repositoryPreparation && this.deps.adapter.mayPrepareRepositories?.(session.principal) === true;
   }
 
+  /** A fresh list of people lets this host, and what a device kept of it, last longer. */
+  accessRenewed(): void {
+    for (const sessions of this.sessions.values()) for (const session of [...sessions]) if (!session.ended && this.standing(session)) this.sendAccess(session);
+  }
+
+  /**
+   * What this session may do now, and which workspaces it was shown have moved.
+   * While the host only can't tell who has access, nothing has: a device hides
+   * what it kept then, and must not throw it away.
+   */
+  private sendAccess(session: Session): void {
+    const { directory, adapter } = this.deps, { controllerId } = session.principal;
+    if (!session.authority) return;
+    if (!directory) return void this.send(session, { type: "access", machine: null, account: null, expiresInMs: null, changed: [], removed: [] } satisfies RemoteAccessFrame, true);
+    const refusal = directory.refusal(controllerId), changed: RemoteAccessFrame["changed"] = [], removed: string[] = [];
+    if (refusal === null || refusal === "not-a-member") for (const [workspaceId, was] of session.shown ?? []) {
+      const accessRevision = adapter.workspaceRevision?.(session.principal, workspaceId) ?? null;
+      if (accessRevision === was) continue;
+      if (accessRevision === null) {
+        removed.push(workspaceId);
+        session.shown!.delete(workspaceId);
+      } else {
+        changed.push({ workspaceId, accessRevision });
+        session.shown!.set(workspaceId, accessRevision);
+      }
+    }
+    do this.send(session, directory.frame(controllerId, { changed: changed.splice(0, 1000), removed: removed.splice(0, 1000) }), true);
+    while (changed.length || removed.length);
+  }
+
+  /** Anything that names a workspace shows it: an answer about it, a list, a snapshot, an event. */
+  private noteShown(session: Session, result: { ok: boolean; result?: unknown } | null, named?: unknown): void {
+    if (!session.authority || result?.ok === false) return;
+    const shown = session.shown ??= new Map<string, string>(), body = result?.result as { workspaceId?: unknown; workspaces?: unknown } | null | undefined;
+    const rows = Array.isArray(body?.workspaces) ? body.workspaces as { workspaceId?: unknown }[] : [];
+    for (const id of [named, body?.workspaceId, ...rows.map(row => row?.workspaceId)]) {
+      if (typeof id !== "string" || shown.has(id)) continue;
+      const revision = this.deps.adapter.workspaceRevision?.(session.principal, id);
+      if (revision) shown.set(id, revision);
+    }
+  }
+
   private sendGrant(session: Session): void {
+    this.sendAccess(session);
     const grant = session.grantUpdates && this.deps.authority.grant(session.principal.controllerId);
     if (grant) this.send(session, { type: "grant", grant: grantSummary(grant), prepares: this.prepares(session) } satisfies RemoteGrantUpdate);
   }

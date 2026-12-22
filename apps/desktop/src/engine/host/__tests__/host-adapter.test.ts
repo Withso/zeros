@@ -1,8 +1,12 @@
+import { remoteGithubSigned } from "@zeros/protocol/remote-github";
+import { HostGithubAccess } from "../github-access";
+import { generateDeviceKey } from "../device-keys";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
   canonicalRemoteOperationInput,
   remoteHostOperationPermission,
@@ -24,7 +28,8 @@ import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixtu
 import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
-import type { HostAccessDirectory } from "../workspace-access";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
+import type { HostAccessDirectory, HostWorkspaceSharing } from "../workspace-access";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
@@ -38,6 +43,7 @@ const other: RemotePrincipal = { hostId: HOST, profileId: PROFILE, controllerId:
 const grantFor = (controllerId: string, repositories: RemoteGrant["repositories"], change: Partial<RemoteGrant> = {}) =>
   RemoteGrantSchema.parse({ hostId: HOST, profileId: PROFILE, controllerId, epoch: 1, issuedAt: NOW - 1000, repositories, ...change });
 
+const COMMAND: RemoteGrant["repositories"][string] = ["read", "create-workspace", "run-agent", "edit", "terminal"];
 const ALL: RemoteGrant["repositories"][string] = ["read", "create-workspace", "run-agent"];
 
 /** An in-memory engine whose agent is the fixture provider. */
@@ -177,10 +183,11 @@ class FakePort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { ...row, folder: `/Users/me/${native}` } as never };
   }
-  async startTurn(input: { chatId: string; turnId: string; prompt: string; authorize: () => boolean }) {
+  chatProvider(chatId: string) { return this.chats.get(chatId)?.agentId ?? null; }
+  async startTurn(input: { chatId: string; turnId: string; prompt: string; authorize: () => boolean; dispatch?: () => boolean }) {
     this.calls.push("startTurn");
     await this.beforeStart?.();
-    if (!input.authorize()) return false;
+    if (!input.authorize() || input.dispatch?.() === false) return false;
     const before = this.raised;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
     if (this.explode.has("startTurn")) this.raisedDuringFailedStart += this.raised - before;
@@ -188,6 +195,7 @@ class FakePort implements HostEnginePort {
     await this.hold.startTurn;
     return true;
   }
+  steerTurn = vi.fn(async () => "steered" as const);
   async cancelTurn(input: { chatId: string; turnId: string }) {
     await this.step("cancelTurn");
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
@@ -212,6 +220,8 @@ function setup(
   script?: readonly FixtureStep[],
   access?: HostAccessDirectory,
   workspaceScope?: (id: string) => "created" | "repository" | undefined,
+  queue = false,
+  github?: HostGithubAccess,
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -223,15 +233,18 @@ function setup(
   const events: Array<{ scope: RemoteEventScope; event: RemoteHostEvent }> = [];
   const sink: { adapter?: HostAdapter } = reuse?.sink ?? {};
   const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event), script);
-  const transcript = new HostTranscript(db, () => NOW);
+  const transcript = new HostTranscript(db, () => NOW, queue ? new SqliteTranscriptSenders(db) : undefined);
   const edits = new HostFixtureEdits(db, () => NOW);
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
+    github,
+    promptStore: queue ? new SqlitePromptStore(db) : undefined,
     hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
     diagnostic: entry => diagnostics.push(entry),
   });
+  if (queue) adapter.recoverPrompts();
   return { adapter, port, bindings, ledger, events, grants, db, dir, sink, transcript, edits, diagnostics };
 }
 
@@ -263,13 +276,13 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "agents.list", "agents.signIn", "chats.list", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
+      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_UNQUEUE", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "agents.list", "agents.signIn", "chats.list", "chats.queue", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
       "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
-      "workspace.create", "workspace.get", "workspace.list",
+      "workspace.access", "workspace.create", "workspace.get", "workspace.list", "workspace.reassign", "workspace.share",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -1582,6 +1595,7 @@ describe("host adapter step 2.2b proof operations", () => {
     await flush();
     // The operation's own last check may refuse it after the turn started; the turn's events name it either way.
     const turnId = host.events[0]!.event.turnId;
+    if (!turnId) throw new Error("No edit turn");
     return { workspaceId, chatId, turnId, operated, prompt };
   }
   /**
@@ -2331,16 +2345,20 @@ describe("account-bound host access", () => {
   });
 
   function paired() {
-    const grants = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
-    const member = { accountId: "Priya", epoch: 1, projectId: "p", otherWorkspaces: false,
-      trustedMachine: true, capabilities: ALL };
+    const grants = { [ME]: grantFor(ME, { web: COMMAND }), [OTHER]: grantFor(OTHER, { web: COMMAND }) };
+    const member = { accountId: "Priya", projectId: "p", otherWorkspaces: false, trustedMachine: true, capabilities: COMMAND };
+    const refusals: Record<string, ReturnType<HostAccessDirectory["refusal"]>> = {};
+    const access = (sharing: Partial<HostWorkspaceSharing> = {}): HostWorkspaceSharing =>
+      ({ projectId: "p", owner: "Arun", visibility: "project", sharedWith: [], creator: { accountId: "Arun", device: ME }, ...sharing });
     const directory: HostAccessDirectory = {
+      refusal: id => refusals[id] ?? null,
       machine: { kind: "organization", id: "org" },
-      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, epoch: 1, accountId: "Arun", trustedMachine: true, projectId: "p" } : member,
-      creatorAccount: id => id === ME ? "Arun" : "Priya",
-      sharing: () => ({ projectId: "p", ownerId: "Arun", visibility: "project" }),
+      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: COMMAND } : member,
+      sharing: () => access(),
+      launchFacts: id => ({ machine: "organization", person: { trusted: directory.member(id, "web")!.trustedMachine, fullTerminal: false },
+        fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
     };
-    return { ...setup(grants, undefined, undefined, directory), member, directory };
+    return { ...setup(grants, undefined, undefined, directory), member, directory, refusals, access };
   }
 
   it("keeps private work off another device with the same repository grant, including receipts", async () => {
@@ -2359,7 +2377,9 @@ describe("account-bound host access", () => {
     host.member.otherWorkspaces = true;
     expect(await host.adapter.status(other, send.input, send.params)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
     host.member.trustedMachine = false;
-    expect(await host.adapter.operate(other, send.input, send.params)).toEqual(hidden);
+    expect(await host.adapter.operate(other, send.input, send.params)).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(await host.adapter.status(other, send.input, send.params)).toEqual({ ok: false, reason: "isolation-unavailable" });
+    expect(host.port.calls).toEqual([]);
     host.member.trustedMachine = true;
     host.member.projectId = "different";
     expect(await host.adapter.status(other, send.input, send.params)).toEqual(hidden);
@@ -2372,16 +2392,16 @@ describe("account-bound host access", () => {
     const chatId = await createChat(host, id);
     const prompt = request("AGENT_PROMPT", ws(id), { chatId, prompt: "shared" }, other);
     const send = () => host.adapter.operate(other, prompt.input, prompt.params);
-    host.directory.sharing = () => ({ projectId: "p", ownerId: "Arun", visibility: "shared", accounts: ["Priya"] });
+    host.directory.sharing = () => host.access({ visibility: "shared", sharedWith: ["Priya"] });
     expect(await send()).toMatchObject({ ok: true });
     const prepared = await host.adapter.prepareSnapshot(other);
     if (!("capture" in prepared)) throw new Error("snapshot failed");
-    host.directory.sharing = () => ({ projectId: "p", ownerId: "Arun", visibility: "shared", accounts: [] });
+    host.directory.sharing = () => host.access({ visibility: "shared" });
     expect(prepared.capture()).toMatchObject({ ok: true, result: { workspaces: [], transcripts: [], requests: [] } });
     expect(await send()).toEqual({ ok: false, reason: "unknown-workspace" });
-    host.directory.sharing = () => ({ projectId: "p", ownerId: "Priya", visibility: "private" });
+    host.directory.sharing = () => host.access({ owner: "Priya", visibility: "private" });
     expect(await send()).toMatchObject({ ok: true, replayed: true });
-    host.directory.creatorAccount = () => undefined;
+    host.directory.sharing = () => undefined;
     expect(await send()).toEqual({ ok: false, reason: "unknown-workspace" });
     expect(host.port.calls.filter(name => name === "startTurn")).toHaveLength(1);
   });
@@ -2447,10 +2467,763 @@ describe("account-bound host access", () => {
     const second = send(other);
     await new Promise(resolve => setImmediate(resolve));
     expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
-    host.member.epoch++;
+    host.member.capabilities = [];
     const stop = request("AGENT_CANCEL", ws(id), { chatId, turnId: first.result.turnId });
     expect(await host.adapter.operate(me, stop.input, stop.params)).toMatchObject({ ok: true });
     expect(await second).toMatchObject({ ok: false });
     expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
+  });
+});
+
+describe("shared host turns", () => {
+  const second = { ...me, controllerId: uuid(5), grantEpoch: 3 };
+  const teammate = { ...me, controllerId: uuid(6) };
+  const senderId = uuid(7);
+  const ownerId = uuid(8);
+
+  async function sharedChat(script?: readonly FixtureStep[], enrolled = true, github?: HostGithubAccess) {
+    const devices = [me, second, other, teammate];
+    const accounts = new Map([[ME, senderId], [second.controllerId, senderId], [OTHER, ownerId], [teammate.controllerId, uuid(9)]]);
+    const grants = Object.fromEntries(devices.map(device => [device.controllerId,
+      grantFor(device.controllerId, { web: COMMAND }, { epoch: device.grantEpoch })]));
+    const directory: HostAccessDirectory = {
+      machine: { kind: "organization", id: uuid(10) },
+      member(controllerId, repositoryId) {
+        const accountId = accounts.get(controllerId);
+        if (!accountId || repositoryId !== "web") return;
+        return { accountId, epoch: grants[controllerId]!.epoch, projectId: uuid(11), otherWorkspaces: true,
+          trustedMachine: true, capabilities: COMMAND };
+      },
+      refusal: () => null,
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+      sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
+    };
+    const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true, github);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const destination = ws(workspaceId);
+    const run = ({ input, params }: ReturnType<typeof request>) => host.adapter.operate(input.principal, input, params);
+    const send = (principal: RemotePrincipal, prompt: string) => request("AGENT_PROMPT", destination, { chatId, prompt }, principal);
+    const stop = (principal: RemotePrincipal, turnId: string) => run(request("AGENT_CANCEL", destination, { chatId, turnId }, principal));
+    const steer = (principal: RemotePrincipal, turnId: string) =>
+      run(request("AGENT_STEER", destination, { chatId, turnId, prompt: "change course" }, principal));
+    const start = vi.spyOn(host.port, "startTurn");
+    const prompts = () => start.mock.calls.map(([input]) => input.prompt);
+    const first = send(me, "first");
+    const result = await run(first);
+    if (!result.ok) throw new Error(result.reason);
+    const { turnId } = result.result as { turnId: string };
+    await flush();
+    expect(host.events.some(({ event }) => event.turnId === turnId && (event.kind === "permission" || event.kind === "question"))).toBe(true);
+    const finish = (id = turnId) => expect(host.port.provider.cancel(chatId, id)).toBe(true);
+    const answer = (principal: RemotePrincipal, kind: "permission" | "question") => {
+      const ask = host.events.find(({ event }) => event.kind === kind && event.turnId === turnId)?.event;
+      if (!ask || (ask.kind !== "permission" && ask.kind !== "question")) throw new Error("Missing request");
+      return host.adapter.answer(principal, {
+        principal, answer: { destination: { hostId: HOST, workspaceId }, turnId, kind,
+          requestId: ask.requestId, resolverEpoch: ask.resolverEpoch },
+        response: kind === "permission" ? { decision: "deny" } : { text: "heading" },
+      });
+    };
+    return { ...host, accounts, directory, workspaceId, chatId, destination, first, result, turnId,
+      run, send, stop, steer, start, prompts, finish, answer };
+  }
+
+  it.each([true, false])("pauses before Stop and keeps follow-ups behind the stopper's send, enrolled=%s", async enrolled => {
+    const host = await sharedChat(undefined, enrolled);
+    const next = host.send(other, "next");
+    const pending = host.run(next);
+    await flush();
+    expect(await host.stop(me, host.turnId)).toMatchObject({ ok: true, result: { cancelled: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    expect(await pending).toMatchObject({ ok: true, result: { state: "queued" } });
+    expect(await host.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "queued" } });
+    const takeover = await startTurn(host, host.workspaceId, host.chatId, enrolled ? second : me);
+    host.finish(takeover);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "go", "next"]);
+  });
+
+  it("queues the third chat at the device limit and retries when either other agent ends", async () => {
+    const host = await sharedChat();
+    const next = await createChat(host, host.workspaceId), third = await createChat(host, host.workspaceId);
+    const secondTurn = await startTurn(host, host.workspaceId, next);
+    await flush();
+    const send = request("AGENT_PROMPT", host.destination, { chatId: third, prompt: "third" });
+    expect(await host.run(send)).toMatchObject({ ok: true, result: { state: "queued", ahead: 0 } });
+    await flush();
+    expect(host.port.provider.running(third)).toBe(false);
+    expect(host.port.provider.cancel(next, secondTurn)).toBe(true);
+    await flush();
+    expect(host.port.provider.running(third)).toBe(true);
+  });
+
+  it("resumes a paused backlog when a device slot comes free", async () => {
+    const host = await sharedChat();
+    for (const text of ["one","two","three"]) await host.run(host.send(me,text));
+    await host.stop(me,host.turnId);
+    await flush();
+    const one = await createChat(host,host.workspaceId);
+    const first = await startTurn(host,host.workspaceId,one);
+    await startTurn(host,host.workspaceId,await createChat(host,host.workspaceId));
+    await flush();
+    await host.run(request("AGENT_RESUME_QUEUE",host.destination,{ chatId: host.chatId }));
+    await flush();
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["one","two","three"]);
+    expect(host.port.provider.cancel(one, first)).toBe(true);
+    await flush();
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["two","three"]);
+  });
+
+  it("retains all three waiting messages when the checkout disappears for 1.5 seconds", async () => {
+    const host = await sharedChat();
+    const backlog = ["one","two","three"].map(text => host.send(me,text));
+    for (const op of backlog) await host.run(op);
+    host.port.retired.add("web");
+    host.finish();
+    await flush();
+    clock.now += 1500;
+    host.port.retired.delete("web");
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["one","two","three"]);
+    await host.adapter.expirePending();
+    await flush();
+    expect(host.prompts()).toEqual(["first","one"]);
+  });
+
+  it("keeps a promotion queued until dispatch, across host shutdown during the checkout check", async () => {
+    const host = await sharedChat();
+    const waiting = host.send(me,"survives");
+    await host.run(waiting);
+    const gate = deferred();
+    host.port.beforeStart = () => gate.promise;
+    host.finish();
+    await flush();
+    const store = new SqlitePromptStore(host.db);
+    expect.soft(store.status(waiting.input.operationId)?.state).toBe("queued");
+    host.adapter.stopQueuedTurns();
+    gate.release();
+    await flush();
+    expect.soft(host.port.provider.invocations).toBe(1);
+    expect.soft(store.load()[0]?.waiting.map(m => m.prompt)).toEqual(["survives"]);
+    const port = new FakePort(event => host.sink.adapter?.onAgentEvent(event));
+    port.workspaces = host.port.workspaces;
+    port.chats = host.port.chats;
+    host.db.close();
+    const again = setup(host.grants, { dir: host.dir, port, sink: host.sink }, undefined, host.directory, undefined, true);
+    await flush();
+    expect(port.provider.invocations).toBe(1);
+    expect(again.transcript.window({ workspaceId: host.workspaceId, bindingGeneration: 1, chatId: host.chatId }).entries
+      .filter(e => e.kind === "user" && e.text === "survives")).toHaveLength(1);
+  });
+
+  it("retains an already waiting prompt without repeating announcements during provider outages", async () => {
+    const host = await sharedChat();
+    const waiting = host.send(me,"already waiting");
+    await host.run(waiting);
+    host.start.mockResolvedValue(false);
+    host.finish();
+    for (let check = 0; check < 3; check++) {
+      await flush();
+      await host.adapter.expirePending();
+    }
+    await flush();
+    expect(host.events.filter(({ event }) => event.kind === "message" && event.operationId === waiting.input.operationId)).toHaveLength(1);
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["already waiting"]);
+    host.start.mockRestore();
+    await host.adapter.expirePending();
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+  });
+
+  it.each(["device","directory","trust"] as const)("checks %s again on approval without requiring an interactive shell", async lost => {
+    const host = await sharedChat();
+    const command = (host.start.mock.calls[0]![0] as Parameters<HostEnginePort["startTurn"]>[0]).mayRunCommand!;
+    expect(command()).toBe(true);
+    const member = host.directory.member;
+    if (lost === "device") host.grants[ME] = grantFor(ME, { web: COMMAND.filter(name => name !== "terminal") });
+    if (lost === "directory") host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(name => name !== "terminal") });
+    if (lost === "trust") {
+      const facts = host.directory.launchFacts;
+      host.directory.launchFacts = (...args) => ({ ...facts(...args), person: { trusted: false, fullTerminal: false } });
+    }
+    expect(command()).toBe(false);
+    const answer = vi.spyOn(host.port, "answer");
+    expect((await host.answer(me,"permission")).ok).toBe(false);
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it("requires the directory's Terminal permission even with an older wider pairing", async () => {
+    const host = await sharedChat();
+    const member = host.directory.member;
+    host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(name => name !== "terminal") });
+    expect(await host.run(host.send(me, "not allowed"))).toMatchObject({ ok: false, reason: "capability-not-granted" });
+  });
+
+  it("retries a refused Stop", async () => {
+    const host = await sharedChat();
+    vi.spyOn(host.port,"cancelTurn").mockResolvedValueOnce({ cancelled: false });
+    expect(await host.stop(me,host.turnId)).toMatchObject({ result: { cancelled: false } });
+    expect(await host.stop(me,host.turnId)).toMatchObject({ result: { cancelled: true } });
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+  });
+
+  it("still expires permission requests when the host heartbeat cannot be persisted", async () => {
+    const host = await sharedChat();
+    host.db.exec("CREATE TRIGGER full BEFORE UPDATE ON host_running BEGIN SELECT RAISE(ABORT,'full'); END");
+    clock.now += 24*60*60_000;
+    expect(await host.adapter.expirePending()).toBe(1);
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+  });
+
+  it("keeps mode and model fixed while waiting and ignores a caller-supplied identity", async () => {
+    const host = await sharedChat();
+    const params = { chatId: host.chatId, prompt: "next", modeId: "plan", modelId: "model-a" };
+    const spoof = request("AGENT_PROMPT", host.destination, { ...params, sender: { accountId: ownerId } });
+    expect(await host.run(spoof)).toEqual({ ok: false, reason: "invalid-params" });
+    const next = request("AGENT_PROMPT", host.destination, params, other);
+    expect(await host.run(next)).toMatchObject({ ok: true, result: { state: "queued" } });
+    host.finish();
+    await flush();
+    expect(host.start.mock.calls[1]![0]).toMatchObject({ choice: { modeId: "plan", modelId: "model-a" } });
+  });
+
+  it("honors Stop between the saved acknowledgement and provider launch", async () => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    const gate = deferred();
+    host.port.beforeStart = () => gate.promise;
+    const send = host.send(me, "cancel before launch");
+    const result = await host.run(send);
+    if (!result.ok) throw new Error(result.reason);
+    const { turnId } = result.result as { turnId: string };
+    await flush();
+    expect(host.port.provider.invocations).toBe(1);
+    expect(host.prompts()).toEqual(["first", "cancel before launch"]);
+    const stopped = await host.stop(other, turnId);
+    gate.release();
+    await flush();
+    expect.soft(stopped).toMatchObject({ ok: true, result: { cancelled: true } });
+    expect(host.port.provider.invocations).toBe(1);
+  });
+
+  it("refuses receipt replay after the device changes account", async () => {
+    const host = await sharedChat();
+    host.accounts.set(ME, uuid(12));
+    expect(await host.run(host.first)).toMatchObject({ ok: false, reason: "identity-changed" });
+  });
+
+  it("never reports a lost steer acknowledgement as safe to queue again", async () => {
+    const host = await sharedChat();
+    host.port.steerTurn.mockRejectedValueOnce(new Error("lost"));
+    expect(await host.steer(me, host.turnId)).toMatchObject({ ok: true, result: { state: "interrupted" } });
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it("refuses steer and explicit prompt choices when the host lacks queue storage", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = { chatId, prompt: "first" };
+    for (const op of [
+      request("AGENT_PROMPT", ws(workspaceId), { ...prompt, modeId: "plan" }),
+      request("AGENT_STEER", ws(workspaceId), { ...prompt, turnId: randomUUID() }),
+    ]) {
+      expect(await host.adapter.operate(me, op.input, op.params)).toEqual({ ok: false, reason: "not-available" });
+      expect(host.ledger.get(op.input.operationId)).toBeUndefined();
+    }
+    expect(host.port.provider.invocations).toBe(0);
+  });
+
+  const queueOf = async (host: Awaited<ReturnType<typeof sharedChat>>, principal = me) => {
+    const reply = await host.adapter.read(principal, { principal, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId } });
+    if (!reply.ok) throw new Error(reply.reason);
+    return RemoteChatQueueSchema.parse(reply.result);
+  };
+
+  it("returns the named Stop and bounded queue in order and announces pause and resume", async () => {
+    const host = await sharedChat();
+    host.db.prepare("INSERT INTO host_people VALUES (?, ?)").run(senderId, "First");
+    host.db.prepare("INSERT INTO host_people VALUES (?, ?)").run(ownerId, "Second");
+    const text = "x".repeat(2047) + "😀";
+    const waiting = host.send(other, text);
+    await host.run(waiting);
+    await host.run(host.send(second, "short"));
+    await host.stop(me, host.turnId);
+    const stopped = { reason: "stopped", by: { name: "First", accountId: senderId, controllerId: ME } };
+    const queue = await queueOf(host, other);
+    expect(queue.paused).toEqual(stopped);
+    expect(queue.waiting).toMatchObject([
+      { text: "x".repeat(2047), cut: true, sender: { name: "Second", operationId: waiting.input.operationId } },
+      { text: "short", cut: false, sender: { name: "First", controllerId: second.controllerId } },
+    ]);
+    host.db.prepare("UPDATE host_people SET name = ? WHERE account_id = ?").run("Renamed", ownerId);
+    expect((await queueOf(host)).waiting[0]!.sender.name).toBe("Renamed");
+    await host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, other));
+    const changes = host.events.flatMap(({ event }) => event.kind === "queue" ? [RemoteQueueEventSchema.parse(event).paused] : []);
+    expect(changes).toEqual([stopped, null]);
+    for (const { event } of host.events) if (event.kind === "message") RemoteMessageEventSchema.parse(event);
+    const entry = host.transcript.window({ workspaceId: host.workspaceId, bindingGeneration: 1, chatId: host.chatId }).entries[0];
+    expect(entry).toMatchObject({ sender: { name: "First" } });
+  });
+
+  it("keeps prompts private on an unrelated chat and after loss of workspace access", async () => {
+    const host = await sharedChat();
+    const read = (chatId: string) => host.adapter.read(other, { principal: other, operation: "chats.queue", destination: host.destination, params: { chatId } });
+    expect(await read(randomUUID())).toMatchObject({ ok: false, reason: "invalid-request" });
+    host.accounts.delete(OTHER);
+    expect(await read(host.chatId)).toEqual({ ok: false, reason: "unknown-workspace" });
+  });
+
+  it("records one machine payer per started turn before launch, never for a waiting prompt or steer", async () => {
+    const host = await sharedChat();
+    const rows = () => host.db.prepare("SELECT * FROM host_turn_payers ORDER BY turn_id").all();
+    const payer = { source: "machine", payer_id: null, revision: null, provider: "fixture" };
+    expect(rows()).toEqual([{ turn_id: host.turnId, ...payer }]);
+    await host.steer(second, host.turnId);
+    const queued = host.send(other, "next");
+    await host.run(queued);
+    await host.run(queued);
+    expect(rows()).toHaveLength(1);
+    let countAtStart = 0;
+    const launch = host.port.provider.start.bind(host.port.provider);
+    vi.spyOn(host.port.provider, "start").mockImplementation(input => { countAtStart = rows().length; launch(input); });
+    host.finish();
+    await flush();
+    expect(countAtStart).toBe(2);
+    expect(rows()).toContainEqual({ turn_id: host.start.mock.calls[1]![0].turnId, ...payer });
+  });
+
+  it.each(["wake", "restart"])("pauses old messages on %s even if completion arrives before the timer", async mode => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "old"));
+    clock.now += 86_400_000;
+    if (mode === "restart") {
+      host.db.close();
+      const port = new FakePort(event => host.sink.adapter?.onAgentEvent(event));
+      port.workspaces = host.port.workspaces;
+      port.chats = host.port.chats;
+      Object.assign(host, setup(host.grants, { dir: host.dir, port, sink: host.sink }, undefined, host.directory, undefined, true));
+    } else {
+      host.finish();
+    }
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    expect(await queueOf(host)).toMatchObject({ paused: { reason: "away" }, waiting: [{ text: "old" }] });
+    expect(host.events.some(({ event }) => event.kind === "queue" && event.paused?.reason === "away")).toBe(true);
+    const resume = request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, other);
+    expect(await host.adapter.operate(other, resume.input, resume.params)).toMatchObject({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+  });
+
+  it("records activity at most every five minutes and preserves a person's Stop across sleep", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "next"));
+    await host.stop(me, host.turnId);
+    const last = () => host.db.prepare("SELECT at FROM host_running").get();
+    expect(last()).toEqual({ at: NOW });
+    clock.now += 299_999;
+    await host.adapter.expirePending();
+    expect(last()).toEqual({ at: NOW });
+    clock.now++;
+    await host.adapter.expirePending();
+    expect(last()).toEqual({ at: clock.now });
+    clock.now += 86_400_001;
+    await host.adapter.expirePending();
+    expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
+  });
+
+  it("keeps transfer credentials and delivery signatures out of receipts, diagnostics and transcripts, including on retry", async () => {
+    const device = generateDeviceKey().signer;
+    const secret = randomUUID();
+    const ask = vi.fn(async () => Buffer.from(JSON.stringify({ state: "token", token: secret, expiresInMs: 60_000 })));
+    const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey,
+      project: () => "test/web", ask });
+    const host = await sharedChat(undefined, true, github);
+    const capabilities: RemoteGrant["repositories"][string] = [...ALL, "push-publish"];
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    const original = host.directory.member;
+    host.directory.member = (id, repository) => {
+      const member = original(id, repository);
+      return member && { ...member, capabilities };
+    };
+    let seen = false;
+    const changeCheckout: NonNullable<HostEnginePort["changeCheckout"]> = async (_, __, ___, current, scope) => {
+      const target = scope?.publishing?.target;
+      seen = current() && target?.kind === "github" && target.token.toString() === secret;
+      throw new Error(secret);
+    };
+    Object.assign(host.port, { changeCheckout });
+    const project = "test/web";
+    const { input } = request("git.fetch", host.destination, { project });
+    const payload = JSON.stringify({ format: 1, hostId: HOST, profileId: PROFILE, operationId: input.operationId, use: "fetch", project, at: NOW });
+    const signature = device.sign(remoteGithubSigned("intent", payload));
+    const params = { project, intent: { signature, deviceKey: device.publicKey, payload } };
+    const first = await host.adapter.operate(me, input, params);
+    expect(first).toMatchObject({ ok: false, error: { code: "github-unavailable" } });
+    expect(seen).toBe(true);
+    const status = await host.adapter.status(me, input, { project });
+    expect(status).toMatchObject({ ok: true, result: { state: "failed" } });
+    const retry = await host.adapter.operate(me, input, params);
+    expect(retry).toMatchObject({ ok: false, error: { code: "github-unavailable" } });
+    expect(ask).toHaveBeenCalledTimes(1);
+    const saved = host.db.serialize();
+    const shown = JSON.stringify([first, status, retry, host.events, host.diagnostics]);
+    expect([secret, signature, payload].some(value => shown.includes(value) || saved.includes(value))).toBe(false);
+  });
+
+  it("never uses a host launch credential for an unsigned push on an enrolled host", async () => {
+    const host = await sharedChat();
+    const capabilities: RemoteGrant["repositories"][string] = [...ALL, "push-publish"];
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    const member = host.directory.member;
+    host.directory.member = (id, repo) => {
+      const current = member(id, repo);
+      return current && { ...current, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } };
+    };
+    const changeCheckout = vi.fn();
+    Object.assign(host.port, { publishingEnabled: true, changeCheckout });
+    const push = request("git.push", host.destination, { project: "test/web", expectedHead: "a".repeat(40), expectedRemote: null });
+    for (let attempt = 0; attempt < 2; attempt++)
+      expect(await host.run(push)).toMatchObject({ ok: false, error: { code: "publish-refused" } });
+    expect(changeCheckout).not.toHaveBeenCalled();
+    expect(host.ledger.get(push.input.operationId)).toMatchObject({ state: "failed", outcome: { error: { code: "publish-refused" } } });
+    const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "read", signature: "invalid" });
+    expect(await host.run(prompt)).toMatchObject({ ok: false, reason: "invalid-params" });
+    expect(host.ledger.get(prompt.input.operationId)).toBeUndefined();
+  });
+
+  it("keeps checkout authorship for an enrolled personal computer's commits, merges and agents without GitHub", async () => {
+    const host = await sharedChat();
+    host.finish();
+    await flush();
+    const capabilities: typeof ALL = [...COMMAND, "commit-local"];
+    host.directory.machine = { kind: "personal", id: senderId };
+    host.directory.member = () => ({ accountId: senderId, projectId: null, trustedMachine: true, otherWorkspaces: true, capabilities, git: null });
+    host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: ME }, visibility: "private", sharedWith: [] });
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    const sha = "a".repeat(40);
+    const commit = vi.fn(async (...args: unknown[]) => (args[2] as { operation: string }).operation === "git.merge"
+      ? { state: "merged", sha } : { sha, branch: "main" });
+    Object.assign(host.port, { changeCheckout: commit });
+    const message = request("git.commit", host.destination, { message: "local", expectedIndexFingerprint: "a".repeat(64) });
+    expect.soft(await host.run(message)).toMatchObject({ ok: true });
+    const merge = request("git.merge", host.destination, { mode: "ff-only", expectedHead: sha, expectedTarget: sha });
+    expect.soft(await host.run(merge)).toMatchObject({ ok: true });
+    expect.soft(commit.mock.calls.every(call => !("gitActor" in (call[4] as object)))).toBe(true);
+    await host.run(host.send(me, "local author"));
+    await flush();
+    expect(host.start.mock.calls[1]?.[0]).toEqual(expect.objectContaining({ gitActor: undefined }));
+  });
+
+  it("requires the sender's current Git identity and never trusts a supplied name", async () => {
+    const host = await sharedChat();
+    const capabilities: RemoteGrant["repositories"][string] = [...ALL, "commit-local"];
+    host.grants[OTHER] = grantFor(OTHER, { web: capabilities });
+    const member = host.directory.member;
+    const actor = { name: "Contributor", githubUserId: "42", email: "42+contributor@users.noreply.github.com" };
+    let linked = false;
+    host.directory.member = (id, repo) => {
+      const current = member(id, repo);
+      return current && { ...current, capabilities, git: linked ? actor : null };
+    };
+    const commit = vi.fn(async (..._args: unknown[]) => ({ sha: "a".repeat(40), branch: "main" }));
+    Object.assign(host.port, { changeCheckout: commit });
+    const params = { message: "change", expectedIndexFingerprint: "a".repeat(64) };
+    const missing = request("git.commit", host.destination, params, other);
+    expect(await host.run(missing)).toMatchObject({ ok: false, error: { code: "git-actor-missing" } });
+    expect(await host.run(request("git.commit", host.destination, { ...params, gitActor: actor }, other))).toMatchObject({ ok: false });
+    expect(commit).not.toHaveBeenCalled();
+    linked = true;
+    expect(await host.run(missing)).toMatchObject({ ok: false, error: { code: "git-actor-missing" } });
+    expect(await host.run(request("git.commit", host.destination, params, other))).toMatchObject({ ok: true });
+    expect(commit.mock.calls[0]![4]).toMatchObject({ gitActor: { accountId: ownerId, ...actor } });
+    linked = false;
+    expect((commit.mock.calls[0]![3] as () => boolean)()).toBe(false);
+  });
+
+  it("interrupts on directory expiry, holds the backlog, then rechecks it when the directory returns", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "revoked while offline"));
+    await host.run(host.send(second, "eligible"));
+    let expired = true;
+    Object.assign(host.directory, { refusal: () => expired ? "directory-expired" : null });
+    await host.adapter.endTurnsWithoutAccess();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "done", turnId: host.turnId, stopReason: "interrupted",
+    }));
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_prompt_queue WHERE turn_id IS NULL").get()).toEqual({ n: 2 });
+    host.accounts.delete(OTHER);
+    expired = false;
+    await host.adapter.expirePending();
+    await flush();
+    expect(host.prompts()).toEqual(["first", "eligible"]);
+  });
+
+  it("preserves an away pause even if the directory returns before anyone resumes", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "old"));
+    clock.now += 86_400_000;
+    let offline = true;
+    Object.assign(host.directory, { refusal: () => offline ? "directory-required" : null });
+    await host.adapter.expirePending();
+    await flush();
+    offline = false;
+    await host.adapter.expirePending();
+    expect(await queueOf(host)).toMatchObject({ paused: { reason: "away" }, waiting: [{ text: "old" }] });
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it("records and publishes the authenticated sender for a started prompt", async () => {
+    const host = await sharedChat();
+    const { workspaceId, chatId, turnId } = host;
+    const operationId = host.first.input.operationId;
+    const sender = { accountId: senderId, controllerId: ME, operationId, name: null };
+    expect.soft(host.result).toMatchObject({ result: { state: "started", turnId } });
+    expect.soft(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "message", workspaceId, chatId, turnId, operationId, sender, text: "first", state: "running",
+    }));
+    const search = host.transcript.search({ workspaceId, bindingGeneration: 1, chatIds: new Set([chatId]), query: "first" });
+    expect.soft(search?.hits[0]).toMatchObject({ sender });
+    expect(host.transcript.window({ workspaceId, chatId, bindingGeneration: 1 }).entries[0])
+      .toMatchObject({ kind: "user", turnId, sender, text: "first" });
+  });
+
+  it("acknowledges both waiting sends before completion and runs them once in order after a lost reply", async () => {
+    const host = await sharedChat();
+    const next = host.send(other, "next");
+    const replies = vi.fn();
+    const waiting = Promise.all([host.run(next), host.run(host.send(second, "last"))]).then(replies);
+    await flush();
+    expect.soft(replies).toHaveBeenCalledWith([
+      { ok: true, result: { state: "queued", ahead: expect.any(Number) } },
+      { ok: true, result: { state: "queued", ahead: expect.any(Number) } },
+    ]);
+    expect.soft(await host.run(next)).toMatchObject({ ok: true, replayed: true, result: { state: "queued" } });
+    expect(host.prompts()).toEqual(["first"]);
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first", "next"]);
+    host.finish(host.start.mock.calls[1]![0].turnId);
+    await waiting;
+    await flush();
+    expect(host.prompts()).toEqual(["first", "next", "last"]);
+  });
+
+  it("refuses the 33rd waiting message without blocking a different chat", async () => {
+    const host = await sharedChat();
+    const waiting = Array.from({ length: 32 }, (_, index) => host.run(host.send(other, String(index))));
+    await flush();
+    const another = await createChat(host, host.workspaceId);
+    await startTurn(host, host.workspaceId, another, other);
+    expect(host.prompts()).toEqual(["first", "go"]);
+    const acknowledged = vi.fn();
+    void Promise.all(waiting).then(acknowledged);
+    const overflow = await host.run(host.send(other, "overflow"));
+    expect.soft(acknowledged).toHaveBeenCalledWith(Array.from({ length: 32 }, () =>
+      expect.objectContaining({ ok: true, result: expect.objectContaining({ state: "queued" }) })));
+    host.adapter.stopQueuedTurns();
+    await Promise.all(waiting);
+    expect(overflow).toMatchObject({ ok: false, error: { code: "queue-full" } });
+  });
+
+  it("recovers only the waiting prompt on a fresh provider and database connection", async () => {
+    const host = await sharedChat();
+    const next = host.send(other, "waiting");
+    void host.run(next);
+    await flush();
+    expect(host.ledger.get(next.input.operationId)).toBeDefined();
+    expect(host.prompts()).toEqual(["first"]);
+    host.db.close();
+    const sink: { adapter?: HostAdapter } = {};
+    const port = new FakePort(event => sink.adapter?.onAgentEvent(event));
+    port.workspaces = new Map(host.port.workspaces);
+    port.chats = new Map(host.port.chats);
+    const start = vi.spyOn(port, "startTurn");
+    const restarted = setup(host.grants, { dir: host.dir, port, sink }, undefined, host.directory, undefined, true);
+    await flush();
+    expect.soft(await restarted.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "running" } });
+    expect.soft(restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries)
+      .toContainEqual(expect.objectContaining({ turnId: host.turnId, kind: "done", stopReason: "interrupted" }));
+    expect(start.mock.calls.map(([input]) => input.prompt)).toEqual(["waiting"]);
+  });
+
+  it("drops only the removed member's message and starts the next eligible one", async () => {
+    const host = await sharedChat();
+    const removed = host.send(teammate, "removed");
+    const waiting = Promise.all([host.run(removed), host.run(host.send(other, "allowed"))]);
+    await flush();
+    host.accounts.delete(teammate.controllerId);
+    await host.adapter.endTurnsWithoutAccess(teammate.controllerId);
+    host.finish();
+    await waiting;
+    await flush();
+    expect(host.prompts()).toEqual(["first", "allowed"]);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "message", operationId: removed.input.operationId, state: "dropped", turnId: null,
+    }));
+  });
+
+  it("drops a queued message if the same controller now represents a different person", async () => {
+    const host = await sharedChat();
+    const waiting = host.run(host.send(other, "original sender"));
+    await flush();
+    host.accounts.set(OTHER, uuid(12));
+    host.finish();
+    await waiting;
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it.each([["sender's other device", second], ["workspace owner", other]] as const)(
+    "lets only the sender or owner remove work before dispatch (%s)", async (_, authorized) => {
+      const host = await sharedChat();
+      const next = host.send(me, "remove");
+      const waiting = host.run(next);
+      await flush();
+      const remove = (principal: RemotePrincipal) => host.run(request("AGENT_UNQUEUE", host.destination,
+        { chatId: host.chatId, operationId: next.input.operationId }, principal));
+      expect(await remove(teammate)).toMatchObject({ ok: false });
+      expect(await remove(authorized)).toMatchObject({ ok: true, result: { removed: true } });
+      expect(await remove(authorized)).toMatchObject({ ok: true, result: { removed: false } });
+      host.finish();
+      await waiting;
+      await flush();
+      expect(host.prompts()).toEqual(["first"]);
+    });
+
+  it("receipts a resume from a teammate and never resumes a later pause on replay", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "waiting"));
+    await host.stop(me, host.turnId);
+    await flush();
+    const resume = request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, teammate);
+    expect(await host.run(resume)).toEqual({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "waiting"]);
+    await host.run(host.send(other, "later"));
+    await host.stop(me, host.start.mock.calls[1]![0].turnId);
+    await flush();
+    expect(await host.run(resume)).toEqual({ ok: true, replayed: true, result: { resumed: true } });
+    expect(host.prompts()).toEqual(["first", "waiting"]);
+  });
+
+  it("lets a current participant resume a paused queue but refuses a stale grant", async () => {
+    const host = await sharedChat();
+    const pending = host.send(other, "waiting");
+    await host.run(pending);
+    await host.stop(me, host.turnId);
+    await flush();
+    const resume = (session: RemotePrincipal) => host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, session));
+    expect(await resume({ ...other, grantEpoch: 2 })).toMatchObject({ ok: false });
+    expect(host.prompts()).toEqual(["first"]);
+    expect(await resume(other)).toMatchObject({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "waiting"]);
+  });
+
+  it("rechecks ownership on removal and makes the drop visible to the original sender", async () => {
+    const host = await sharedChat();
+    const next = host.send(me, "remove");
+    await host.run(next);
+    host.directory.sharing = () => ({ owner: host.accounts.get(teammate.controllerId)!, projectId: uuid(11), visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } });
+    const remove = (session: RemotePrincipal) =>
+      host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: next.input.operationId }, session));
+    expect(await remove(other)).toMatchObject({ ok: false });
+    expect(await remove(teammate)).toMatchObject({ ok: true, result: { removed: true } });
+    expect(await host.adapter.status(me, next.input, next.params)).toMatchObject({ ok: true, result: { state: "dropped" } });
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it("refuses Stop after Run agent is withdrawn, even for a visible chat", async () => {
+    const host = await sharedChat();
+    host.grants[teammate.controllerId] = grantFor(teammate.controllerId, { web: ["read"] });
+    expect(await host.stop(teammate, host.turnId)).toMatchObject({ ok: false });
+    expect(host.port.calls).not.toContain("cancelTurn");
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+  });
+
+  it("allows a teammate with Run agent to stop exactly the named turn and take over", async () => {
+    const host = await sharedChat();
+    expect(await host.stop(teammate, host.turnId)).toMatchObject({ ok: true, result: { cancelled: true } });
+    const next = await startTurn(host, host.workspaceId, host.chatId, teammate);
+    await flush();
+    expect(await host.stop(me, host.turnId)).toMatchObject({ ok: true, result: { cancelled: false } });
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+    expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries)
+      .toContainEqual(expect.objectContaining({ turnId: next, kind: "user", sender: expect.objectContaining({ accountId: host.accounts.get(teammate.controllerId) }) }));
+  });
+
+  it("lets the sender steer from a different grant without starting a second turn", async () => {
+    const host = await sharedChat();
+    expect(await host.steer(second, host.turnId)).toMatchObject({ ok: true, result: { state: "steered" } });
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it("queues a teammate's steer as their own message", async () => {
+    const host = await sharedChat();
+    expect(await host.steer(other, host.turnId)).toMatchObject({ ok: true, result: { state: "queued" } });
+    expect(host.prompts()).toEqual(["first"]);
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first", "change course"]);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
+      kind: "message", state: "running", text: "change course", sender: expect.objectContaining({ accountId: ownerId }),
+    }));
+  });
+
+  it("does not apply a late steer to the sender's next turn", async () => {
+    const host = await sharedChat();
+    host.finish();
+    const next = await startTurn(host, host.workspaceId, host.chatId);
+    const late = await host.steer(me, host.turnId);
+    expect(late).toMatchObject({ ok: true, result: { state: "turn-ended" } });
+    expect(host.port.steerTurn).not.toHaveBeenCalled();
+    host.finish(next);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "go"]);
+  });
+
+  it("offers pending requests and snapshots to the sender's other device only", async () => {
+    const host = await sharedChat();
+    const requests = [permissionOf(host, host.turnId)];
+    for (const principal of [other, second]) {
+      const expected = { ok: true, result: { requests: principal === second ? requests : [] } };
+      expect.soft(await host.adapter.pendingRequests(principal)).toMatchObject(expected);
+      const snapshot = await host.adapter.prepareSnapshot(principal);
+      if (!("capture" in snapshot)) throw new Error("Missing snapshot");
+      expect.soft(snapshot.capture()).toMatchObject(expected);
+    }
+  });
+
+  it.each(["permission", "question"] as const)("accepts one %s answer across devices and excludes the workspace owner", async kind => {
+    const host = await sharedChat([kind === "permission" ? { kind, title: "Allow?" } : { kind, prompt: "Which?" }]);
+    expect(await host.answer(other, kind)).toMatchObject({ ok: false, reason: "not-turn-owner" });
+    const gate = deferred();
+    host.port.hold.answer = gate.promise;
+    const response = host.answer(second, kind);
+    await flush();
+    const contender = host.answer(me, kind);
+    gate.release();
+    expect(await response).toEqual({ ok: true, result: { answered: true } });
+    expect(await contender).toMatchObject({ ok: false, reason: "wrong-request" });
+    expect(host.port.provider.received).toHaveLength(1);
+  });
+
+  it("rejects an answer from the original controller after an account change", async () => {
+    const host = await sharedChat();
+    host.accounts.set(ME, uuid(12));
+    expect(await host.answer(me, "permission")).toMatchObject({ ok: false });
+    expect(host.port.provider.received).toHaveLength(0);
   });
 });

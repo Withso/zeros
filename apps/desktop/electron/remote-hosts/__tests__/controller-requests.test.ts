@@ -652,6 +652,18 @@ describe("a delivery failure right after a resync", () => {
 });
 
 describe("account-bound queued delivery", () => {
+  it.each(["queued", "running", "dropped"])("settles a saved host prompt as %s after a lost reply", async state => {
+    const { s, session, scope, draft, queue } = await queued();
+    await queue.putUnsent(scope, draft);
+    s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+    await session.deliverQueuedPrompt(queue, scope, () => scope);
+    const result = { state, turnId: state === "running" ? randomUUID() : null };
+    s.replaceNext("status", () => ({ ok: true, result }));
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toEqual({ ok: true, result });
+    expect(await queue.list(scope)).toEqual([]);
+    expect(await queue.failedDrafts(scope)).toEqual(state === "dropped" ? [draft] : []);
+  });
+
   async function queued() {
     const h = await deviceHarness();
     const s = scripted();

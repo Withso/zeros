@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 
@@ -9,6 +10,20 @@ export interface HostGitEnvironment {
   /** The profile's own workspace root: host checkouts are created here and
    * nowhere else, whatever the person's workspaces.path preference says. */
   workspacesRoot?: string;
+}
+
+type GitActor = { name: string; email: string };
+const authorship = new AsyncLocalStorage<GitActor>();
+
+export function withHostGitActor<T>(actor: GitActor | undefined, run: () => T): T {
+  return actor ? authorship.run(actor, run) : run();
+}
+
+export function gitActorEnvironment(actor: GitActor | null | undefined): Record<string, string> {
+  if (actor === undefined) return {};
+  // Empty names make Git refuse a commit even when the checkout has a configured identity.
+  const name = actor?.name ?? "", email = actor?.email ?? "";
+  return { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
 }
 
 let hostGit: HostGitEnvironment | null = null;
@@ -109,6 +124,7 @@ export function withHostGitEnvironment(env: NodeJS.ProcessEnv, explicit: Explici
   }
   return {
     ...kept,
+    ...gitActorEnvironment(authorship.getStore()),
     ...(explicit.indexFile ? { GIT_INDEX_FILE: explicit.indexFile } : {}),
     HOME: hostGit.home,
     XDG_CONFIG_HOME: hostGit.xdgConfigHome,

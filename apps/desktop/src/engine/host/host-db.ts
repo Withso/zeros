@@ -973,9 +973,12 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
         machine_id   TEXT NOT NULL CHECK (machine_id = lower(machine_id)),
         -- The control plane that signs it, as an origin: no path, query or login.
+        -- A Dev preview is the one that has a path, always in this form.
         origin       TEXT NOT NULL CHECK (length(origin) BETWEEN 8 AND 300 AND origin = lower(origin)
           AND (origin GLOB 'https://?*' OR origin GLOB 'http://127.0.0.1:[0-9]*' OR origin GLOB 'http://localhost:[0-9]*' OR origin GLOB 'http://[[]::1]:[0-9]*')
-          AND substr(origin, 9) NOT GLOB '*[/?#@ ]*'),
+          AND (substr(origin, 9) NOT GLOB '*[/?#@ ]*'
+            OR (origin GLOB 'https://dev-api.zeros.build/p/zd-?*/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+              AND substr(origin, 31) NOT GLOB '*[^0-9a-z/-]*' AND length(origin) - length(replace(origin, '/', '')) = 5))),
         key_sequence INTEGER NOT NULL CHECK (key_sequence > 0),
         key          TEXT NOT NULL CHECK (length(key) = 43),
         revision     INTEGER CHECK (revision > 0),
@@ -1044,6 +1047,9 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         owner_account      TEXT NOT NULL CHECK (owner_account = lower(owner_account)),
         owner_revision     INTEGER NOT NULL DEFAULT 1 CHECK (owner_revision > 0),
         visibility         TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'shared', 'project')),
+        -- The workspace's revision when its visibility last changed, so a new
+        -- owner is no new access for the people in its project.
+        visible_since      INTEGER NOT NULL DEFAULT 1 CHECK (visible_since > 0),
         revision           INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
       ) WITHOUT ROWID;
       CREATE TRIGGER remote_workspace_access_forward BEFORE UPDATE ON remote_workspace_access

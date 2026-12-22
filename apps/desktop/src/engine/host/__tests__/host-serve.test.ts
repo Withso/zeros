@@ -12,7 +12,7 @@ import {
 } from "../serve";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import {
-  Client, FULL, HOST, PROFILE, ScriptedPort, helloFrame, operation, repoDestination, settle, tempDir,
+  Client, FULL, HOST, PROFILE, ScriptedPort, startTurn, workspaceDestination, helloFrame, operation, repoDestination, settle, tempDir,
 } from "../../transport/__tests__/remote-host-fixtures";
 import { itDirectHost } from "./profile-fixtures";
 
@@ -295,3 +295,46 @@ function listeningTcpSockets(): Set<string> | null {
   }
   return owned;
 }
+
+itDirectHost("enables the durable queue for unenrolled devices only on sessions speaking authority", async () => {
+  const dir = tempDir();
+  dirs.push(dir);
+  const built = steps(dir, []);
+  const running = await serveHost(built.steps);
+  const { admin } = running.services;
+  const clients: Client[] = [];
+  try {
+    admin.approveRepository("web", approvable());
+    async function connect() {
+      const issued = admin.issueController({ repositories: { web: FULL } });
+      const client = await Client.connect(socketPathOf(built.profile()));
+      clients.push(client);
+      client.send(helloFrame(issued.controllerId, issued.secret));
+      const principal = (await client.waitFor(frame => frame.type === "welcome")).principal as RemotePrincipal;
+      const capabilities = await client.call("read", { request: { principal, operation: "session.capabilities", params: { announce: ["authority"] } } });
+      expect(capabilities.result).toEqual({ accepted: ["authority"] });
+      expect(await client.waitFor(frame => frame.type === "access")).toMatchObject({ machine: null, account: null });
+      await client.call("resume", {});
+      return { client, principal };
+    }
+    const first = await connect(), other = await connect();
+    const { workspaceId, chatId, turnId } = await startTurn(first.client, first.principal, "web");
+    const dest = workspaceDestination(workspaceId);
+    const waiting = operation(other.principal, "AGENT_PROMPT", dest, { chatId, prompt: "wait" });
+    expect(await other.client.call("operate", waiting)).toMatchObject({ result: { state: "queued" } });
+    expect(await other.client.call("operate", operation(other.principal, "AGENT_CANCEL", dest, { chatId, turnId })))
+      .toMatchObject({ result: { cancelled: true } });
+    const sent = { controllerId: other.principal.controllerId, accountId: null };
+    expect(await first.client.call("read", { request: { principal: first.principal, operation: "chats.queue", destination: dest, params: { chatId } } }))
+      .toMatchObject({ result: { waiting: [{ sender: sent }], paused: { reason: "stopped", by: sent } } });
+    expect(await other.client.call("operate", operation(other.principal, "AGENT_PROMPT", dest, { chatId, prompt: "first" })))
+      .toMatchObject({ result: { state: "started" } });
+    await settle();
+    expect(first.client.events().map(e => e.event)).toContainEqual(expect.objectContaining({ kind: "message", text: "first",
+      state: "running", sender: expect.objectContaining(sent) }));
+    expect(built.profile().db.prepare("SELECT sender_account FROM host_transcript_senders").all()).toEqual([{ sender_account: null }, { sender_account: null }]);
+  } finally {
+    await Promise.all(clients.map(client => client.close()));
+    await running.stop();
+  }
+});

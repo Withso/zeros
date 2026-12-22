@@ -1070,6 +1070,33 @@ posixOnly("zeros host pairing review and repositories", () => {
     await expect(startHost(profile)).rejects.toThrow(/fixture/);
   });
 
+  it("suggests an origin once and remembers only the owner's approved GitHub name online and offline", async () => {
+    const { profile, t } = provisioned();
+    const checkout = path.join(t, "docs");
+    fs.mkdirSync(checkout);
+    git(checkout, "init", "-q", "-b", "main");
+    git(checkout, "remote", "add", "origin", "git@github.com:owner/.github.git");
+    const run = (...args: string[]) => cli("repositories", ...args, "--profile", profile);
+    const list = async () => (JSON.parse((await run("list","--json")).out).repositories as { repositoryId: string; github?: string }[]);
+    const docs = async () => (await list()).find(row => row.repositoryId === "docs")?.github;
+    expect((await run("approve","docs",checkout)).out).toContain("repositories github docs owner/.github");
+    expect(await docs()).toBeUndefined();
+    expect((await run("github","docs","owner/.github")).code).toBe(0);
+    git(checkout, "remote", "set-url", "origin", "git@github.com:other/private.git");
+    expect(await docs()).toBe("owner/.github");
+    const web = path.join(t, "web2");
+    fs.mkdirSync(web);
+    git(web, "init", "-q", "-b", "main");
+    expect((await run("approve","web2",web,"owner/web")).code).toBe(0);
+    expect((await list()).find(row => row.repositoryId === "web2")?.github).toBe("owner/web");
+    await startHost(profile);
+    expect((await run("github","docs","org/other")).code).toBe(0);
+    expect(await docs()).toBe("org/other");
+    expect((await run("github","docs","owner/../bad")).code).not.toBe(0);
+    expect((await run("github","missing","owner/web")).code).not.toBe(0);
+    expect(await docs()).toBe("org/other");
+  });
+
   it("approves, lists and retires repositories online and offline", async () => {
     const { profile, t } = provisioned();
     const other = path.join(t, "other");
