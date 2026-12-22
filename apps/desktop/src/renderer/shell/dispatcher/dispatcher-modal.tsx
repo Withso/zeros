@@ -15,6 +15,7 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { machineShownHere } from "../../features/remote-hosts/machine-owner";
 import { createDrafts, lastCreateMachine, machineOwner, pickForCreate, rememberCreateMachine } from "../../features/remote-hosts/remote-create-here";
 import { remoteMachines, useRemoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
@@ -166,7 +167,9 @@ function resolveInitialProjectId(
 export function DispatcherPage(props: DispatcherPageProps) {
   const paused = useOrganizationCloudPaused();
   const { active, initialProjectId } = props;
-  const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects(), organizationId = useActiveOrganization() && getActiveOrganizationIdSnapshot();
+  const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects();
+  // The organization chosen now decides which computers show.
+  useActiveOrganization();
   // From a workspace on another computer, Create starts there, with its repository.
   const there = () => {
     const target = initialProjectId ? parseRemoteWorkspaceKey(initialProjectId) : null, machine = target && remoteMachines().find(row => row.hostId === target.hostId);
@@ -197,7 +200,7 @@ export function DispatcherPage(props: DispatcherPageProps) {
   }, [initialProjectId]);
   if (paused) return <main className="p-8"><CloudWorkspacePausedNotice /></main>;
   const machine = machines.find(row => row.pairing === pairing), owner = machine && machineOwner(machine);
-  if (machine && account && (owner === undefined || owner === organizationId)) return (
+  if (machine && account && (owner === undefined || machineShownHere(owner))) return (
     <RemoteCreatePage key={machine.pairing} account={account} machine={machine} active={active} projects={projects}
       picker={<RunOnMenu machines={machines} value={machine} disabled={!active} onMachine={next => choose(next.pairing)}
         onPlacement={placement => { rememberCreatePlacement(placement); choose(null); }} />} />
