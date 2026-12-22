@@ -1,4 +1,4 @@
-import { chromium, type Browser } from "@playwright/test";
+import { chromium, type Browser, type CDPSession, type Page } from "@playwright/test";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import {
   designCaptureRasterSize,
@@ -16,6 +16,18 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
 });
+
+/** On a loaded runner Chromium can answer this before any pixels exist. Only that answer is retried, after a frame. */
+async function screenshot(page: Page, session: CDPSession, params: Parameters<Parameters<typeof captureScaledDesignPng>[1]>[0]) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await session.send("Page.captureScreenshot", params);
+    } catch (error) {
+      if (attempt === 3 || !String(error).includes("Unable to capture screenshot")) throw error;
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    }
+  }
+}
 
 it.each([
   { width: 390, height: 3000 },
@@ -51,7 +63,7 @@ it.each([
         await page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
       ).toEqual(viewport);
       const bytes = await captureScaledDesignPng(input, (params) =>
-        session.send("Page.captureScreenshot", params),
+        screenshot(page, session, params),
       );
       expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([
         width,
@@ -107,7 +119,7 @@ it("captures a canvas preview at its own layout in a small bounded raster", asyn
     );
     // Layout stays at the frame's 1600 px: the wide-frame media query applies.
     expect(await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))).toEqual(viewport);
-    const bytes = await captureScaledDesignPng(input, (params) => session.send("Page.captureScreenshot", params));
+    const bytes = await captureScaledDesignPng(input, (params) => screenshot(page, session, params));
     expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([384, 240]);
   } finally {
     await page.close();
