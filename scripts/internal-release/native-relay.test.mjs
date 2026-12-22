@@ -1,0 +1,167 @@
+// A loopback-only fixture issuer. The installed task resumes its real sealed room, with no new login.
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { relayIssuer } from "../../apps/control-plane/src/remote-hosts/relay-issuer";
+import { mf, start } from "../../apps/relay/test/harness";
+import { accountVault } from "../../apps/desktop/src/cli-vault";
+import { runRelayHost } from "../../apps/desktop/src/engine/host/relay-host";
+import { runInternalHost } from "../../apps/desktop/src/engine/host/internal-launch";
+import { generateDeviceKey } from "../../apps/desktop/src/engine/host/device-keys";
+import { createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/windows-profile";
+import * as identity from "../../apps/desktop/electron/remote-hosts/controller-identity";
+import { internalController } from "../../apps/desktop/electron/remote-hosts/internal-controller";
+import { fixtureSealing } from "../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
+import { cleanup, prepare, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
+
+const windows = process.platform === "win32";
+const lease = "zd-1/0123456789ab";
+const limit = { timeout: 90000, interval: 500 };
+const random = () => randomBytes(32).toString("hex");
+
+// Only the test peer lacks macOS directory sync and Keychain. The host uses its normal user ACL and DPAPI.
+function peer(root, origin) {
+  if (windows) {
+    createPrivateWindowsProfile(root);
+    const keys = new Map();
+    vi.spyOn(identity, "accountControllerProfile").mockReturnValue({ root, keys: root, hosts: join(root, "hosts.json"),
+      pins: root, sshRuns: root, uncertain: join(root, "uncertain") });
+    vi.spyOn(identity, "sealedPairingKeys").mockReturnValue({
+      async create(alias) {
+        expect(keys.has(alias)).toBe(false);
+        const { signer } = generateDeviceKey();
+        keys.set(alias, signer);
+        return signer;
+      },
+      async load(alias) { return keys.get(alias); },
+      forget(alias) { keys.delete(alias); },
+    });
+    vi.spyOn(identity, "changeDirectory").mockImplementation((dir, fn) => { expect(dir).toBe(root); return fn(); });
+    vi.spyOn(identity, "readPrivateFile").mockImplementation((file, max = identity.CONTROLLER_FILE_LIMIT) => {
+      expect(dirname(file)).toBe(root);
+      if (!existsSync(file)) return null;
+      const bytes = readFileSync(file);
+      expect(bytes.length).toBeLessThanOrEqual(max);
+      return bytes.toString("utf8");
+    });
+    vi.spyOn(identity, "writeNewPrivateFile").mockImplementation((file, text) => {
+      expect(dirname(file)).toBe(root);
+      writeFileSync(file, text, { flag: "wx", mode: 0o600 });
+    });
+  }
+  return internalController(root, "peer", fixtureSealing(), { account: { origin } });
+}
+
+async function provision({ work, repo, profile, script, secret, enable, serving, terminal }) {
+  const issuer = relayIssuer(randomBytes(32), "staging");
+  await mf.dispose();
+  await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
+    RUN_UNTIL: String(Date.now() + 10 * 60000) });
+  const origin = "http://127.0.0.1:" + (await mf.ready).port;
+  const account = randomUUID(), phrase = random(), access = random();
+  const vault = accountVault(work, lease.replace("/", "-"));
+  try {
+    vault.save(phrase, { account, session: { accessToken: access, refreshToken: random(), providerSubject: "fixture",
+      sessionId: randomUUID(), expiresAt: Date.now() + 3600000 } });
+  } finally { vault.release(); }
+  const send = async (url, init) => {
+    const path = new URL(url).pathname.replace(/^\/p\/zd-1\/0123456789ab/, "");
+    if (new Headers(init.headers).get("authorization") !== "Bearer " + access) return new globalThis.Response(null, { status: 401 });
+    if (path === "/v1/me") return globalThis.Response.json({ user: { id: account } });
+    const body = JSON.parse(String(init.body)), owner = issuer.owner(account);
+    if (path === "/v1/remote-hosts/relay/reserve") return globalThis.Response.json({ request: issuer.request("reserve", owner, body.roomId, body.roomKey) });
+    if (path === "/v1/remote-hosts/relay/ticket") return globalThis.Response.json({ ticket: issuer.ticket(owner, body), expiresAt: body.issuedAt + 600000 });
+    return new globalThis.Response(null, { status: 403 });
+  };
+  const client = peer(join(work, "peer"), origin);
+  let code, invitation, approve;
+  const permit = new Promise(done => { approve = done; });
+  const stop = new AbortController();
+  const host = runRelayHost(["--relay", origin, "--profile", profile, "--preview", lease, "--repository", "web=" + repo,
+    "--grant", "read,edit,create-workspace,terminal", "--terminal"], {
+    account: { home: work, secret: async () => phrase, send },
+    secret: async () => secret, signal: stop.signal,
+    launch: { file: script, execArgv: ["--no-global-search-paths"] },
+    lines: { async *[Symbol.asyncIterator]() { yield await permit; } },
+    out(line) {
+      if (line.startsWith("{")) invitation = JSON.parse(line);
+      if (line.startsWith('Pairing request from "Test"') && code) approve(code);
+    },
+    err() {},
+  });
+  try {
+    let paired;
+    try {
+      const ended = host.then(status => { throw Error("Provisioning stopped " + status); });
+      await Promise.race([expect.poll(() => !!invitation, limit).toBe(true), ended]);
+      paired = await client.pairRelay({ invitation, label: "Batch", source: "copied-text", controllerName: "Test",
+        confirmCode: async view => { code = view.code; return true; } });
+      expect(paired.ok).toBe(true);
+    } finally {
+      stop.abort();
+      approve("");
+      await host;
+    }
+    if (windows) {
+      enable(origin);
+      const active = await serving();
+      expect(active.hostId).toBe(paired.host.hostId);
+      await terminal(client, active.hostId, repo);
+    } else {
+      const resumed = new AbortController();
+      let connected = false;
+      const second = runRelayHost(["--relay", origin, "--profile", profile, "--terminal"], {
+        secret: async () => secret, signal: resumed.signal,
+        launch: { file: script, execArgv: ["--no-global-search-paths"] },
+        lines: { async *[Symbol.asyncIterator]() {} },
+        out(line) { connected ||= line.includes("online through Relay"); }, err() {},
+      });
+      try {
+        await expect.poll(() => connected, limit).toBe(true);
+        await exerciseTerminal(client, paired.host.hostId, repo);
+      } finally { resumed.abort(); await second; }
+    }
+  } finally { client.shutdown(); }
+}
+
+it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard user's installed logon task", async () => {
+  const id = process.env.ZEROS_BATCH_ID;
+  expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  const signal = join(homedir(), ".session-" + id);
+  try {
+    await prepare(provision);
+    writeFileSync(signal + ".ready", summary.label, { flag: "wx" });
+    await expect.poll(() => existsSync(signal + ".returned"), { timeout: 600000, interval: 1000 }).toBe(true);
+    await verify();
+    expect(summary.relay && summary.terminal && summary.service && summary.storage === "dpapi").toBe(true);
+  } finally {
+    cleanup();
+    rmSync(signal + ".ready", { force: true });
+    rmSync(signal + ".returned", { force: true });
+  }
+}, 1500000);
+
+it.runIf(process.platform === "linux")("exercises the loopback issuer and peer with a disposable foreground host", async () => {
+  const work = mkdtempSync(join(realpathSync.native("/tmp"), "loop-"));
+  const profile = join(work, "p"), repo = join(work, "r"), secret = random();
+  vi.stubEnv("HOME", work);
+  try {
+    const release = join(work, "release"), install = join(work, "install");
+    const input = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });
+    execFileSync(process.execPath, ["scripts/build-internal-release.mjs", "1", release], { input, timeout: 90000 });
+    execFileSync(process.execPath, [join(release, "manager.cjs"), "install", install, release], { timeout: 90000 });
+    mkdirSync(repo);
+    execFileSync("git", ["init", "-q", "-b", "main", repo]);
+    writeFileSync(join(repo, "proof.txt"), "fixture");
+    execFileSync("git", ["-C", repo, "add", "proof.txt"]);
+    execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+    expect(await runInternalHost(["init", "--profile", profile], { secret: async () => secret, io: { out() {}, err() {} } })).toBe(0);
+    await provision({ work, profile, repo, secret, script: join(install, "zeros.cjs") });
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(work, { recursive: true, force: true });
+  }
+}, 120000);

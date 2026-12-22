@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
   realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { get, type IncomingMessage } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
+import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -498,6 +499,73 @@ async function watchUpdates(root: string) {
   console.log("Automatic updates disabled.");
 }
 
+function installFiles(root: string, source: string) {
+  const install = inspect(source, false);
+  if (lstatSync(root, { throwIfNoEntry: false })) throw unavailable();
+  const manager = read(__filename, 8 * 1024 * 1024);
+  const support = standalone ? bootstrap(source, install.record, manager) : [];
+  const { lock, owned } = lockHostInstallation(root, true);
+  try {
+    if (readdirSync(root).some(name => name !== "install.lock")) throw unavailable();
+    const version = publish(root, source, install, 0, owned);
+    owned();
+    save(join(root, "zeros.cjs"), manager, true);
+    for (const file of support) {
+      owned();
+      save(join(root, file.name), file.data, file.name === runtime || file.name === launcher);
+    }
+    if (windows && standalone) assertWindowsStorage(root, [...bootstrapNames, "zeros.cjs"].map(name => join(root, name)));
+    if (!windows) syncDirectory(root);
+    return version;
+  } finally { lock.release(); }
+}
+
+function installUser() {
+  const home = realpathSync.native(homedir());
+  const base = join(home, ".local-zeros"), root = join(base, "install"), profile = join(base, "profile");
+  const check = (dir: string, privateMode: boolean) => {
+    const stat = lstatSync(dir);
+    if (!stat.isDirectory() || realpathSync.native(dir) !== dir) throw unavailable();
+    if (windows) {
+      if (privateMode) assertWindowsStorage(dir, []);
+    } else if (stat.uid !== process.getuid?.() || (stat.mode & (privateMode ? 0o077 : 0o022))) throw unavailable();
+  };
+  check(home, false);
+  const reuse = !!lstatSync(base, { throwIfNoEntry: false });
+  if (reuse) {
+    try {
+      check(base, true);
+      check(root, true);
+      const { versions } = installedVersions(root);
+      bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
+    } catch {
+      throw new UpdateRefused("Installation in progress or existing folder unverified. Check .local-zeros before retrying.");
+    }
+  } else {
+    const source = dirname(__filename);
+    const staged = join(source, "verified");
+    installFiles(staged, source);
+    // Reserve a new parent only after the whole installation, including its runtime, is durable.
+    try {
+      if (windows) createPrivateWindowsProfile(base);
+      else mkdirSync(base, { mode: 0o700 });
+    } catch (error) {
+      if (lstatSync(base, { throwIfNoEntry: false })) throw new UpdateRefused("Installation in progress. Retry after it finishes.");
+      throw error;
+    }
+    try {
+      renameSync(staged, root);
+    } catch (error) {
+      rmdirSync(base);
+      throw error;
+    }
+    if (!windows) syncDirectory(base);
+  }
+  const quote = (path: string) => "'" + path.replaceAll("'", windows ? "''" : "'\\''") + "'";
+  const verb = lstatSync(profile, { throwIfNoEntry: false }) ? "status" : "init";
+  console.log(`${reuse ? "Reused" : "Installed"} Zeros. Next run ${windows ? "& " : ""}${quote(join(root, launcher))} host ${verb} --profile ${quote(profile)}`);
+}
+
 function main(args: string[]) {
   if (process.versions.node.split(".")[0] !== "24") throw unavailable();
   const [action, dest, source] = args;
@@ -522,30 +590,16 @@ function main(args: string[]) {
       return console.log("Installed internal host version", serviceAwareUpdate(root, expected => publishNext(root, dest, retry, expected),
         { lock: () => updateLock(root), releases: releases(root, dest) }));
   }
-  const installing = action === "install" && args.length === 3;
-  const root = installing ? dest! : dirname(__filename);
-  if (!installing && __filename !== join(root, "zeros.cjs")) throw unavailable();
-  const install = installing ? inspect(source!, false) : null;
-  if (install && lstatSync(root, { throwIfNoEntry: false })) throw unavailable();
-  const manager = install ? read(__filename, 8 * 1024 * 1024) : null;
-  const support = standalone && install && manager ? bootstrap(source!, install.record, manager) : [];
-  const { lock, owned } = lockHostInstallation(root, installing);
+  if (action === "install-user" && args.length === 1 && standalone && basename(__filename) === "manager.cjs")
+    return installUser();
+  if (action === "install" && args.length === 3)
+    return console.log("Installed internal host version", installFiles(dest!, source!));
+  const root = dirname(__filename);
+  if (__filename !== join(root, "zeros.cjs")) throw unavailable();
+  const { lock, owned } = lockHostInstallation(root, false);
   let unlock: (() => void) | undefined;
   try {
     if (action === "uninstall") unlock = updateLock(root);
-    if (install && manager) {
-      if (readdirSync(root).some(name => name !== "install.lock")) throw unavailable();
-      const version = publish(root, source!, install, 0, owned);
-      owned();
-      save(join(root, "zeros.cjs"), manager, true);
-      for (const file of support) {
-        owned();
-        save(join(root, file.name), file.data, file.name === runtime || file.name === launcher);
-      }
-      if (windows && standalone) assertWindowsStorage(root, [...bootstrapNames, "zeros.cjs"].map(name => join(root, name)));
-      if (!windows) syncDirectory(root);
-      return console.log("Installed internal host version", version);
-    }
     const { versions, latest, dir } = installedVersions(root, action === "uninstall");
     owned();
     if (action === "build-version" && args.length === 1) return console.log("Internal host version", latest);
@@ -596,7 +650,9 @@ function main(args: string[]) {
   }
 }
 function failed(error: unknown) {
-  console.error(error instanceof UpdateRefused ? error.message : "Internal host unavailable. Check the build, folder and running processes.");
+  const fallback = process.argv[2] === "install-user" ? "Zeros install failed. Check private folder permissions and free space." :
+    "Internal host unavailable. Check the build, folder and running processes.";
+  console.error(error instanceof UpdateRefused ? error.message : fallback);
   process.exitCode = error instanceof UpdateRefused ? error.exit : 1;
   if (process.connected) process.disconnect();
 }

@@ -1,0 +1,305 @@
+// Runs only in the disposable test account. The outer driver survives the session boundary.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { spawn as pty } from "node-pty";
+
+const require = createRequire(import.meta.url);
+const [phase, runId] = process.argv.slice(2);
+const id = process.env.ZEROS_BATCH_ID ?? runId;
+const windows = process.platform === "win32", mac = process.platform === "darwin";
+const home = realpathSync.native(homedir());
+const work = join(home, ".batch-" + id), state = join(work, "state.json");
+const base = join(home, ".local-zeros"), install = join(base, "install"), profile = join(base, "profile");
+const directories = windows ? [] : [
+  ".zeros-host/running", ".zeros-host",
+  ...(mac ? ["Library/LaunchAgents"] : [".config/systemd/user/default.target.wants", ".config/systemd/user", ".config/systemd", ".config"]),
+].map(name => join(home, name));
+const launcher = join(install, windows ? "zeros.ps1" : "zeros");
+const node = join(install, windows ? "node.exe" : "node");
+const script = join(install, "zeros.cjs"), repo = join(work, "repo");
+const ps = join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
+const shell = windows ? ps : "/bin/sh";
+const prefix = windows ? ["-NoProfile", "-File"] : [];
+export const summary = { ok: false, step: "arguments" };
+
+function run(file, args, expected = 0, options = {}) {
+  const child = spawnSync(file, args, { timeout: 420000, encoding: "utf8", windowsHide: true, ...options });
+  if (child.error || child.status !== expected) throw Error("command failed");
+  return child.stdout.trim();
+}
+const cli = (...args) => run(node, ["--no-global-search-paths", script, ...args]);
+const host = (...args) => cli("host", ...args, "--profile", profile);
+const json = file => JSON.parse(readFileSync(file, "utf8"));
+const save = data => writeFileSync(state, JSON.stringify(data), { mode: 0o600 });
+const inode = path => String(lstatSync(path, { bigint: true }).ino);
+
+async function wait(check, ms = 90000) {
+  const deadline = Date.now() + ms;
+  do {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch { /* A starting service has no admin channel yet. */ }
+    await sleep(500);
+  } while (Date.now() < deadline);
+  throw Error("deadline");
+}
+
+function prompt(args, answers) {
+  return new Promise((done, fail) => {
+    const child = pty(windows ? ps : launcher, [...(windows ? [...prefix, launcher] : []), ...args, "--profile", profile],
+      { cwd: home, env: process.env, cols: 180 });
+    const timer = setTimeout(() => { child.kill(); fail(Error("prompt deadline")); }, 120000);
+    let output = "";
+    child.onData(chunk => {
+      output += chunk;
+      if (answers.length && output.includes(answers[0][0])) child.write(answers.shift()[1] + "\r");
+    });
+    child.onExit(({ exitCode }) => {
+      clearTimeout(timer);
+      if (windows) {
+        child._agent.inSocket.destroy();
+        child._agent._conoutSocketWorker.dispose();
+      }
+      if (exitCode || answers.length) fail(Error("prompt failed"));
+      else done();
+    });
+  });
+}
+
+function build() {
+  const key = generateKeyPairSync("ed25519").privateKey;
+  const first = join(work, "first"), second = join(work, "second"), third = join(work, "third");
+  const release = (version, dest, extra) => run(process.execPath, ["scripts/build-internal-release.mjs", version, dest, ...extra], 0,
+    { input: key.export({ type: "pkcs8", format: "pem" }) });
+  release("1", first, ["--standalone"]);
+  if (!windows) {
+    release("2", second, []);
+    // A validly signed candidate whose service refuses startup exercises the real rollback.
+    mkdirSync(third);
+    const payload = JSON.parse(json(join(second, "release.json")).payload);
+    payload[3] = 3;
+    for (const file of payload[4]) {
+      const original = readFileSync(join(second, file.name));
+      const refuse = 'if (process.argv.slice(2,5).join(" ") === "host service start") process.exit(1);\n';
+      const bytes = file.name === "zeros.cjs" ? Buffer.from(original.toString().replace(/^#![^\n]*\n/, line => line + refuse)) : original;
+      writeFileSync(join(third, file.name), bytes);
+      file.bytes = bytes.length;
+      file.digest = createHash("sha256").update(bytes).digest("hex");
+    }
+    const text = JSON.stringify(payload);
+    writeFileSync(join(third, "release.json"), JSON.stringify({ payload: text, signature: sign(null, Buffer.from(text), key).toString("base64url") }));
+    assert.equal(JSON.parse(run(process.execPath, [join(third, "zeros.cjs"), "host", "doctor", "--json"])).git, true);
+    run(process.execPath, [join(third, "zeros.cjs"), "host", "service", "start"], 1);
+  }
+  return first;
+}
+
+const status = () => JSON.parse(host("status", "--json").split("\n").at(-1));
+async function serving(before) {
+  const result = await wait(() => {
+    const current = status();
+    return current.bootId && current.bootId !== before?.bootId && current;
+  });
+  assert.match(host("service", "status"), /running \(supervisor process \d+\)/);
+  if (before) {
+    assert.equal(result.hostId, before.hostId);
+    assert.equal(result.profileId, before.profileId);
+  }
+  return { hostId: result.hostId, profileId: result.profileId, bootId: result.bootId, pid: result.pid };
+}
+
+function initialCheckout() {
+  mkdirSync(repo);
+  const git = (...args) => run("git", ["-C", repo, ...args]);
+  git("init", "-b", "main");
+  writeFileSync(join(repo, "proof.txt"), randomUUID());
+  git("add", "proof.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture");
+}
+
+export async function terminal(controller, hostId, checkout) {
+  let session;
+  try {
+    session = await wait(async () => {
+      const connection = await controller.connect(hostId);
+      return connection.ok && connection.session;
+    });
+    const created = await session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+    assert.ok(created.ok);
+    const dest = { kind: "workspace", hostId, workspaceId: created.result.workspaceId };
+    const opened = await session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
+    assert.ok(opened.ok);
+    const { terminalId } = opened.result;
+    const data = windows ? "type proof.txt\r" : "cat proof.txt\r";
+    assert.ok((await session.operate("PTY_WRITE", dest, { terminalId, data })).ok);
+    const expected = readFileSync(join(checkout, "proof.txt"), "utf8");
+    await wait(async () => (await session.read("PTY_LIST", dest, { terminalId })).result?.output?.includes(expected), 30000);
+    assert.ok((await session.operate("PTY_KILL", dest, { terminalId })).ok);
+    await wait(async () => (await session.read("PTY_LIST", dest)).result?.terminals?.length === 0);
+  } finally { controller.shutdown(); }
+}
+
+async function localTerminal(current) {
+  const { directController } = require("../../apps/desktop/electron/remote-hosts/direct-controller.ts");
+  const { fixtureSealing } = require("../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures.ts");
+  const { callHostAdmin } = require("../../apps/desktop/src/engine/host/admin-channel.ts");
+  const controller = directController(join(work, "peer"), "peer", fixtureSealing());
+  try {
+    host("repositories", "approve", "web", repo);
+    let code;
+    const paired = controller.pair({ carrier: "local", profileId: current.profileId, controllerName: "Test",
+      confirmCode: async view => { code = view.code; return true; } });
+    await wait(async () => code && (await callHostAdmin(profile, { op: "pairing.pending" })).pairings?.some(p => p.state === "confirmed"));
+    await prompt(["connect", code], [["Capabilities for web", "read edit create-workspace terminal"], ["Type yes to approve", "yes"]]);
+    const result = await paired;
+    assert.ok(result.ok && result.host.hostId === current.hostId);
+    await terminal(controller, current.hostId, repo);
+  } finally { controller.shutdown(); }
+}
+
+function checkOwner(record) {
+  assert.equal(record.id, id);
+  if (!record.base) return;
+  assert.equal(inode(base), record.base);
+  assert.equal(realpathSync.native(base), base);
+  assert.equal(readFileSync(join(base, "batch-owner"), "utf8"), id);
+}
+
+export async function prepare(enableRelay) {
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  assert.ok(!lstatSync(base, { throwIfNoEntry: false }));
+  mkdirSync(work, { mode: 0o700 });
+  const record = { id, absent: directories.filter(dir => !lstatSync(dir, { throwIfNoEntry: false })) };
+  save(record);
+  summary.step = "build";
+  const first = build();
+  summary.step = "bootstrap";
+  const boot = resolve("scripts/internal-release/bootstrap." + (windows ? "ps1" : "sh"));
+  assert.match(run(shell, [...prefix, boot, first, join(first, "issuer.pub")]), /^Installed /);
+  writeFileSync(join(base, "batch-owner"), id, { flag: "wx", mode: 0o600 });
+  record.base = inode(base);
+  save(record);
+  summary.bootstrap = true;
+  summary.step = "stored unlock";
+  const secret = randomBytes(32).toString("hex");
+  await prompt(["host", "init"], [["New host unlock", secret], ["Confirm host unlock", secret], ["Store the unlock key", "y"]]);
+  summary.storage = json(join(profile, "unlock-key")).kind;
+  if (mac) assert.equal(summary.storage, "keychain");
+  if (windows) assert.equal(summary.storage, "dpapi");
+  if (!mac) initialCheckout();
+  if (phase === "foreground") {
+    summary.step = "foreground";
+    const child = spawn(node, ["--no-global-search-paths", script, "host", "start", "--profile", profile, "--terminal", "--stored-unlock"],
+      { cwd: work, stdio: ["ignore", "pipe", "pipe"] });
+    let ready = false;
+    child.stdout.on("data", value => { ready ||= value.toString().includes("Zeros host is running"); });
+    child.stderr.resume();
+    const exit = new Promise(done => child.once("close", done));
+    try {
+      await wait(() => ready || child.exitCode !== null, 30000);
+      assert.ok(ready);
+      const current = status();
+      assert.equal(current.pid, child.pid);
+      summary.step = "terminal";
+      await localTerminal(current);
+      summary.terminal = true;
+    } finally {
+      try { host("stop"); } catch { child.kill(); }
+      const timer = setTimeout(() => child.kill(), 15000);
+      await exit;
+      clearTimeout(timer);
+    }
+    return;
+  }
+  const enable = origin => host("service", "enable", ...(windows ? ["--relay", origin] : []), ...(mac ? [] : ["--terminal"]));
+  summary.step = "enable";
+  if (windows) {
+    await enableRelay({ work, repo, profile, script, secret, enable, serving, terminal });
+    summary.terminal = true;
+  } else enable();
+  record.before = await serving();
+  save(record);
+  summary.service = true;
+  summary.label = "build.zeros.host." + record.before.profileId;
+}
+
+export async function verify(record = json(state)) {
+  checkOwner(record);
+  summary.step = "restored host";
+  const before = phase === "same-session" ? record.before : await serving(record.before);
+  if (windows) {
+    await wait(() => host("invite", "--reentry").includes("invitation"));
+    summary.relay = true;
+    return;
+  }
+  if (mac) {
+    summary.step = "external power assertion";
+    assert.match(run("/usr/bin/pmset", ["-g", "batt"]), /AC Power/);
+    const child = await wait(() => run("/usr/bin/pgrep", ["-P", String(before.pid), "-x", "caffeinate"]).split("\n")[0]);
+    assert.ok(run("/bin/ps", ["-p", child, "-o", "command="]).endsWith("-s -w " + before.pid));
+    assert.ok(run("/usr/bin/pmset", ["-g", "assertions"]).split("\n").some(line => line.includes("pid " + child + "(caffeinate)") && line.includes("PreventSystemSleep")));
+    summary.power = true;
+  } else {
+    summary.step = "host terminal";
+    await localTerminal(before);
+    summary.terminal = true;
+  }
+  summary.step = "service update";
+  run(launcher, ["update", join(work, "second")]);
+  const second = await serving(before);
+  assert.match(cli("build-version"), /version 2$/);
+  summary.updated = true;
+  summary.step = "rollback";
+  run(launcher, ["update", join(work, "third")], 1);
+  assert.equal(json(join(install, "rejected-build")).version, 3);
+  assert.match(cli("build-version"), /version 2$/);
+  await serving(second);
+  summary.rolledBack = true;
+}
+
+export function cleanup() {
+  if (!existsSync(state)) return;
+  const record = json(state);
+  checkOwner(record);
+  if (record.base) {
+    if (existsSync(join(profile, "service.json"))) host("service", "disable");
+    if (existsSync(join(profile, "unlock-key"))) host("unlock-key", "remove");
+    assert.ok(!existsSync(join(profile, "unlock-key")));
+    assert.ok(!existsSync(join(profile, "service.lock")));
+    run(windows ? ps : launcher, [...(windows ? [...prefix, launcher] : []), "uninstall"]);
+    checkOwner(record);
+    rmSync(base, { recursive: true, maxRetries: 3 });
+  }
+  for (const dir of directories) {
+    if (!record.absent.includes(dir) || !existsSync(dir) || realpathSync.native(dir) !== dir) continue;
+    try { rmdirSync(dir); } catch (error) {
+      if (error.code !== "ENOTEMPTY" && error.code !== "ENOENT") throw error;
+    }
+  }
+  rmSync(work, { recursive: true, maxRetries: 3 });
+}
+
+async function main() {
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f-]{27}$/);
+  assert.ok(windows || process.getuid() !== 0);
+  if (phase === "foreground" && process.platform === "linux" && /^\/tmp\/nb-[a-zA-Z0-9]{6}$/.test(home)) {
+    try { await prepare(); } finally { cleanup(); }
+  }
+  else if (phase === "prepare" && !windows) await prepare();
+  else if (phase === "cleanup") cleanup();
+  else if (["verify", "same-session"].includes(phase)) await verify(json(state));
+  else throw Error("invalid phase");
+  summary.ok = true;
+  summary.step = phase;
+}
+
+if (process.argv[1] === import.meta.filename) {
+  main().catch(() => { process.exitCode = 1; }).finally(() => console.log(JSON.stringify(summary)));
+}

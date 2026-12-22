@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { build } from "esbuild";
 import { standaloneFiles } from "./internal-release/standalone.mjs";
+import { signIndex } from "./internal-release/standalone-index.mjs";
 
 const [revision, folder] = process.argv.slice(2);
 const version = Number(revision);
@@ -45,5 +46,6 @@ writeFileSync(join(dir, "manager.cjs"), manager, { mode: 0o700, flag: "wx" });
 if (standalone) {
   const { install, files } = standaloneFiles(dir, releaseHash, digest(manager), digest);
   signed("bootstrap.json", ["zeros.internal.bootstrap.v1", process.platform, process.arch, releaseHash, digest(manager), files]);
+  signIndex(dir, key);
   console.log("Standalone installer SHA-256", digest(install));
 } else console.log("Internal installer SHA-256", digest(manager));
