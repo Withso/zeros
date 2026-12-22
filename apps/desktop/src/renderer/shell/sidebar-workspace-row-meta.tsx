@@ -6,7 +6,7 @@
 // moves nothing.
 import { Button } from "../shared/ui/primitives/button";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Cloud, CloudOff, GitPullRequest, Laptop } from "lucide-react";
+import { Cloud, CloudOff, GitPullRequest, Laptop, Server } from "lucide-react";
 import type { Workspace } from "../platform/git";
 import { shellOpenUrl } from "../platform/app";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
@@ -312,6 +312,7 @@ const STATUS_CHAR_PX = 6.5;
 /** Line 2: placement, the status word or (with none) the time, then PR marks. */
 export function SidebarWorkspaceRowMeta({
   workspace,
+  machine,
   pulls,
   status,
   cloud,
@@ -320,6 +321,7 @@ export function SidebarWorkspaceRowMeta({
   active = true,
 }: {
   workspace: Pick<Workspace, "id">;
+  machine?: { name: string; connected: boolean };
   pulls: readonly SidebarPullRequest[];
   status: SidebarRowStatus | null;
   cloud: boolean;
@@ -330,7 +332,9 @@ export function SidebarWorkspaceRowMeta({
 }) {
   const [ref, width] = useWidth<HTMLSpanElement>();
   const groups = prMarkGroups(pulls);
-  const time = useSidebarRowAge(updatedAt, active);
+  const offline = machine?.connected === false;
+  const age = useSidebarRowAge(updatedAt, active && !offline);
+  const time = offline ? "Offline" : age;
   const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);
@@ -338,9 +342,12 @@ export function SidebarWorkspaceRowMeta({
   return (
     <span ref={ref} className={cn(SIDEBAR_ROW_META_TEXT_CLS, "flex h-4 min-w-0 items-center gap-1.5 text-3xxs leading-4")} data-sidebar-row-meta={workspace.id}>
       <span className="inline-flex size-3 shrink-0 items-center justify-center">
-        <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />
+        {machine
+          ? <Server strokeWidth={1.5} className="size-3 shrink-0" aria-hidden />
+          : <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />}
       </span>
-      {status
+      {machine && <><span className="truncate">{machine.name}</span><span aria-hidden>·</span></>}
+      {status && !offline
         ? <span className={cn("shrink-0 whitespace-nowrap", STATUS_TONE_CLS[status.tone])} data-sidebar-status-word>{status.label}</span>
         : <span className="shrink-0 tabular-nums" data-sidebar-row-time>{time}</span>}
       {groups.length > 0 && fits && (
