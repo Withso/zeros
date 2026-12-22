@@ -102,16 +102,23 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       // A new account has no workspaces yet, so there is no Home to open.
       await win!.getByText("My workspaces").first().waitFor({ timeout: 90_000 });
     },
-    /** Remote is an internal feature: its switch is a stored preference, and main still checks the account's role. */
+    /**
+     * Remote is an internal feature with no switch in Settings yet. The edit
+     * is queued as Settings queues one, so the account's stored copy takes it
+     * instead of undoing it. Main still checks the account's role.
+     */
     async turnOnRemote() {
       await win!.evaluate(() => {
-        const key = "zeros.internalFeatures";
         const { localStorage: stored } = globalThis as unknown as { localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } };
-        stored.setItem(key, JSON.stringify({ ...JSON.parse(stored.getItem(key) ?? "{}"), remoteWorkspaces: true }));
+        const read = (key: string) => JSON.parse(stored.getItem(key) ?? "{}") as Record<string, unknown>;
+        const internal = { ...read("zeros.internalFeatures"), remoteWorkspaces: true };
+        stored.setItem("zeros.internalFeatures", JSON.stringify(internal));
+        stored.setItem("zeros-personal-preferences-pending", JSON.stringify({ ...read("zeros-personal-preferences-pending"), internal }));
       });
       await win!.reload({ waitUntil: "domcontentloaded" });
       await win!.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
       await listen();
+      await expect.poll(async () => (await hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true);
     },
     attached: (hostId: string, timeout = 60_000) => expect.poll(async () => (await hosts()).hosts, { timeout, interval: 500 })
       .toMatchObject([{ hostId, carrier: "local", connected: true }]),
