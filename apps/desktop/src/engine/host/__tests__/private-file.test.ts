@@ -15,6 +15,8 @@ vi.mock("node:fs", async original => {
   } };
 });
 
+// The profile's access list has its own Windows tests.
+const deps = { windowsStorage: () => undefined } as never;
 const dirs: string[] = [];
 afterEach(() => {
   disk.full = false;
@@ -24,13 +26,13 @@ afterEach(() => {
 it.each([true, false])("leaves the old file and nothing else when the disk fills (exclusive: %s)", exclusive => {
   const root = mkdtempSync(join(tmpdir(), "private-file-"));
   dirs.push(root);
-  if (!exclusive) writePrivateFile(root, "record", "old", { exclusive: true });
+  if (!exclusive) writePrivateFile(root, "record", "old", { exclusive: true }, deps);
   disk.full = true;
-  expect(() => writePrivateFile(root, "record", "new", { exclusive })).toThrow("no space left");
+  expect(() => writePrivateFile(root, "record", "new", { exclusive }, deps)).toThrow("no space left");
   expect(readdirSync(root)).toEqual(exclusive ? [] : ["record"]);
   disk.full = false;
-  expect(writePrivateFile(root, "record", "new", { exclusive })).toBe("written");
+  expect(writePrivateFile(root, "record", "new", { exclusive }, deps)).toBe("written");
   expect(readdirSync(root)).toEqual(["record"]);
-  if (process.platform !== "win32") expect(readPrivateFile(root, "record", 64)).toBe("new");
+  expect(readPrivateFile(root, "record", 64, deps)).toBe("new");
   expect(readFileSync(join(root, "record"), "utf8")).toBe("new");
 });

@@ -224,6 +224,23 @@ describe.skipIf(onWindows)("this computer's app and its host", () => {
     await expect.poll(() => offline.shown().find(row => row.connected)?.hostId, { timeout: 10_000 }).toBe(other.identity.hostId);
   }, 40_000);
 
+  it("gains and loses repositories on the connection it has, as the owner approves and retires them", async () => {
+    const h = await setup();
+    const app = h.open("app");
+    await app.enable();
+    await app.connected();
+    const names = () => Object.keys(app.shown()[0]!.grant.repositories).sort();
+    const docs = path.join(h.t, "docs");
+    execFileSync("git", ["clone", "-q", h.repo, docs]);
+    await h.admin({ op: "repositories.approve", repositoryId: "docs", root: docs });
+    await expect.poll(names, { timeout: 2000 }).toEqual(["docs", "web"]);
+    expect(await app.service.operate(caller, h.identity.hostId, "workspace.create", { kind: "repository", hostId: h.identity.hostId, repositoryId: "docs" }, {})).toMatchObject({ ok: true });
+    await h.admin({ op: "repositories.retire", repositoryId: "docs" });
+    await expect.poll(names, { timeout: 2000 }).toEqual(["web"]);
+    expect(app.shown()[0]!.connected).toBe(true);
+    expect((await h.live())).toHaveLength(1);
+  });
+
   it("shows a stopped host as stopped, and lists what it allows then too", async () => {
     const h = await setup();
     const app = h.open("app");

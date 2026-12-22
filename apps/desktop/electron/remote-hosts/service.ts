@@ -190,8 +190,6 @@ const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | nu
   !!a && !!b && a.account === b.account && a.session === b.session;
 /** How the host lists this app; a person sees it in `zeros devices`. */
 const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
-/** How soon a repository approved on the host shows in a connected app. */
-const LOCAL_GRANT_MS = 10_000;
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
 const LOCAL_FINAL: ReadonlySet<string> = new Set(["code-required", "declined"]);
@@ -439,14 +437,6 @@ export class RemoteHostsService {
     const { signal } = stop;
     const live = () => !signal.aborted && this.generation === generation;
     const pause = (attempt: number) => delay(LOCAL_RETRY_MS[Math.min(attempt, LOCAL_RETRY_MS.length - 1)]!, undefined, { signal, ref: false }).catch(() => undefined);
-    /** Until this app's session with the host ends, or the admission does. */
-    const hold = async (hostId: string, session: RemoteHostSession) => {
-      while (live()) {
-        const ended = await Promise.race([session.ended, delay(LOCAL_GRANT_MS, undefined, { signal, ref: false }).catch(() => undefined)]);
-        if (ended) return;
-        if (live() && await controller.refreshLocalGrant(hostId).catch(() => false)) this.publish();
-      }
-    };
     // A host can start, or approve its first repository, while the app is open.
     const run = async () => {
       let refused: string | undefined;
@@ -473,7 +463,8 @@ export class RemoteHostsService {
           const connected = await this.connect(caller, hostId);
           const session = this.sessions.get(hostId);
           if (connected.ok && session) {
-            await hold(hostId, session);
+            // Until the session ends, or the admission does, which ends its sessions.
+            await session.ended;
             attempt = 0;
           }
           if (!live()) return;

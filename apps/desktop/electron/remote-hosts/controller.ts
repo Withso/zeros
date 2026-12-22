@@ -862,21 +862,6 @@ export class RemoteHostController {
   }
 
   /**
-   * Repositories approved after this app connected reach it here: they are
-   * part of its access under the same grant epoch, which ends no session. The
-   * host still decides every operation. True when the access shown changed.
-   */
-  async refreshLocalGrant(hostId: string): Promise<boolean> {
-    const host = this.deps.store.get(hostId);
-    const session = this.sessions.get(hostId);
-    if (host?.carrier !== "local" || !session || session.closed) return false;
-    const grant = await this.deps.localOwner?.grant(host.profileId, host.controllerId);
-    if (!grant || session.closed || this.sessions.get(hostId) !== session || !session.accept(grant)) return false;
-    this.deps.store.seen(hostId, { lastSeen: this.now(), grant });
-    return true;
-  }
-
-  /**
    * After a failed connection: whether this app's saved key for a host on this
    * computer is of no more use, because it cannot be read again or the host's
    * own list no longer allows it. A locked keychain or a stopped host is not that.
@@ -1987,13 +1972,6 @@ export class RemoteHostSession {
     this.ended = link.done.then(async () => this.accessEnded ??
       (this.deliveryFailed ? { state: "unreachable" as const, cause: "delivery-failed" } : remoteHostStateOf(await link.connection.ended, { paired: true })));
     link.attach(frame => this.claim(frame));
-  }
-
-  /** Takes the host's current access under the same grant epoch. False when it is no change, or another grant. */
-  accept(grant: RemoteGrantSummary): boolean {
-    if (grant.grantEpoch !== this.principal.grantEpoch || isDeepStrictEqual(grant, this.granted)) return false;
-    this.granted = deepFreeze(grant);
-    return true;
   }
 
   get closed(): boolean {

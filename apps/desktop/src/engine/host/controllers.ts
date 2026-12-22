@@ -361,6 +361,11 @@ export class HostControllers implements ControllerAuthority {
     return () => this.listeners.delete(listener);
   }
 
+  /** Tells the controller's sessions what it may do now, after its derived access changed. */
+  accessChanged(controllerId: string): void {
+    this.changed(controllerId);
+  }
+
   private end(controllerId: string): void {
     this.db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = ? WHERE controller_id = ? AND revoked_at IS NULL")
       .run(this.now(), controllerId);

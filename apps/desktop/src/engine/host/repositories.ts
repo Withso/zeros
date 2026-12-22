@@ -50,6 +50,8 @@ type Checkout = { root: string; gitDir: string; gitDev: string; gitIno: string; 
  * retired, never reassigned.
  */
 export class HostRepositories {
+  /** Called after a repository was approved or retired. */
+  onChange?: () => void;
   /** Repositories a permitted controller brings to this host. */
   readonly preparations: HostRepositoryPreparations;
 
@@ -90,14 +92,17 @@ export class HostRepositories {
         throw new HostRepositoryError("That repository id was already used, or that folder is already approved.");
       throw error;
     }
+    this.onChange?.();
     return checkout.root;
   }
 
   /** Host administration only. The id is never usable again. */
   retire(repositoryId: string): boolean {
-    return withImmediate(this.db, () =>
+    const retired = withImmediate(this.db, () =>
       this.db.prepare("UPDATE host_repositories SET retired_at = ? WHERE repository_id = ? AND retired_at IS NULL")
         .run(this.now(), repositoryId).changes > 0);
+    if (retired) this.onChange?.();
+    return retired;
   }
 
   /** The approved folder, re-verified against its recorded checkout on every
