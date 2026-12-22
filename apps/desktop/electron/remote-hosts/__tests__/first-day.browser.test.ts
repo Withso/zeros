@@ -252,6 +252,9 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     if (!shown.includes(promptFor("allow"))) throw new Error(`Its row is gone: ${shown}`);
     await row().click();
     await page.getByText("Offline. Connect to see its chats.", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByText("Files", { exact: true }).first().click();
+    await page.getByText("Offline. Connect to see its files.", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.screenshot({ path: join(SHOTS, "files-offline.png") });
     return shown;
   });
   await step("connect again from Machines", async () => {
