@@ -1,0 +1,161 @@
+# Milestone B · coverage
+
+Read against `e92f7d6b6`. Every row is **open** until it names a commit and a run. Nothing leaves this file without the lead. The contract is in `B-contract.md`.
+
+**Caller, for every row:** the installed app's window command (`remote_hosts_operate`, `remote_hosts_read`, `remote_hosts_answer`), then the service, the paired controller, the host's transport and `HostAdapter`. A row says so when its caller is different. Tests that build a `HostAdapter` with a hand-made directory do not close a row.
+
+## 1. What is wrong or missing today
+
+| # | Finding | How I know |
+|---|---|---|
+| F1 | No installed path passes `access`. A paired device with Read sees every workspace, chat and diff in the repository, including ones other people make later | `serve.ts:274`, `hostServeSteps`; the pairing notice says it |
+| F2 | The host never learns which account a device belongs to. The app sends a name | `pairing.ts`, `RemotePairRequestSchema` |
+| F3 | `permitsHostAccess` needs `member.epoch` to equal the grant's epoch, so each directory edit would cut devices off from their running work | `workspace-access.ts` |
+| F4 | `git.branches` and `git.listAllBranches` list every workspace's branch, whoever owns it. New ones are only numbered (`zeros/w-310`), but a branch a person or agent created or renamed says what the work is | `checkout.ts` `refs()`; reproduced with real Git across two worktrees |
+| F5 | `git.stashList` shows stashes made in any worktree, with their messages | Reproduced the same way |
+| F6 | `git.checkoutBranch` can open another person's branch once their worktree is gone, then `checkout.read` returns their files. While the worktree exists, only Git's own refusal prevents it | `engine-port.ts:838`; Git behavior reproduced |
+| F7 | Without a directory, a second prompt to a busy chat fails as "could not complete". With one, the request is held open until the running turn ends, so the app reports a send that is safely waiting as unknown | `agent-sessions.ts:362`, `adapter.ts` `takeSlot` |
+| F8 | The queue is only in memory. A restart loses it and leaves its receipts `unknown` | `adapter.ts` `waiting` |
+| F9 | Transcripts keep no sender, and a prompt is recorded but not published, so a teammate's open chat does not show it live | `transcript.ts`, `recordTranscript` |
+| F10 | Only the exact device that started a turn can stop it or answer it. The person's other device cannot, and no teammate can take over | `adapter.ts` `AGENT_CANCEL`, `authorizeRemoteAnswer` |
+| F11 | Commits use the checkout's configured name, so everyone commits as the same person | `CHECKOUT_REFUSALS`, `engine-port.ts:869` |
+| F12 | Anyone with Run agent, Edit and Terminal in one repository can change the provider login the whole machine uses | `adapter.ts` `AGENT_SIGN_IN` |
+| F13 | Agents run as the machine's own user. A command a person approves outside the provider sandbox can read other checkouts | `agent-sessions.ts`, `sandbox-paths.ts` |
+| F14 | Pushing works only when a development launch supplies one token for one workspace | `publish-branch.ts` |
+| F15 | A provider session stays open between turns, so an identity set for one sender would still be there for the next | `agent-sessions.ts` `openSession` |
+
+## 2. Exits
+
+| Exit | Closed by | Refusal that must be shown |
+|---|---|---|
+| **09-a** The directory reaches an installed host | `zeros host enroll`, then a signed-in app pairs and lists only its own work | A directory for another host, with a bad signature, an older revision or an unknown key changes nothing |
+| **09-b** Every read, list and guess is checked | Section 4, each row, by a second person's installed app | A guessed id answers exactly as one that never existed, with the same number of Git commands and database queries |
+| **09-c** Losing access works while connected | Membership, hold, project, device and visibility removals, each during an open chat, a running turn, a terminal, an upload and a snapshot | Content stops within 2 seconds online; nothing already queued starts |
+| **09-d** Offline only as far as policy allows | Control plane cut off, clock moved both ways, restart in between | `directory-expired` for the organization; the personal owner still works |
+| **09-e** Sharing and reassigning | `workspace.share`, `workspace.reassign` through the app's command; `zeros host workspaces` on the machine | `owner-required`; a stale `expectedRevision` changes nothing |
+| **Group 10 stays partial in B.** Real isolation is a named exit of D | | |
+| **10-a** Off unless isolated | An untrusted member starts an agent on Linux, Mac and Windows | `isolation-unavailable`, no provider process started, nothing charged |
+| **10-b** Trust is an explicit choice for named people | An admin names one person; the other member is still refused | A new member, a role change or a second organization never becomes trusted |
+| **10-c** Isolated terminals | The escape tests in section 6, per platform | The platform stays off if any fails or cannot run |
+| **10-e** One decision for everything that runs | Agent, terminal, setup, run and MCP launches each ask the same function; a test fails if a launch path does not | A colleague runs a script that an untrusted person planted: refused the full shell there |
+| **10-d** Shared Git data | F4 to F6 closed for people without access | Hidden names are absent, not refused by name |
+| **11-a** Every message keeps its sender | Two people in one chat; history, live view, search and snapshot agree | A sender named in the request is an invalid request |
+| **11-b** Another person queues | The second message waits, starts after the first ends, once | Lost access while waiting: dropped, never sent to the provider |
+| **11-c** Stop then Send | A teammate stops and takes over under their own name | A Stop or Steer for a turn that ended changes nothing now running |
+| **11-d** Payer, author and publisher stay apart | One turn where all three are different people | Missing any one: refused and named, never another person's |
+| **11-e** Cloud attribution, switch off by default | Two GitHub users through a real Cloud worker | Off: commits are byte for byte what they are today |
+| **23 (B)** Consent, authority, credentials | F12, F13, and secrets never in shells, transcripts, logs or directories | A teammate cannot use or replace a login that is not theirs |
+| **26 (B)** Two people, one workspace | Same-file edits, simultaneous sends, permission answers | An edit over a newer version is refused, both versions kept |
+
+## 3. Decisions
+
+| Decision | What B proves | Left for later, by name |
+|---|---|---|
+| 2 Machines and access | Personal and organization machines, projects, visibility, limits, narrowing only, creator and starting device recorded | Settings screens. Parent workspace and creating agent: D |
+| 3 Credentials | Machine login only. Owner or admin controls it. Reassigning moves nobody's login | Personal and organization logins on hosts: D |
+| 5 Multiplayer | Sender, ownership, reassignment, authority removed from pending work | Delegated work: D and F |
+| 6 Isolation | Off, trusted by name, or proven per platform | Running agents for untrusted people (question 3) |
+| 7 Controls | Send, Queue, Steer, Stop, order, no silent overwrite | Coordinator redirects: D |
+| 9 Cloud login | Unchanged: the workspace owner pays, a teammate's message included | |
+| 10 Git attribution | Sender on commit and push, takeover, earlier commits untouched | Agent-opened pull requests, delegated chains: D |
+
+## 4. Operations and reads
+
+Each row is tested with: the owner, a teammate with access, a member without, a removed member, and a device from before `authority`. `H` is a host suite, `J` the two-person journey.
+
+| Operation or read | Rule on an enrolled host | Counterexample | Test |
+|---|---|---|---|
+| `workspace.list`, `workspace.get` | Visible only | Count, order or "truncated" hints at hidden ones | H, J |
+| `chats.list`, `chats.titleSeeds`, `chats.summariesForFolder`, `messages.window` | Visible workspace | A chat id from another workspace; access lost between page 1 and 2 | H, J |
+| `messages.search` | Same | Ranking or `incomplete` changed by a hidden chat | H |
+| `checkout.list`, `checkout.read` | Same | A chunked read that continues after removal | H, J |
+| `git.status`, `git.hasChanges`, `git.changeCounts`, `git.changeLineCounts`, `git.diff` | Same | Removal while Git runs | H |
+| `git.show`, `git.blame`, `git.log` | Same, and only this checkout's own history | A commit id copied from a private workspace | H |
+| `git.branches`, `git.remoteBranches`, `git.listAllBranches`, `git.tagList` | Repository base branches and names this workspace made | A private branch name in a list, or in its truncated count | H, J |
+| `git.stashList` | Only this workspace's own | A teammate's stash message | H |
+| `PTY_LIST`, `PTY_WRITE`, `PTY_RESIZE`, `PTY_KILL` | The device that opened it, still allowed | A guessed terminal id; output after removal | H, J |
+| `PTY_CREATE` | Visible, Terminal, and trusted or isolated | Read, edit or list another checkout from the shell | H, native |
+| `agents.list` | Run agent in a project here. `lastSignIn` for administrators only | Learning who signed in, and when | H |
+| `AGENT_SIGN_IN`, `AGENT_SIGN_IN_LINK`, `AGENT_SIGN_IN_CANCEL`, `agents.signIn` | Machine administrators | A trusted member swaps the login | H |
+| `workspace.create` | Create in that project, within the limit. Creator and owner recorded in the same transaction | Two creates at the limit at once; a crash between creating and recording | H, J |
+| `workspace.access`, `workspace.share`, `workspace.reassign` (new) | Owner only for changes | Reassigned to someone outside the project; owner changed meanwhile | H, J |
+| `chats.upsert`, `AGENT_SET_MODE`, `AGENT_SET_MODEL` | Run agent there. A queued message keeps the mode and model it was sent with | A teammate changes the mode under a waiting message | H |
+| `AGENT_PROMPT` | Run agent, trusted, queued in order, one receipt | Both send at once; reply lost; restart while waiting | H, J |
+| `AGENT_UNQUEUE` (new) | Sender or workspace owner | It starts at the same moment | H |
+| `AGENT_STEER` (410's handler, B's rule) | The running turn's sender | It ends as the steer arrives | H with 410 |
+| `AGENT_CANCEL` | Run agent, exact turn | A late Stop after the next turn began | H, J |
+| `checkout.create`, `write`, `rename`, `delete`, `upload` | Edit there, against the version read | Two people save at once; access lost mid-upload | H, J |
+| `git.stage`, `git.unstage` | Edit there | The index moved | H |
+| `git.commit` | Commit there, as the sender | No Git identity; a configured name in the checkout | H, J |
+| `git.createBranch`, `git.tagCreate` | Commit there, recorded as this workspace's | A name that exists privately must not say whose it is | H |
+| `git.checkoutBranch` | Only names this person may see | F6 | H |
+| `git.merge`, `git.continue`, `git.abort` | Commit and Edit, exact target | A teammate's merge in progress | H |
+| `git.fetch`, `git.push` | Publish, checked at GitHub now, as the sender | GitHub access gone; host replays an old signature; reply lost | H, J |
+| `repository.prepare`, `repository.cancelPrepare` | Organization machine: reuse only, in a project the person has | "Choose" naming a repository in another project | H |
+
+**Not operations, checked the same way:**
+
+| Path | Rule | Counterexample |
+|---|---|---|
+| Live events, replay, `resume` | Checked at publish and again at each delivery | An old cursor after removal; events from before access was given |
+| `snapshot` | Checked at capture, after collection | Removal between the two |
+| `pending`, `answer` | The turn's sender, any of their devices | A teammate answers; the same person's two devices answer at once |
+| `status`, receipt replay | Visible now, own operation | Reading an old result after removal |
+| `session.capabilities`, `relay.recoveryPass`, re-entry invitation | No effect on access | A removed person's saved pass reconnects |
+| Attached desktop app | On an enrolled host, its account's rights only, not every repository | Another account signs in on that computer |
+| Direct, SSH and Relay | The same answers on all three | One route skips the directory |
+
+**Control plane, called by the host or the signed-in app:**
+
+| Route | Counterexample |
+|---|---|
+| Enroll, unenroll | A member who is not an admin; a host already enrolled elsewhere |
+| Register a device, device statement | Someone else's key; a statement used on another host |
+| Fetch the directory | Another machine's key; a replayed request; a change during the wait |
+| What servers keep | A planted repository, workspace and chat name, searched for in every table and log after the journey |
+| Manage members, projects, trust | A member raises their own access; a deleted organization |
+| Push token | A signature for another repository, workspace, person or operation; used twice |
+
+## 5. What each exit must also survive
+
+| Case | How it is exercised |
+|---|---|
+| Lost access while connected | Every removal or role change in 09-c. Nothing in the product can suspend an account, so that is not tested, during each kind of work |
+| Two people or devices at once | Barriers in the host suites, then two real apps |
+| Lost reply | A's reply-dropping hook, on every new operation |
+| Asleep or off past its limit | Sleep, power off and a clock set back, each past the limit, with a turn running and messages waiting |
+| Crash and restart | Kill before and after each write; before and after a queued message starts; between receiving and saving a directory |
+| Older client | A's last app build against an enrolled and an unenrolled host |
+| Older host | The new app against A's last host: no `authority`, nothing new sent |
+| Rollback | Older engine on schema 21; unenroll, then the older engine; the Cloud switch off again mid-workspace |
+| Local unchanged | Personal and historical organization-local suites; no request leaves for a host |
+| Cloud attribution | Its switch stays off after B. The plan's proof needs delegated work, which is D's |
+| Cloud unchanged | Team-sharing, execution and API suites with the switch off |
+| iOS Cloud unchanged | Its Cloud contract suites; no protocol field it reads changes |
+| Bots unchanged | Bot suites; their owners' commits stay as today |
+
+## 6. Native checks, for the lead to run
+
+| Platform | Check | Rehearsed first |
+|---|---|---|
+| Ubuntu | Enroll an installed host, two people, removal during a turn, control plane cut off, restart | Linux here, installed release, loopback control plane and Relay |
+| Ubuntu, isolated terminal | From the shell: read another checkout, the host profile, `/proc` of other processes, the network, shared Git data; fork bomb and full disk | Here with Bubblewrap |
+| macOS | The same shell tests, plus the login Keychain, which a sandboxed command can still read today | Not possible here |
+| Windows | The same in the AppContainer, plus path case, junctions and access lists | Path rules only |
+| Dev preview | Two synthetic accounts, two GitHub users, one host, one Cloud workspace | Loopback with PostgreSQL |
+
+I need from 409, before step 5: two staff accounts in one organization, one of them not an admin, two GitHub test users with one shared repository, and one more repository only the first can push to.
+
+## 7. Order
+
+1. Contract agreed. No product code before the merge is confirmed.
+2. Directory, enrollment, device accounts, F1 to F3. Then visibility and F4 to F6. Then live removal and age.
+3. Sender, durable queue, Stop and answers, F7 to F10. Then commits and push, F11, F14, F15. Then the Cloud switch.
+4. Trust and refusal, F12 and F13, then the terminal tests per platform.
+5. The two-person journey, rehearsed on Linux with everything real except the accounts and GitHub.
+
+## 8. Not tested or not claimed
+
+- Nothing in this file has been built or run, except the Git behavior in F4 to F6.
+- A machine's own administrator can read everything on it. The design protects members from each other, not from the person who runs the machine.
+- An agent can still write another name into a commit it makes itself. The push is what is checked.
