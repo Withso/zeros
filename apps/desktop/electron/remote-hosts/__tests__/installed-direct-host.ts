@@ -25,8 +25,8 @@ export async function installedDirectHost({ localModel = false, terminals = fals
   const phrase = randomBytes(32).toString("hex");
   const cli = (...args: string[]) => execFileSync(node, ["--no-global-search-paths", script, ...args, ...profileArgs], options);
   const procs = new Set<ReturnType<typeof spawn>>();
-  function terminal(args: string[], answers: [string, string][], launcher = script) {
-    const child = spawn(node, ["--no-global-search-paths", launcher, ...args, ...profileArgs], { cwd: folder, env, cols: 200 });
+  function terminal(args: string[], answers: [string, string][], launcher = script, flags: string[] = []) {
+    const child = spawn(node, ["--no-global-search-paths", launcher, ...args, ...profileArgs, ...flags], { cwd: folder, env, cols: 200 });
     procs.add(child);
     let log = "";
     child.onData(chunk => {
@@ -51,6 +51,8 @@ export async function installedDirectHost({ localModel = false, terminals = fals
   }
   function cleanup() {
     for (const child of procs) child.kill();
+    // Managed agents are installed read-only.
+    execFileSync("chmod", ["-R", "u+w", staging]);
     rmSync(staging, { recursive: true, force: true });
   }
   try {
@@ -76,7 +78,7 @@ export async function installedDirectHost({ localModel = false, terminals = fals
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "test");
     expect(await terminal(["host", "init"], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]).exit).toBe(0);
     const start = async () => {
-      const host = terminal(["host", "start", ...(terminals ? ["--terminal"] : [])], [["Host unlock phrase", phrase]]);
+      const host = terminal(["host", "start"], [["Host unlock phrase", phrase]], script, terminals ? ["--terminal"] : []);
       await expect.poll(host.ready, { timeout: 15000 }).toBe(true);
       return host;
     };

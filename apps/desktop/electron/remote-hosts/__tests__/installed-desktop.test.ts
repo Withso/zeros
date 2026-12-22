@@ -1,8 +1,8 @@
 // The installed, signed-in Dev app on a disposable Mac, opening work a
 // headless host on that Mac made before the app was installed. Everything goes
 // through the app window's own commands. scripts/smoke-installed-engine.mjs
-// covers the app's own engine; installed-local.test.ts covers the same host
-// journey without the app.
+// covers the app's own engine. The same journey also runs without the app,
+// over the service its main process uses, so only the window is Mac-only.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
@@ -10,13 +10,14 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { callHostAdmin } from "../../../src/engine/host/admin-channel";
 import { RemoteHostController } from "../controller";
-import { controllerResources } from "../direct-controller";
+import { controllerResources, directController } from "../direct-controller";
+import { RemoteHostsEntitlements } from "../entitlement";
 import { openHostAt } from "../local-carrier";
 import type { RemoteCallResult } from "../controller";
-import type { RemoteHostsCaller, RemoteHostsEvent, RemoteHostsService } from "../service";
+import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { installOpenCode } from "./installed-opencode";
@@ -142,28 +143,57 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
   return { ...api, get window() { return win!; }, get application() { return app; }, service };
 }
 
-it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in installed app", async () => {
-  expect(process.platform).toBe("darwin");
-  const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
-  const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
-  const contents = join(realpathSync(bundle!), "Contents");
-  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
-  assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
-  const releaseStorage = reserveSafeStorage();
-  const host = await installedDirectHost({ localModel: true, terminals: true });
-  const openCode = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! });
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
-  const { engineBase } = await pickLocalPorts(randomUUID());
-  const fixture = isolatedEnvironment(root, engineBase);
-  const release = reserveMacProfile(fixture);
-  const { ZEROS_CHANNEL: _, ...env } = fixture.env;
-  const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
-  // The host keeps its own HOME so its provider settings stay disposable. The
-  // app looks in the real one, where a host of this user would have listed itself.
-  const listed = join(host.folder, ".zeros-host", "running");
-  const running = join(homedir(), ".zeros-host", "running");
-  const [registration] = readdirSync(listed);
-  const step = (name: string) => console.log(`[installed-desktop] ${name}`);
+type Desktop = Pick<ReturnType<typeof desktop>, "events" | "service" | "launch" | "quit" | "attached"> & {
+  hosts(): Promise<ReturnType<RemoteHostsService["hosts"]>>;
+};
+
+/** Main's service in this process, opened and closed as the app opens and quits. */
+function mainService(home: string, account = randomUUID()): Desktop {
+  const events: RemoteHostsEvent[] = [];
+  const controller = directController(home, account, fixtureSealing());
+  let current: RemoteHostsService | undefined;
+  let closing = false;
+  const app: Desktop = {
+    events, hosts: async () => current!.hosts(caller),
+    async launch() {
+      const identity = { account, session: randomUUID() };
+      const authorizer = new RemoteHostsEntitlements({ api: () => "https://example.invalid", lookup: async () => ({ accountId: account, staffRole: "developer" }) });
+      await authorizer.ensure(identity);
+      current = new RemoteHostsService({ controller: () => controller, authorizer, identity: () => identity, emit: (_, event) => events.push(event) });
+      expect(current.setEnabled(caller, true)).toEqual({ enabled: true });
+    },
+    async quit() { current?.contentsEnded(caller.contents); current = undefined; },
+    attached: (hostId, timeout = 60_000) => expect.poll(() => current!.hosts(caller).hosts, { timeout, interval: 500 })
+      .toMatchObject([{ hostId, carrier: "local", connected: true }]),
+    service: {
+      read: (...args: Parameters<RemoteHostsService["read"]>) => current!.read(...args),
+      operate: (...args: Parameters<RemoteHostsService["operate"]>) => current!.operate(...args),
+      pending: (...args: Parameters<RemoteHostsService["pending"]>) => current!.pending(...args),
+      contentsEnded: () => { closing = true; },
+      async answer(...args: Parameters<RemoteHostsService["answer"]>) {
+        if (closing) current!.setEnabled(caller, false);
+        return current!.answer(...args);
+      },
+      async connect(_: RemoteHostsCaller, hostId: string) {
+        if (!closing) return { ok: true };
+        closing = false;
+        await app.quit();
+        await app.launch();
+        await app.attached(hostId);
+        return { ok: true };
+      },
+    } as unknown as RemoteHostsService,
+  };
+  return app;
+}
+
+const archive = process.env.ZEROS_TEST_OPENCODE_ARCHIVE;
+const step = (name: string) => console.log(`[installed-desktop] ${name}`);
+
+type Host = Awaited<ReturnType<typeof installedDirectHost>>;
+/** `open` brings a freshly installed app to the point where it may attach; `relist` follows a host restart. */
+async function journey(host: Host, app: Desktop, home: string, open: () => Promise<void>, relist = () => {}) {
+  const openCode = await installOpenCode(host, { archive: archive! });
   let earlier: RemoteHostController | undefined;
   try {
     const { hostId, profileId } = JSON.parse(host.cli("host", "status", "--json")) as { hostId: string; profileId: string };
@@ -187,21 +217,12 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
     const text = randomUUID();
     expect(await before.session.operate("checkout.create", dest, { path: "preserved.txt", text })).toMatchObject({ ok: true });
 
-    mkdirSync(running, { recursive: true, mode: 0o700 });
-    cpSync(join(listed, registration!), join(running, registration!));
-    step("install, launch and sign in");
-    await app.launch();
-    await app.signIn(await handedOver("account.json", 15 * 60_000));
-    step("waiting for the staff role");
-    await handedOver("role.json", 10 * 60_000);
-    await app.quit();
-    await app.launch();
-    await app.turnOnRemote();
+    await open();
     step("attach without a code");
     await app.attached(hostId);
-    const read = (operation: Parameters<RemoteHostsService["read"]>[2], params: Record<string, unknown> = {}, to: typeof dest | undefined = dest) =>
-      app.service.read(caller, hostId, operation, to, params);
-    expect(await read("workspace.list", {}, undefined)).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
+    const read = (operation: Parameters<RemoteHostsService["read"]>[2], params: Record<string, unknown> = {}, to: typeof dest | null = dest) =>
+      app.service.read(caller, hostId, operation, to ?? undefined, params);
+    expect(await read("workspace.list", {}, null)).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
     expect(await read("checkout.read", { path: "preserved.txt" })).toMatchObject({ ok: true, result: { text } });
 
     step("create, edit, compare and use a terminal");
@@ -216,20 +237,22 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
     expect(opened).toMatchObject({ ok: true });
     const { terminalId } = opened.result as { terminalId: string };
     // The command's own output, not its echo.
-    expect(await app.service.operate(caller, hostId, "PTY_WRITE", dest, { terminalId, data: "cat from-app.txt; pwd > in-terminal.txt\r" })).toMatchObject({ ok: true });
+    expect(await app.service.operate(caller, hostId, "PTY_WRITE", dest, { terminalId, data: "cat from-app.txt; echo here > in-terminal.txt\r" })).toMatchObject({ ok: true });
     await expect.poll(async () => (await read("PTY_LIST", { terminalId })).result, { timeout: 15_000 }).toMatchObject({ output: expect.stringContaining(text) });
     await expect.poll(() => existsSync(join(edited, "in-terminal.txt"))).toBe(true);
-    expect(realpathSync(readFileSync(join(edited, "in-terminal.txt"), "utf8").trim())).toBe(realpathSync(edited));
     expect(await app.service.operate(caller, hostId, "PTY_KILL", dest, { terminalId })).toMatchObject({ ok: true });
 
     step("deny after quitting with an approval waiting, cancel after a host restart, then allow");
-    const context = { caller, events: app.events, hostId, workspaceId, edited, home: fixture.data, text: "original", reopen: () => app.service };
+    const readme = await read("checkout.read", { path: "README.md" });
+    const { digest } = readme.result as { digest: string };
+    expect(await app.service.operate(caller, hostId, "checkout.write", dest, { path: "README.md", text, expectedDigest: digest })).toMatchObject({ ok: true });
+    const context = { caller, events: app.events, hostId, workspaceId, edited, home, text, reopen: () => app.service };
     await openCode.run(app.service, context, "deny");
     host.cli("host", "stop");
     expect(await host.host.exit).toBe(0);
     await expect.poll(async () => (await app.hosts()).hosts[0]?.state, { timeout: 20_000 }).toBe("host-not-running");
     const restarted = await host.start();
-    cpSync(join(listed, readdirSync(listed)[0]!), join(running, registration!));
+    relist();
     await app.attached(hostId, 60_000);
     await openCode.run(app.service, context, "cancel");
     await openCode.run(app.service, context, "allow");
@@ -251,8 +274,60 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
     step("PASS");
   } finally {
     earlier?.shutdown();
-    if (app.application) await app.quit().catch(() => {});
     openCode.close();
+    host.cleanup();
+  }
+}
+
+it.runIf(!bundle && !!archive)("opens a headless host's earlier work over the app's main service", async () => {
+  const host = await installedDirectHost({ localModel: true, terminals: true });
+  const home = join(host.staging, "app");
+  vi.stubEnv("HOME", host.folder);
+  const app = mainService(home);
+  try {
+    await journey(host, app, home, async () => { await app.launch(); });
+  } finally {
+    await app.quit();
+    vi.unstubAllEnvs();
+  }
+}, 10 * 60_000);
+
+it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in installed app", async () => {
+  expect(process.platform).toBe("darwin");
+  const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
+  const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
+  const contents = join(realpathSync(bundle!), "Contents");
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
+  assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
+  const releaseStorage = reserveSafeStorage();
+  const host = await installedDirectHost({ localModel: true, terminals: true });
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
+  const { engineBase } = await pickLocalPorts(randomUUID());
+  const fixture = isolatedEnvironment(root, engineBase);
+  const release = reserveMacProfile(fixture);
+  const { ZEROS_CHANNEL: _, ...env } = fixture.env;
+  const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
+  // The host keeps its own HOME so its provider settings stay disposable. The
+  // app looks in the real one, where a host of this user would have listed itself.
+  const listed = join(host.folder, ".zeros-host", "running");
+  const running = join(homedir(), ".zeros-host", "running");
+  const [registration] = readdirSync(listed);
+  const list = () => cpSync(join(listed, registration!), join(running, registration!));
+  try {
+    await journey(host, app, fixture.data, async () => {
+      mkdirSync(running, { recursive: true, mode: 0o700 });
+      list();
+      step("install, launch and sign in");
+      await app.launch();
+      await app.signIn(await handedOver("account.json", 15 * 60_000));
+      step("waiting for the staff role");
+      await handedOver("role.json", 10 * 60_000);
+      await app.quit();
+      await app.launch();
+      await app.turnOnRemote();
+    }, list);
+  } finally {
+    if (app.application) await app.quit().catch(() => {});
     host.cleanup();
     rmSync(join(running, registration!), { force: true });
     const engine = join(contents, "Resources", "zeros-engine");
