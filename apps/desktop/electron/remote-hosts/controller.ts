@@ -1,4 +1,4 @@
-import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
@@ -1872,11 +1872,16 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     }
     case "workspace.stopSetup":
     case "workspace.stopRun":
-    case "workspace.runLog":
       return (params as { operationId: string }).operationId === (result as { operationId: string }).operationId;
+    case "workspace.runLog":
     case "workspace.setupInfo": {
-      const id = (params as { operationId?: string }).operationId;
-      return !id || (result as { latest?: { operationId: string } }).latest?.operationId === id;
+      const { operationId: id, cursor = 0, statusOnly, omitLog } = params as {
+        operationId?: string; cursor?: number; statusOnly?: boolean; omitLog?: boolean;
+      };
+      const page = operation === "workspace.runLog" ? result as RemoteScriptLog : (result as { output?: RemoteScriptLog }).output;
+      if (!page) return !id;
+      return !statusOnly && !omitLog && (!id || page.operationId === id) &&
+        (page.truncated ? page.cursor > cursor : page.cursor === cursor);
     }
     case "AGENT_COMPACT":
     case "AGENT_STOP_BACKGROUND_TASK":
