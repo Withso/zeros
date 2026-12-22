@@ -6,6 +6,7 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import path from "node:path";
 import { z } from "zod";
 import { RemoteCapabilitySchema, type RemoteGrant } from "@zeros/protocol/remote-host";
+import { RemoteDeviceKeySchema } from "@zeros/protocol/remote-pairing";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
@@ -13,6 +14,7 @@ import {
 } from "../transport/remote-host";
 import type { HostAdmin, RelayOffer } from "./admin";
 import type { ListedController } from "./controllers";
+import type { DesktopStanding } from "./desktop-attachment";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 import type { RepositoryState } from "./repositories";
@@ -72,6 +74,7 @@ export type HostAdminResult =
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
   | { ok: true; refused: true }
+  | { ok: true; standing: DesktopStanding }
   | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
   | { ok: true; repository: { repositoryId: string; root: string; retired: boolean } }
   | { ok: true; workspaces: ReturnType<HostWorkspaceAdmin["list"]> }
@@ -85,7 +88,8 @@ export type HostAdminResult =
 export type HostAdminRefusal =
   | "unknown-controller" | "invalid-request" | "failed"
   | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant"
-  | "unknown-repository" | "repository-refused" | "not-available" | "pairing-refused";
+  | "unknown-repository" | "repository-refused" | "not-available" | "pairing-refused"
+  | "code-required" | "no-repositories";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const TOKEN = /^[0-9a-f]{64}$/;
@@ -114,6 +118,10 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     expiresAt: z.number().int().positive().safe().optional(),
   }).strict(),
   z.object({ ...envelope, op: z.literal("pairing.refuse"), pairingId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("desktop.standing"), account: z.string().min(1).max(256) }).strict(),
+  z.object({
+    ...envelope, op: z.literal("desktop.attach"), pairingId: uuid, controllerKey: RemoteDeviceKeySchema, account: z.string().min(1).max(256),
+  }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.list") }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.approve"), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
@@ -382,6 +390,17 @@ export class HostAdminChannel {
           });
           if (approval.ok) return { ok: true, approved: { controllerId: approval.controllerId, grant: approval.grant } };
           return { ok: false, reason: approval.reason === "unknown" ? "unknown-pairing" : approval.reason, ...(approval.message ? { message: approval.message } : {}) };
+        }
+        case "desktop.standing": {
+          const standing = this.deps.admin.desktop?.standing(request.account);
+          return standing ? { ok: true, standing } : { ok: false, reason: "not-available" };
+        }
+        case "desktop.attach": {
+          const { pairingId, controllerKey, account } = request;
+          const attached = this.deps.admin.desktop?.attach({ pairingId, controllerKey, account });
+          if (!attached) return { ok: false, reason: "not-available" };
+          if (attached.ok) return { ok: true, approved: { controllerId: attached.controllerId, grant: attached.grant } };
+          return { ok: false, reason: attached.reason === "unknown" ? "unknown-pairing" : attached.reason, ...(attached.message ? { message: attached.message } : {}) };
         }
         case "pairing.refuse":
           return this.deps.admin.refusePairing(request.pairingId) ? { ok: true, refused: true } : { ok: false, reason: "unknown-pairing" };

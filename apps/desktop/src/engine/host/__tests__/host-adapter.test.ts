@@ -780,6 +780,24 @@ const deferred = () => {
 };
 
 describe("host adapter cancel", () => {
+  it("still answers and stops a turn after its owner's access grew under the same epoch", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    const { requestId } = permissionOf(host, turnId);
+    host.grants[ME] = grantFor(ME, { web: ALL, docs: ALL });
+    expect(await host.adapter.answer(me, {
+      principal: me, answer: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch: 1, turnId, kind: "permission" },
+      response: { decision: "allow" },
+    })).toMatchObject({ ok: true });
+    const next = await startTurn(host, workspaceId, await createChat(host, workspaceId));
+    host.grants[ME] = grantFor(ME, { web: ALL, docs: ALL, api: ALL });
+    const chat = permissionOf(host, next).chatId;
+    const cancel = request("AGENT_CANCEL", ws(workspaceId), { chatId: chat, turnId: next });
+    expect(await host.adapter.operate(me, cancel.input, cancel.params)).toMatchObject({ ok: true, result: { cancelled: true } });
+  });
+
   it("refuses to let another equally authorized controller cancel a turn", async () => {
     const host = setup({ [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) });
     const workspaceId = await createWorkspace(host);

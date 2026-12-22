@@ -62,6 +62,7 @@ import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
 } from "./ssh-carrier";
+import { readPrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
 import { sshKeyFingerprint } from "./ssh-enrollment";
 import type { UncertainNotice, UncertainSendStore } from "./uncertain-sends";
 
@@ -142,6 +143,8 @@ export interface RemoteControllerDeps {
   open: OpenCarrier;
   openLocal?: (profileId: string) => AdmittedChannel | null;
   discoverLocalProfile?: () => string | null;
+  /** The owner's side of a host on this computer. Absent where this app never attaches one by itself. */
+  localOwner?: import("./local-attachment").LocalHostOwner;
   now?: () => number;
   /** Spreads Connects after the Relay's daily reset. */
   random?: () => number;
@@ -620,6 +623,7 @@ export function pairingInstruction(code: string): string {
   return `On the host Mac, run "zeros host pairing review" and type ${code}. Its owner then chooses what this Mac may do there.`;
 }
 
+const DECLINED_FILE = "local-forgotten.json";
 const FORGOTTEN: RemoteHostStateReading = { state: "not-set-up", cause: "forgotten" };
 /** The owner held this controller back (an entitlement being read again): says nothing about the host. */
 const REVALIDATING: RemoteHostStateReading = { state: "unreachable", cause: "revalidating" };
@@ -786,6 +790,114 @@ export class RemoteHostController {
 
   discoverLocalProfile(): string | null {
     return this.deps.discoverLocalProfile?.() ?? null;
+  }
+
+  get attachesLocal(): boolean {
+    return this.deps.localOwner !== undefined;
+  }
+
+  /**
+   * Pairs with the one host running on this computer, with the host's admin
+   * channel in place of a typed code. A host this account already paired
+   * keeps the grant it has. Main calls this; no window request reaches it.
+   */
+  async attachLocal(input: { account: string; controllerName: string; signal: AbortSignal; mayAct: () => boolean }): Promise<
+    { ok: true; hostId: string } | { ok: false; reason: string }
+  > {
+    const profileId = this.discoverLocalProfile();
+    const owner = this.deps.localOwner;
+    if (!profileId || !owner) return { ok: false, reason: "not-found" };
+    const { account, controllerName, signal, mayAct } = input;
+    const paired = this.paired().find(host => host.profileId === profileId);
+    if (paired && (paired.carrier !== "local" || !await this.keyLost(paired))) return { ok: true, hostId: paired.hostId };
+    if (!paired && this.declinedLocal().includes(profileId)) return { ok: false, reason: "declined" };
+    for (const pending of this.deps.store.pending()) {
+      if (pending.carrier !== "local" || pending.profileId !== profileId) continue;
+      // The host may have attached this app and lost the answer: it repeats it for the same device key.
+      const known = await owner.attach(profileId, { pairingId: pending.pairingId, controllerKey: pending.controllerKey, account });
+      if (signal.aborted || !mayAct()) return { ok: false, reason: "revalidating" };
+      if (known.ok) {
+        const recovered = await this.recoverPairing(pending.pairingAlias, known.controllerId, { mayAct });
+        return recovered.ok ? { ok: true, hostId: recovered.host.hostId } : { ok: false, reason: recovered.reason };
+      }
+      // Someone may be typing this one's code on the host now.
+      if (this.now() < pending.expiresAt) return { ok: false, reason: "pairing-pending" };
+    }
+    const standing = await owner.standing(profileId, account);
+    if (signal.aborted || !mayAct()) return { ok: false, reason: "revalidating" };
+    if (standing !== "ready") return { ok: false, reason: standing };
+    // Its device key cannot be read again, so nothing can use this record. The host ends that grant as it attaches the new key.
+    if (paired) this.forgetRecord(paired.hostId);
+    const stop = new AbortController();
+    const abort = () => stop.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    let refused: string | undefined;
+    try {
+      const outcome = await this.pair({
+        carrier: "local", profileId, controllerName, mayAct, signal: stop.signal,
+        confirmCode: async () => true,
+        onWaiting: view => {
+          void owner.attach(profileId, { controllerKey: view.controllerKey, account, expect: { hostKey: view.hostKey, code: view.code } })
+            .catch(() => ({ ok: false as const, reason: "failed" }))
+            .then(result => {
+              if (result.ok) return;
+              refused = result.reason;
+              stop.abort();
+            });
+        },
+      });
+      return outcome.ok ? { ok: true, hostId: outcome.host.hostId } : { ok: false, reason: refused ?? outcome.reason };
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  /**
+   * Repositories approved after this app connected reach it here: they are
+   * part of its access under the same grant epoch, which ends no session. The
+   * host still decides every operation. True when the access shown changed.
+   */
+  async refreshLocalGrant(hostId: string): Promise<boolean> {
+    const host = this.deps.store.get(hostId);
+    const session = this.sessions.get(hostId);
+    if (host?.carrier !== "local" || !session || session.closed) return false;
+    const grant = await this.deps.localOwner?.grant(host.profileId, host.controllerId);
+    if (!grant || session.closed || this.sessions.get(hostId) !== session || !session.accept(grant)) return false;
+    this.deps.store.seen(hostId, { lastSeen: this.now(), grant });
+    return true;
+  }
+
+  /** Whether a pairing's device key is gone for good. A locked keychain is not: it opens later. */
+  private async keyLost(host: PairedHost): Promise<boolean> {
+    try {
+      return (await this.deps.keys.load(host.pairingAlias)).publicKey !== host.controllerKey;
+    } catch (error) {
+      return error instanceof ControllerIdentityError && (error.code === "unverifiable" || error.code === "sealed-key-rejected");
+    }
+  }
+
+  /** Hosts on this computer the person chose to forget. An unreadable list counts as one that names every host. */
+  private declinedLocal(): { includes(profileId: string): boolean } {
+    try {
+      const text = readPrivateFile(this.deps.profile.root, DECLINED_FILE, 16 * 1024);
+      return text === null ? [] : z.array(uuid).parse(JSON.parse(text));
+    } catch {
+      return { includes: () => true };
+    }
+  }
+
+  /** Pairing it again, with a code, takes back an earlier Forget. */
+  private localPaired(host: PairedHost): void {
+    if (host.carrier !== "local") return;
+    // Left as it was on failure: only the automatic attachment stays off.
+    try { this.setDeclinedLocal(host.profileId, false); } catch { /* as above */ }
+  }
+
+  private setDeclinedLocal(profileId: string, declined: boolean): void {
+    const current = this.declinedLocal();
+    if (current.includes(profileId) === declined) return;
+    const others = Array.isArray(current) ? (current as string[]).filter(id => id !== profileId) : [];
+    writePrivateFile(this.deps.profile.root, DECLINED_FILE, JSON.stringify(declined ? [...others, profileId] : others), { exclusive: false });
   }
 
   private openLocal(profileId: string) {
@@ -1016,6 +1128,7 @@ export class RemoteHostController {
       if (!committed(error)) return unknown("store-unavailable");
     }
     this.readings.delete(hostId);
+    this.localPaired(host);
     return { outcome: { ok: true, host }, kept: true };
   }
 
@@ -1076,6 +1189,7 @@ export class RemoteHostController {
       } catch (error) {
         if (!committed(error)) return { ok: false, reason: "store-unavailable", pending: alias };
       }
+      this.localPaired(host);
       return { ok: true, host };
     } finally {
       if (this.recoveries.get(alias) === link) this.recoveries.delete(alias);
@@ -1144,6 +1258,12 @@ export class RemoteHostController {
    * published or still in progress, ends here and can no longer act.
    */
   forget(hostId: string): void {
+    const host = this.deps.store.get(hostId);
+    if (host?.carrier === "local") this.setDeclinedLocal(host.profileId, true);
+    this.forgetRecord(hostId);
+  }
+
+  private forgetRecord(hostId: string): void {
     this.deps.relay?.invitations.stop({ hostId });
     this.disconnect(hostId);
     this.dailyHolds.delete(hostId);
@@ -1806,17 +1926,28 @@ export class RemoteHostSession {
     readonly host: PairedHost,
     private readonly link: FrameLink,
     readonly principal: RemotePrincipal,
-    readonly grant: RemoteGrantSummary,
+    private access: RemoteGrantSummary,
     private readonly transcript: string,
     /** The host run the signed challenge named; every cursor must be from it. */
     readonly bootId: string,
     private readonly options: RemoteHostSessionOptions,
   ) {
     deepFreeze(principal);
-    deepFreeze(grant);
+    deepFreeze(access);
     this.ended = link.done.then(async () => this.accessEnded ??
       (this.deliveryFailed ? { state: "unreachable" as const, cause: "delivery-failed" } : remoteHostStateOf(await link.connection.ended, { paired: true })));
     link.attach(frame => this.claim(frame));
+  }
+
+  /** Takes the host's current access under the same grant epoch. False when it is no change, or another grant. */
+  accept(grant: RemoteGrantSummary): boolean {
+    if (grant.grantEpoch !== this.principal.grantEpoch || isDeepStrictEqual(grant, this.access)) return false;
+    this.access = deepFreeze(grant);
+    return true;
+  }
+
+  get grant(): RemoteGrantSummary {
+    return this.access;
   }
 
   get closed(): boolean {

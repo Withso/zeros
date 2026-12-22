@@ -1,6 +1,7 @@
 import { createWorkspaceStorage } from "./workspace-storage";
 import { RemoteHostController, type RemoteControllerDeps } from "./controller";
 import { accountControllerProfile, sealedPairingKeys, type DeviceKeySealing } from "./controller-identity";
+import { localHostOwner } from "./local-attachment";
 import { discoverLocalProfile, openLocalHost } from "./local-carrier";
 import { PairedHostStore } from "./paired-hosts";
 import { openSshCarrier } from "./ssh-carrier";
@@ -14,6 +15,7 @@ export function controllerResources(userData: string, account: string, sealing: 
     notices: new UncertainSendStore(profile.uncertain, sealing),
     openLocal: openLocalHost,
     discoverLocalProfile,
+    localOwner: localHostOwner(),
     open: ssh => openSshCarrier(ssh, { sessionDirectory: profile.sshRuns }),
   };
 }

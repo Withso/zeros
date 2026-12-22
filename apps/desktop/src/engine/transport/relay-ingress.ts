@@ -50,7 +50,7 @@ export class RelayIngress implements ControllerListener {
 
   constructor(private readonly options: Options) {}
 
-  get relayOnly() { return !!this.options.link; }
+  get localOptional() { return !!this.options.link; }
   get connected() { return !!this.sockets?.connected; }
   get authority() { return this.admission ?? invalid(); }
 

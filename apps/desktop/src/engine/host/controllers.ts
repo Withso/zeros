@@ -48,6 +48,8 @@ export interface DeviceApproval {
   repositories: RemoteGrant["repositories"];
   expiresAt?: number;
   ownWorkspaces?: true;
+  /** A controller whose grant ends in the same transaction. */
+  replaces?: string;
 }
 
 export interface DeviceRegistration extends DeviceApproval {
@@ -98,6 +100,7 @@ export class HostControllers implements ControllerAuthority {
   private readonly newId: () => string;
   private readonly newSecret: () => string;
   private readonly repositoryActive: (repositoryId: string) => boolean;
+  private readonly derived: (controllerId: string) => RemoteGrant["repositories"] | undefined;
 
   constructor(
     private readonly db: Database.Database,
@@ -106,8 +109,11 @@ export class HostControllers implements ControllerAuthority {
       now?: () => number; newId?: () => string; newSecret?: () => string;
       /** Whether a repository is approved and not retired; a grant may only name such repositories. */
       repositoryActive?: (repositoryId: string) => boolean;
+      /** Access worked out when it is checked, added to the stored grant without a new epoch. */
+      derived?: (controllerId: string) => RemoteGrant["repositories"] | undefined;
     } = {},
   ) {
+    this.derived = deps.derived ?? (() => undefined);
     this.repositoryActive = deps.repositoryActive ?? (() => true);
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
@@ -157,13 +163,22 @@ export class HostControllers implements ControllerAuthority {
         VALUES (?, ?, ?, 'device', NULL, ?, ?, 1, ?, ?, ?, NULL, ?)`)
         .run(controllerId, grant.hostId, grant.profileId, input.deviceKey, input.displayName, JSON.stringify(grant.repositories),
           grant.issuedAt, grant.expiresAt ?? null, input.ownWorkspaces ? "created" : "repository");
+      if (input.replaces) this.end(input.replaces);
       commit(grant);
       // Last, right before the transaction completes: the repository checks
       // and the pairing's own commit check may have taken long enough for a
       // short lifetime to lapse.
       this.unexpired(grant);
     });
+    if (input.replaces) this.changed(input.replaces);
     return grant;
+  }
+
+  /** Admin only. The device registered with this key, revoked or not, without its access. */
+  device(deviceKey: string): { controllerId: string; deviceKey: string; revoked: boolean } | undefined {
+    const row = this.db.prepare("SELECT controller_id, revoked_at FROM host_controllers WHERE device_key = ? AND host_id = ? AND profile_id = ?")
+      .get(deviceKey, this.identity.hostId, this.identity.profileId) as Pick<Row, "controller_id" | "revoked_at"> | undefined;
+    return row && { controllerId: row.controller_id, deviceKey, revoked: row.revoked_at !== null };
   }
 
   workspaceScope(controllerId: string): WorkspaceScope | undefined {
@@ -209,10 +224,7 @@ export class HostControllers implements ControllerAuthority {
     const current = this.record(controllerId);
     if (!current) return undefined;
     if (current.revokedAt === undefined) {
-      withImmediate(this.db, () => {
-        this.db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = ? WHERE controller_id = ? AND revoked_at IS NULL")
-          .run(this.now(), controllerId);
-      });
+      withImmediate(this.db, () => this.end(controllerId));
     }
     this.changed(controllerId);
     return this.record(controllerId);
@@ -271,6 +283,11 @@ export class HostControllers implements ControllerAuthority {
     return () => this.listeners.delete(listener);
   }
 
+  private end(controllerId: string): void {
+    this.db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = ? WHERE controller_id = ? AND revoked_at IS NULL")
+      .run(this.now(), controllerId);
+  }
+
   private changed(controllerId: string): void {
     for (const listener of [...this.listeners]) {
       try {
@@ -289,7 +306,7 @@ export class HostControllers implements ControllerAuthority {
   private fromRow(row: Row): RemoteGrant | undefined {
     let repositories: unknown;
     try {
-      repositories = JSON.parse(row.repositories);
+      repositories = { ...JSON.parse(row.repositories), ...this.derived(row.controller_id) };
     } catch {
       return undefined;
     }

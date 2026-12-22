@@ -25,6 +25,7 @@ import {
   captureDesktopRoots, hostLedgerMarkerFile, hostProfileLayout, hostStateDbFile,
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
+import { recordEnrolledAccount } from "./desktop-attachment";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
 import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
@@ -303,6 +304,7 @@ async function provision(account: VerifiedCliAccount, options: Options, saved: R
   };
   // Saved before registration: a crash after it still holds the key that owns the room.
   save(record);
+  recordEnrolledAccount(options.root, account.accountId);
   const { ticket } = ticketReply.parse(await relay("ticket", { roomId, roomKey: signer.publicKey, slot: r.slot, issuedAt: r.issuedAt }));
   await registerDevRoom({ enabled: true, ...options.target, roomId, slot: r.slot, roomKey: signer, token: randomToken(32),
     runtimeDir: "", signal: AbortSignal.timeout(15_000) }, ticket);

@@ -220,6 +220,12 @@ export class HostRepositories {
     }
   }
 
+  /** Approved and not retired. Whether each folder is usable now is checked where it is used. */
+  approvedIds(): string[] {
+    return (this.db.prepare("SELECT repository_id FROM host_repositories WHERE retired_at IS NULL ORDER BY repository_id").all() as
+      Array<Pick<RepositoryRow, "repository_id">>).map(row => row.repository_id);
+  }
+
   list(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> {
     return (this.db.prepare("SELECT * FROM host_repositories ORDER BY repository_id").all() as RepositoryRow[])
       .map(row => ({

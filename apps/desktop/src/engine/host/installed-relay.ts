@@ -7,6 +7,8 @@ import { RelayChildLink } from "../transport/relay-child";
 import { RelayIngress } from "../transport/relay-ingress";
 import type { RelayPairingAdmin } from "./admin";
 import { describeHost, HostAdminChannel } from "./admin-channel";
+import { enrolledAccount } from "./desktop-attachment";
+import { registerDirectHost } from "./direct-registration";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import type { DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
@@ -28,6 +30,8 @@ import {
 } from "./profile";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { createPrivateWindowsProfile } from "./windows-profile";
+
+declare const __ZEROS_HOST_PACKAGE__: boolean;
 
 const request = z.strictObject({ channel: z.literal("host-admin"), id: z.uuid() });
 const folder = z.string().min(1).max(4096).refine(path => isAbsolute(path) && !path.includes("\0"));
@@ -154,7 +158,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
       sessions.tripwire.addHostKeys({ unlock, store, invitationKey });
-      return { store, relay: controllers => ingress = new RelayIngress({
+      return { store, enrolled: enrolledAccount(root), relay: controllers => ingress = new RelayIngress({
         link, enabled: true, token, environment, roomId, roomKey, db, controllers, invitationKey,
       }) };
     },
@@ -197,12 +201,16 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   let requestStop!: () => void;
   const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const startedAt = Date.now();
-  const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: false, relay: true });
+  const controllerSocket = service.services.transport.socketPath;
+  const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: controllerSocket !== null, relay: true });
   const channel = new HostAdminChannel({
     prepareUpdate: () => service.services.transport.prepareUpdate(() => service.services.adapter.idleForUpdate()),
-    profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, admin: { ...admin, relay }, requestStop,
+    profileRoot: service.profile.layout.root, runtimeDir: service.profile.layout.runtimeDir, requestStop,
+    // The host's own limit holds on both pairing routes. Only this computer's desktop app is attached without it.
+    admin: { ...admin, relay, approvePairing: (pairingId, input) =>
+      admin.approvePairing(pairingId, { ...input, ownWorkspaces: options.ownWorkspaces ?? input.ownWorkspaces }) },
     status: () => describeHost({
-      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket: null, adminSocket: channel.socketPath,
+      admin, profile: service.profile, startedAt, services: RELAY_SERVICES, controllerSocket, adminSocket: channel.socketPath,
     }),
   });
   let active: Promise<void> | undefined;
@@ -220,8 +228,8 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       () => reply(message.id, { ok: false }),
     ).finally(() => { active = undefined; });
   }
+  let unregister: (() => void) | undefined;
   try {
-    if (service.services.transport.socketPath !== null) throw new Error();
     if (process.connected) {
       process.on("message", receive);
       const ended = new Promise<void>(resolve => process.once("disconnect", resolve));
@@ -229,12 +237,18 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
       await channel.start().catch(() => {
         process.stderr.write("Commands from other terminals are unavailable for this host. Use this terminal, or stop the host first.\n");
       });
+      // Discovery needs both sockets: the desktop finds the host here and asks the admin channel to attach.
+      if (typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__ && controllerSocket && channel.socketPath) {
+        try { unregister = registerDirectHost(service.profile.layout.root, service.profile.identity.profileId); }
+        catch { process.stderr.write("Local desktop discovery unavailable. The host still serves through Relay.\n"); }
+      }
       reply(id, { ok: true, identity: service.profile.identity });
       await Promise.race([ended, stopRequested]);
     }
     return 0;
   } finally {
     process.off("message", receive);
+    try { unregister?.(); } catch { process.stderr.write("Could not remove the local desktop registration.\n"); }
     await channel.stop();
     link.close();
     await active;

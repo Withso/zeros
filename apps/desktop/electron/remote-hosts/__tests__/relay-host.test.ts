@@ -21,7 +21,10 @@ import type { CliAccountDependencies } from "../../../src/cli-account";
 import { accountControllerProfile, sealedPairingKeys } from "../controller-identity";
 import { DevControllerRelay } from "../controller-relay";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
-import { directController } from "../direct-controller";
+import { RemoteHostController } from "../controller";
+import { controllerResources, directController } from "../direct-controller";
+import { localHostOwner } from "../local-attachment";
+import { openHostAt } from "../local-carrier";
 import { internalController } from "../internal-controller";
 import { PairedHostStore } from "../paired-hosts";
 import type { TestRelayTarget } from "../relay-target";
@@ -597,7 +600,9 @@ it("takes pairing, workspace and stop commands from another terminal while the R
   onTestFinished(async () => { await run.stop(); });
   await expect.poll(() => w.output.some(line => line.startsWith("Host ") && line.includes("online")), { timeout: 30_000 }).toBe(true);
   const status = await callHostAdmin(w.root, { op: "status" });
-  expect(status).toMatchObject({ ok: true, status: { profileRoot: w.root, controllerSocket: null, adminSocket: expect.any(String) } });
+  expect(status).toMatchObject({ ok: true, status: {
+    profileRoot: w.root, controllerSocket: process.platform === "win32" ? null : expect.any(String), adminSocket: expect.any(String),
+  } });
 
   const invite = async () => {
     const invited = await callHostAdmin(w.root, { op: "relay.invite" });
@@ -664,4 +669,61 @@ it("takes pairing, workspace and stop commands from another terminal while the R
   expect(await callHostAdmin(w.root, { op: "stop" })).toEqual({ ok: true, stopping: true });
   expect(await run.done).toBe(0);
   await expect(callHostAdmin(w.root, { op: "status" })).rejects.toThrow(HostNotRunningError);
+}, 120_000);
+
+it.skipIf(process.platform === "win32")("attaches this computer's desktop to a Relay host, for the account that enrolled it", async () => {
+  const w = await setup();
+  const args = [...w.base, "--preview", LEASE, "--repository", "web=" + w.repo];
+  const online = () => expect.poll(() => w.output.filter(line => line.startsWith("Host ") && line.includes("online")).length, { timeout: 30_000 });
+  const run = w.run(args);
+  onTestFinished(async () => { await run.stop(); });
+  await online().toBe(1);
+  const profileId = (await callHostAdmin(w.root, { op: "status" }) as { status: { profileId: string } }).status.profileId;
+  const attach = (name: string, account: string) => {
+    const controller = new RemoteHostController({
+      ...controllerResources(join(w.dir, name), account, fixtureSealing()),
+      discoverLocalProfile: () => profileId, openLocal: () => openHostAt(w.root), localOwner: localHostOwner(() => w.root),
+    });
+    onTestFinished(() => controller.shutdown());
+    return { controller, attached: controller.attachLocal({ account, controllerName: name, signal: new AbortController().signal, mayAct: () => true }) };
+  };
+  expect(await attach("Other", randomUUID()).attached).toEqual({ ok: false, reason: "code-required" });
+  const desktop = attach("Desktop", w.accountId);
+  const attached = await desktop.attached;
+  if (!attached.ok) throw new Error(attached.reason);
+  const connection = await desktop.controller.connect(attached.hostId);
+  if (!connection.ok) throw new Error(connection.reading.state);
+  expect(await connection.session.operate("workspace.create", { kind: "repository", hostId: attached.hostId, repositoryId: "web" }))
+    .toMatchObject({ ok: true });
+  expect(await run.stop()).toBe(0);
+
+  // A host enrolled by an earlier release recorded no account: the first desktop account is recorded instead.
+  rmSync(join(w.root, "enrolled-account"));
+  rmSync(join(w.root, "desktop-attachment"));
+  const earlier = w.run([...args, "--own-workspaces"]);
+  onTestFinished(async () => { await earlier.stop(); });
+  await online().toBe(2);
+  const first = attach("Earlier", w.accountId);
+  expect(await first.attached).toEqual(attached);
+  expect(await attach("Late", randomUUID()).attached).toEqual({ ok: false, reason: "code-required" });
+  const grants = async () => (await callHostAdmin(w.root, { op: "grants.list" }) as { grants: { controllerId: string; ownWorkspaces?: true; revokedAt?: number }[] }).grants;
+  // The host's own-workspaces limit is for other devices, on either route. This computer's app sees all of its work.
+  expect((await grants()).filter(grant => grant.ownWorkspaces)).toEqual([]);
+  const open = await first.controller.connect(attached.hostId);
+  if (!open.ok) throw new Error(open.reading.state);
+  expect(await open.session.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [expect.anything()] } });
+
+  const local = new RemoteHostController({ ...controllerResources(join(w.dir, "limited"), "limited", fixtureSealing()), openLocal: () => openHostAt(w.root) });
+  onTestFinished(() => local.shutdown());
+  const paired = local.pair({ carrier: "local", profileId, controllerName: "Limited", confirmCode: async () => true, onWaiting: view => {
+    void (async () => {
+      for (;;) {
+        const listed = await callHostAdmin(w.root, { op: "pairing.pending" }) as { pairings: { pairingId: string; controllerKey: string; state: string }[] };
+        const waiting = listed.pairings.find(entry => entry.controllerKey === view.controllerKey && entry.state === "confirmed");
+        if (waiting) return callHostAdmin(w.root, { op: "pairing.approve", pairingId: waiting.pairingId, repositories: { web: ["read"] } });
+      }
+    })();
+  } });
+  expect(await paired).toMatchObject({ ok: true });
+  expect((await grants()).filter(grant => grant.ownWorkspaces)).toHaveLength(1);
 }, 120_000);

@@ -316,8 +316,8 @@ export interface ControllerSessionHost {
 }
 
 export interface ControllerListener {
-  /** A forked relay host has no local controller or SSH socket. */
-  readonly relayOnly?: boolean;
+  /** The host serves without its local controller socket when that socket cannot open. */
+  readonly localOptional?: boolean;
   listen(host: ControllerSessionHost): Promise<void>;
   offer(principal: RemotePrincipal, transcript: string, proof: { nonce: string; signature: string }, current: () => boolean): Promise<unknown>;
   /** This controller's new Relay recovery pass, or `current` for the one it holds; absent where the listener issues none. */
@@ -425,7 +425,9 @@ export class RemoteHostTransport {
   async start(): Promise<void> {
     if (this.server || this.admitting) return;
     const device = this.deps.admission;
-    if (device?.kind !== "device" || !device.relay?.relayOnly) await this.startDirect();
+    if (device?.kind !== "device" || !device.relay?.localOptional) await this.startDirect();
+    // Windows has no private Unix socket. Elsewhere a folder that cannot hold one never stops a Relay host.
+    else if (process.platform !== "win32") await this.startDirect().catch(() => undefined);
     this.unsubscribe = this.deps.authority.onChange(controllerId => this.grantChanged(controllerId));
     if (device?.kind === "device" && device.relay) {
       const { hostId, profileId, bootId, runtimeDir } = this.deps;

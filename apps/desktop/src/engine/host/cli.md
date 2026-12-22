@@ -90,6 +90,18 @@ zeros machine approver forget --preview <slot>/<lease>
 
 `pair` prints a code to enter with `zeros connect` on the computer. It then shows the same comparison code as the app would, and confirms only after you type `yes`. The computer pins the approver's own key, sealed like the CLI login key (`<lease>.approver-key`, beside `<lease>.approver.json`). To Zeros the approver is an app install named "<computer> (Dev approver)". It never serves commands, so it is listed as a Mac that is never connected. `list` shows each waiting request's command, folder, time limit, description, reasons, platform and shell in full, escaped as above, with the workspace and chat by id. `approve` asks for `yes`, `always` asks for `always`, and `deny` sends at once. `forget` revokes the approver's key in Zeros, removes its registration and deletes both files.
 
+## Use a host with the Zeros app on the same computer
+
+On macOS and Linux a host, direct or through Relay, also opens a private controller socket and lists itself for the same OS user. An internal Zeros Dev app signed in on that computer finds the one running host and attaches without a typed code: only that OS user can reach the host's admin channel, which approves the request and compares its keys and code. Workspaces, chats and folders stay on the host under their own ids. Nothing is copied.
+
+- **Account:** a Relay host accepts the account that enrolled it. Otherwise the first account that attaches is recorded. Any other account needs a code.
+- **Access:** every approved repository, including ones approved later, whatever `--own-workspaces` says. Its grant epoch does not change when repositories do.
+- **One app at a time:** a reinstalled app, or one that lost its device key, attaches again and ends the grant it replaces.
+- **Ending it:** after `zeros disconnect`, attaching again needs a code. Forget in the app is remembered by that app until it is paired again.
+- **Stopped host:** the app shows it as stopped and reconnects when it runs. It never starts one.
+
+`zeros engine status|start|stop [--app <path>]` manages the app's own engine on a Mac, on the app's own profile. It never creates another engine for that profile.
+
 ## Review an existing pairing
 
 Use the disposable SSH test setup in [the controller guide](../../../electron/remote-hosts/driver/README.md). Start the fixture host and approve a repository first. When the controller confirms its signed request, the owner can review it from the host terminal.

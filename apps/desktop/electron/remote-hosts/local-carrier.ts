@@ -71,11 +71,16 @@ export function discoverLocalProfile(): string | null {
   return localProfile()?.profileId ?? null;
 }
 
-export function openLocalHost(profileId: string): AdmittedChannel | null {
-  if (!z.uuid().safeParse(profileId).success) return null;
-  const profile = localProfile(profileId)?.profileRoot;
-  if (!profile) return null;
+export function localProfileRoot(profileId: string): string | null {
+  return z.uuid().safeParse(profileId).success ? localProfile(profileId)?.profileRoot ?? null : null;
+}
 
+export function openLocalHost(profileId: string): AdmittedChannel | null {
+  const profile = localProfileRoot(profileId);
+  return profile ? openHostAt(profile) : null;
+}
+
+export function openHostAt(profile: string): AdmittedChannel {
   // A registration locates a socket only. Never run its program or read the host's admin key.
   const stdin = new PassThrough();
   const stdout = new PassThrough();

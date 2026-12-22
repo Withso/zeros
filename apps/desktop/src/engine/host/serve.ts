@@ -6,6 +6,7 @@ import { HostAdapter, type HostAgentEvent, type HostDiagnostic, type HostEngineP
 import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
+import { DesktopAttachment } from "./desktop-attachment";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
@@ -202,6 +203,8 @@ export interface ComposedHostServices extends HostServices {
  */
 export interface HostDeviceAdmissionOptions {
   store: HostKeyStore;
+  /** The Zeros account a Relay host is enrolled to, when it recorded one. */
+  enrolled?: string | null;
   /** Injected by the source harness only. The SSH host never installs it. */
   relay?: (
     controllers: HostControllers, signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner,
@@ -258,10 +261,14 @@ export function composeHostServices(
   const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
+    derived: controllerId => attachment?.derived(controllerId),
   });
   // A missing or mismatched device key stops here, before anything listens.
   const signer = options.deviceAdmission ? hostDeviceSigner(db, options.deviceAdmission.store, now) : null;
   const pairings = signer ? new HostPairings({ controllers, hostKey: signer.publicKey, now }) : null;
+  const attachment = pairings ? new DesktopAttachment({
+    root: profile.layout.root, controllers, repositories, pairings, enrolled: options.deviceAdmission?.enrolled ?? null,
+  }) : null;
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
@@ -301,7 +308,7 @@ export function composeHostServices(
   }) : null;
   return {
     adapter, transport, controllers, repositories, port, pairings,
-    admin: createHostAdmin({ controllers, repositories, pairings, workspaces }),
+    admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment }),
   };
 }
 
