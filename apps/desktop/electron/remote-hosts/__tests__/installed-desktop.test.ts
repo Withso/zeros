@@ -329,8 +329,11 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     if (app.application) await app.quit().catch(() => {});
     const engine = join(contents, "Resources", "zeros-engine");
     const control = { ...env, ZEROS_CHANNEL: "dev" };
-    try { execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, stdio: "ignore", timeout: 45_000 }); }
-    catch { if (existsSync(join(fixture.data, "engine-owner.lock"))) throw new Error("Local is still running"); }
+    const lock = join(fixture.data, "engine-owner.lock");
+    if (existsSync(lock)) {
+      execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, stdio: "ignore", timeout: 45_000 });
+      await expect.poll(() => existsSync(lock), { timeout: 10_000 }).toBe(false);
+    }
     if (existsSync(join(fixture.data, "engine-service", "desktop.key"))) {
       execFileSync("bun", ["--no-env-file", "--define", "__ZEROS_INSTALLED_DEV_PROFILE__:true",
         resolve("scripts/fixtures/installed-engine-profile.ts"), "cleanup"], {
