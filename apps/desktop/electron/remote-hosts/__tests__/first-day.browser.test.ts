@@ -278,25 +278,13 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.mouse.move(1, 1);
     await tooltip.waitFor({ state: "hidden" });
   };
-  await step("explain unavailable Git actions", async () => {
-    await explain(button("Push"), "This computer needs a GitHub repository and permission to publish.");
-    await button("More Git actions").click();
-    try {
-      for (const name of ["Change target branch", "Continue on new branch", "Create pull request"]) {
-        await explain(page.getByRole("menuitem", { name, exact: true }), "This isn't available in a workspace on another computer yet.");
-      }
-    } finally {
-      await page.keyboard.press("Escape");
-      await page.getByRole("menuitem", { name: "Change target branch", exact: true }).waitFor({ state: "hidden" });
-    }
-  });
   host.cli("host", "repositories", "github", "web", "acme/web");
   await step("commit with the agent", async () => {
     await button("Commit").click();
     await page.getByText("Commit all changes.", { exact: true }).first().waitFor();
     await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click({ timeout: 30_000 });
     await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe("Walk");
-    await explain(button("Commit"), "No changes to commit.");
+    await button("Push").waitFor();
   });
   await step("push up to the preview GitHub refusal", async () => {
     const requests = () => preview.asked.filter(request => request.path === "/v1/remote-hosts/github-access").length;

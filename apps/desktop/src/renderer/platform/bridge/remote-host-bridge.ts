@@ -821,7 +821,7 @@ export class RemoteHostBridge implements RemoteRouter {
         if (previous) throw pending(previous.operationId);
       },
       change: async (operation, params) => {
-        if (operation === "git.push" || operation === "git.discard" || operation === "git.clean") await panel.checkPending(operation);
+        if (operation === "git.push" || operation === "git.merge" || operation === "git.discard" || operation === "git.clean") await panel.checkPending(operation);
         current();
         const result = await this.operate(destination, operation, params);
         if (!result.ok && result.operationId && (result.reason === "uncertain" || result.reason === "outcome-unknown")) {

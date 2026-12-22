@@ -120,6 +120,26 @@ export function CreatePrButton(props: CreatePrButtonProps) {
   return isGithubDotComRemote(remoteUrl) ? <GithubCreatePrButton {...props} originUrl={remoteUrl} /> : null;
 }
 
+/** Create PR in a workspace that can't open one: the same control, explaining why. */
+export function UnavailableCreatePrButton({ reason }: { reason?: string }) {
+  const classes = splitButtonClasses();
+  return (
+    <div className={classes.shell}>
+      <Tooltip label={reason}>
+        <button type="button" className={classes.action} aria-disabled aria-label="Create PR">
+          <GitPullRequestCreate />
+          <span>Create PR</span>
+        </button>
+      </Tooltip>
+      <Tooltip label={reason}>
+        <button type="button" className={classes.chevron} aria-disabled aria-label="More PR options">
+          <ChevronDown />
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
+
 function GithubCreatePrButton({
   workspace,
   chatId,
