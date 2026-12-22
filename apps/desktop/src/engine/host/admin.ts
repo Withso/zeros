@@ -82,7 +82,7 @@ export function createHostAdmin(stores: {
     issueController: input => controllers.issue(input),
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
     revokeController: controllerId => controllers.revoke(controllerId),
-    listControllers: () => controllers.list(),
+    listControllers: () => controllers.list(true),
     personalProjects: controllers.personalProjects?.bind(controllers),
     approveRepository: (repositoryId, root, github) => repositories.approve(repositoryId, root, undefined, github),
     confirmGithub: (repositoryId, project) => repositories.confirmGithub(repositoryId, project),

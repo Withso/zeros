@@ -9,7 +9,7 @@ import { HostAdminChannel } from "../admin-channel";
 import { runHostCli } from "../cli";
 import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
-import { peopleOnOneHost } from "./people-fixtures";
+import { git, peopleOnOneHost } from "./people-fixtures";
 import { itDirectHost } from "./profile-fixtures";
 
 const cleanups: Array<() => unknown> = [];
@@ -60,6 +60,43 @@ itDirectHost("keeps only the owner-selected path and forgets it on release", asy
   new HostDirectoryStore(w.db).release(Date.now());
   expect(w.db.prepare("SELECT * FROM host_clone_key").all()).toEqual([]);
   expect(readFileSync(file, "utf8")).toBe("fixture text");
+}, 30_000);
+
+itDirectHost("reuses an approved checkout across forge spellings without crossing a private SSH account or port", async () => {
+  const w = await world(true);
+  const principal = w.principals.owner;
+  const folder = join(w.parent, "clones");
+  mkdirSync(folder, { mode: 0o700 });
+  w.services.repositories.preparations.setFolder(folder);
+  const prepare = (source: string, extra = {}) => {
+    const sent = operation(principal, "repository.prepare", { kind: "host", hostId: w.hostId }, { source, ...extra });
+    return w.services.adapter.operate(principal, sent.request, sent.params);
+  };
+  const allow = (source: string) => w.services.controllers.allowPreparation(principal.controllerId,
+    { sources: [source], capabilities: ["read", "create-workspace"] });
+  const web = "https://github.com/me/notes";
+  const ssh = "git@github.com:me/notes";
+  const custom = "ssh://owner@git.example:2222/org/notes.git";
+  for (const [origin, source] of [
+    [web + ".git", ssh + ".git"], [web, ssh + ".git"], [ssh, web + ".git"],
+    [ssh + ".git", ssh], [ssh, "ssh://git@github.com:22/me/notes.git"],
+    [custom, custom], ["owner@git.example:org/notes", "owner@git.example:org/notes"],
+  ] as const) {
+    git(w.repo, "remote", "set-url", "origin", origin);
+    allow(source);
+    expect(await prepare(source), source).toMatchObject({ ok: true, result: { origin: "existing", repositoryId: "web" } });
+  }
+  git(w.repo, "remote", "set-url", "origin", custom);
+  for (const other of [custom.replace("2222", "2223"), custom.replace("owner@", "guest@")]) {
+    allow(other);
+    expect(await prepare(other, { repositoryId: "web" })).toMatchObject({ ok: false, error: { code: "repository-not-available" } });
+  }
+  git(w.repo, "remote", "set-url", "origin", web);
+  allow(web);
+  expect(await prepare(ssh)).toMatchObject({ ok: false, error: { code: "repository-source-not-allowed" } });
+  allow(ssh);
+  expect(await prepare(ssh, { cloneAgain: true })).toMatchObject({ ok: false, error: { code: "repository-ssh-key-missing" } });
+  expect(readdirSync(folder)).toEqual([]);
 }, 30_000);
 
 it.skipIf(!loopbackSshdAvailability().available)("clones through the selected agent identity only after the owner trusts the loopback server", async () => {
