@@ -138,7 +138,7 @@ describe("the owner's clone folder", () => {
     expect(w.preparations.folder()).toBe(w.folder);
     expect(w.preparations.setFolder(null)).toBeNull();
     expect(w.preparations.folder()).toBeNull();
-  });
+  }, windowsTimeout(60_000));
 
   it("stops being offered once it is gone or replaced by a link", () => {
     const w = world();

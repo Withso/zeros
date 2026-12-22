@@ -118,7 +118,12 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
       }
     },
     err(line) {
-      if (line.startsWith("Repository web was not approved.")) invited.resolve(null);
+      const refusal = /^Repository web was not approved\. (.*)$/.exec(line);
+      if (refusal) {
+        process.stderr.write("ZEROS_NATIVE_DETAIL=" + refusal[1].replaceAll(repo, "[repository]").replaceAll(homedir(), "[home]")
+          .replace(/[^\x20-\x7e]/g, " ").slice(0, 240) + "\n");
+        invited.resolve(null);
+      }
       if (line.startsWith("Pairing refused")) mark("host refused");
     },
   });

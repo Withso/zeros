@@ -38,6 +38,9 @@ function Get-TestFailure {
     foreach ($line in $stream.Result -split '\r?\n') {
       if ($line -cmatch '^ZEROS_NATIVE_STEP=([a-z ]{1,40})$' -and $steps -ccontains $Matches[1]) {
         $report.lastStep = $Matches[1]
+      } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,240})$') {
+        # The host's reason for refusing the test's own folder, already without its path.
+        $report.detail = $Matches[1]
       } elseif ($line -cmatch '^ZEROS_NATIVE_REASON=([a-z-]{1,48})$' -and $reasons -ccontains $Matches[1]) {
         $report.reason = $Matches[1]
         return
