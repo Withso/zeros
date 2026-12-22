@@ -255,6 +255,16 @@ describe("host agent sessions", () => {
     expect(codexHostProfile("read-only")).toBe(CODEX_HOST_PROFILES.readOnly);
   });
 
+  it("keeps the originating device limit with the sender and refuses a mismatched device", async () => {
+    const h = harness();
+    const sender = { accountId: randomUUID(), controllerId: randomUUID(), operationId: randomUUID() };
+    expect(h.start({ sender, controllerId: randomUUID() }).started).toBe(false);
+    expect(h.start({ sender }).started).toBe(true);
+    expect(h.start({ chatId: "c2", controllerId: sender.controllerId }).started).toBe(true);
+    expect(h.start({ chatId: "c3", controllerId: sender.controllerId }).started).toBe(false);
+    await h.sessions.stop();
+  });
+
   it("refuses a turn it can't run, without opening anything", async () => {
     expect(harness({ runtime: false }).start().started).toBe(false);
     const denied = harness();

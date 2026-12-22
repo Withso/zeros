@@ -9,6 +9,7 @@ import type { ProviderBinding } from "@zeros/protocol/identities";
 import {
   remoteDecisionOption, RemoteAgentModelSchema, RemoteAgentUpdateSchema, type RemoteAgentModel, type RemoteAgentUpdate,
 } from "@zeros/protocol/remote-agents";
+import type { HostSender } from "./prompt-queue";
 import type { HostAgentEvent, HostAnswerResponse } from "./adapter";
 import type { HostAgentRuntime } from "./agent-inventory";
 import { remoteToolUpdate } from "./agent-updates";
@@ -232,6 +233,7 @@ interface Turn {
   provider: HostSessionProvider;
   /** The checkout the session runs in, shown as `.` in its prompts. */
   cwd: string;
+  sender?: HostSender;
   choice?: HostPromptChoice;
   controllerId?: string;
   authorize: () => boolean;
@@ -299,6 +301,7 @@ export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ende
 
 export type HostSessionStart = {
   chatId: string; turnId: string; provider: HostSessionProvider; cwd: string; nativeWorkspaceId: string; prompt: string;
+  sender?: HostSender;
   choice?: HostPromptChoice;
   controllerId?: string; authorize: () => boolean;
 };
@@ -365,7 +368,9 @@ export class HostAgentSessions {
    * failure there ends the turn with a fixed message.
    */
   start(input: HostSessionStart): boolean {
-    const { chatId, turnId, provider, controllerId } = input;
+    const { chatId, turnId, provider } = input;
+    const controllerId = input.sender?.controllerId ?? input.controllerId;
+    if (input.controllerId && input.controllerId !== controllerId) return false;
     if (this.stopped || this.turns.has(chatId) || this.turns.size >= HOST_SESSION_LIMITS.host) return false;
     if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
       return false;
@@ -373,7 +378,8 @@ export class HostAgentSessions {
     if (!selected || !authorized(input.authorize)) return false;
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
-      chatId, turnId, provider, cwd: input.cwd, choice: input.choice && { ...input.choice }, ...(controllerId ? { controllerId } : {}),
+      chatId, turnId, provider, cwd: input.cwd, controllerId,
+      sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice },
       // Runtime changes cancel preparation only. Access checks continue through the running turn.
       authorize: () => input.authorize() && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       abort: new AbortController(), ended: Promise.resolve(), finished: false,

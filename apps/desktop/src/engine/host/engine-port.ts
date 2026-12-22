@@ -645,7 +645,7 @@ export class RealHostEnginePort implements HostEnginePort {
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, choice: input.choice, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
+      prompt: input.prompt, sender: input.sender, choice: input.choice, controllerId: input.scope?.controllerId,
       authorize,
     });
   }

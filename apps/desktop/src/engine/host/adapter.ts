@@ -677,6 +677,8 @@ export class HostAdapter {
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
 
+    if (!this.prompts && (request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
+        ("modeId" in checked.data || "modelId" in checked.data)))) return refuse("not-available");
     if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||

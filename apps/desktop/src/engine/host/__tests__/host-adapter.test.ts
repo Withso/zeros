@@ -2577,6 +2577,21 @@ describe("shared host turns", () => {
     expect(host.prompts()).toEqual(["first"]);
   });
 
+  it("refuses steer and explicit prompt choices when the host lacks queue storage", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = { chatId, prompt: "first" };
+    for (const op of [
+      request("AGENT_PROMPT", ws(workspaceId), { ...prompt, modeId: "plan" }),
+      request("AGENT_STEER", ws(workspaceId), { ...prompt, turnId: randomUUID() }),
+    ]) {
+      expect(await host.adapter.operate(me, op.input, op.params)).toEqual({ ok: false, reason: "not-available" });
+      expect(host.ledger.get(op.input.operationId)).toBeUndefined();
+    }
+    expect(host.port.provider.invocations).toBe(0);
+  });
+
   it("records and publishes the authenticated sender for a started prompt", async () => {
     const host = await sharedChat();
     const { workspaceId, chatId, turnId } = host;
