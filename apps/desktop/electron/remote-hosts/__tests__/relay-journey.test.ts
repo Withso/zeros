@@ -14,6 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { internalController } from "../internal-controller";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
+import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { fixtureSealing } from "./controller-fixtures";
 import { localRelay } from "./recovery-fixture";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db/database";
@@ -36,8 +37,20 @@ function app(origin: string, userData: string): JourneyApp & { close(): void } {
   const controller = internalController(userData, "account", fixtureSealing(), { account: { origin } });
   const service = new RemoteHostsService({
     controller: () => controller, identity: () => ({ account: "account", session: "session" }), authorizer: { entitled: () => true },
-    emit: (_, event) => events.push(event),
+    emit: (_, event) => {
+      events.push(event);
+      // Another process reads it, a little later.
+      setImmediate(() => view.apply(structuredClone(event) as RemoteHostsMessage));
+    },
   });
+  // What the window itself does with the same events, a new connection included.
+  const view = new RemoteHostBridge({ active: () => true, commands: {
+    list: async () => service.hosts(caller), connect: hostId => service.connect(caller, hostId), resync: hostId => service.resync(caller, hostId),
+    read: () => { throw new Error("The window asked by itself."); }, operate: () => { throw new Error("The window acted by itself."); },
+    answer: () => { throw new Error("The window answered by itself."); }, pending: hostId => service.pending(caller, hostId),
+    uncertain: async hostId => service.uncertain(caller, hostId), checkStatus: (hostId, id) => service.checkStatus(caller, hostId, id),
+    retry: () => { throw new Error("The window retried by itself."); }, dismiss: async () => ({ ok: true }),
+  } });
   expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
   type Args = Record<string, never>;
   const commands: Record<string, (args: Args) => unknown> = {

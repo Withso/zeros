@@ -2,7 +2,7 @@
 // host named is paired and worked on at the same time, each on its own, so
 // one that never answers costs only itself. relay-journey-host.ts is the
 // other half.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -224,15 +224,18 @@ export async function relayJourney(app: JourneyApp, names: readonly string[], op
     const show = platform === "win32" ? "type" : "cat";
     const type = async (line: string) => answered(await operate("PTY_WRITE", dest, { terminalId, data: line + "\r" }), "The terminal took no input");
     await type(`${show} from-app.txt`);
-    // Each command's own output, not its echo.
-    const shows = async (wanted: RegExp | string, what: string) => until(async () => {
+    /** Each system's console draws its lines its own way, with cursor moves in between. */
+    const displays = async (wanted: string) => {
       const { output = "" } = answered(await read("PTY_LIST", dest, { terminalId }), "No terminal output") as { output?: string };
-      return typeof wanted === "string" ? output.includes(wanted) : wanted.test(output);
-    }, 20_000, what);
-    await shows(text, "The terminal did not show the file.");
-    await type("echo here > in-terminal.txt");
+      // eslint-disable-next-line no-control-regex
+      return output.replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))/g, "").includes(wanted);
+    };
+    await until(() => displays(text), 20_000, "The terminal did not show the file.");
+    const [first, second] = [randomBytes(4).toString("hex"), randomBytes(4).toString("hex")];
+    // The shell joins the halves, so only the file's own content shows them together.
+    await type(`echo ${first}${platform === "win32" ? "^" : '""'}${second} > in-terminal.txt`);
     await type(`${show} in-terminal.txt`);
-    await shows(/[\r\n]here/, "The terminal wrote no file.");
+    await until(() => displays(first + second), 20_000, "The terminal wrote no file.");
     answered(await operate("PTY_KILL", dest, { terminalId }), "The terminal did not end");
 
     const current = async () => answered(await read("checkout.read", dest, { path: EDITED }), `${EDITED} was not read`) as { text: string; digest: string };
