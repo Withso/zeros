@@ -274,6 +274,7 @@ export interface RemoteHostsServiceDeps {
   registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "standing">>;
   notices?: RemoteNotices;
   consent?: {
+    devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
     watch(host: { hostId: string; profileId: string }, signal: AbortSignal,
       ask: (question: DeviceQuestion, pending: AbortSignal) => Promise<ConsentDecision>): Promise<void>;
@@ -976,6 +977,20 @@ export class RemoteHostsService {
       });
     }).catch(() => {});
     return stop;
+  }
+
+  async localDevices(caller: RemoteHostsCaller, change?: import("../../shared/local-devices").DeviceChange) {
+    const { consent } = this.deps, owner = this.owner;
+    if (this.localOnly || !owner || this.refusal(caller) || !consent?.devices || !consent.unlocked()) return [];
+    const controller = this.current(), id = controller?.localHost();
+    const host = controller?.paired().find(row => row.hostId === id && row.carrier === "local");
+    const session = id && this.sessions.get(id);
+    if (!host || !session) return [];
+    const current = () => this.owner === owner && !this.refusal(caller) && consent.unlocked() &&
+      !session.closed && this.sessions.get(host.hostId) === session && !this.expired(host.hostId);
+    if (!current()) return [];
+    const devices = await consent.devices(host, owner.account, current, change).catch(() => []);
+    return current() ? devices : [];
   }
 
   answerConsent(caller: RemoteHostsCaller, id: string, allow: boolean): boolean {

@@ -72,7 +72,7 @@ export function describeHost(input: {
 export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; stopping: true }
-  | { ok: true; grants: ListedController[] }
+  | { ok: true; grants: ListedController[]; enrolled?: boolean }
   | { ok: true; projects: PersonalProjectView }
   | { ok: true; grant: RemoteGrant | null }
   | { ok: true; listening: true }
@@ -119,19 +119,20 @@ const envelope = {
   mac: z.string().regex(TOKEN).optional(),
   profileRoot: z.string().min(1).max(4096),
 };
+const desktop = z.strictObject({ account: z.string().min(1).max(256), controllerId: uuid }).optional();
 const expectedGrant = z.strictObject({ hostId: uuid, profileId: uuid, epoch: z.int().positive() }).optional();
 const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
   z.object({ ...envelope, op: z.literal("stop-if-idle"), bootId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("stop") }).strict(),
-  z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
+  z.object({ ...envelope, desktop, op: z.literal("grants.list") }).strict(),
   z.strictObject({ ...envelope, op: z.literal("devices.projects"), controllerId: uuid, choice: PersonalProjectChoiceSchema.optional() }),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
   z.strictObject({ ...envelope, op: z.literal("grants.watch"), hostId: uuid, profileId: uuid }),
-  z.strictObject({ ...envelope, op: z.literal("grants.ask"), controllerId: uuid, epoch: z.int().positive(), consent: z.enum(["full-terminal", "untracked-files"]) }),
+  z.strictObject({ ...envelope, desktop, op: z.literal("grants.ask"), controllerId: uuid, epoch: z.int().positive(), consent: z.enum(["full-terminal", "untracked-files"]) }),
   z.strictObject({ ...envelope, op: z.literal("grants.answer"), questionId: uuid, decision: z.enum(["allow", "deny", "terminal"]) }),
-  z.strictObject({ ...envelope, op: z.literal("grants.untracked-files"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
-  z.strictObject({ ...envelope, op: z.literal("grants.full-terminal"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
+  z.strictObject({ ...envelope, desktop, op: z.literal("grants.untracked-files"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
+  z.strictObject({ ...envelope, desktop, op: z.literal("grants.full-terminal"), controllerId: uuid, allowed: z.boolean(), expect: expectedGrant }),
   z.object({ ...envelope, op: z.literal("pairing.pending") }).strict(),
   z.object({
     ...envelope, op: z.literal("pairing.approve"), pairingId: uuid,
@@ -427,6 +428,9 @@ export class HostAdminChannel {
 
   private async handle(request: AdminRequest, socket: Socket): Promise<HostAdminResult> {
     try {
+      if ("desktop" in request && request.desktop &&
+          !this.deps.admin.desktop?.owns?.(request.desktop.account, request.desktop.controllerId))
+        return { ok: false, reason: "not-available" };
       switch (request.op) {
         case "stop":
           return this.deps.requestStop ? { ok: true, stopping: true } : { ok: false, reason: "invalid-request" };
@@ -445,7 +449,8 @@ export class HostAdminChannel {
             return { ok: false, reason: "invalid-grant", message: (error as Error).message };
           }
         case "grants.list":
-          return { ok: true, grants: this.deps.admin.listControllers() };
+          return { ok: true, grants: this.deps.admin.listControllers(),
+            ...(request.desktop && { enrolled: !!this.deps.admin.enrollment?.show() }) };
         case "grants.revoke": {
           const grant = this.deps.admin.revokeController(request.controllerId);
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
