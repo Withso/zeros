@@ -32,6 +32,8 @@ function signed(name, contents) {
   return digest(record);
 }
 const releaseHash = signed("release.json", ["zeros.internal.release.v1", process.platform, process.arch, version, files]);
+const compatibility = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "scripts/internal-release/compatibility.ts"], { encoding: "utf8" }));
+signed("update.json", ["zeros.internal.update.v1", releaseHash, compatibility]);
 const result = await build({
   entryPoints: ["apps/desktop/electron/remote-hosts/internal-installer.ts"], bundle: true, write: false,
   platform: "node", target: "node24", format: "cjs", minify: true,

@@ -72,7 +72,7 @@ The installer verifies the platform, architecture, issuer, inventory, file sizes
 
 After an interruption, run `build-version` to check which release is active. A private `.stage-<UUID>` folder containing only regular package files can remain while the previous release runs or the update retries. No files in it are executed or reused. Inspect any leftover folder before uninstall, which refuses to remove unfinished work. A damaged current version or an unknown entry stops launch for inspection. Never delete the newest version to force a downgrade.
 
-Zeros services that run from this installation (`zeros host service` today) are handled by `update` itself; it finds them by their label prefix and the launcher their definition runs:
+The updater finds host and Cloud mirror services by their label prefix and registered launcher.
 1. It checks the running hosts’ profile databases and migration records before stopping any service. A missing or unreadable profile defers the update. For a running host, the launcher requests an idle stop through the private owner channel. Active turns, terminals, sign-ins and unfinished requests defer the update. A host that cannot confirm idle must be stopped manually when its work is done. The owner channel checks the boot ID and pauses new requests in the same step that accepts the stop. The supervisor exits on normal shutdown. A different boot must confirm idle independently. Each supervisor exits normally, so no service manager restarts it.
 2. It publishes the new version, then starts those services again. Services that were stopped stay stopped.
 3. A service counts as serving within 120 seconds: a host once it runs and `zeros host status` answers (Relay need not be reachable); a Cloud mirror once its current mirror last printed `Cloud mirror connected.` or `Cloud mirror resumed.`, or once the same mirror has run 30 seconds without exiting and last printed that it is syncing its first pull, interrupted and retrying, or waiting for its stopped workspace. Any exit in that window fails it, and so does a mirror that prints none of these. The update says which signal passed for each mirror.
@@ -81,6 +81,30 @@ Zeros services that run from this installation (`zeros host service` today) are 
 
 `update` holds `update.lock` in the installation from its first stop to its last start, as does `update --roll-back`, so a second run is refused instead of interleaving with the first.
 
-This automatic rollback is the only case where the newest version is deleted. If the removal fails, the services stay stopped, because the launcher would run the failed version, and `update` exits 8. Stop any host that still runs from the installation and run `node "$INSTALL/zeros.cjs" update --roll-back`, which removes only the recorded version. Then start each service again with the command the error names, such as `zeros host service start --profile <folder>`. A later `update` skips a rejected version unless you add `--retry`; a newer version clears the record. An update replaces the versioned program and keeps the original trusted launcher. Some older launchers refuse a running service. Others stop it without checking for active work. For an existing installation, confirm that work has finished and stop services manually before upgrading. To adopt these checks, use a verified new launcher in a separate fresh installation, then switch services while stopped. Preserve the existing profile and verify compatibility before starting.
+If an update is interrupted, run the same `update` command again. Before each stop the launcher saves a private recovery record in the installation. It checks the signed builds, current registrations and storage identities before starting anything. Before publication it restores service on the original version, then retries. After publication it checks the new version and finishes or rolls back. Use this installation’s `host service stop` or `mirror service stop` to leave a service stopped across recovery. A direct stop through an OS tool cannot record that choice.
+
+An invalid or stale record or changed storage requires inspection (exit 8). Keep the installation and profile intact. Check the mount, service configuration, database versions and migration copies before retrying. If removal of a failed version was interrupted, retry the update to resume rollback. `update --roll-back` only removes a recorded rejection when no recovery is pending.
+
+A later `update` skips a rejected version unless you add `--retry`; a newer version clears the record. An update replaces the versioned program and keeps the original trusted launcher. Some older launchers refuse a running service. Others stop it without checking for active work. For an existing installation, confirm that work has finished and stop services manually before upgrading. To adopt these checks, use a verified new launcher in a separate fresh installation, then switch services while stopped. Preserve the existing profile and verify compatibility before starting.
 
 Run `node "$INSTALL/zeros.cjs" uninstall` to remove verified program files and the launcher. The installation directory, login, profiles, grants, worktrees and repositories remain. Revoke device access, stop any startup entry and log out separately if retiring a machine.
+
+### Automatic updates in an isolated installation
+
+Automatic checks are off by default. Use a fresh internal launcher for this exercise. The build signs `update.json` alongside `release.json`, binding the release digest to its Node major, Local protocol, supported remote client versions and both database schema versions. Older packages remain available for manual updates. Automatic updates require both signed descriptions, matching platform and architecture, Node 24, unchanged Local protocol and schemas, and support for all previously supported remote clients.
+
+The test feed serves those two files and the signed inventory’s assets at the root of an IPv4 loopback HTTP server. There is no production feed. The installation owner can atomically place a private `update-policy.json` in the installation directory (mode 0600 on Unix, inherited private ACL on Windows). Example for a disposable feed listening on port 41000, with an optional UTC maintenance hour and optional deferral until a UTC timestamp.
+
+```json
+{"enabled":true,"port":41000,"hourUTC":3,"deferUntil":"2027-01-01T00:00:00Z"}
+```
+
+Run `zeros update --automatic` from a scheduler for one check, or `zeros update --automatic --watch` for a foreground check every 15 minutes. No job is registered by installation. Remove the policy or replace it with `{"enabled":false}` to disable checks. Stop the watcher before uninstalling. The policy file belongs to the administrator and remains after uninstall.
+
+The launcher verifies and stages a release before requesting any idle stops. A busy service defers activation. The next check verifies the feed metadata again and can reuse the staged files. The launcher rechecks the policy before stopping each service and before publication. Recovery of an interrupted update takes priority over scheduling a new one. Failed health checks follow the same rollback and migration rules as manual updates. Managed Cloud runtime distribution is independent.
+
+### Linux storage rehearsal
+
+Run `node scripts/internal-release/check-storage.mjs "$MOUNT"` as an unprivileged user with no capabilities, from a trusted checkout with standalone Node 24. Supply an empty, disposable, executable tmpfs mount owned by that user with mode 0700 and size 224 MiB in a private mount namespace. Keep the checkout and temporary build directory on a different filesystem. Never supply a shared volume. The check refuses a non-tmpfs, a nonempty root and volumes over 256 MiB.
+
+The check builds two signed releases and forces actual permission and space failures during installation and update. It runs version 1 again after each refused update, checks the CLI while space is still limited, then updates to version 2 and uninstalls. The test cleans its own directories. The caller owns the mount.

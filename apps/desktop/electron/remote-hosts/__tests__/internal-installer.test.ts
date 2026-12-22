@@ -1,12 +1,18 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import * as fs from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 import ts from "typescript";
 import { expect, it, onTestFinished } from "vitest";
 import { hostApprovalCode } from "../../../src/engine/host/approval-args";
+import { mirrorServiceFolder, mirrorServiceLabel, mirrorServiceSpec } from "../../../src/engine/host/mirror-service";
+import { hostServiceSpec, systemdUnit } from "../../../src/engine/host/service-definition";
 import { UpdateRefused, type PublishedVersion } from "../internal-service-update";
 
 // Run the installer's CLI entry with a private argv and no real services or processes.
@@ -77,6 +83,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "./controller-identity": { syncDirectory: (dir: string) => { if (dir === root && fault === "sync") fail(); } },
     "./host-install": { lockHostInstallation: () => ({ owned() {}, lock: { release() { if (fault === "install-lock") fail(); } } }) },
     "../../src/engine/host/approval-args": { hostApprovalCode },
+    "../../src/engine/host/private-file": {},
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
     "../../src/engine/host/windows-profile": {},
     "../../src/engine/host/profile-lock": { acquireHostProfileLock: () => ({ release() { if (fault === "run-lock") fail(); } }) },
@@ -116,3 +123,376 @@ it("keeps ordinary failure before publication distinct from success", () => {
   expect(update("before")).toMatchObject({ published: false, exit: 1 });
   expect(update("none")).toMatchObject({ published: true, exit: 0 });
 });
+
+const signedLauncher = generateKeyPairSync("ed25519");
+let bundle: Uint8Array;
+
+async function interrupted() {
+  const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "zeros-recovery-")));
+  onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
+  const root = join(home, "installation"), launcher = join(root, "zeros.cjs"), source = join(home, "candidate");
+  const preload = join(home, "interrupt.cjs");
+  fs.mkdirSync(root, { mode: 0o700 });
+  bundle ??= (await build({
+    entryPoints: [fileURLToPath(new URL("../internal-installer.ts", import.meta.url))], bundle: true, write: false,
+    platform: "node", format: "cjs", target: "node24",
+    define: { __ZEROS_INTERNAL_ISSUER__: JSON.stringify(signedLauncher.publicKey.export({ type: "spki", format: "der" }).toString("base64")),
+      "import.meta.url": "entryUrl" },
+    banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
+  })).outputFiles[0]!.contents;
+  fs.writeFileSync(launcher, bundle);
+  function release(path: string, version: number) {
+    fs.mkdirSync(path, { mode: 0o700 });
+    const files = ["zeros.cjs", "host.cjs", "sqlite.node", "pty.node"].map(name => {
+      const data = Buffer.from(name === "zeros.cjs" ? "require(process.env.FIXTURE)(process.argv.slice(2));" : name);
+      fs.writeFileSync(join(path, name), data);
+      return { name, bytes: data.length, digest: createHash("sha256").update(data).digest("hex") };
+    });
+    const payload = JSON.stringify(["zeros.internal.release.v1", process.platform, process.arch, version, files]);
+    const signature = sign(null, Buffer.from(payload), signedLauncher.privateKey).toString("base64url");
+    fs.writeFileSync(join(path, "release.json"), JSON.stringify({ payload, signature }));
+  }
+  release(join(root, "build-1"), 1);
+  release(source, 2);
+  const manager = join(home, ".config/systemd/user");
+  fs.mkdirSync(manager, { recursive: true });
+  for (const profile of ["a", "b", "off"]) {
+    const dir = join(home, profile);
+    const config = { profileId: randomUUID(), launcher, node: process.execPath };
+    fs.mkdirSync(join(dir, "data"), { recursive: true });
+    for (const db of ["host.db", "zeros.db"]) fs.writeFileSync(join(dir, "data", db), "");
+    fs.writeFileSync(join(dir, "service.json"), JSON.stringify(config), { mode: 0o600 });
+    const spec = hostServiceSpec(dir, config);
+    fs.writeFileSync(join(manager, spec.label + ".service"), systemdUnit(spec));
+    if (profile !== "off") fs.writeFileSync(join(dir, "running"), "");
+  }
+  // Run the installed updater and its real locks, interrupting it at the OS service and publication boundaries.
+  fs.writeFileSync(preload, `
+    const fs = require("node:fs"), cp = require("node:child_process"), path = require("node:path");
+    const stage = process.env.INTERRUPT;
+    const cut = where => { if (stage === where) process.kill(process.pid, "SIGKILL"); };
+    const published = () => fs.existsSync("installation/build-2");
+    const move = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (path.basename(to) === "build-2") cut("publishing");
+      move(from, to);
+      if (path.basename(to) === "build-2") cut("published");
+      if (path.basename(from) === "build-2") cut("removed");
+    };
+    function service(args) {
+      const label = args.includes("--label") && args[args.indexOf("--label") + 1];
+      const dir = label ? path.join(".zeros-cli-dev/services", label) : args.at(-1);
+      const flag = path.join(dir, "running");
+      const verb = args[1] === "service" && !args.includes("--serving") ? args[2] : "health";
+      const active = fs.existsSync(flag);
+      if (verb === "status") console.log("Host service: enabled, " + (active ? "running (supervisor process 9)." : "not running."));
+      if (verb === "stop" && stage === "busy" && args.includes("--if-idle")) process.exitCode = 1;
+      else if (verb === "stop") fs.rmSync(flag, {force:true});
+      if (verb === "start") {
+        if (published() && process.env.REJECT) process.exitCode = 1;
+        else fs.writeFileSync(flag, "");
+      }
+      if (verb === "health" && !active) process.exitCode = 3;
+      fs.appendFileSync("events", path.basename(dir) + " " + verb + "\\n");
+    }
+    module.exports = service;
+    const spawn = cp.spawnSync;
+    let firstHealthy;
+    cp.spawnSync = (file, args, options) => {
+      const verb = args[3] === "service" ? args[4] : "health";
+      if (verb === "stop") cut(published() ? "rollback" : "before");
+      const result = spawn(file, args, options);
+      if (verb === "stop") cut("between");
+      if (verb === "health") cut("health");
+      if (verb === "health" && stage === "drop" && published()) {
+        if (firstHealthy) fs.unlinkSync(firstHealthy);
+        else firstHealthy = path.join(args.at(-1), "running");
+      }
+      return result;
+    };
+  `);
+  function run(stage = "", args = ["update", source]) {
+    const child = spawnSync(process.execPath, ["--require", preload, launcher, ...args], {
+      cwd: home, encoding: "utf8", timeout: 20000, env: { HOME: home, PATH: process.env.PATH, FIXTURE: preload,
+        INTERRUPT: stage, REJECT: ["fail", "rollback", "removed"].includes(stage) ? "1" : "" },
+    });
+    return { status: child.status, signal: child.signal, output: child.stdout + child.stderr };
+  }
+  const active = () => ["a", "b", "off"].filter(name => fs.existsSync(join(home, name, "running")));
+  return { root, home, run, active, manager, launcher, release, source, preload, pending: join(root, "pending-update"), events: () => fs.readFileSync(join(home, "events"), "utf8") };
+}
+
+it.runIf(process.platform === "linux").each(["before", "between", "publishing", "published", "health", "rollback", "removed"])(
+  "resumes a signed update interrupted at %s", async stage => {
+    const fixture = await interrupted();
+    expect(fixture.run(stage)).toMatchObject({ signal: "SIGKILL" });
+    if (stage === "between") expect(fixture.active()).toHaveLength(1);
+    if (stage === "published" || stage === "publishing") expect(fixture.active()).toEqual([]);
+    const rollback = ["removed", "rollback"].includes(stage);
+    const retry = fixture.run();
+    expect(retry.status, retry.output).toBe(rollback ? 1 : 0);
+    expect(fixture.active()).toEqual(["a", "b"]);
+    expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(!rollback);
+    expect(fs.existsSync(fixture.pending)).toBe(false);
+    if (stage === "publishing") expect(fixture.events().split("a health")).toHaveLength(3);
+    expect(fixture.events()).toMatch(/a health/);
+    expect(fixture.events()).toMatch(/b health/);
+    expect(fixture.events()).not.toContain("off start");
+  }, 30000);
+
+it.runIf(process.platform === "linux")("keeps a deliberate stop after interruption while restoring the other service", async () => {
+  const fixture = await interrupted();
+  expect(fixture.run("published").signal).toBe("SIGKILL");
+  expect(fixture.run("", ["host", "service", "stop", "--profile", join(fixture.home, "a")]).status).toBe(0);
+  expect(fixture.run().status).toBe(0);
+  expect(fixture.active()).toEqual(["b"]);
+  expect(fixture.events()).not.toContain("a start");
+}, 30000);
+
+it.runIf(process.platform === "linux").each(["damage", "foreign", "profile", "newer"])(
+  "refuses recovery before starting anything after %s", async change => {
+    const fixture = await interrupted();
+    expect(fixture.run("published").signal).toBe("SIGKILL");
+    expect(fs.statSync(fixture.pending).mode & 0o777).toBe(0o600);
+    if (change === "damage") fs.writeFileSync(fixture.pending, "{");
+    if (change === "foreign") {
+      const other = await interrupted();
+      expect(other.run("published").signal).toBe("SIGKILL");
+      fs.copyFileSync(other.pending, fixture.pending);
+    }
+    if (change === "profile") {
+      const db = join(fixture.home, "b/data/host.db");
+      fs.renameSync(db, db + ".old");
+      fs.writeFileSync(db, "");
+    }
+    if (change === "newer") fixture.release(join(fixture.root, "build-3"), 3);
+    expect(fixture.run()).toMatchObject({ status: 8, output: expect.stringMatching(/recover|interrupted/i) });
+    expect(fixture.active()).toEqual([]);
+    expect(fixture.events()).not.toContain(" start");
+  }, 30000);
+
+it.runIf(process.platform === "linux")("refuses a completed update's stale record on the same installation", async () => {
+  const fixture = await interrupted();
+  expect(fixture.run("published").signal).toBe("SIGKILL");
+  const saved = fs.readFileSync(fixture.pending);
+  expect(fixture.run().status).toBe(0);
+  expect(fixture.run("", ["host", "service", "stop", "--profile", join(fixture.home, "a")]).status).toBe(0);
+  fs.writeFileSync(fixture.pending, saved, { mode: 0o600 });
+  expect(fixture.run().status).toBe(8);
+  expect(fixture.active()).toEqual(["b"]);
+}, 30000);
+
+it.runIf(process.platform === "linux")("finishes a healthy migrated build without rolling its running services back", async () => {
+  const fixture = await interrupted();
+  expect(fixture.run("health").signal).toBe("SIGKILL");
+  fs.writeFileSync(join(fixture.home, "a/data/zeros.db.pre-migration-v55-123.bak"), "");
+  expect(fixture.run().status).toBe(0);
+  expect(fixture.active()).toEqual(["a", "b"]);
+  expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(true);
+}, 30000);
+
+it.runIf(process.platform === "linux")("never reopens migrated storage after interrupted rollback", async () => {
+  const fixture = await interrupted();
+  expect(fixture.run("removed").signal).toBe("SIGKILL");
+  fs.writeFileSync(join(fixture.home, "a/data/zeros.db.pre-migration-v55-123.bak"), "");
+  expect(fixture.run().status).toBe(8);
+  expect(fixture.active()).not.toContain("a");
+}, 30000);
+
+it.runIf(process.platform === "linux")("honors a mirror stopped by workspace and folder and verifies the other by label", async () => {
+  const fixture = await interrupted();
+  const workspaceId = randomUUID();
+  const mirrors = ["one", "two"].map(name => {
+    const folder = join(fixture.home, name);
+    fs.mkdirSync(folder);
+    const label = mirrorServiceLabel(workspaceId, folder);
+    const dir = mirrorServiceFolder(fixture.home, label);
+    const config = { version: 1 as const, workspaceId, folder, id: randomUUID(), lease: "zd-1/0123456789ab",
+      node: process.execPath, launcher: fixture.launcher };
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(join(dir, "service.json"), JSON.stringify(config), { mode: 0o600 });
+    fs.writeFileSync(join(dir, "running"), "");
+    fs.writeFileSync(join(fixture.manager, label + ".service"), systemdUnit(mirrorServiceSpec(dir, label, config)));
+    return { label, folder };
+  });
+  expect(fixture.run("published").signal).toBe("SIGKILL");
+  expect(fixture.run("", ["mirror", "service", "stop", "--folder", mirrors[0]!.folder, "--cloud", workspaceId]).status).toBe(0);
+  expect(fixture.run().status).toBe(0);
+  expect(fixture.events()).not.toContain(mirrors[0]!.label + " start");
+  expect(fixture.events()).toContain(mirrors[1]!.label + " health");
+}, 30000);
+
+it.runIf(process.platform === "linux")("rolls back a candidate that fails to start after publication was interrupted", async () => {
+  const fixture = await interrupted();
+  expect(fixture.run("published").signal).toBe("SIGKILL");
+  expect(fixture.run("fail")).toMatchObject({ status: 1, output: expect.stringMatching(/previous version again/) });
+  expect(fixture.active()).toEqual(["a", "b"]);
+  expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(false);
+  expect(fixture.run().output).toMatch(/rolled back.*--retry/);
+}, 30000);
+
+it.runIf(process.platform === "linux")("retires an old rejection when recovery accepts an explicit retry", async () => {
+  const fixture = await interrupted();
+  const rejected = join(fixture.root, "rejected-build");
+  fs.writeFileSync(rejected, JSON.stringify({ version: 2, at: new Date().toISOString() }));
+  expect(fixture.run("published", ["update", fixture.source, "--retry"]).signal).toBe("SIGKILL");
+  expect(fixture.run().status).toBe(0);
+  expect(fs.existsSync(rejected)).toBe(false);
+}, 30000);
+
+it.runIf(process.platform === "linux")("detects a recovered service exiting while its peer is checked", async () => {
+  const fixture = await interrupted();
+  expect(fixture.run("published").signal).toBe("SIGKILL");
+  expect(fixture.run("drop").status).toBe(1);
+  expect(fixture.active()).toEqual(["a", "b"]);
+  expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(false);
+}, 30000);
+
+it.runIf(process.platform === "linux").each(["healthy", "fails"])(
+  "restarts a stopped migrated profile only on its published build (%s)", async outcome => {
+    const fixture = await interrupted();
+    expect(fixture.run("health").signal).toBe("SIGKILL");
+    fs.writeFileSync(join(fixture.home, "a/data/zeros.db.pre-migration-v55-123.bak"), "");
+    fs.unlinkSync(join(fixture.home, "a/running"));
+    const before = fixture.events().length;
+    const retry = fixture.run(outcome === "fails" ? "fail" : "");
+    expect(fixture.events().slice(before).match(/a start/g)).toHaveLength(1);
+    if (outcome === "fails") {
+      expect(retry.status).toBe(8);
+      expect(fixture.active()).toEqual(["b"]);
+    } else {
+      expect(retry.status).toBe(0);
+      expect(fixture.events().slice(before)).toContain("a health");
+      expect(fixture.active()).toEqual(["a", "b"]);
+    }
+    expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(outcome === "healthy");
+  }, 30000);
+
+async function automatic() {
+  const fixture = await interrupted();
+  const { root, home, launcher, source, preload } = fixture;
+  const policy = join(root, "update-policy.json");
+  const requested: string[] = [];
+  const metadata = (dir: string, changes = {}) => {
+    const release = createHash("sha256").update(fs.readFileSync(join(dir, "release.json"))).digest("hex");
+    const payload = JSON.stringify(["zeros.internal.update.v1", release, {
+      node: 24, protocol: 22, remote: [2, 3], schema: 56, hostSchema: 18, ...changes,
+    }]);
+    const signature = sign(null, Buffer.from(payload), signedLauncher.privateKey).toString("base64url");
+    fs.writeFileSync(join(dir, "update.json"), JSON.stringify({ payload, signature }));
+  };
+  metadata(join(root, "build-1"));
+  metadata(source);
+  let changePolicy = false;
+  const server = createServer((req, res) => {
+    const name = req.url!.slice(1);
+    requested.push(name);
+    if (changePolicy && name === "host.cjs") configure({ enabled: false });
+    if (!fs.readdirSync(source).includes(name)) return res.writeHead(404).end();
+    res.end(fs.readFileSync(join(source, name)));
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  onTestFinished(() => { server.close(); });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing port");
+  const configure = (changes = {}) => fs.writeFileSync(policy,
+    JSON.stringify({ enabled: true, port: address.port, ...changes }), { mode: 0o600 });
+  const tick = (stage = "") => new Promise<{ status: number | null; output: string }>((done, fail) => {
+    const child = spawn(process.execPath, ["--require", preload, launcher, "update", "--automatic"], {
+      cwd: home, timeout: 20000, env: { HOME: home, PATH: process.env.PATH, FIXTURE: preload,
+        INTERRUPT: stage, REJECT: stage === "fail" ? "1" : "" },
+    });
+    let output = "";
+    child.on("error", fail);
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", bytes => { output += bytes; });
+    child.on("close", status => done({ status, output }));
+  });
+  return { ...fixture, configure, tick, requested, metadata, disableDuringTransfer() { changePolicy = true; } };
+}
+
+it.runIf(process.platform === "linux")("checks local policy before download, stages while busy and activates at idle", async () => {
+  const f = await automatic();
+  expect(await f.tick()).toMatchObject({ status: 0, output: /disabled/i });
+  f.configure({ deferUntil: new Date(Date.now() + 3600000).toISOString() });
+  expect(await f.tick()).toMatchObject({ status: 0, output: /deferred/i });
+  f.configure({ hourUTC: (new Date().getUTCHours() + 10) % 24 });
+  expect(await f.tick()).toMatchObject({ status: 0, output: /deferred/i });
+  expect(f.requested).toEqual([]);
+  f.configure();
+  expect(await f.tick("busy")).toMatchObject({ output: /did not stop|busy/i });
+  expect(f.requested).toContain("host.cjs");
+  expect(f.active()).toEqual(["a", "b"]);
+  expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+  f.requested.length = 0;
+  expect(await f.tick()).toMatchObject({ status: 0, output: /version 2/ });
+  expect(f.requested).not.toContain("host.cjs");
+  expect(f.active()).toEqual(["a", "b"]);
+  for (const version of [1, 2]) expect(fs.existsSync(join(f.root, "build-" + version))).toBe(true);
+  expect(f.events()).toContain("a health");
+  expect(f.events()).not.toContain("off start");
+}, 30000);
+
+it.runIf(process.platform === "linux").each(["protocol", "schema", "remote", "tampered", "disabled"])(
+  "keeps the installed service running when the automatic release is %s", async cause => {
+    const f = await automatic();
+    f.configure();
+    if (cause === "tampered") fs.writeFileSync(join(f.source, "host.cjs"), "tampered");
+    else if (cause === "disabled") f.disableDuringTransfer();
+    else f.metadata(f.source, { [cause]: cause === "remote" ? [3] : 99 });
+    const result = await f.tick();
+    expect(f.requested).toContain("update.json");
+    expect(result.status).toBe(cause === "disabled" ? 0 : 1);
+    expect(fs.existsSync(join(f.home, "events"))).toBe(false);
+    expect(f.active()).toEqual(["a", "b"]);
+    expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+  }, 30000);
+
+it.runIf(process.platform === "linux")("rolls back a failed automatic activation and respects its rejection", async () => {
+  const f = await automatic();
+  f.configure();
+  expect(await f.tick("fail")).toMatchObject({ status: 1, output: /previous version again/ });
+  expect(f.active()).toEqual(["a", "b"]);
+  const events = f.events();
+  expect((await f.tick()).output).toMatch(/rolled back|rejected/i);
+  expect(f.events()).toBe(events);
+}, 30000);
+
+it.runIf(process.platform === "linux")("runs an opted-in watcher until the service owner stops it", async () => {
+  const f = await automatic();
+  f.configure();
+  const child = spawn(process.execPath, [f.launcher, "update", "--automatic", "--watch"], {
+    cwd: f.home, env: { HOME: f.home, PATH: process.env.PATH, FIXTURE: f.preload },
+  });
+  const exited = new Promise(resolve => child.on("close", resolve));
+  try {
+    let output = "";
+    child.stdout.on("data", bytes => { output += bytes; });
+    await expect.poll(() => child.exitCode ?? (output.includes("version 2") ? "ready" : "pending"),
+      { timeout: 15000 }).toBe("ready");
+    expect(f.active()).toEqual(["a", "b"]);
+  } finally {
+    child.kill();
+    await exited;
+  }
+}, 20000);
+
+it.runIf(process.platform === "linux")("can uninstall after disabling a staged automatic update", async () => {
+  const f = await automatic();
+  f.configure();
+  await f.tick("busy");
+  f.configure({ enabled: false });
+  expect(f.run("", ["uninstall"]).status).toBe(0);
+  expect(fs.existsSync(join(f.root, "update-policy.json"))).toBe(true);
+  expect(fs.existsSync(join(f.root, ".update-ready"))).toBe(false);
+}, 30000);
+
+it.runIf(process.platform === "linux")("refuses a staged directory that lost its private permissions before retry", async () => {
+  const f = await automatic();
+  f.configure();
+  await f.tick("busy");
+  const events = f.events();
+  fs.chmodSync(join(f.root, ".update-ready"), 0o777);
+  expect((await f.tick()).status).toBe(1);
+  expect(f.events()).toBe(events);
+  expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+}, 30000);
