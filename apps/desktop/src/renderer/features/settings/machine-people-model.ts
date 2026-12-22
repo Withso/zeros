@@ -47,7 +47,7 @@ export const initials = (name: string) => name.split(/\s+/).filter(Boolean).slic
 export function sameNames(people: readonly { accountId: string; name: string | null }[]): ReadonlySet<string> {
   const byName = new Map<string, string[]>();
   for (const { accountId, name } of people) {
-    const key = personName(name).toLowerCase();
+    const key = personName(name).normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").toLowerCase();
     byName.set(key, [...byName.get(key) ?? [], accountId]);
   }
   return new Set([...byName.values()].filter(ids => ids.length > 1).flat());

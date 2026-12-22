@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
-import { isRemoteUnsupported, REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { isRemoteUnavailableError, isRemoteUnsupported, REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { Button } from "../../shared/ui/primitives/button";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
@@ -18,8 +18,11 @@ type Choice = { visibility: Visibility; accounts: readonly string[] };
 
 const choiceOf = ({ sharing }: RemoteWorkspaceAccess): Choice => ({ visibility: sharing!.visibility, accounts: sharing!.sharedWith.map(person => person.accountId) });
 const same = (one: Choice, other: Choice) => one.visibility === other.visibility && [...one.accounts].sort().join() === [...other.accounts].sort().join();
+const refusal = (error: unknown) => error instanceof RemoteRefusedError ? error.reason : undefined;
+const OFFLINE = new Set(["offline", "not-connected"]);
 const failure = (error: unknown) => isRemoteUnsupported(error) ? REMOTE_UNSUPPORTED_MESSAGE
-  : refusalText(error instanceof RemoteRefusedError && error.reason !== "uncertain" ? error.reason : undefined);
+  : isRemoteUnavailableError(error) || OFFLINE.has(refusal(error) ?? "") ? "Connect to that computer first."
+    : refusal(error) === "uncertain" ? "No answer came back. The change may have been saved." : refusalText(refusal(error));
 
 /** Who may open one workspace on another computer, for its owner. */
 export function RemoteShareDialog({ workspaceKey, name, machine, onClose }: { workspaceKey: string; name: string; machine: string; onClose(): void }) {
@@ -54,10 +57,14 @@ export function RemoteShareDialog({ workspaceKey, name, machine, onClose }: { wo
       await activeRemoteHostBridge()!.share(workspaceKey, { ...wanted, expectedRevision: access.sharing!.revision });
       onClose();
     } catch (error) {
-      const now = await load().catch(() => null);
-      // The answer was lost, not the change.
-      if (now && error instanceof RemoteRefusedError && error.reason === "uncertain" && same(choiceOf(now), wanted)) onClose();
-      else if (current.current) setMessage(failure(error));
+      let now: RemoteWorkspaceAccess | null = null, unread: unknown;
+      try { now = await load(); } catch (reason) { unread = reason; }
+      if (!current.current) return;
+      // An answer can be lost, also of an earlier Save this one repeats. What the computer has now decides.
+      if (now && same(choiceOf(now), wanted)) return onClose();
+      const lost = refusal(unread) === "owner-required";
+      if (lost) setAccess(null);
+      setMessage(lost ? failure(unread) : now && refusal(error) === "uncertain" ? refusalText(undefined) : failure(error));
     }
     if (current.current) setSaving(false);
   };
