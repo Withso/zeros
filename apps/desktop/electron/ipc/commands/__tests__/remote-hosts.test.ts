@@ -27,7 +27,7 @@ vi.mock("../auth-session", () => ({
 
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
-  remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsForTests, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
@@ -170,6 +170,8 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsFeature, { enabled: "yes" }],
       [remoteHostsFeature, { enabled: true, extra: 1 }],
       [remoteHostsList, { hostId: HOST }],
+      [remoteHostsMacAccess, { action: "enable", approved: true }],
+      [remoteHostsMacAccess, { action: "select", selection: ["local"] }],
       [remoteHostsConnect, { hostId: "studio.local" }],
       [remoteHostsConnect, { hostId: "0000000A-0000-4000-8000-00000000000B" }],
       [remoteHostsPending, {}],

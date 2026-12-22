@@ -208,6 +208,7 @@ const commandTable: Record<string, CommandHandler> = {
   // Remote workspaces: the window's only path to a host (gated in main).
   remote_hosts_feature: notImpl("remote_hosts_feature", 1),
   remote_hosts_list: notImpl("remote_hosts_list", 1),
+  remote_hosts_mac_access: notImpl("remote_hosts_mac_access", 1),
   remote_hosts_connect: notImpl("remote_hosts_connect", 1),
   remote_hosts_disconnect: notImpl("remote_hosts_disconnect", 1),
   remote_hosts_operate: notImpl("remote_hosts_operate", 1),

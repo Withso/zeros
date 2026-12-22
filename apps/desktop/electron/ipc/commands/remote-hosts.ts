@@ -1,3 +1,4 @@
+import { installedDevProfile } from "../../../shared/installed-dev-profile";
 import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
@@ -120,6 +121,7 @@ function wireAuth(): void {
   onMainAuthSessionChanged(() => {
     entitlements.invalidate();
     service.accountChanged();
+    if (ownMac && !sameIdentityOf(signedInIdentity(), ownMac.owner)) void endOwnMac();
   });
   onMainAuthSessionRetired(retired => {
     const identity = { account: retired.accountId, session: retired.sessionId };
@@ -132,6 +134,7 @@ function wireAuth(): void {
     signingOut = identity();
     entitlements.invalidate();
     service.signingOut();
+    await endOwnMac();
   });
   onMainSignOutFailed(() => {
     // That same session is still held: the block ends, and the next enable reads its role afresh.
@@ -371,7 +374,12 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   const caller = callerOf(event);
   // Numbered on arrival: a gate-off or another request from the app window while this one waits supersedes it.
   const request = service.request(caller);
-  if (!enabled) return service.setEnabled(caller, false, request);
+  if (!enabled) {
+    const admitted = service.hosts(caller).enabled;
+    const result = service.setEnabled(caller, false, request);
+    if (admitted) await endOwnMac();
+    return result;
+  }
   const current = identity();
   const navigation = navigations.get(caller.contents) ?? 0;
   // Turning on may need the account session's one entitlement read (shared with every caller); the sender is checked again after it.
@@ -380,8 +388,65 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   if (after.document !== caller.document || after.appWindow !== caller.appWindow || (navigations.get(caller.contents) ?? 0) !== navigation) {
     return { enabled: false, reason: "not-authorized" };
   }
-  return service.setEnabled(after, true, request);
+  const result = service.setEnabled(after, true, request);
+  if (result.enabled && current && macOrigin() && !ownMac) void forMac(current).catch(() => undefined);
+  return result;
 };
+declare const __ZEROS_INTERNAL_RELAY_TARGET__: { account?: { origin: string } } | undefined;
+function macOrigin() {
+  return installedDevProfile() && typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" &&
+    service.authorizer === entitlements ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined;
+}
+
+let ownMac: { owner: RemoteHostsIdentity; access: Promise<import("../../remote-hosts/mac-access").DesktopMacAccess> } | undefined;
+async function endOwnMac() {
+  const closing = ownMac;
+  if (!closing) return;
+  ownMac = undefined;
+  try { await (await closing.access).disable(); } catch { /* The profile may already be closed. */ }
+}
+
+function forMac(owner: RemoteHostsIdentity) {
+  const origin = macOrigin();
+  if (!origin || !sameIdentityOf(signedInIdentity(), owner)) throw new Error("Unavailable");
+  if (!ownMac) {
+    const current = () => ownMac?.owner === owner && sameIdentityOf(signedInIdentity(), owner) && entitlements.entitled(owner);
+    const access = import("../../remote-hosts/mac-desktop").then(module => module.macDesktop({
+      owner, current, origin, base: controlPlaneBaseUrl(),
+      request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
+    }));
+    ownMac = { owner, access };
+  }
+  return ownMac.access;
+}
+
+const macArgs = z.union([
+  z.strictObject({ action: z.enum(["read", "enable", "disable"]) }),
+  z.strictObject({ action: z.literal("select"), selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]) }),
+]);
+
+export const remoteHostsMacAccess: CommandHandler = (args, event) => {
+  const request = parsed(macArgs, args), caller = callerOf(event);
+  const owner = signedInIdentity(), window = getMainWindow();
+  if (!macOrigin() || !owner || !window) return null;
+  const current = () => {
+    const view = service.hosts(caller);
+    return caller.appWindow && window === getMainWindow() && !window.isDestroyed() && !navigating.has(caller.contents) &&
+      documents.get(caller.contents) === caller.document && view.enabled && !view.revalidating &&
+      sameIdentityOf(signedInIdentity(), owner) && entitlements.entitled(owner);
+  };
+  if (!current()) return null;
+  return forMac(owner).then(async mac => {
+    if (!current()) return null;
+    if (request.action === "enable") {
+      const { askForMac } = await import("../../remote-hosts/mac-access");
+      await mac.enable(() => askForMac(window, current));
+    } else if (request.action === "disable") await mac.disable();
+    else if (request.action === "select") await mac.select(request.selection);
+    return current() ? mac.view() : null;
+  });
+};
+
 export const remoteHostsList: CommandHandler = (args, event) => {
   parsed(NoArgs, args);
   return service.hosts(callerOf(event));

@@ -121,6 +121,21 @@ const state: SidecarStateShape = {
   watchdogTimer: null,
 };
 let mcpControlClient: McpControlClient | null = null;
+let macControl: ((message: unknown) => void) | undefined;
+
+export function attachMacControl(receive: (message: unknown) => void) {
+  if (!installedProfile) throw new Error("No installed app profile");
+  macControl = receive;
+  return (message: Record<string, unknown>) => {
+    const child = state.child;
+    if (macControl !== receive || !child?.stdin?.writable || child.killed || state.shuttingDown ||
+        attachedOwner?.child !== child || child.stdin.writableLength > MCP_CONTROL_MAX_BYTES) return false;
+    const line = JSON.stringify(message) + "\n";
+    if (Buffer.byteLength(line) > MCP_CONTROL_MAX_BYTES) return false;
+    child.stdin.write(line);
+    return true;
+  };
+}
 
 /** Current engine child identity for read-only diagnostics. Null while the
  * sidecar is stopped or between crash-recovery generations. */
@@ -1443,6 +1458,10 @@ async function doSpawnEngine(
             attachedManifest = manifest;
             attachedOwner = { child, pid };
           }
+          return;
+        }
+        if (controlValue.type === "engine.macAccess" || controlValue.type === "engine.macRequest") {
+          if (attachedOwner?.child === child) macControl?.(controlValue);
           return;
         }
         if (controlValue.type === "engine.profileStopping") {

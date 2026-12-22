@@ -1,3 +1,4 @@
+import { MacRemoteAccess } from "./mac-remote-access";
 import { ChevronDown, Ellipsis, Server } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 import { Button } from "../../shared/ui/primitives/button";
@@ -71,6 +72,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
     <>
       {engine && (
         <SettingsGroup title="This Mac">
+          <MacRemoteAccess active={surfaceActive} />
           <SettingsRow label="When you quit" hint="Agents can keep working in the background.">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
