@@ -59,7 +59,6 @@ export class RemoteWorkspaceRows {
   private saved: SavedChat[] = [];
   private named = new Map<string, NamedHost>();
   private savedReads = 0;
-  private savedRead = false;
   private rows: readonly RemoteWorkspaceListRow[] | undefined;
 
   constructor(private readonly deps: {
@@ -88,9 +87,9 @@ export class RemoteWorkspaceRows {
     return this.rows ??= this.build();
   }
 
-  /** Whether the computer ever listed its workspaces to this device. Undefined until what is saved here was read. */
-  gaveList(hostId: string): boolean | undefined {
-    return !!this.hosts.get(hostId)?.rows || !!this.namedOf(hostId) || (this.savedRead ? false : undefined);
+  /** Whether the computer ever listed its workspaces to this device. */
+  gaveList(hostId: string): boolean {
+    return !!this.hosts.get(hostId)?.rows || !!this.namedOf(hostId);
   }
 
   /** A host's connection, pairing or grant changed. */
@@ -145,7 +144,6 @@ export class RemoteWorkspaceRows {
     const turn = ++this.savedReads;
     const [chats, names] = await Promise.all([this.deps.saved(), this.deps.names()].map(read => read.catch(() => null)));
     if (turn !== this.savedReads) return;
-    this.savedRead = true;
     this.saved = SavedChatsSchema.safeParse(chats).data?.chats ?? [];
     const pairings = new Map([...this.deps.hosts()].map(host => [host.hostId, host.pairing]));
     this.named = new Map(NamedHostsSchema.safeParse(names).data?.hosts.map(host => [host.hostId, { ...host, pairing: pairings.get(host.hostId) }]));

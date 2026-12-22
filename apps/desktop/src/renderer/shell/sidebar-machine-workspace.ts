@@ -16,8 +16,6 @@ export interface MachineWorkspaceList {
   accountId: string;
   organizationId: string | null;
   rows: readonly MachineRow[];
-  /** A computer is offline that never listed its workspaces to this device. */
-  unlisted: boolean;
   activeKey?: string;
   onOpen(key: string): void;
 }

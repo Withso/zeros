@@ -35,9 +35,9 @@ afterAll(async () => {
   if (cache) await rm(cache, { recursive: true, force: true });
 });
 
-type Options = { connected?: boolean; paired?: boolean; feature?: boolean; project?: boolean };
+type Options = { paired?: boolean; feature?: boolean; project?: boolean };
 /** The whole app over a synthetic main process and control plane: one Local and one Cloud workspace, and one paired computer. */
-async function app({ connected = true, paired = true, feature = true, project = true }: Options = {}): Promise<Page> {
+async function app({ paired = true, feature = true, project = true }: Options = {}): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultNavigationTimeout(120_000);
   const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
@@ -48,12 +48,12 @@ async function app({ connected = true, paired = true, feature = true, project = 
     if (pathname === "/v1/me") return json({ user: { id: ME, email: "me@example.test", displayName: "Me", staffRole: "developer" }, organizations: [], teams: [] });
     return json({ error: { code: "not_found", message: "Not found" } }, 404);
   });
-  await page.addInitScript(({ HOST, ME, ids, connected, paired, feature }) => {
+  await page.addInitScript(({ HOST, ME, ids, paired, feature }) => {
     localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: feature }));
     const calls: { op: string; params?: Record<string, unknown> }[] = [];
     const workspace = (n: number, repositoryId: string, title: string) => ({ workspaceId: ids[n]!, branch: `zeros/${title}`, title, status: "active", repository: { repositoryId, name: repositoryId },
       access: { accessRevision: "r1", owner: { accountId: ME, name: "Me" }, visibility: null } });
-    const hosts = paired ? [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "aa", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {}, connected, state: null,
+    const hosts = paired ? [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "aa", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {}, connected: true, state: null,
       grant: { repositories: { web: ["read", "edit"], tools: ["read"] } }, pairing: "first", organizationId: null }] : [];
     const github: Record<string, string | null> = { web: "acme/web", tools: null };
     const rows = [workspace(1, "web", "boston"), workspace(2, "tools", "lisbon")];
@@ -88,12 +88,11 @@ async function app({ connected = true, paired = true, feature = true, project = 
       Object.assign(hosts[0]!, { expired: true, ...(unconfirmed && { unconfirmed }) });
       for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
     };
-    const connect = () => { Object.assign(hosts[0]!, { connected: true }); for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) }); };
-    Object.assign(window, { calls, expire, connect, __ZEROS_NATIVE__: {
+    Object.assign(window, { calls, expire, __ZEROS_NATIVE__: {
       on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
       invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return structuredClone(answers[op](params)); throw new Error(`${op} is unavailable`); },
     } });
-  }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), connected, paired, feature });
+  }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired, feature });
   await page.goto(`${origin}/app.html`);
   await page.getByText("My workspaces").first().waitFor({ timeout: 60_000 }).catch(async error => { throw new Error(`${String(error).split("\n")[0]} | ${(await page.locator("body").innerText()).slice(0, 400)}`); });
   if (project) await page.evaluate(`(async () => {
@@ -153,17 +152,6 @@ it("shows and opens them for someone with no project on this Mac", async () => {
   try {
     await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click({ timeout: 10_000 });
     await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
-  } finally { await page.close(); }
-}, 60_000);
-
-it("says that a computer which never listed its workspaces is offline, once, where the sidebar's empty text goes", async () => {
-  const text = "Offline. Connect to see its workspaces.", page = await app({ connected: false });
-  try {
-    await page.getByRole("status").filter({ hasText: text }).waitFor({ timeout: 10_000 });
-    expect(await page.getByText(text).count()).toBe(1);
-    await page.evaluate(() => (window as unknown as { connect(): void }).connect());
-    await page.getByText("boston").first().waitFor({ timeout: 10_000 });
-    expect(await page.getByText(text).count()).toBe(0);
   } finally { await page.close(); }
 }, 60_000);
 
