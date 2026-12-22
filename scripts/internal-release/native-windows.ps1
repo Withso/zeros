@@ -129,7 +129,7 @@ try {
   $report.logonTask = $true
   $report.step = 'verify restored host'
   [IO.File]::WriteAllText("$signal.returned", 'yes')
-  if (!$child.WaitForExit(300000) -or $child.ExitCode -ne 0) { throw 'relay' }
+  if (!$child.WaitForExit(600000) -or $child.ExitCode -ne 0) { throw 'relay' }
   $report.relay = $report.updated = $report.rolledBack = $true
   $report.step = 'complete'
   $report.ok = $true

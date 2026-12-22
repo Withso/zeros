@@ -297,6 +297,8 @@ export async function serveLocal(profile, program, work = () => {}, { crash = fa
   const owner = start(program, profile.args("start"), profile.env);
   check(await bounded(Promise.race([owner.seen("Local profile service ready"), owner.exit.then(() => false)]), "engine deadline"), "the engine did not start");
   const desktop = start(program, profile.args("attach"), profile.env, undefined, true);
+  // A case that kills the engine can end this process before it reads the answer below.
+  desktop.child.stdin.on("error", () => {});
   desktop.child.stdin.write(JSON.stringify({ type: "host.mcpVault", data: {} }) + "\n");
   const token = await bounded(new Promise(found => createInterface({ input: desktop.child.stdio[3] }).on("line", line => {
     const message = JSON.parse(line);
