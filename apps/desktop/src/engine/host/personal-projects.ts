@@ -30,10 +30,8 @@ function owner(db: Database.Database, deviceKey: string | null) {
   return { machineId, ownerId };
 }
 
-// A checkout brought by a controller has its own approval and withdrawal rules.
 function projects(db: Database.Database, selected: RemoteGrant["repositories"]) {
   const ids = db.prepare(`SELECT repository_id FROM host_repositories r WHERE retired_at IS NULL
-    AND NOT EXISTS (SELECT 1 FROM host_repository_preparations p WHERE p.repository_id = r.repository_id)
     AND NOT EXISTS (SELECT 1 FROM host_repository_projects p WHERE p.repository_id = r.repository_id)
     ORDER BY repository_id`).pluck().all() as string[];
   return ids.filter(id => !Object.hasOwn(selected, id));
@@ -55,13 +53,13 @@ function saved(db: Database.Database, grant: RemoteGrant, deviceKey: string | nu
   return allowed(grant, caps) ? caps : null;
 }
 
-export function personalAccess(db: Database.Database, grant: RemoteGrant, deviceKey: string): RemoteGrant["repositories"] {
+export function personalAccess(db: Database.Database, grant: RemoteGrant, deviceKey: string) {
   try {
     const caps = saved(db, grant, deviceKey);
-    return caps ? Object.fromEntries(projects(db, grant.repositories).map(id => [id, caps])) : {};
+    return caps && { capabilities: caps, repositories: Object.fromEntries(projects(db, grant.repositories).map(id => [id, caps])) };
   } catch {
     // A missing or unreadable choice never broadens a device's own pairing.
-    return {};
+    return null;
   }
 }
 

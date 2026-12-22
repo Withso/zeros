@@ -1,5 +1,5 @@
 import { HostAdminChannel } from "../admin-channel";
-import { runHostCli } from "../cli";
+import { runDeviceCli, runHostCli } from "../cli";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, type KeyObject } from "node:crypto";
 import * as fs from "node:fs";
@@ -810,7 +810,22 @@ describe("a personal machine", () => {
     controllers.regrant(id, { repositories: { web: ALL, private: ["read", "create-workspace"] } });
     expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read", "create-workspace"], notes: ["read", "edit"] });
     expect(await command([])).toBe(0);
+    const checkLists = async (enabled: boolean) => {
+      for (const [cli, args] of [[runDeviceCli, ["devices"]], [runHostCli, ["grants", "list"]]] as const) {
+        let list = "";
+        const io = { out: (line: string) => { list = line; }, err: () => {} };
+        expect(await cli([...args, "--profile", host.dir], { io })).toBe(0);
+        expect(list.split("\n").find(line => line.startsWith(id))?.includes("all personal projects, now and later (read, edit)")).toBe(enabled);
+        expect(await cli([...args, "--profile", host.dir, "--json"], { io })).toBe(0);
+        const grants = JSON.parse(list).grants;
+        expect(grants.find((g: { controllerId: string }) => g.controllerId === id).allPersonalProjects)
+          .toEqual(enabled ? ["read", "edit"] : undefined);
+        expect(grants.filter((g: { allPersonalProjects?: unknown }) => g.allPersonalProjects)).toHaveLength(enabled ? 1 : 0);
+      }
+    };
+    await checkLists(true);
     expect(await command(["--selected"])).toBe(0);
+    await checkLists(false);
     expect(controllers.grant(id)?.repositories).toEqual({ web: ALL, private: ["read", "create-workspace"] });
     expect(await command(enable, "yes")).toBe(0);
     controllers.regrant(id, { repositories: { web: ["read"] } });
