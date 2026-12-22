@@ -377,6 +377,7 @@
         "scripts/smoke-profile-recovery.mjs",
         "scripts/smoke-profile-mounts.mjs",
         "scripts/profile-recovery-fixtures.mjs",
+        "scripts/compare-engine-profiles.mjs",
         "scripts/verify-macos-release-artifacts.mjs",
         "scripts/compute-version.mjs",
         "scripts/stage-claude-cli.mjs",
