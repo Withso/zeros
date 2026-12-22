@@ -55,6 +55,12 @@ export async function releaseMacRoom({ data, profileKey, accountId, request, sig
   } finally { ledger.close(); }
 }
 
+/** Tells `zeros host invite` that this Mac isn't reachable yet while nothing serves. The result takes that back. */
+export function listUnreachableMac({ data, profileKey, accountId }: Pick<Options, "data" | "profileKey" | "accountId">) {
+  const ledger = openMacLedger(data, accountId, profileKey);
+  try { return registerMacHost(data, ledger.identity, "other"); } finally { ledger.close(); }
+}
+
 export async function startMacServing(options: Options, connect = openMacConnector) {
   const { data, signal, accountId, base, origin, ports } = options;
   signal.throwIfAborted();
@@ -68,6 +74,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
   let cleanup: (() => void) | undefined;
   let unregister: (() => void) | undefined;
   let closed = false;
+  let reachableSince: number | undefined;
   const close = async () => {
     closed = true;
     try { unregister?.(); }
@@ -167,6 +174,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
         await channel.start();
         if (!current()) return false;
         unregister = registerMacHost(data, identity);
+        reachableSince = performance.now();
         settle(null);
         return true;
       },
@@ -183,7 +191,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
       settle(null);
       await close();
     });
-    return { ready, ended, outcome, refresh: () => host?.refresh() };
+    return { ready, ended, outcome, reachableSince: () => reachableSince, refresh: () => host?.refresh() };
   } catch (error) {
     await close();
     throw error;

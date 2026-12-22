@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { listProjects } from "../db/projects";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
-import { releaseMacRoom, startMacServing } from "./mac-serving";
+import { listUnreachableMac, releaseMacRoom, startMacServing } from "./mac-serving";
 import { MacWorkspaces } from "./mac-workspaces";
 import { CredentialTripwire } from "./credential-tripwire";
+import { RelayRetry } from "./relay-retry";
 
 const configuration = z.strictObject({
   account: z.uuid(), origin: z.string().regex(/^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/),
@@ -20,9 +21,15 @@ type Session = Awaited<ReturnType<typeof startMacServing>>;
 type Receipt = z.infer<typeof result>;
 /** Less than the app waits for the switch, which a removal still running holds back. */
 const RELEASE_MS = 10_000;
+/** A connector that ends sooner after it came online waits longer each time. */
+const STEADY_MS = 60_000;
+const sameProfile = (a: Configuration, b: Configuration) => a.account === b.account && a.base === b.base && a.origin === b.origin;
 
 export class MacAccess {
   private running?: { abort: AbortController; config: Configuration; serving: Promise<Session> };
+  /** What was switched on, from its first start until somebody ends it. */
+  private kept?: { config: Configuration; retry: RelayRetry; timer?: NodeJS.Timeout };
+  private unlist?: () => void;
   private last?: Configuration;
   private releasing?: { abort: AbortController; done: Promise<void> };
   private turn = 0;
@@ -30,7 +37,8 @@ export class MacAccess {
   private readonly requests = new Map<string, (reply: Receipt) => void>();
 
   constructor(private readonly profile: { data: string; profileKey: Buffer; ports: LocalEnginePorts },
-    private readonly start = startMacServing, private readonly release = releaseMacRoom) {}
+    private readonly start = startMacServing, private readonly release = releaseMacRoom,
+    private readonly list = listUnreachableMac) {}
 
   get active() { return !!this.running && !this.running.abort.signal.aborted; }
 
@@ -56,7 +64,8 @@ export class MacAccess {
     });
   }
 
-  async configure(config: Configuration, write: Write): Promise<Session> {
+  /** Without a session while a connector that ended by itself is not back yet. */
+  async configure(config: Configuration, write: Write): Promise<Session | undefined> {
     if (this.releasing) {
       // A removal still on its way could take the room reserved now.
       const { turn } = this;
@@ -66,36 +75,67 @@ export class MacAccess {
     this.last = config;
     const existing = this.running;
     if (existing) {
-      if (config.account !== existing.config.account || config.base !== existing.config.base || config.origin !== existing.config.origin)
-        throw new Error("Another profile is serving");
+      if (!sameProfile(config, existing.config)) throw new Error("Another profile is serving");
       this.write = write;
       existing.config.selection = config.selection;
-      const host = await existing.serving;
-      await host.ready;
-      existing.abort.signal.throwIfAborted();
-      host.refresh();
-      return host;
+      try {
+        const host = await existing.serving;
+        await host.ready;
+        existing.abort.signal.throwIfAborted();
+        host.refresh();
+        return host;
+      } catch (error) {
+        if (this.kept?.config !== existing.config) throw error;
+        return undefined;
+      }
     }
-    const abort = new AbortController();
+    if (this.kept && sameProfile(config, this.kept.config)) {
+      this.write = write;
+      this.kept.config.selection = config.selection;
+      return undefined;
+    }
+    this.forget();
     this.write = write;
-    const selected = { ...config };
+    return this.serve({ ...config });
+  }
+
+  private async serve(config: Configuration): Promise<Session> {
+    const abort = new AbortController();
     const serving = Promise.resolve().then(() => this.start({
       ...this.profile, signal: abort.signal, accountId: config.account, base: config.base, origin: config.origin,
-      projects: () => selected.selection === "all" ? "all" : new Set(selected.selection),
+      projects: () => config.selection === "all" ? "all" : new Set(config.selection),
       request: (path, body) => this.request(path, body),
     }));
-    const own = this.running = { config: selected, abort, serving };
-    const ended = () => {
+    const own = this.running = { config, abort, serving };
+    const ended = (since?: number) => {
       if (this.running === own) this.running = undefined;
+      if (abort.signal.aborted) return;
       abort.abort();
+      if (this.kept?.config === config) this.again(since !== undefined && performance.now() - since >= STEADY_MS);
     };
     try {
       const host = await serving;
-      void host.ended.then(ended, ended);
+      const over = () => ended(host.reachableSince());
+      void host.ended.then(over, over);
       await host.ready;
       abort.signal.throwIfAborted();
+      if (this.kept?.config !== config) this.kept = { config, retry: new RelayRetry() };
       return host;
     } catch (error) { ended(); throw error; }
+  }
+
+  private again(steady: boolean) {
+    const kept = this.kept!;
+    try { this.unlist = this.list({ ...this.profile, accountId: kept.config.account }); } catch { /* Only the invite command's words depend on it. */ }
+    kept.timer = setTimeout(() => { void this.serve(kept.config).catch(() => undefined); }, kept.retry.next({ kind: steady ? "connected" : "failed" }));
+  }
+
+  private forget() {
+    clearTimeout(this.kept?.timer);
+    this.kept = undefined;
+    const { unlist } = this;
+    this.unlist = undefined;
+    try { unlist?.(); } catch { /* It names a profile that no longer runs. */ }
   }
 
   /** The profile closes: the room stays this Mac's. */
@@ -117,10 +157,14 @@ export class MacAccess {
   private async end() {
     ++this.turn;
     const current = this.running;
+    this.forget();
     if (!current) return;
     current.abort.abort();
     for (const finish of this.requests.values()) finish({ status: 503, data: null });
-    try { await (await current.serving).ended; }
+    try {
+      const host = await current.serving.catch(() => undefined);
+      await host?.ended;
+    }
     finally { if (current === this.running) this.running = undefined; }
   }
 

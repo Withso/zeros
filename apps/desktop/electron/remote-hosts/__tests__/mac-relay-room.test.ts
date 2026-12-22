@@ -361,6 +361,27 @@ it("goes on trying while Zeros doesn't say whose Mac it is", { timeout: 60_000 }
   expect([tries, m.workers.size, runningMacHosts().length]).toEqual([2, 1, 1]);
 });
 
+it.each(["while connected", "before it is ready"])("brings this Mac and a paired device back by themselves when the connector's process is killed %s", { timeout: 60_000 }, async when => {
+  const { m, device } = await paired();
+  const kill = () => { for (const worker of m.workers) worker.kill("SIGKILL"); };
+  const invite = async () => {
+    const said: string[] = [];
+    expect(await inviteMachine(["--app"], { out: line => said.push(line), err: line => said.push(line), prompt: async () => "" })).toBe(1);
+    return said;
+  };
+  kill();
+  await vi.waitFor(() => expect(m.workers.size).toBe(0));
+  await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 10_000 });
+  expect(await invite()).toEqual([MAC_REFUSALS.other]);
+  if (when === "before it is ready") {
+    await vi.waitFor(() => expect(m.workers.size).toBe(1), { timeout: 5_000, interval: 1 });
+    kill();
+  }
+  await vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 40_000 });
+  expect(runningMacHosts()).toHaveLength(1);
+  expect([m.asked, m.outcomes]).toEqual([["machines", "reserve", "ticket"], [null]]);
+});
+
 /** A chat of this Mac's own, with what its agent says in it. */
 function ownChat() {
   const repoRoot = folder("mrepo-"), path = folder("mspace-"), id = "ws_123abc-notes", chatId = "chat-notes", workspaceId = randomUUID();
