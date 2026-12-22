@@ -29,7 +29,7 @@ async function ended(watched) {
   }, wait).toBe(false);
 }
 
-export async function scriptCases({ host, cwd, read, change, dest, first, other, relay, running, mark, cleanup }) {
+export async function scriptCases({ host, cwd, read, change, dest, first, other, relay, running, mark, cleanup, attempt, step }) {
   const write = (name, value) => writeFileSync(join(cwd, name), value, { flag: "wx" });
   write(windows ? "check-script.cmd" : "check-script.sh", windows
     ? '@echo off\r\n"' + host.node.replaceAll("%", "%%") + '" child.cjs %1\r\n'
@@ -65,23 +65,26 @@ setTimeout(() => process.exit(1), 180000);
     expect(owned.find(row => row.pid === leaf)?.parent).toBe(parent);
     return { operationId, watched: tree(owned, parent) };
   };
-  for (const action of ["setup", "run"]) {
+  for (const action of ["setup", "run"]) await attempt(action, async () => {
     const { operationId, watched } = await start(first, action);
     const params = action === "setup" ? { operationId } : { operationId, actionId: "run" };
     expect(await change(action === "setup" ? "workspace.stopSetup" : "workspace.stopRun", params)).toEqual({ operationId, stopped: true });
     await ended(watched);
     mark(action);
-  }
+  });
   const status = async () => (await read("workspace.runInfo")).actions.find(a => a.actionId === "run")?.latest;
-  await other.read("workspace.list");
-  const removed = await start(other, "run");
-  expect(await running.admin("revoke", { controllerId: other.controllerId })).toMatchObject({ revoked: true });
-  await ended(removed.watched);
-  await expect.poll(status, wait).toEqual({ operationId: removed.operationId, state: "stopped", mayStop: false });
-  expect((await other.read("workspace.runInfo", dest)).ok).toBe(false);
-  other.close();
-  mark("accessLost");
+  await attempt("accessLost", async () => {
+    await other.read("workspace.list");
+    const removed = await start(other, "run");
+    expect(await running.admin("revoke", { controllerId: other.controllerId })).toMatchObject({ revoked: true });
+    await ended(removed.watched);
+    await expect.poll(status, wait).toEqual({ operationId: removed.operationId, state: "stopped", mayStop: false });
+    expect((await other.read("workspace.runInfo", dest)).ok).toBe(false);
+    other.close();
+    mark("accessLost");
+  });
 
+  step("hostKilled");
   const last = await start(first, "run");
   const owned = tree(processRows(), running.pid);
   expect(owned.some(row => row.pid === running.pid)).toBe(true);
