@@ -191,9 +191,9 @@ describe("an enrolled host", () => {
     host.plane.publish({ members: [host.arun, { ...host.priya, trusted: false }] });
     await answered(host);
     const theirs = await workspaceOf(host, host.people.priya), mine = await workspaceOf(host, host.people.arun);
-    const opened: string[] = [];
+    const opened: string[] = [], stillAllowed: Array<() => boolean> = [];
     host.port.terminal = async (native, _repository, _scope, _command, authorized) => {
-      if (authorized()) opened.push(native);
+      if (authorized()) { opened.push(native); stillAllowed.push(authorized); }
       return { terminalId: randomUUID() };
     };
     const open = (principal: RemotePrincipal, id: string) => run(host, principal, "PTY_CREATE", workspaceDestination(id), { cols: 80, rows: 24 });
@@ -204,6 +204,10 @@ describe("an enrolled host", () => {
     expect(await open(host.people.priya, theirs)).toMatchObject({ ok: true });
     expect(await open(host.people.priya, mine)).toEqual({ ok: false, reason: "unknown-workspace" });
     expect(opened).toHaveLength(2);
+    // What an open terminal asks before each write and read, and every second between.
+    expect(stillAllowed.map(ask => ask())).toEqual([true, true]);
+    host.plane.publish({ members: [host.arun] });
+    await vi.waitFor(() => expect(stillAllowed.map(ask => ask())).toEqual([true, false]), { timeout: 2_000, interval: 10 });
   });
 
   it("follows a new signing key, and after a restart still knows which it follows", async () => {
