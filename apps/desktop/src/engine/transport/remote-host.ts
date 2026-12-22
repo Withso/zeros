@@ -39,6 +39,7 @@ import {
 import {
   MAX_REMOTE_INTRODUCTION_BYTES,
   REMOTE_DEVICE_KEY_VERSIONS,
+  REMOTE_EMPTY_GRANT_VERSION,
   REMOTE_INTRODUCTION_TIMEOUT_MS,
   REMOTE_PAIRING_TTL_MS,
   type RemoteAccessEnded,
@@ -69,8 +70,11 @@ export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 /** Remote protocol versions this host speaks. */
 export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
 
-/** What a session may negotiate with `session.capabilities` on this host; `relay-recovery` only with a Relay that issues recovery passes. */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding"]);
+/**
+ * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
+ * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
+ */
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -240,7 +244,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "mayPrepareRepositories">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -345,6 +349,8 @@ type Session = {
   transcriptBinding?: boolean;
   /** Negotiated `relay-recovery`: it may read its controller's recovery pass. */
   relayRecovery?: boolean;
+  /** Negotiated `repository-preparation`. */
+  repositoryPreparation?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -676,14 +682,17 @@ export class RemoteHostTransport {
         const current = existing.revokedAt === undefined ? this.deps.authority.grant(existing.controllerId) : undefined;
         const standing = current && current.controllerId === existing.controllerId &&
           remoteGrantStanding(current, principalOf(current), this.now()).ok;
-        const verdict = current && standing
+        const verdict = current && standing && (handle.takesEmptyGrant || Object.keys(current.repositories).length)
           ? { kind: "approved" as const, controllerId: current.controllerId, grant: grantSummary(current) }
           : { kind: "refused" as const };
         endWith(handle.offer(pairingId, this.now() + REMOTE_PAIRING_TTL_MS), handle.verdict(pairingId, verdict));
         return null;
       }
       const opened = admission.pairings.open(
-        { controllerKey: handle.controllerKey, controllerName: handle.controllerName, comparisonCode: id => handle.comparisonCode(id) },
+        {
+          controllerKey: handle.controllerKey, controllerName: handle.controllerName, takesEmptyGrant: handle.takesEmptyGrant,
+          comparisonCode: id => handle.comparisonCode(id),
+        },
         (final: PairingFinal) => {
           if (socket.destroyed) return;
           endWith(handle.verdict(opened.ok ? opened.pairingId : "", final));
@@ -728,6 +737,11 @@ export class RemoteHostTransport {
     }
     const grant = this.deps.authority.grant(admitted.controllerId);
     const principal = grant && principalOf(grant);
+    // Approval refuses such a pairing, so only a device put back on an older version gets here.
+    if (grant && admitted.version < REMOTE_EMPTY_GRANT_VERSION && !Object.keys(grant.repositories).length) {
+      endWith(admitted.accessEnded("grant-changed"));
+      return null;
+    }
     if (!grant || !principal || !remoteGrantStanding(grant, principal, this.now()).ok) {
       endWith(admitted.accessEnded("expired"));
       return null;
@@ -884,18 +898,18 @@ export class RemoteHostTransport {
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate": {
-        const refused = operationForSession(request.request, session.agentSessions);
+        const refused = operationForSession(request.request, session.agentSessions, session.repositoryPreparation);
         return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
           session.principal, request.request, request.params, request.expectedBindingGeneration,
         );
       }
       case "status": {
-        const refused = operationForSession(request.request, session.agentSessions);
+        const refused = operationForSession(request.request, session.agentSessions, session.repositoryPreparation);
         return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
       }
       case "read": {
         if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
-        const refused = operationForSession(request.request, session.agentSessions);
+        const refused = operationForSession(request.request, session.agentSessions, session.repositoryPreparation);
         if (request.includeTranscriptBinding && !session.transcriptBinding)
           return Promise.resolve({ ok: false, reason: "not-available" });
         return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding)
@@ -994,11 +1008,14 @@ export class RemoteHostTransport {
     session.negotiated = true;
     const { admission } = this.deps;
     const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
-    const implemented = (this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES).filter(name => name !== "relay-recovery" || recovers);
+    const implemented = (this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES)
+      .filter(name => name !== "relay-recovery" || recovers)
+      .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
     session.agentSessions = accepted.includes("agent-sessions");
     session.transcriptBinding = accepted.includes("transcript-binding");
     session.relayRecovery = accepted.includes("relay-recovery");
+    session.repositoryPreparation = accepted.includes("repository-preparation");
     return { ok: true, result: { accepted } };
   }
 

@@ -5,7 +5,6 @@ import { REMOTE_PROTOCOL } from "@zeros/protocol/remote-host";
 import {
   MAX_REMOTE_INTRODUCTION_BYTES,
   REMOTE_CHALLENGE_TTL_MS,
-  REMOTE_DEVICE_KEY_VERSIONS,
   REMOTE_REFUSAL_FALLBACK_TEXT,
   remoteComparisonCode,
   signRemoteAdmission,
@@ -514,7 +513,7 @@ describe("remote host transport: structured refusals by negotiated version", () 
     const h = await device();
     const owner = await paired(h);
     const reader = await paired(h);
-    const v3 = await live(h, owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const v3 = await live(h, owner, [2, 3]);
     const v2 = await live(h, reader, [2]);
     expect(v3.challenge.version).toBe(3);
     expect(v2.challenge.version).toBe(2);
@@ -603,7 +602,7 @@ describe("remote host transport: structured refusals by negotiated version", () 
     const h = await device();
     const owner = await paired(h);
     const reader = await paired(h);
-    const v3 = await live(h, owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const v3 = await live(h, owner, [2, 3]);
     const v2 = await live(h, reader, [2]);
     const turn = await startTurn(v3.client, principalOf(owner.controllerId), "web");
     h.port.finish(turn.turnId);
@@ -654,7 +653,7 @@ describe("remote host transport: structured refusals by negotiated version", () 
       const found = snapshot.result.transcripts.find(window => window.chatId === turn.chatId)!;
       return { entries: found.entries, hasOlder: found.hasOlder };
     };
-    const snapshotV3 = await snapshotWindow(owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const snapshotV3 = await snapshotWindow(owner, [2, 3]);
     const snapshotV2 = await snapshotWindow(reader, [2]);
     expectWithinCap(snapshotV3, snapshotV2);
 

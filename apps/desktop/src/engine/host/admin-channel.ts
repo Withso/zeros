@@ -84,7 +84,7 @@ export type HostAdminResult =
 
 export type HostAdminRefusal =
   | "unknown-controller" | "invalid-request" | "failed"
-  | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant"
+  | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant" | "outdated-controller"
   | "unknown-repository" | "repository-refused" | "not-available" | "pairing-refused";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
