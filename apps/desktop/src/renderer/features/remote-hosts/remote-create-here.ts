@@ -53,6 +53,19 @@ export const retainCreateAccount = (account: string) => creates.retainAccount(ac
 /** Undefined: not known. Null: nobody's but the person's own. */
 export const machineOwner = ({ hostId }: { hostId: string }) => activeRemoteHostBridge()?.host(hostId)?.organizationId;
 
+let listed: { account: string; hosts: ReadonlySet<string> } | null = null;
+/**
+ * What main lists for the signed-in account; null while it lists nothing. A
+ * computer this account had, and has no more, was forgotten. One that another
+ * account doesn't have says nothing: its text waits for whoever wrote it.
+ */
+export function forgetTyped(account: string | null, hosts: readonly { hostId: string }[] | null): void {
+  const before = listed;
+  listed = account && hosts ? { account, hosts: new Set(hosts.map(host => host.hostId)) } : null;
+  if (!before || before.account !== listed?.account) return;
+  for (const hostId of before.hosts) if (!listed.hosts.has(hostId)) createDrafts.forget(before.account, hostId);
+}
+
 let last: string | null = null;
 /** The computer Create was last used for, by its pairing, until the window closes. */
 export const lastCreateMachine = () => last;
@@ -66,12 +79,14 @@ const picks = new Map<string, CreatePicks & { hostId: string }>();
 export const createPicks = (pairing: string): CreatePicks => picks.get(pairing) ?? {};
 export const pickForCreate = ({ hostId, pairing }: { hostId: string; pairing: string }, change: CreatePicks) => { picks.set(pairing, { ...picks.get(pairing), ...change, hostId }); };
 
+/** Its own words: Zeros' title service never gets a message for another computer. The computer names the workspace after it. */
+const titleOf = (text: string) => fallbackChatTitle(text)?.slice(0, REMOTE_TITLE_MAX_LENGTH);
+
 export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<First, "text"> & { agentId: RemoteAgentProvider; baseBranch?: string }): void {
   const bridge = activeRemoteHostBridge();
   if (!bridge) return;
   const { hostId, repositoryId } = scope, text = createDrafts.get(scope)?.text ?? "";
-  // Named from its own words: Zeros' title service never gets a message for another computer. The computer names the workspace after it.
-  const title = fallbackChatTitle(text)?.slice(0, REMOTE_TITLE_MAX_LENGTH);
+  const title = titleOf(text);
   const flow = creates.begin(scope, crypto.randomUUID(), bridge, {
     hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", agentId, ...(title && { title }), ...(baseBranch && { baseBranch }),
   });
@@ -136,12 +151,14 @@ onRemoteRouterChange(() => {
 });
 
 export const checkCreate = (flow: RemoteCreateFlow) => void settle(flow, flow.recover(), false);
-export function retryCreate(flow: RemoteCreateFlow): void {
+/** `chosen`: what is on screen now, for a chat that was refused. */
+export function retryCreate(flow: RemoteCreateFlow, chosen?: { agentId: RemoteAgentProvider; choice: Partial<RemoteChatChoice>; hold: boolean }): void {
   const first = firsts.get(flow)!;
   first.text = createDrafts.get(first.scope)?.text ?? "";
+  if (chosen) Object.assign(first, { choice: chosen.choice, hold: chosen.hold });
   const { steps } = flow.snapshot();
   const step = (["workspace", "chat"] as const).find(name => steps[name].status === "uncertain");
-  void settle(flow, step ? flow.retryStep(step) : flow.again());
+  void settle(flow, step ? flow.retryStep(step) : flow.again({ title: titleOf(first.text), ...(chosen && { agentId: chosen.agentId }) }));
 }
 /** The person looked, and goes on without it. */
 export function dropCreate(flow: RemoteCreateFlow): void {
@@ -174,11 +191,12 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
     } catch { /* It waits in the chat's message box instead. */ }
     if (!saved) bridge.queues.drafts.set(chatKey, text);
   }
-  if (createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
   const here = shown === remoteDraftKey(scope);
+  // Create holds its text until the workspace takes its place.
+  if (here) await openRemoteWorkspace(chatKey).catch(() => false);
+  if (createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
   creates.abandon(scope);
   toast.dismiss(toastOf(flow));
   changed();
-  if (here) return void openRemoteWorkspace(chatKey);
-  toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(chatKey) } });
+  if (!here) toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(chatKey) } });
 }

@@ -87,19 +87,9 @@ export class RemoteCreateDrafts {
     if (this.drafts.delete(remoteDraftKey(scope))) this.emit();
   }
 
-  /** Only this account's drafts stay; the others leave memory. */
-  retainAccount(account: string): void {
-    this.removeWhere(scope => scope.account !== account);
-  }
-
-  /** A forgotten Mac takes its drafts with it, for every account. */
-  forgetHost(hostId: string): void {
-    this.removeWhere(scope => scope.hostId === hostId);
-  }
-
-  /** Drafts for a Mac no longer paired leave memory: Forget, or main no longer lists it. */
-  retainHosts(hostIds: ReadonlySet<string>): void {
-    this.removeWhere(scope => !hostIds.has(scope.hostId));
+  /** A forgotten Mac takes the drafts of the account that forgot it with it. */
+  forget(account: string, hostId: string): void {
+    this.removeWhere(scope => scope.account === account && scope.hostId === hostId);
   }
 
   clear(): void {

@@ -15,7 +15,8 @@ import {
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
-import { createDrafts, retainCreates } from "./remote-create-here";
+import { myUserId } from "../../platform/team-sharing-state";
+import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces } from "./open-remote-workspace";
@@ -138,7 +139,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     bridge.apply(message);
     // Forgetting a computer, or losing one workspace on it, takes what it sent out of the window.
     if (message.kind === "hosts") {
-      if (message.enabled) createDrafts.retainHosts(new Set(message.hosts.map(host => host.hostId)));
+      forgetTyped(myUserId(), message.enabled ? message.hosts : null);
       forgetRemoteWorkspaces(({ hostId }) => bridge.host(hostId) !== undefined);
       hideExpiredRemoteWorkspaces(bridge);
       void confirmRemoteWorkspaces(bridge);

@@ -11,6 +11,7 @@ import {
 
 import { cn } from "../../shared/ui/cn";
 import {
+  SplitButton,
   Tooltip,
   splitButtonClasses,
 } from "@/renderer/shared/ui/primitives";
@@ -118,6 +119,11 @@ const CREATE_PR_SHORTCUT: readonly SurfaceGitShortcut[] = ["create-pr"];
 export function CreatePrButton(props: CreatePrButtonProps) {
   const { remoteUrl } = useRepositoryRemote(props.workspace.repoRoot, props.originUrl, props.active);
   return isGithubDotComRemote(remoteUrl) ? <GithubCreatePrButton {...props} originUrl={remoteUrl} /> : null;
+}
+
+/** Create PR in a workspace that can't open one: the same control, explaining why. */
+export function UnavailableCreatePrButton({ reason }: { reason: string }) {
+  return <SplitButton menuLabel="More PR options" menu={null} onClick={() => {}} disabledReason={reason}><GitPullRequestCreate /><span>Create PR</span></SplitButton>;
 }
 
 function GithubCreatePrButton({

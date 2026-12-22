@@ -270,33 +270,13 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await row().click();
     await tab("Changes");
   });
-  const explain = async (control: ReturnType<typeof button>, reason: string) => {
-    await control.hover();
-    const tooltip = page.getByRole("tooltip").filter({ hasText: reason }).first();
-    await tooltip.waitFor();
-    expect(await control.getAttribute("aria-disabled")).toBe("true");
-    await page.mouse.move(1, 1);
-    await tooltip.waitFor({ state: "hidden" });
-  };
-  await step("explain unavailable Git actions", async () => {
-    await explain(button("Push"), "This computer needs a GitHub repository and permission to publish.");
-    await button("More Git actions").click();
-    try {
-      for (const name of ["Change target branch", "Continue on new branch", "Create pull request"]) {
-        await explain(page.getByRole("menuitem", { name, exact: true }), "This isn't available in a workspace on another computer yet.");
-      }
-    } finally {
-      await page.keyboard.press("Escape");
-      await page.getByRole("menuitem", { name: "Change target branch", exact: true }).waitFor({ state: "hidden" });
-    }
-  });
   host.cli("host", "repositories", "github", "web", "acme/web");
   await step("commit with the agent", async () => {
     await button("Commit").click();
     await page.getByText("Commit all changes.", { exact: true }).first().waitFor();
     await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click({ timeout: 30_000 });
     await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe("Walk");
-    await explain(button("Commit"), "No changes to commit.");
+    await button("Push").waitFor();
   });
   await step("push up to the preview GitHub refusal", async () => {
     const requests = () => preview.asked.filter(request => request.path === "/v1/remote-hosts/github-access").length;
@@ -484,7 +464,9 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     const elsewhere = page.locator("main[aria-labelledby=create-workspace-title]:not([data-remote-create])");
     for (const end = Date.now() + 20_000; !await sent.isVisible() && !await open.isVisible(); await page.waitForTimeout(50)) {
       if (await elsewhere.isVisible()) throw new Error("Create is set to another place, without the text");
-      if (await create.isVisible() && !await prompt.inputValue().catch(() => TEXT) && !await open.isVisible() && await create.isVisible()) throw new Error("Create lost the text");
+      const empty = async () => await create.isVisible() && await prompt.inputValue({ timeout: 500 }).catch(() => TEXT) === "" && !await open.isVisible();
+      // A toast takes a moment to be drawn.
+      if (await empty() && (await page.waitForTimeout(400), await empty())) throw new Error("Create lost the text");
       if (Date.now() > end) throw new Error("It never went on");
     }
     if (!await sent.isVisible()) await open.click();

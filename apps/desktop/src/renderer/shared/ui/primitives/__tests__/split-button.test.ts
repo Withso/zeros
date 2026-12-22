@@ -79,7 +79,7 @@ describe("splitButtonClasses", () => {
     const set = classSet(splitButtonClasses("secondary").chevron);
     expect(set).toContain("text-fg3");
     expect(set).toContain("data-[state=open]:text-fg2");
-    expect([...set].some((cls) => cls.includes("opacity-50") && !cls.startsWith("disabled:"))).toBe(false);
+    expect([...set].some((cls) => cls.includes("opacity-50") && !/^(aria-)?disabled:/.test(cls))).toBe(false);
   });
 
   it("never paints a focus fill that reads as hover", () => {
