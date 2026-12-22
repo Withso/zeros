@@ -95,6 +95,22 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("engine startup readiness", () => {
+  it("leaves the Mac host unloaded until the attached desktop explicitly asks, and ignores a detached window", () => {
+    const engine = fixture(), remote = vi.fn(), write = vi.fn(), ports = {};
+    Object.assign(engine, { independent: true, running: true, localOrchestration: { ports },
+      mcpHost: { reset: vi.fn(), accept: () => false }, vaultConfirmation: { accept: () => false, close: vi.fn() } });
+    engine.local.replaceDesktopAuthority = vi.fn();
+    const controller = engine.desktopEndpoint(remote).attach(write, {});
+    controller.accept(JSON.stringify({ type: "host.githubToken", token: null }));
+    expect(remote).not.toHaveBeenCalled();
+    const request = { type: "host.macAccess", config: { selection: "all" } };
+    controller.accept(JSON.stringify(request));
+    expect(remote).toHaveBeenCalledExactlyOnceWith(request, write, ports);
+    controller.detach();
+    controller.accept(JSON.stringify(request));
+    expect(remote).toHaveBeenCalledOnce();
+  });
+
   it("drops Git secrets on detach while keeping the actor selected against ambient helpers", async () => {
     const engine = fixture();
     Object.assign(engine, { independent: true, running: true, mcpHost: { reset: vi.fn() } });

@@ -2650,7 +2650,7 @@ export class ZerosEngine {
 
   /** Reachable only over the authenticated profile channel, never via a
    * renderer message. The engine and its turns outlive the desktop lease. */
-  desktopEndpoint() {
+  desktopEndpoint(ownMac?: (message: unknown, write: (line: string) => void, ports: LocalEnginePorts) => void) {
     if (!this.independent || !this.running) throw new Error("No independent engine is ready.");
     return {
       port: this.actualPort,
@@ -2690,6 +2690,12 @@ export class ZerosEngine {
         return {
           accept: line => {
             if (this.desktopWrite !== write) return;
+            if (this.running && ownMac && this.localOrchestration && line.startsWith('{"type":"host.mac')) {
+              const message = JSON.parse(line);
+              if (message.type === "host.macAccess" || message.type === "host.macAnswer")
+                ownMac(message, write, this.localOrchestration.ports);
+              return;
+            }
             if (this.running) this.handleHostControlLine(line);
             else this.vaultConfirmation.accept(JSON.parse(line));
           },
