@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { arch, release } from "node:os";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { arch, homedir, release } from "node:os";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -13,6 +13,8 @@ import { argumentsFor, cleanupReserveMs, hardStopMs, runTrials } from "./runner.
 import { assemble, loadSession } from "./session.mjs";
 
 const timeout = 45_000;
+// A made-up home has no Keychain, and macOS then stops the app with a dialog. All three builds run this way.
+const mockKeychain = "--use-mock-keychain";
 const controller = new AbortController();
 const { signal } = controller;
 for (const event of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(event, () => controller.abort());
@@ -91,6 +93,9 @@ function trial(session, program, driver, turn) {
     const local = program.local(environment(join(folder, "home")));
     server = await assets(program.cwd, Number(local.ZEROS_VITE_PORT));
     const repo = join(session, "notes");
+    // The independent engine keeps its key with macOS's own tool, in this account's Keychain.
+    mkdirSync(join(folder, "home", "Library"), { recursive: true, mode: 0o700 });
+    symlinkSync(join(homedir(), "Library", "Keychains"), join(folder, "home", "Library", "Keychains"));
     for (const dir of ["data/electron", "settings", "workspaces"]) mkdirSync(join(folder, dir), { recursive: true, mode: 0o700 });
     copyFileSync(program.template, join(data, "zeros.db"));
     writeFileSync(join(data, "app-settings.json"), JSON.stringify({ engineAfterQuit: "stop" }), { mode: 0o600 });
@@ -100,7 +105,7 @@ function trial(session, program, driver, turn) {
       ...(independent ? { ZEROS_INDEPENDENT_ENGINE: "1" } : {}),
     };
     stage("seed navigation");
-    await execute(program.binPath, [join(here, "seed-window.cjs")], program.cwd,
+    await execute(program.binPath, [join(here, "seed-window.cjs"), mockKeychain], program.cwd,
       { ...env, ZEROS_SPEED_NAVIGATION: JSON.stringify(navigation(repo)) }, signal);
     stage("power and quiet desktop");
     await quiet(signal);
@@ -109,7 +114,7 @@ function trial(session, program, driver, turn) {
     const start = performance.now();
     signal.throwIfAborted();
     launching = driver.electron.launch({ executablePath: program.binPath, cwd: program.cwd,
-      args: [program.cwd, "--zeros-transcript-paint-benchmark"], env, timeout });
+      args: [program.cwd, "--zeros-transcript-paint-benchmark", mockKeychain], env, timeout });
     app = await launching;
     signal.throwIfAborted();
     stage("first window");
