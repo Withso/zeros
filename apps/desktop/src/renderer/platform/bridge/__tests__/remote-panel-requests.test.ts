@@ -374,9 +374,9 @@ describe("Chat", () => {
     const page = await bridgeMessageWindowSnapshot(runtime, chatKey, 2);
     expect(page.messages.map(({ msgId, kind, createdAt, payload }) => ({ msgId, kind, createdAt, ...pick(JSON.parse(payload)) }))).toEqual([
       { msgId: `${prefix}4`, kind: "text", createdAt: 40, id: `${prefix}4`, role: "user", text: "second", turnId: TURN(2) },
-      { msgId: `${prefix}5`, kind: "tool", createdAt: 50, id: `${prefix}5`, status: "completed", turnId: TURN(2),
+      { msgId: `${prefix}5`, kind: "tool", createdAt: 50, id: `${prefix}5`, status: "completed", turnId: `${prefix}4`,
         content: [{ type: "diff", path: "a.ts", oldText: "a", newText: "b" }], updatedAt: 60 },
-      { msgId: `${prefix}7`, kind: "text", createdAt: 70, id: `${prefix}7`, role: "agent", text: "Done.", turnId: TURN(2), updatedAt: 80 },
+      { msgId: `${prefix}7`, kind: "text", createdAt: 70, id: `${prefix}7`, role: "agent", text: "Done.", turnId: `${prefix}4`, updatedAt: 80 },
     ]);
     const older = await bridgeMessageWindowOlder(runtime, chatKey, 50, page.messages[0]!.msgId);
     expect(older.map(({ msgId, payload }) => [msgId, JSON.parse(payload).text])).toEqual([[`${prefix}1`, "first"], [`${prefix}2`, "Hello"]]);

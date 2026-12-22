@@ -583,6 +583,51 @@ describe("the window's stream of a host's content", () => {
     expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false });
   });
 
+  // As after sleep: nothing says it ended, and nothing comes back over it.
+  const dead = async (timeoutMs: number) => {
+    const c = await connected({ timeoutMs });
+    const lost = sessionOf(c.service);
+    c.hold.type = "read";
+    const back = async () => {
+      await until(() => c.hold.held, "the question");
+      c.hold.type = null;
+      c.hold.ids.clear();
+      await until(() => lost.closed && c.service.hosts(OWNER).hosts[0]!.connected && sessionOf(c.service) !== lost, "the new connection");
+      expect(await c.service.read(OWNER, HOST, "workspace.list", undefined, {})).toMatchObject({ ok: true });
+    };
+    return { ...c, lost, back };
+  };
+
+  it("leaves a connection that died without closing once this Mac wakes", async () => {
+    const { service, back } = await dead(150);
+    service.reconnect();
+    await back();
+  });
+
+  it("leaves a connection that died without closing once a request gets no answer", async () => {
+    const { service, back } = await dead(150);
+    expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toMatchObject({ ok: false });
+    await back();
+  });
+
+  it("keeps a connection that something comes back over", async () => {
+    const { h, service, sent, gate } = await connected({ timeoutMs: 150 });
+    const live = sessionOf(service), { turnId } = await startTurn(service);
+    const asked = sent.length;
+    service.reconnect();
+    await until(() => sent.length > asked, "the question");
+    await settle(300);
+    expect(live.closed).toBe(false);
+    // The question itself is lost, but the turn goes on.
+    gate.dropNext = true;
+    service.reconnect();
+    await until(() => !gate.dropNext, "the lost question");
+    h.port.text(turnId, "still here");
+    await settle(300);
+    expect(live.closed).toBe(false);
+    expect(sessionOf(service)).toBe(live);
+  });
+
   it("needs one connection to come back from a lost one, as the window reads what main sends", async () => {
     const { h, c, service, emitted, sent } = await connected();
     const { turnId } = await startTurn(service);

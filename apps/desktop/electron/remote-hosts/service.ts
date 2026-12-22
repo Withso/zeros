@@ -775,6 +775,7 @@ export class RemoteHostsService {
 
   /** From the first try, for every computer the person left connected: when they are admitted, and when this Mac wakes or has its network back. */
   reconnect(): void {
+    for (const session of this.sessions.values()) void session.prove();
     for (const { hostId } of this.current()?.paired() ?? []) this.comeBack(hostId, 0);
   }
 
