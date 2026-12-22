@@ -362,6 +362,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await queue.putUnsent(draft)).toEqual({ ok: true });
       expect(await queue.deliver()).toMatchObject({ ok: false });
       expect(await queue.list()).toEqual([{ ...draft, state: "unsent" }]);
+      // Left here, it would go out on connect.
+      expect(await queue.cancelUnsent(draft.operationId)).toBe(true);
       const restarted = await host.start();
       expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
       expect(await bridge.searchMessages(key, id)).toEqual(found);
@@ -389,6 +391,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await queue.list()).toBeNull();
       expect(await reopened.deliver()).toMatchObject({ ok: false });
       attachment.accessRevision = "v1";
+      expect(await reopened.putUnsent(draft)).toEqual({ ok: true });
       expect(await reopened.list()).toEqual([{ ...draft, state: "unsent" }]);
       expect(await reopened.deliver()).toMatchObject({ ok: true });
       await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(2);
@@ -404,11 +407,22 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
         .toMatchObject({ ok: true, result: { state: "started" } });
       await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(3);
       expect((await prompts())[2].wirePrompt).toContainEqual({ type: "text", text: next });
+      await expect.poll(async () => (await history()).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
+      host.cli("host", "stop");
+      expect(await restarted.exit).toBe(0);
+      await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
+      const offline = { operationId: randomUUID(), text: randomUUID() }, queued = { hostId, workspaceId, chatId };
+      expect(await app.devicePrompts(caller, queued, { do: "save", ...offline })).toMatchObject({ ok: true, result: { prompts: [{ ...offline, state: "unsent" }] } });
+      const again = await host.start();
+      expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
+      await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(4);
+      expect((await prompts())[3].wirePrompt).toContainEqual({ type: "text", text: offline.text });
+      await expect.poll(async () => (await app.devicePrompts(caller, queued, { do: "list" })).result).toMatchObject({ prompts: [], failed: [] });
       app.contentsEnded(caller.contents);
       expect(await reopened.list()).toBeNull();
       expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toMatchObject({ ok: false });
       host.cli("host", "stop");
-      expect(await restarted.exit).toBe(0);
+      expect(await again.exit).toBe(0);
     } finally {
       for (const close of cleanup) close();
       // The host installs its permission plugin in a read-only directory, even for a synthetic ACP process.
