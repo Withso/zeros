@@ -1,6 +1,7 @@
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 
-// Cloud workspaces do not expose browser, preview or port-forwarding surfaces.
+// A loopback address on another computer cannot be opened on this one.
 export function workspacePreviewAvailable(folder: string): boolean {
-  return !isCloudWorkspace(folder);
+  return !isCloudWorkspace(folder) && !isRemoteDestinationValue(folder);
 }

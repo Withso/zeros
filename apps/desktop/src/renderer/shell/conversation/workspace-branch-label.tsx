@@ -1,3 +1,5 @@
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Pencil } from "lucide-react";
 import { gitListBranches, gitRenameBranch, isGitErrorShape, workspaceInspectFolder } from "../../platform/git";
@@ -13,6 +15,11 @@ const detachedReason = "Not on a branch. Check out a branch to rename it.";
 const checkoutCache = new KeyedAsyncCache<string | null>(32);
 
 async function readCheckedOutBranch(folder: string, workspaceId: string): Promise<string | null> {
+  if (isRemoteDestinationValue(folder) || isRemoteDestinationValue(workspaceId)) {
+    const bridge = activeRemoteHostBridge();
+    if (!bridge || folder !== workspaceId) throw new Error("Connect to the other computer first.");
+    return (await bridge.workspace(workspaceId)).branch || null;
+  }
   if (isCloudWorkspace(folder)) {
     const branches = await gitListBranches(workspaceId);
     return branches.find(branch => branch.isCheckedOut)?.name ?? null;
@@ -112,5 +119,5 @@ export async function renameCheckedOutBranch(folder: string, workspaceId: string
   const renamed = await gitRenameBranch({ workspaceId, newName: name, expectedBranch });
   if (renamed) checkoutCache.setData(key, renamed);
   triggerGitRefresh(folder);
-  if (!isCloudWorkspace(folder)) notifyWorkspacesChangedForIds([workspaceId]);
+  if (!isRemoteDestinationValue(folder) && !isCloudWorkspace(folder)) notifyWorkspacesChangedForIds([workspaceId]);
 }

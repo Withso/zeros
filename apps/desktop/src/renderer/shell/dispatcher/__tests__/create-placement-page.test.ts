@@ -7,7 +7,7 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const s = vi.hoisted(() => ({
   unified: true,
   machines: [] as Array<{ name: string; hostId: string; pairing: string; connected: boolean }>,
-  onRunOnMachine: vi.fn(),
+  owners: {} as Record<string, string | null | undefined>,
   cloudFeature: true,
   settings: new Map<string, unknown>(),
   organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } } as { id: string; name: string; isPersonal: boolean; workspaceCapabilities?: { local: boolean; cloud: boolean } },
@@ -32,6 +32,13 @@ const s = vi.hoisted(() => ({
 vi.mock("../../../features/remote-hosts/remote-workspaces-sync", () => ({
   useRemoteMachines: () => s.machines,
   remoteMachines: () => s.machines,
+}));
+vi.mock("../../../platform/team-sharing-state", async (original) => ({ ...(await original<object>()), useMyUserId: () => "me" }));
+vi.mock("../../../features/remote-hosts/remote-create-here", async (original) => ({
+  ...(await original<object>()), machineOwner: ({ hostId }: { hostId: string }) => s.owners[hostId],
+}));
+vi.mock("../remote-create-page", () => ({
+  RemoteCreatePage: (props: { machine: { name: string }; picker: React.ReactNode }) => createElement("main", { "data-remote": props.machine.name }, props.picker),
 }));
 vi.mock("../../../state/cloud-workspace-create", () => ({
   createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args),
@@ -154,6 +161,7 @@ vi.mock("../cloud-create", () => ({
 }));
 
 import { DispatcherPage } from "../dispatcher-modal";
+import { createDrafts, rememberCreateMachine } from "../../../features/remote-hosts/remote-create-here";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
@@ -170,7 +178,7 @@ function render(initialProjectId?: string | null) {
   act(() => {
     root?.render(
       createElement(TooltipProvider, null,
-        createElement(DispatcherPage, { active: true, initialProjectId, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop, onRunOnMachine: s.onRunOnMachine })),
+        createElement(DispatcherPage, { active: true, initialProjectId, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop })),
     );
   });
 }
@@ -195,7 +203,8 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   s.machines = [];
-  s.onRunOnMachine.mockClear();
+  s.owners = {};
+  rememberCreateMachine(null);
   s.unified = true;
   s.cloudFeature = true;
   s.settings.clear();
@@ -233,22 +242,30 @@ afterEach(() => {
 describe("Create placement control", () => {
   it("uses Run on with a machine, without sending the Local draft or choosing an offline namesake", () => {
     const online = { hostId: "host-a", pairing: "pair-a", name: "Studio", connected: true };
-    s.machines = [online, { ...online, hostId: "host-b", pairing: "pair-b", connected: false }];
+    s.machines = [online, { ...online, hostId: "host-b", pairing: "pair-b", connected: false }, { ...online, hostId: "host-c", pairing: "pair-c", name: "Mine" }];
+    s.owners = { "host-a": ORG, "host-b": ORG, "host-c": null };
+    createComposerDrafts.set(localDraft, { text: "Fix the menu", json: null, attachments: [] });
     render();
     expect(control()).toBeNull();
     const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Run on"]');
     expect(trigger?.textContent).toBe("This Mac");
     act(() => { trigger!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-    expect(items.map(item => item.textContent)).toEqual(["This Mac", "Cloud", "Studio", "StudioOffline"]);
+    expect(items.map(item => item.textContent)).toEqual(["This Mac", "Cloud", "Studio", "StudioOffline", "MineIn Personal"]);
+    // Its workspaces would not show under this organization.
+    expect(items[4]!.getAttribute("aria-disabled")).toBe("true");
     expect(items[3]!.getAttribute("aria-disabled")).toBe("true");
     act(() => items[2]!.click());
-    expect(s.onRunOnMachine).toHaveBeenCalledExactlyOnceWith(online);
+    expect(container.querySelector("[data-remote]")?.getAttribute("data-remote")).toBe("Studio");
+    expect(createDrafts.get({ account: "me", hostId: "host-a", repositoryId: null })).toEqual({ text: "Fix the menu" });
+    expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("Fix the menu");
     expect(s.createCloud).not.toHaveBeenCalled();
     expect(s.settings.has("create:placement:v1")).toBe(false);
+    // The computer is gone: Create is what it was, and has sent nothing.
     s.machines = [];
     render();
     expect(control()).not.toBeNull();
+    createDrafts.clear();
   });
 
   it("is a two-state This Mac / Cloud control at the end of the project row", () => {
