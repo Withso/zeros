@@ -22,6 +22,7 @@ import type { RemoteCallResult } from "../controller";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
+import { createPersonalChat, localChatStored, packagedWriter, showMachines } from "./installed-own-mac";
 import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
@@ -36,6 +37,7 @@ interface Installed {
 }
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
+const ownMac = process.env.ZEROS_TEST_OWN_MAC === "1";
 /** The names the hosts were started with, such as `linux,windows`. */
 const relayHosts = process.env.ZEROS_TEST_RELAY_HOSTS?.split(",") ?? [];
 const step = (name: string) => console.log(`[installed-desktop] ${name}`);
@@ -102,22 +104,8 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       // A new account has no workspaces yet, so there is no Home to open.
       await win!.getByText("My workspaces").first().waitFor({ timeout: 90_000 });
     },
-    /**
-     * Remote is an internal feature with no switch in Settings yet. The edit
-     * is queued as Settings queues one, so the account's stored copy takes it
-     * instead of undoing it. Main still checks the account's role.
-     */
     async turnOnRemote() {
-      await win!.evaluate(() => {
-        const { localStorage: stored } = globalThis as unknown as { localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } };
-        const read = (key: string) => JSON.parse(stored.getItem(key) ?? "{}") as Record<string, unknown>;
-        const internal = { ...read("zeros.internalFeatures"), remoteWorkspaces: true };
-        stored.setItem("zeros.internalFeatures", JSON.stringify(internal));
-        stored.setItem("zeros-personal-preferences-pending", JSON.stringify({ ...read("zeros-personal-preferences-pending"), internal }));
-      });
-      await win!.reload({ waitUntil: "domcontentloaded" });
-      await win!.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
-      await listen();
+      await showMachines(win!);
       await expect.poll(async () => (await hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true);
     },
     attached: (hostId: string, timeout = 60_000) => expect.poll(async () => (await hosts()).hosts, { timeout, interval: 500 })
@@ -333,6 +321,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
+    if (ownMac) throw new Error("Installed Local preparation failed");
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
     step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
     throw error;
@@ -340,7 +329,14 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     if (app.application) await app.quit().catch(() => {});
     const engine = join(contents, "Resources", "zeros-engine");
     const control = { ...env, ZEROS_CHANNEL: "dev" };
-    try { execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, timeout: 45_000 }); } catch { /* it never started */ }
+    try { execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, stdio: "ignore", timeout: 45_000 }); }
+    catch { if (existsSync(join(fixture.data, "engine-owner.lock"))) throw new Error("Local is still running"); }
+    if (existsSync(join(fixture.data, "engine-service", "desktop.key"))) {
+      execFileSync("bun", ["--no-env-file", "--define", "__ZEROS_INSTALLED_DEV_PROFILE__:true",
+        resolve("scripts/fixtures/installed-engine-profile.ts"), "cleanup"], {
+        env: { ...fixture.env, PATH: process.env.PATH }, cwd: root, stdio: "ignore", timeout: 45_000,
+      });
+    }
     release();
     releaseStorage();
     rmSync(root, { recursive: true, force: true });
@@ -348,7 +344,23 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   }
 }
 
-it.runIf(!!bundle && !relayHosts.length)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
+it.runIf(ownMac)("prepares an existing personal chat through the installed Mac window", async context => {
+  if (!bundle || process.platform !== "darwin") return context.skip("not available without the packaged Dev app on macOS");
+  await installedApp(async ({ app, root, data, open }) => {
+    await open();
+    const owner = packagedWriter(data, bundle);
+    const login = () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin);
+    expect(await login()).toBe(false);
+    const chatId = await createPersonalChat(app.window, root);
+    await expect.poll(() => localChatStored(data, root, chatId), { timeout: 60_000 }).toBe(true);
+    await showMachines(app.window);
+    expect(packagedWriter(data, bundle)).toEqual(owner);
+    expect(await login()).toBe(false);
+  });
+  step(JSON.stringify({ localChat: true, singleWriter: true, loginItemOff: true, remoteSend: "not available" }));
+}, 35 * 60_000);
+
+it.runIf(!ownMac && !!bundle && !relayHosts.length)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });
   // The host keeps its own HOME so its provider settings stay disposable. The
   // app looks in the real one, where a host of this user would have listed itself.
@@ -368,7 +380,7 @@ it.runIf(!!bundle && !relayHosts.length)("opens a headless host's earlier work i
   }
 }), 45 * 60_000);
 
-it.runIf(!!bundle && relayHosts.length > 0)("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async ({ app, root, data, project, workspaces, owned, open }) => {
+it.runIf(!ownMac && !!bundle && relayHosts.length > 0)("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async ({ app, root, data, project, workspaces, owned, open }) => {
   // What an app that confused machines would edit: the same repository, here.
   const lookalike = join(root, "repo");
   mkdirSync(lookalike);

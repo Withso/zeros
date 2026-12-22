@@ -1,0 +1,89 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import type { Page } from "@playwright/test";
+
+const exact = (name: string) => ({ name, exact: true });
+const rail = (page: Page) => page.locator("[data-app-rail]");
+const click = { timeout: 30_000 };
+
+export async function showMachines(page: Page) {
+  const settings = page.locator('nav[aria-label="Settings sections"]');
+  if (!await settings.isVisible()) await rail(page).getByRole("button", exact("Settings")).click(click);
+  await settings.getByRole("tab", exact("Internal")).click(click);
+  const toggle = page.getByRole("switch", exact("Remote workspaces"));
+  if (await toggle.getAttribute("aria-checked") === "false") await toggle.click(click);
+  await settings.getByRole("tab", exact("Machines")).click(click);
+  await page.getByRole("heading", { ...exact("Machines"), level: 1 }).waitFor(click);
+}
+
+export async function createPersonalChat(page: Page, root: string): Promise<string> {
+  await rail(page).getByRole("button", exact("Create workspace")).click(click);
+  const create = page.locator('main[aria-labelledby="create-workspace-title"]');
+  await create.waitFor(click);
+  const runOn = create.getByRole("button", exact("Run on"));
+  if (await runOn.isVisible()) {
+    await runOn.click(click);
+    await page.getByRole("menuitem", exact("This Mac")).click(click);
+  } else {
+    const local = create.getByRole("tab", exact("This Mac"));
+    if (await local.isVisible()) await local.click(click);
+  }
+  const picker = create.getByRole("button", exact("Choose project"));
+  await picker.click(click);
+  await page.getByRole("menuitem", exact("Start from scratch")).click(click);
+  const dialog = page.getByRole("dialog", exact("Create project"));
+  await dialog.getByRole("textbox", exact("Parent folder")).fill(root);
+  await dialog.getByRole("textbox", exact("Project name")).fill("local-proof");
+  const publish = dialog.getByRole("switch");
+  if (await publish.getAttribute("aria-checked") === "true") await publish.click(click);
+  if (await publish.getAttribute("aria-checked") !== "false") throw new Error("GitHub publishing is not off");
+  await dialog.getByRole("button", exact("Create")).click(click);
+  await dialog.waitFor({ state: "hidden", ...click });
+  if ((await picker.innerText()).trim() !== "local-proof") throw new Error("Local project not selected");
+  await create.getByRole("button", exact("Create")).click(click);
+  const tab = page.locator('[role="tab"][aria-selected="true"][data-chat-id]:visible, [data-pane-session-bar][data-focused="true"][data-chat-id]:visible').first();
+  await tab.waitFor(click);
+  const id = await tab.getAttribute("data-chat-id");
+  if (!id) throw new Error("No Local chat selected");
+  return id;
+}
+
+/** macOS lsof -Fpfa, including read-only observers of the same file. */
+export function soleWriter(listing: string, owner: number) {
+  let pid: number | undefined, found = false;
+  for (const field of listing.split("\n")) {
+    if (field.startsWith("p")) pid = Number(field.slice(1));
+    if (!field.startsWith("a") || field === "ar") continue;
+    if ((field !== "au" && field !== "aw") || pid !== owner) return false;
+    found = true;
+  }
+  return found;
+}
+
+export function localChatStored(data: string, root: string, chatId: string) {
+  const db = new Database(join(data, "zeros.db"), { readonly: true, fileMustExist: true });
+  try {
+    const row = db.prepare(`SELECT w.id FROM workspaces w
+      JOIN chats c ON c.folder = w.path JOIN repos r ON r.root_path = w.repo_root
+      WHERE c.id = ? AND w.repo_root = ? AND w.organization_id IS NULL AND w.placement = 'local'
+        AND w.archived_at IS NULL AND r.hidden = 0`).get(chatId, realpathSync(join(root, "local-proof")));
+    return !!row;
+  } finally { db.close(); }
+}
+
+export function packagedWriter(data: string, bundle: string) {
+  const lock = JSON.parse(readFileSync(join(data, "engine-owner.lock"), "utf8"));
+  if (lock.mode !== "service" || lock.directory !== data || !Number.isSafeInteger(lock.pid) || lock.pid <= 1 ||
+      typeof lock.bootId !== "string" || !lock.bootId) throw new Error("Missing Local service owner");
+  const files = (...args: string[]) => execFileSync("/usr/sbin/lsof", ["-nP", ...args], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000,
+  });
+  const engine = realpathSync(join(bundle, "Contents", "Resources", "zeros-engine"));
+  const pid = String(lock.pid);
+  if (!files("-a", "-p", pid, "-d", "txt", "-Fp", "--", engine).split("\n").includes("p" + pid) ||
+      !soleWriter(files("-Fpfa", "--", join(data, "zeros.db")), lock.pid))
+    throw new Error("The packaged engine is not the sole Local writer");
+  return { pid: lock.pid as number, bootId: lock.bootId as string };
+}
