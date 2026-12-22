@@ -1,0 +1,144 @@
+import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
+import type { HostPromptChoice } from "./agent-sessions";
+
+export type HostSender = { accountId: string | null; controllerId: string; operationId: string };
+export type PromptChat = {
+  workspaceId: string;
+  chatId: string;
+  target: Extract<RemoteResolvedTarget, { kind: "workspace" }>;
+};
+export type HostPrompt = PromptChat & {
+  sender: HostSender;
+  grantEpoch: number;
+  prompt: string;
+  choice: HostPromptChoice;
+};
+export type RunningPrompt = HostPrompt & { turnId: string };
+export type PromptStatus = { sender: HostSender; state: "queued" | "running" | "dropped"; turnId: string | null };
+export type QueueState = PromptChat & { active?: RunningPrompt; waiting: HostPrompt[]; pausedBy?: HostSender };
+
+/** One host owns the profile. Save the ordered backlog, pause and receipt states
+ * atomically before any provider call or acknowledgement. Keep status after
+ * removing the text, including when the last message leaves a chat. */
+export interface HostPromptStore {
+  load(): QueueState[];
+  status(operationId: string): PromptStatus | undefined;
+  save(key: string, state: QueueState | null, changes: PromptStatus[]): void;
+}
+
+export function sameSender(a: HostSender, b: HostSender): boolean {
+  return a.accountId === null ? b.accountId === null && a.controllerId === b.controllerId : a.accountId === b.accountId;
+}
+
+const keyOf = ({ workspaceId, chatId, target }: PromptChat) =>
+  JSON.stringify([workspaceId, target.bindingGeneration, target.repositoryId, target.nativeWorkspaceId, chatId]);
+type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
+type QueueHooks = {
+  allowed(message: HostPrompt): boolean;
+  start(message: RunningPrompt): Promise<boolean>;
+  interrupted(message: RunningPrompt): void;
+  publish(change: Change): void;
+  newId(): string;
+};
+
+export class HostPromptQueue {
+  private readonly chats = new Map<string, QueueState>();
+  private closed = false;
+
+  constructor(private readonly store: HostPromptStore, private readonly hooks: QueueHooks) {}
+
+  recover(): void {
+    for (const chat of this.store.load()) {
+      const key = keyOf(chat);
+      if (this.chats.has(key)) continue;
+      if (chat.active) this.hooks.interrupted(chat.active);
+      this.advance({ ...chat, active: undefined });
+    }
+  }
+
+  close(): void { this.closed = true; }
+
+  send(message: HostPrompt) {
+    if (this.closed) throw new Error("Host stopped");
+    const { workspaceId, chatId, target, sender } = message;
+    const chat = this.chats.get(keyOf(message)) ?? { workspaceId, chatId, target, waiting: [] };
+    const first = chat.pausedBy && sameSender(chat.pausedBy, sender);
+    if (chat.waiting.length >= 32 && (chat.active || !first)) return null;
+    const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
+    const result = this.advance({ ...chat, waiting, pausedBy: undefined }, [], message);
+    if (result.active?.sender.operationId === sender.operationId)
+      return { state: "started" as const, turnId: result.active.turnId };
+    return { state: "queued" as const, ahead: result.waiting.indexOf(message) };
+  }
+
+  pause(message: HostPrompt, sender: HostSender): void {
+    const chat = this.chats.get(keyOf(message));
+    if (chat?.active?.sender.operationId === message.sender.operationId)
+      this.save({ ...chat, pausedBy: sender }, []);
+  }
+
+  resume(input: PromptChat): boolean {
+    const chat = this.chats.get(keyOf(input));
+    if (!chat?.pausedBy) return false;
+    this.advance({ ...chat, pausedBy: undefined });
+    return true;
+  }
+
+  remove(input: PromptChat, id: string, actor: HostSender, owner: boolean): boolean {
+    const chat = this.chats.get(keyOf(input));
+    const message = chat?.waiting.find(item => item.sender.operationId === id);
+    if (!chat || !message || (!owner && !sameSender(message.sender, actor))) return false;
+    this.save({ ...chat, waiting: chat.waiting.filter(item => item !== message) },
+      [{ message, state: "dropped", turnId: null }]);
+    return true;
+  }
+
+  recheck(): void {
+    for (const chat of [...this.chats.values()]) {
+      const lost = chat.waiting.filter(message => !this.hooks.allowed(message));
+      if (lost.length) this.save({ ...chat, waiting: chat.waiting.filter(item => !lost.includes(item)) },
+        lost.map(message => ({ message, state: "dropped", turnId: null })));
+    }
+  }
+
+  finish(message: HostPrompt, dropped = false): void {
+    const chat = this.chats.get(keyOf(message));
+    if (chat?.active?.sender.operationId !== message.sender.operationId) return;
+    this.advance({ ...chat, active: undefined }, dropped ? [{ message, state: "dropped", turnId: null }] : []);
+  }
+
+  private advance(chat: QueueState, changes: Change[] = [], incoming?: HostPrompt) {
+    let started: RunningPrompt | undefined;
+    if (!this.closed && !chat.active && !chat.pausedBy) {
+      const waiting = [...chat.waiting];
+      while (waiting.length) {
+        const message = waiting.shift()!;
+        if (this.hooks.allowed(message)) {
+          started = { ...message, turnId: this.hooks.newId() };
+          changes.push({ message, state: "running", turnId: started.turnId });
+          break;
+        }
+        changes.push({ message, state: "dropped", turnId: null });
+      }
+      chat = { ...chat, active: started, waiting };
+    }
+    if (incoming && chat.waiting.includes(incoming)) changes.push({ message: incoming, state: "queued", turnId: null });
+    this.save(chat, changes);
+    if (started) {
+      const turn = started;
+      void this.hooks.start(turn).catch(() => false).then(ok => {
+        if (!ok) this.finish(turn, true);
+      });
+    }
+    return chat;
+  }
+
+  private save(chat: QueueState, changes: Change[]) {
+    const key = keyOf(chat);
+    const keep = chat.active || chat.waiting.length;
+    this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })));
+    if (keep) this.chats.set(key, chat);
+    else this.chats.delete(key);
+    for (const change of changes) this.hooks.publish(change);
+  }
+}
