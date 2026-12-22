@@ -17,6 +17,7 @@ export async function olderRelease(checkout: string) {
     const outfile = path.join(out, "older.mjs");
     await build({
       stdin: { resolveDir: checkout, loader: "ts", contents: `
+        export { RemoteCreateFlow } from "./apps/desktop/src/renderer/features/remote-hosts/remote-create";
         export { testController, socketCarrier, pairWithHarness } from "./apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
         export { startHarness } from "./apps/desktop/src/engine/transport/__tests__/remote-host-fixtures";
         export { openHostStateDb } from "./apps/desktop/src/engine/host/host-db";` },
@@ -32,6 +33,8 @@ export async function olderRelease(checkout: string) {
       } }],
     });
     return await import(/* @vite-ignore */ pathToFileURL(outfile).href) as typeof import("./controller-fixtures") &
-      Pick<typeof import("../../../src/engine/transport/__tests__/remote-host-fixtures"), "startHarness"> & Pick<typeof import("../../../src/engine/host/host-db"), "openHostStateDb">;
+      Pick<typeof import("../../../src/engine/transport/__tests__/remote-host-fixtures"), "startHarness"> & Pick<typeof import("../../../src/engine/host/host-db"), "openHostStateDb"> & {
+        RemoteCreateFlow: new (ops: object, input: object) => { run(): Promise<unknown> };
+      };
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 }

@@ -1494,6 +1494,10 @@ describeDirectHost("a host-selected text provider", () => {
       await a.operate("chats.upsert", destination, { chat: { chatId } });
       const prompt = { chatId, prompt: "hello" };
       expect(await b.client.call("operate", operation(b.principal, "AGENT_PROMPT", destination, prompt))).toMatchObject({ ok: false });
+      const denied = operation(b.principal, "AGENT_PROMPT", destination, prompt);
+      expect(await running.services.adapter.operate(b.principal, denied.request, denied.params))
+        .toMatchObject({ ok: false, reason: "capability-not-granted" });
+      expect(hostDbOf(running).prepare("SELECT count(*) FROM host_prompt_queue").pluck().get()).toBe(0);
       expect(execute).not.toHaveBeenCalled();
       const op = operation(a.principal, "AGENT_PROMPT", destination, prompt);
       expect(await a.client.call("operate", op)).toMatchObject({ ok: true });

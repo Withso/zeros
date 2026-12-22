@@ -2680,7 +2680,7 @@ describe("shared host turns", () => {
     const host = await sharedChat();
     const params = { chatId: host.chatId, prompt: "next", modeId: "plan", modelId: "model-a" };
     const spoof = request("AGENT_PROMPT", host.destination, { ...params, sender: { accountId: ownerId } });
-    expect(await host.run(spoof)).toEqual({ ok: false, reason: "invalid-params" });
+    expect(await host.run(spoof)).toEqual({ ok: false, reason: "invalid-params", started: false });
     const next = request("AGENT_PROMPT", host.destination, params, other);
     expect(await host.run(next)).toMatchObject({ ok: true, result: { state: "queued" } });
     host.finish();
@@ -3141,6 +3141,38 @@ describe("shared host turns", () => {
     host.finish();
     await flush();
     expect(host.prompts()).toEqual(["first"]);
+  });
+
+  it("refuses an unenrolled native prompt without Edit or Terminal before saving and starts the owner's next message", async () => {
+    const host = await sharedChat(undefined, false);
+    host.finish();
+    await flush();
+    Object.assign(host.port, { requiresCommandAccess: true });
+    host.grants[OTHER] = grantFor(OTHER, { web: ALL });
+    const denied = host.send(other, "denied");
+    expect.soft(await host.run(denied)).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    expect(host.ledger.get(denied.input.operationId)).toBeUndefined();
+    expect(new SqlitePromptStore(host.db).status(denied.input.operationId)).toBeUndefined();
+    expect((await queueOf(host)).waiting).toHaveLength(0);
+    expect(await host.run(host.send(me, "next"))).toMatchObject({ result: { state: "started" } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "next"]);
+  });
+
+  it.each(["edit", "terminal"])("keeps an unenrolled device without %s out of the native agent queue", async missing => {
+    const host = await sharedChat(undefined, false);
+    Object.assign(host.port, { requiresCommandAccess: true });
+    const lost = host.send(other, "permission withdrawn");
+    expect(await host.run(lost)).toMatchObject({ result: { state: "queued" } });
+    host.grants[OTHER] = grantFor(OTHER, { web: COMMAND.filter(name => name !== missing) });
+    const denied = { ok: false, reason: "capability-not-granted" };
+    expect.soft(await host.run(host.send(other, "denied"))).toMatchObject(denied);
+    expect.soft(await host.steer(other, host.turnId)).toMatchObject(denied);
+    expect(await host.run(host.send(me, "still allowed"))).toMatchObject({ result: { state: "queued" } });
+    host.finish();
+    await flush();
+    expect.soft(await host.adapter.status(other, lost.input, lost.params)).toMatchObject({ result: { state: "dropped" } });
+    expect(host.prompts()).toEqual(["first", "still allowed"]);
   });
 
   it("refuses Stop after Run agent is withdrawn, even for a visible chat", async () => {

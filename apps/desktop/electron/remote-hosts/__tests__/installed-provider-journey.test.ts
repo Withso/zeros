@@ -179,10 +179,13 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       }
       expect(await app.read(caller, hostId, "messages.search", target, { query: id, folder: key }))
         .toEqual({ ok: false, reason: "invalid-params" });
+      const first = before.entries[0]!;
+      if (first.kind !== "user") throw new Error("Expected a user message");
+      expect(first.sender).toMatchObject({ accountId: null, controllerId: expect.any(String), operationId: expect.any(String) });
       const found = await bridge.searchMessages(key, id);
       expect(found).toEqual({
         key, bindingGeneration: 1, incomplete: false, truncated: false,
-        hits: [{ key: chatKey, seq: before.entries[0]!.seq, recordedAt: before.entries[0]!.recordedAt, text: marker }],
+        hits: [{ key: chatKey, seq: before.entries[0]!.seq, recordedAt: first.recordedAt, text: marker, sender: first.sender }],
       });
       await expect(limited.bridge.searchMessages(key, "hello")).rejects.toMatchObject({ reason: "unknown-workspace" });
       expect(await limited.bridge.workspaces(hostId)).toMatchObject([{ workspaceId, key }]);
@@ -190,7 +193,9 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
         hits: [{ key: chatKey, seq: before.entries[1]!.seq, text: "Hello" }],
       });
       const denied = await limited.bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: "denied" });
-      expect(denied).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+      expect(denied).toMatchObject({ ok: false, reason: "capability-not-granted" });
+      expect(limited.app.uncertain(caller, hostId)).toMatchObject({ result: { sends: [] } });
+      expect(await app.read(caller, hostId, "chats.queue", target, { chatId })).toMatchObject({ ok: true, result: { waiting: [] } });
       expect(await history()).toEqual(before);
       const prompts = async () => {
         const result = await bridge.checkout(key, "checkout.read", { path: "calls.jsonl", encoding: "base64" });
@@ -364,6 +369,14 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await reopened.list()).toEqual([]);
       expect(await reopened.deliver()).toMatchObject({ ok: false, reason: "unknown-operation" });
       expect(await prompts()).toHaveLength(2);
+      await expect.poll(async () => (await history()).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
+      expect(await limited.bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: "denied again" }))
+        .toMatchObject({ ok: false, reason: "capability-not-granted" });
+      const next = randomUUID();
+      expect(await bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: next }))
+        .toMatchObject({ ok: true, result: { state: "started" } });
+      await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(3);
+      expect((await prompts())[2].wirePrompt).toContainEqual({ type: "text", text: next });
       app.contentsEnded(caller.contents);
       expect(await reopened.list()).toBeNull();
       expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toBe(false);
