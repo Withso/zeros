@@ -142,7 +142,7 @@ export interface HostEnginePort {
   stopPreparations?(): void;
   /** Removes what clones an earlier run never finished left on disk. */
   recoverPreparations?(): void;
-  getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null>;
+  getWorkspace(nativeWorkspaceId: string, repositoryId?: string): Promise<HostWorkspaceView | null>;
   /** The native workspace a chat belongs to, or null for an unknown or unbound chat. */
   chatWorkspace(chatId: string): Promise<string | null>;
   listChats(nativeWorkspaceId: string, order?: "updated" | "created"): Promise<HostChatView[]>;
@@ -1333,7 +1333,7 @@ export class HostAdapter {
     for (const binding of this.deps.bindings.list(this.deps.hostId, this.deps.profileId)) {
       const target = workspaceTarget(binding);
       if (!this.recheck(session, "read", target, binding.workspaceId, collecting).ok) continue;
-      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
+      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId, binding.repositoryId);
       if (!view) continue;
       const chats = withChats ? await this.deps.port.listChats(binding.nativeWorkspaceId) : [];
       collected.push({ workspaceId: binding.workspaceId, target, view, chats });
@@ -1551,7 +1551,7 @@ export class HostAdapter {
       if (historyTarget && binding.generation !== historyTarget.bindingGeneration) return refuse("binding-changed");
       if (promptTarget?.bindingGeneration !== undefined && binding.generation !== promptTarget.bindingGeneration)
         return refuse("binding-changed");
-      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
+      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId, binding.repositoryId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       if (historyTarget) {

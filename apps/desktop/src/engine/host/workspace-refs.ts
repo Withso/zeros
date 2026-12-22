@@ -13,6 +13,17 @@ export class HostWorkspaceRefs {
       .run(owner.repositoryId, kind, name, owner.workspaceId, this.now());
   }
 
+  observe(owner: Owner, name: string, from?: string) {
+    this.db.transaction(() => {
+      if (from) {
+        if (!this.owns(owner, "branch", from)) return;
+        this.remove(owner, "branch", from);
+      }
+      this.db.prepare(`INSERT INTO host_workspace_refs(repository_id,kind,name,workspace_id,recorded_at)
+        VALUES (?, 'branch', ?, ?, ?) ON CONFLICT DO NOTHING`).run(owner.repositoryId, name, owner.workspaceId, this.now());
+    })();
+  }
+
   owns(owner: Owner, kind: RefKind, name: string) {
     return !!this.db.prepare("SELECT 1 FROM host_workspace_refs WHERE repository_id=? AND kind=? AND name=? AND workspace_id=?")
       .get(owner.repositoryId, kind, name, owner.workspaceId);

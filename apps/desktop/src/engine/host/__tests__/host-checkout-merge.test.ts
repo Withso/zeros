@@ -353,7 +353,7 @@ it("allows conflict repair only on a paused rebase of the registered workspace b
   expect(await c.change("git.stage", { paths: ["shared.txt"] })).toEqual({ paths: ["shared.txt"] });
   c.git(c.path, "rebase", "--abort");
   c.git(c.path, "switch", "--detach", target);
-  expect(await rawStatus()).toBeNull();
+  expect(await rawStatus()).toMatchObject({ operation: null });
 }, windowsTimeout(60_000));
 
 type Fixture = Awaited<ReturnType<typeof checkout>>;
@@ -654,4 +654,18 @@ it("resolves a paused rebase by deleting the reviewed conflict on the host", asy
   const request = { ...reviewed, expectedIndexFingerprint: (await c.status()).indexFingerprint };
   expect(await dispatch(c, "git.continue", request)).toEqual({ state: "continued", sha: c.head() });
   expect(c.git(c.path, "ls-tree", "HEAD", path)).toBe("");
+}, windowsTimeout(60_000));
+
+it("keeps detached files editable and can switch back without committing on a stale branch", async () => {
+  const c = await checkout();
+  const branch = getWorkspaceById(c.nativeWorkspaceId)!.branch;
+  c.git(c.path, "checkout", "-q", "--detach", c.base);
+  expect(await c.change("checkout.write", { path: "shared.txt", expectedDigest: sha256("base\n"), text: "edit" })).toMatchObject({ path: "shared.txt" });
+  expect(await c.change("git.stage", { paths: ["shared.txt"] })).toEqual({ paths: ["shared.txt"] });
+  const expectedIndexFingerprint = (await c.status()).indexFingerprint;
+  expect(await c.change("git.commit", { message: "not on branch", expectedIndexFingerprint })).toBeNull();
+  expect(c.head()).toBe(c.base);
+  c.git(c.path, "restore", "--source=HEAD", "--worktree", "--staged", "shared.txt");
+  expect(await c.change("git.checkoutBranch", { name: branch, expectedHead: c.base, expectedTarget: c.base })).toEqual({ name: branch, sha: c.base });
+  expect(c.git(c.path, "branch", "--show-current")).toBe(branch);
 }, windowsTimeout(60_000));

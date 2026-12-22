@@ -707,6 +707,17 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
   });
 
+  it("does not adopt the branch of another registered worktree moved onto the checkout path", async () => {
+    const b = await bound();
+    const original = getWorkspaceById(b.native)!.branch;
+    git(b.w.repo, "worktree", "move", b.checkout, b.moved);
+    git(b.w.repo, "worktree", "move", b.sibling, b.checkout);
+    git(b.checkout, "switch", "-qc", "other-worktree");
+    const restarted = new RealHostEnginePort(b.w.repositories, () => {});
+    expect(await restarted.diff(b.native, "a", LIMITS)).toBeNull();
+    expect(getWorkspaceById(b.native)?.branch).toBe(original);
+  });
+
   it("neither diffs nor edits a bound checkout replaced by an ordinary clone", async () => {
     const b = await bound();
     fs.renameSync(b.checkout, b.moved);
@@ -2005,6 +2016,86 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       expect(await a.operate("AGENT_COMPACT", destination, { chatId, turnId })).toEqual({ chatId, turnId, started: true });
       expect(fake.gateway.compactContext).toHaveBeenCalledExactlyOnceWith("claude", "session-1");
       await Promise.all([a.client.close(), b.client.close()]);
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it.each(["continue", "create", "rename", "switch", "owner", "detach"])("keeps the turn and terminal through Git %s on the same worktree", async change => {
+    const w = world();
+    let end!: () => void;
+    const terminals = new HostTerminals(() => ({ write() {}, resize() {}, kill() { end(); }, onData() {}, onExit(fn) { end = fn; } }));
+    const { running, fake } = await served(w, undefined, undefined, undefined, undefined, terminals);
+    try {
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": [...AGENT, "commit-local"] } });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      await a.client.call("snapshot", {});
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const db = hostDbOf(running);
+      const native = new HostWorkspaceBindings(db).get(workspaceId)!.nativeWorkspaceId;
+      const { path: cwd, branch } = getWorkspaceById(native)!;
+      const owner = (name: string) => db.prepare("SELECT workspace_id FROM host_workspace_refs WHERE repository_id=? AND kind='branch' AND name=?")
+        .pluck().get("repo-1", name);
+      if (change === "continue") {
+        fs.writeFileSync(path.join(cwd, "README.md"), "ours");
+        git(cwd, "commit", "-qam", "ours");
+        fs.writeFileSync(path.join(w.repo, "README.md"), "theirs");
+        git(w.repo, "commit", "-qam", "theirs");
+        expect(() => git(cwd, "rebase", git(w.repo, "rev-parse", "HEAD"))).toThrow();
+      }
+      if (change === "owner") git(w.repo, "branch", "existing");
+      if (change === "switch") await a.operate("git.createBranch", destination, { name: "mine", expectedHead: git(cwd, "rev-parse", "HEAD") });
+      const terminal = await a.operate("PTY_CREATE", destination, { cols: 80, rows: 24 });
+      const start = async () => {
+        fake.state.finish.clear();
+        const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "work" });
+        await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+        return async () => {
+          fake.state.finish.get("session-1")!("end_turn");
+          const done = await a.client.waitFor(frame => {
+            if (frame.type !== "event") return false;
+            const event = (frame as unknown as EventFrame).event;
+            return event.kind === "done" && event.turnId === turnId;
+          });
+          expect(done).toMatchObject({ event: { turnId, stopReason: "end_turn" } });
+        };
+      };
+      const finish = await start();
+      switch (change) {
+        case "continue":
+          fs.writeFileSync(path.join(cwd, "README.md"), "resolution");
+          git(cwd, "add", "README.md");
+          git(cwd, "-c", "core.editor=true", "rebase", "--continue");
+          break;
+        case "create": git(cwd, "switch", "-qc", "feature"); break;
+        case "rename": git(cwd, "branch", "-m", "better-name"); break;
+        case "switch": git(cwd, "switch", "-q", "mine"); break;
+        case "owner": git(cwd, "switch", "-q", "existing"); break;
+        case "detach": git(cwd, "checkout", "-q", "--detach"); break;
+      }
+      await finish();
+      expect(await a.read("PTY_LIST", workspaceId)).toMatchObject({ ok: true, result: { terminals: [terminal] } });
+      expect(await a.read("git.status", workspaceId)).toMatchObject({ ok: true, result: { files: [] } });
+      expect(await a.read("checkout.read", workspaceId, { path: "README.md" })).toMatchObject({ ok: true });
+      const active = git(cwd, "branch", "--show-current");
+      expect(await a.read("workspace.get", workspaceId)).toMatchObject({ ok: true, result: { branch: active } });
+      if (active) {
+        expect(getWorkspaceById(native)?.branch).toBe(active);
+        expect(owner(active)).toBe(change === "owner" ? undefined : workspaceId);
+      }
+      if (change === "rename") expect(owner(branch)).toBeUndefined();
+      if (change === "create") {
+        git(cwd, "branch", "-m", "renamed-again");
+        expect(await a.read("workspace.get", workspaceId)).toMatchObject({ ok: true, result: { branch: "renamed-again" } });
+        expect(owner(active)).toBeUndefined();
+        expect(owner("renamed-again")).toBe(workspaceId);
+      }
+      await (await start())();
+      expect(fake.state.cancels).toBe(0);
+      await a.client.close();
     } finally {
       await running.stop();
     }
