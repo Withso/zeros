@@ -279,12 +279,13 @@ export class RealHostEnginePort implements HostEnginePort {
    * way), and Git still names it this row's worktree. The proof carries the
    * folder's identity, so `stillOwned` can check it again without awaiting.
    */
-  private async ownedCheckout(nativeWorkspaceId: string, repositoryId: string): Promise<CheckoutProof | null> {
+  private async ownedCheckout(nativeWorkspaceId: string, repositoryId: string, repair = false): Promise<CheckoutProof | null> {
     try {
       if (!await this.reconcileBranch(nativeWorkspaceId, repositoryId)) return null;
       const proof = this.checkoutShape(nativeWorkspaceId, repositoryId);
-      if (!proof) return null;
-      if (!(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return null;
+      if (!proof || (proof.rebasingFrom && !repair)) return null;
+      const detached = proof.rebasingFrom ? { rebasingFrom: proof.rebasingFrom } : undefined;
+      if (!(await workspaceOwnsManagedCheckout(nativeWorkspaceId, detached))) return null;
       // Git's answer took time: the folder it vouched for must still be the one proven.
       return this.stillOwned(proof) ? proof : null;
     } catch {
@@ -312,9 +313,9 @@ export class RealHostEnginePort implements HostEnginePort {
     const identity = directoryIdentity(ws.path);
     if (!identity) return null;
     if (realpathSync(ws.path) !== path.resolve(ws.path)) return null;
-    const managed = managedGitIdentity(ws.path, root);
+    const managed = managedGitIdentity(ws.path, root, ws.branch);
     if (!managed) return null;
-    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, git: managed.identity, registration: managed.registration, admin: managed.admin };
+    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, ...managed };
   }
 
   /**
@@ -735,7 +736,7 @@ export class RealHostEnginePort implements HostEnginePort {
    * patch stops at a line boundary under the byte cap.
    */
   async diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null> {
-    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     if (!proof) return null;
     const read = await this.readDiff(proof.path, limits);
     // Git ran in whatever was at the path: a folder replaced meanwhile delivers nothing.
@@ -743,7 +744,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead) {
-    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     if (!proof) return null;
     const index = worktreeIndexIdentity(proof);
     const current = () => !!index && this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index;
@@ -759,7 +760,9 @@ export class RealHostEnginePort implements HostEnginePort {
   get publishingEnabled() { return !!this.publishing; }
 
   async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
-    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    const repair = request.operation === "git.stage" || request.operation === "checkout.write" ||
+      request.operation === "git.abort" || request.operation === "git.continue";
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
     if (!proof) return null;
     return withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
@@ -767,7 +770,7 @@ export class RealHostEnginePort implements HostEnginePort {
         const { path: name, expectedDigest } = request.params;
         const content = "text" in request.params ? request.params.text : Buffer.from(request.params.base64, "base64");
         const outcome = await this.containedWrite(nativeWorkspaceId, repositoryId, name, content,
-          () => this.stillOwned(proof), authorize, expectedDigest);
+          () => this.stillOwned(proof), authorize, expectedDigest, true);
         if (outcome === "uncertain") throw new CheckoutUncertain();
         if (outcome !== "written") return null;
         return { path: name, digest: createHash("sha256").update(content).digest("hex") };
@@ -998,10 +1001,10 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   private async containedWrite(
     nativeWorkspaceId: string, repositoryId: string, relative: string, content: string | Buffer | CheckoutContent,
-    verify: () => boolean, authorize: () => boolean, expectedDigest?: string,
+    verify: () => boolean, authorize: () => boolean, expectedDigest?: string, repair = false,
   ): Promise<HostFixtureWriteOutcome> {
     if (!containedRelativePath(relative)) return "refused";
-    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
     if (!proof) return "refused";
     const root = proof.path;
     const index = worktreeIndexIdentity(proof);
@@ -1064,7 +1067,7 @@ export function hostRepositorySlug(repositoryId: string): string {
   return `${readable || "repo"}-${digest}`;
 }
 
-type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: string; ino: string; git: string; registration: string; admin: string };
+type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: string; ino: string; git: string; registration: string; admin: string; rebasingFrom?: string };
 
 function registrationDigest(proof: CheckoutProof) {
   const { path, dev, ino, registration } = proof;
@@ -1128,7 +1131,7 @@ function smallFile(file: string): { dev: string; ino: string; text: string } | n
  * Any change to which repository or worktree registration owns the folder
  * changes it, even while the folder itself stays in place.
  */
-function managedGitIdentity(checkout: string, repository: string): { identity: string; registration: string; admin: string } | null {
+function managedGitIdentity(checkout: string, repository: string, branch: string) {
   const link = smallFile(path.join(checkout, ".git"));
   const named = link?.text.match(/^gitdir: (.+)\n?$/);
   if (!link || !named) return null;
@@ -1142,7 +1145,18 @@ function managedGitIdentity(checkout: string, repository: string): { identity: s
   if (parts.some(part => part === null)) return null;
   // Switching branches replaces HEAD alone. The worktree registration itself must survive.
   const registration = JSON.stringify([link, admin, directory, parts[1], parts[2]]);
-  return { identity: JSON.stringify([registration, parts[0]]), registration, admin };
+  const git = JSON.stringify([registration, parts[0]]);
+  if (parts[0]!.text.startsWith("ref: ")) return { git, registration, admin };
+
+  // A stopped rebase detaches HEAD. Only the registered branch at its original tip can take it back.
+  const dir = path.join(admin, "rebase-merge");
+  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+  if (!oid.test(parts[0]!.text.trim()) || !directoryIdentity(dir)) return null;
+  const state = (name: string) => smallFile(path.join(dir, name))?.text.trim();
+  const original = state("orig-head"), stopped = state("stopped-sha");
+  if (state("head-name") !== "refs/heads/" + branch || !original || !oid.test(original) ||
+      !stopped || !oid.test(stopped) || smallFile(path.join(admin, "REBASE_HEAD"))?.text.trim() !== stopped) return null;
+  return { git: JSON.stringify([git, branch, original, stopped]), registration, admin, rebasingFrom: original };
 }
 
 /** The identity of a local directory, rejecting symbolic links. */

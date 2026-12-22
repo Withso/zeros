@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { checkoutReadResults, checkoutWriteResults, checkoutWrites } from "../../../../shared/remote-checkout-contract";
+import { workspaceOwnsManagedCheckout } from "../../git/worktree";
 import { getWorkspaceById } from "../../git/state";
 import { RealHostEnginePort } from "../engine-port";
 import { publishBinding } from "../publish-branch";
@@ -105,7 +106,7 @@ async function checkout() {
     indexFingerprint: string; files: { path: string; index: string; worktree: string }[];
     operation: { kind: string; target: string | null } | null;
   }>;
-  return { folder, repo, path, git, base, workspaceId, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
+  return { folder, repo, path, git, base, workspaceId, port, nativeWorkspaceId, scope, change, read, status, commitIn, publish, head: () => git(path, "rev-parse", "HEAD") };
 }
 
 it("stops a diverged merge at its conflicts, shows each side, and records the reviewed resolution", async () => {
@@ -388,3 +389,34 @@ it("refuses a merge commit without a Git identity on the host, and still fast-fo
   expect(await c.change("git.continue", continuing)).toEqual({ state: "merged", sha: c.head() });
   expect(c.git(c.path, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([ours, conflicting]);
 });
+
+it("allows conflict repair only on a paused rebase of the registered workspace branch", async () => {
+  const c = await checkout();
+  const ours = c.commitIn(c.path, { "shared.txt": "ours\n" }, "ours");
+  const target = c.publish({ "shared.txt": "theirs\n" });
+  const rawStatus = () => c.port.readCheckout(c.nativeWorkspaceId, "web", { operation: "git.status", params: { includeOperation: true } });
+  expect(() => c.git(c.path, "rebase", target)).toThrow();
+  expect(c.head()).toBe(target);
+  expect(await workspaceOwnsManagedCheckout(c.nativeWorkspaceId)).toBe(false);
+  expect(await rawStatus()).toMatchObject({ operation: { kind: "rebase", target: ours } });
+  const dir = c.git(c.path, "rev-parse", "--absolute-git-dir");
+  for (const [name, other] of [["head-name", "refs/heads/main"], ["orig-head", target], ["stopped-sha", target]] as const) {
+    const file = join(dir, "rebase-merge", name);
+    const original = readFileSync(file);
+    writeFileSync(file, other + "\n");
+    expect(await rawStatus(), name).toBeNull();
+    writeFileSync(file, original);
+  }
+  const branch = "refs/heads/" + getWorkspaceById(c.nativeWorkspaceId)!.branch;
+  c.git(c.path, "update-ref", branch, target, ours);
+  expect(await rawStatus()).toBeNull();
+  c.git(c.path, "update-ref", branch, ours, target);
+  expect(await c.change("git.createBranch", { name: "not-here", expectedHead: target })).toBeNull();
+  const marked = await c.read("checkout.read", { path: "shared.txt" }) as { digest: string };
+  expect(await c.change("checkout.write", { path: "shared.txt", text: "resolved\n", expectedDigest: marked.digest }))
+    .toEqual({ path: "shared.txt", digest: sha256("resolved\n") });
+  expect(await c.change("git.stage", { paths: ["shared.txt"] })).toEqual({ paths: ["shared.txt"] });
+  c.git(c.path, "rebase", "--abort");
+  c.git(c.path, "switch", "--detach", target);
+  expect(await rawStatus()).toBeNull();
+}, windowsTimeout(60_000));
