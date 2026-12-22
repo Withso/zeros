@@ -656,10 +656,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
 export async function inviteRelayDevice(args: readonly string[], deps: Pick<RelayHostDeps, "out" | "err"> & { prompt?: (question: string) => Promise<string> } = {}): Promise<number> {
   const out = deps.out ?? console.log, err = deps.err ?? console.error;
   const at = args.indexOf("--profile"), root = at < 0 ? undefined : args[at + 1];
-  const app = args.length === 1 && args[0] === "--app";
-  if ((args.length === 0 || app || (args.length === 2 && at === 0 && root && isAbsolute(root))) &&
-      (deps.prompt || (process.stdin.isTTY && process.stdout.isTTY)))
-    return inviteMachine(root, { out, err, prompt: deps.prompt }, app);
+  if (!args.includes("--reentry")) return inviteMachine(args, { out, err, prompt: deps.prompt });
   if (args.length !== 3 || !args.includes("--reentry") || at < 0 || !root || !isAbsolute(root)) { err(RELAY_INVITE_USAGE); return 2; }
   try {
     const reply = await callHostAdmin(root, { op: "relay.invite", mode: "reentry" });

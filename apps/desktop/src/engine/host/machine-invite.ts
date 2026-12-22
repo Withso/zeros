@@ -88,7 +88,13 @@ async function enrollment(root: string) {
   return result.enrollment;
 }
 
-export async function inviteMachine(requested: string | undefined, { out, err, prompt }: IO, appOnly = false): Promise<number> {
+export async function inviteMachine(args: readonly string[], { out, err, prompt }: IO): Promise<number> {
+  const appOnly = args.length === 1 && args[0] === "--app";
+  const requested = args.length === 2 && args[0] === "--profile" && args[1] && isAbsolute(args[1]) ? args[1] : undefined;
+  if ((args.length && !requested && !appOnly) || (!prompt && (!process.stdin.isTTY || !process.stdout.isTTY))) {
+    err("Expected zeros host invite [--app | --profile <absolute-folder>] in a terminal.");
+    return 2;
+  }
   const fail = (message: string) => { err(message); return 1; };
   let target: Target;
   try { target = requested ? { root: canonicalHostPath(requested) } : onlyHost(appOnly); }

@@ -596,7 +596,13 @@ it.skipIf(process.platform === "win32")("selects the app explicitly alongside a 
   expect(events[0]).toContain("--app");
   expect(events).not.toContain("invitation");
   events.length = 0;
-  expect(await inviteRelayDevice(["--app"], io)).toBe(0);
+  const { runHostCli } = await import("../cli");
+  const installed = await import("../../../../shared/installed-dev-profile");
+  vi.spyOn(installed, "installedDevProfile").mockReturnValueOnce(false).mockReturnValue(true);
+  expect(await runHostCli(["invite", "--app"], { io, prompt })).toBe(2);
+  expect(events).not.toContain("invitation");
+  events.length = 0;
+  expect(await runHostCli(["invite", "--app"], { io, prompt })).toBe(0);
   expect(events[0]).toContain("Zeros app");
   expect(events[1]).toBe("invitation");
   expect(status).not.toHaveBeenCalled();
