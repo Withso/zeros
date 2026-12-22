@@ -9,6 +9,7 @@ import type { RelayPairingAdmin } from "./admin";
 import { describeHost, HostAdminChannel } from "./admin-channel";
 import { enrolledAccount } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
+import { DIRECTORY_PROBLEM_TEXT } from "./directory-requests";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import { HostControllerError, OutdatedControllerError, type DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
@@ -135,6 +136,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     ? await relayBubblewrap(root, options.bubblewrap, message => process.stderr.write(`${message}\n`)) : undefined;
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
+    directory: { problem: reason => process.stderr.write(`${DIRECTORY_PROBLEM_TEXT[reason]}\n`) },
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||

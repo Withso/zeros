@@ -285,7 +285,7 @@ describe("host adapter", () => {
       "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
       "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.unstage",
       "git.unstageHunk", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
-      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.share",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.share",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);

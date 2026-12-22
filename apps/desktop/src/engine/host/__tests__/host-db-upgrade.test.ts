@@ -301,9 +301,12 @@ describe("host.db upgrades from every schema version", () => {
       db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, ?, 1, ?, 1)").run(randomUUID(), origin, "A".repeat(43));
       throw new Error("kept nothing");
     })();
-    for (const origin of ["https://api.example.test", "https://api.example.test:8443", "http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000"])
+    for (const origin of ["https://api.example.test", "https://api.example.test:8443", "http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000",
+      "https://dev-api.zeros.build/p/zd-3/0123456789ab", "https://dev-api.zeros.build/p/zd-a1b2c3d4/0123456789ab"])
       expect(() => enroll(origin), origin).toThrow("kept nothing");
-    for (const origin of ["http://api.example.test", "https://", "https://api.example.test/", "https://api.example.test/v1", "https://api.example.test?x", "https://api.example.test#x",
+    for (const origin of ["https://dev-api.zeros.build/p/zd-3", "https://dev-api.zeros.build/p/zd-3/0123456789ab/v1", "https://dev-api.zeros.build/p/zd-3/x/0123456789ab",
+      "https://dev-api.zeros.build/p/zd-?/0123456789ab", "https://dev-api.zeros.build/p/zd-3/0123456789a", "https://other.example.test/p/zd-3/0123456789ab",
+      "http://api.example.test", "https://", "https://api.example.test/", "https://api.example.test/v1", "https://api.example.test?x", "https://api.example.test#x",
       "https://me@api.example.test", "https://API.example.test", "http://127.0.0.1.example.test:80", "http://localhost.example.test:80", "http://127.0.0.1:4000/x"])
       expect(() => enroll(origin), origin).toThrow(/CHECK/);
   });

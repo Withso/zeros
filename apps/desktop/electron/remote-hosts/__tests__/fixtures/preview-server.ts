@@ -4,12 +4,21 @@ import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { exportJWK, SignJWT } from "jose";
+import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema } from "@zeros/protocol/remote-directory";
+import { RemoteMachineEnrollSchema, remoteMachineHostProof } from "@zeros/protocol/remote-machines";
+import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
+import { nodeRemoteCrypto } from "../../../../src/engine/host/device-keys";
 import type { RelayIssuer } from "../../../../../control-plane/src/remote-hosts/relay-issuer";
 import { PREVIEW_DESKTOP_CLIENT_ID, PREVIEW_WEB_CLIENT_ID } from "../../../dev-workos-auth-policy";
 
 const CLAIMS = "https://zeros.build/";
 
+/** The host key signs its own questions, so the control plane's own signer answers them here. */
+type Machine = { machineId: string; hostId: string; profileId: string; hostKey: string };
+
 export async function previewServer(issuer: RelayIssuer, lease: string) {
+  const directories = directorySigner([{ sequence: 1, secret: randomBytes(32) }]);
+  let machine: Machine | null = null;
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...await exportJWK(publicKey), kid: "journey", alg: "RS256", use: "sig" };
   const account = randomUUID(), subject = "user_" + randomUUID(), email = "journey@example.invalid";
@@ -37,8 +46,27 @@ export async function previewServer(issuer: RelayIssuer, lease: string) {
     }
     const at = `/preview/p/${lease}/v1/`;
     if (!path.startsWith(at)) return [404];
-    if (!bearer || !tokens.has(bearer)) return [401, { error: { code: "unauthorized" } }];
     const route = path.slice(at.length);
+    if (route === "remote-hosts/directory" && machine) {
+      const { payload, signature } = JSON.parse(body) as { payload: string; signature: string };
+      if (bearer || !nodeRemoteCrypto.verify(machine.hostKey, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`), signature)) return [403, { error: { code: "machine_proof_invalid" } }];
+      const { nonce, after } = RemoteDirectoryRequestSchema.parse(JSON.parse(payload));
+      if (after === 1) return [200, { state: "unchanged" }];
+      const { machineId, ...audience } = machine;
+      return [200, { state: "directory", keys: [], directory: directories.sign({
+        format: 1, audience, revision: 1, nonce, issuedAt: Date.now(), maxAgeMs: null, projects: [],
+        machine: { machineId, kind: "personal", ownerId: account, trustedPeople: false, offlineHistory: "allowed" },
+        members: [{ accountId: account, name: "Journey", role: "owner", trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
+      }) }];
+    }
+    if (!bearer || !tokens.has(bearer)) return [401, { error: { code: "unauthorized" } }];
+    if (route === "remote-hosts/machines" && method === "POST") {
+      const input = RemoteMachineEnrollSchema.parse(JSON.parse(body));
+      if (!nodeRemoteCrypto.verify(input.hostKey, Buffer.from(remoteMachineHostProof({ ...input, accountId: account })), input.signature)) return [403, { error: { code: "machine_proof_invalid" } }];
+      machine ??= { machineId: randomUUID(), hostId: input.hostId, profileId: input.profileId, hostKey: input.hostKey };
+      return [201, { machineId: machine.machineId, trust: { sequence: 1, key: directories.publicKey } }];
+    }
+    if (machine && route === `remote-hosts/machines/${machine.machineId}` && method === "DELETE") { machine = null; return [204]; }
     if (route === "me") return [200, { user: { id: account } }];
     if (route === "auth/sessions/end-current" && method === "POST") {
       tokens.delete(bearer);
@@ -68,6 +96,7 @@ export async function previewServer(issuer: RelayIssuer, lease: string) {
     },
     /** How many sign-ins the CLI ended itself. */
     signedOut: () => ended.length,
+    enrolled: () => machine !== null,
     close() { server.close(); server.closeAllConnections(); },
   };
 }

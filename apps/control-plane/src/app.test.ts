@@ -863,3 +863,15 @@ it("mounts the Relay issuer only in a preview with its router proof, behind sign
   }
   expect((await app.request("/v1/remote-hosts/relay/issuer", { headers: { "x-zeros-preview-lease": development.lease } })).status).toBe(401);
 });
+
+describe("enrolled hosts", () => {
+  const post = (app: ReturnType<typeof createApp>, path: string) => app.request(path, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+
+  it("have no route while the switch is off, and with it on only a host asks without signing in", async () => {
+    const off = createApp(config(null), pool, emailConfig as never);
+    for (const path of ["/v1/remote-hosts/directory", "/v1/remote-hosts/machines"]) expect((await post(off, path)).status).toBe(401);
+    const on = createApp(config(null), pool, emailConfig as never, { remoteMachines: { directory: async () => ({ state: "unchanged" }) } as never });
+    expect((await post(on, "/v1/remote-hosts/directory")).status).toBe(400);
+    expect((await post(on, "/v1/remote-hosts/machines")).status).toBe(401);
+  });
+});

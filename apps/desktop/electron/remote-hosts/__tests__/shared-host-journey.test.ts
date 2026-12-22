@@ -64,7 +64,7 @@ async function enroll(db: Database.Database, audience: RemoteDirectory["audience
     })),
   });
   onTestFinished(plane.close);
-  new HostDirectoryStore(db).enroll({ machineId, origin: "https://api.example.test", trust: plane.trust, personalOwner: null }, Date.now());
+  new HostDirectoryStore(db).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
   db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(projectId);
   return plane;
 }
@@ -215,7 +215,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
     expect(await running.exit).toBe(0);
     const db = new Database(hostStateDbFile(hostProfileLayout(host.profile)), { fileMustExist: true });
     const plane = await enroll(db, { hostId, profileId, hostKey: first.hostKey }, [first, second, other]).finally(() => db.close());
-    running = await host.start(plane.origin);
+    running = await host.start();
     await expect.poll(() => plane.asked.some(q => q.after === 1), { timeout: 10_000 }).toBe(true);
     await Promise.all([first.connect(), second.connect(), other.connect()]);
     await journey({ hostId, first, second, other, agentId: "opencode",

@@ -9,6 +9,7 @@ import { RealHostEnginePort } from "./engine-port";
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostSignIns } from "./agent-sign-in";
+import { DIRECTORY_PROBLEM_TEXT } from "./directory-requests";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxBubblewrap, manageBubblewrap } from "./bubblewrap-setting";
@@ -257,6 +258,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       ...(stored && { busyExit: SERVICE_EXIT.retryLater }),
       launch: {
         expectRoot: identity,
+        directory: { problem: reason => err(DIRECTORY_PROBLEM_TEXT[reason]) },
         deviceAdmission(_, db) {
           const id = readHostIdentity(db);
           if (!id) throw new Error();
