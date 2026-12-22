@@ -1,0 +1,14 @@
+[
+  "abandoned", "already-paired", "approval-unknown", "cancelled", "carrier", "declined",
+  "expired", "grant-changed", "invalid-controller-id", "invalid-invitation", "invalid-name",
+  "not-available", "not-paired", "not-pending", "pairing-busy", "pairing-pending",
+  "refused", "relay-unavailable", "revoked", "store-unavailable", "wrong-host",
+  "wrong-profile", "wrong-controller", "stale-grant", "repository-not-granted",
+  "capability-not-granted", "not-turn-owner", "identity-changed", "payload-changed",
+  "invalid-request", "unknown-operation", "unknown-workspace", "binding-changed", "wrong-request",
+  "wrong-kind", "wrong-turn", "stale-resolver", "wrong-workspace", "invalid-params", "invalid-response",
+  "outcome-unknown", "failed", "repository-unavailable", "notice-unavailable", "uncertain",
+  "not-admitted", "not-connected", "no-answer", "superseded", "unreachable", "relay-allowance-used",
+  "relay-disconnected", "relay-protocol-error", "device-key-changed", "host-not-running",
+  "access-revoked", "access-expired", "permissions-changed", "not-set-up", "disconnected"
+]
