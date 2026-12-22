@@ -288,6 +288,8 @@ export interface RemoteHostTransportDeps {
 export interface DeviceAdmission {
   /** Only the development harness supplies this second, v4-only listener. */
   relay?: ControllerListener;
+  /** The app's engine admits only the paired Relay channel. */
+  relayOnly?: true;
   kind: "device";
   signer: RemoteDeviceSigner;
   pairings: Pick<HostPairings, "open" | "confirm" | "cancel">;
@@ -455,7 +457,9 @@ export class RemoteHostTransport {
   async start(): Promise<void> {
     if (this.server || this.admitting) return;
     const device = this.deps.admission;
-    if (device?.kind !== "device" || !device.relay?.localOptional) await this.startDirect();
+    if (device?.kind === "device" && device.relayOnly) {
+      if (!device.relay) throw new RemoteHostSocketError("Missing Relay listener.");
+    } else if (device?.kind !== "device" || !device.relay?.localOptional) await this.startDirect();
     // Windows has no private Unix socket. Elsewhere a folder that cannot hold one never stops a Relay host.
     else if (process.platform !== "win32") await this.startDirect().catch(() => undefined);
     this.unsubscribe = this.deps.authority.onChange(controllerId => this.grantChanged(controllerId));

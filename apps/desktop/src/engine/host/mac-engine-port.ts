@@ -47,7 +47,18 @@ function defaults(agent: string, settings: z.infer<typeof models>) {
 type Start = Parameters<HostEnginePort["startTurn"]>[0];
 type Cancel = Parameters<HostEnginePort["cancelTurn"]>[0];
 
-export class MacEnginePort extends MacWorkspaces {
+export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
+  // An app profile never uses the standalone host's creation journal or
+  // fixture provider. Keep these ports closed even to an internal caller.
+  allocateNativeWorkspaceId(): never { throw new Error("Unavailable on this Mac"); }
+  async createWorkspace(): Promise<never> { throw new Error("Unavailable on this Mac"); }
+  async workspaceCreation() { return "unverified" as const; }
+  async writeFixtureFile() { return "refused" as const; }
+  declineFixtureEdit() {}
+  refuseForCapability() {}
+  async answer() { return false; }
+  async diff() { return null; }
+
   readonly requiresCommandAccess = true;
   readonly macOwner: NonNullable<HostEnginePort["macOwner"]>;
   private readonly running = new Map<string, { local: string; operation: string; chat: string; native: string }>();

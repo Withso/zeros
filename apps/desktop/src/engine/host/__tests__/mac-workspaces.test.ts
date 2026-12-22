@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { canonicalRemoteOperationInput } from "@zeros/protocol/remote-host";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -277,4 +278,75 @@ it("gives the listed owner later projects without re-pairing, and forgets the or
     selected = "all";
     expect(controllers.grant(empty.controllerId)?.repositories).toEqual({ [a.repositoryId]: ["read", "run-agent"] });
   } finally { db.close(); }
+});
+
+it("serves a Mac's existing and later chats through its signed directory and separate ledger, without direct admission", async () => {
+  const { composeMacHost } = await import("../mac-host");
+  const { loopbackDirectory } = await import("./directory-fixtures");
+  const { generateDeviceKey } = await import("../device-keys");
+  const { HostDirectoryStore } = await import("../directory-store");
+  const { openHostStateDb, ensureHostIdentity } = await import("../host-db");
+  const { askDirectoryAt } = await import("../directory-requests");
+  const { principalOf } = await import("../controllers");
+  const bootId = randomUUID(), owner = randomUUID(), machineId = randomUUID();
+  const db = openHostStateDb(join(root, "host.db"), { bootId });
+  const identity = ensureHostIdentity(db);
+  const signer = generateDeviceKey().signer, deviceKey = generateDeviceKey().signer.publicKey;
+  const plane = await loopbackDirectory({ ...identity, hostKey: signer.publicKey }, {
+    revision: 1, maxAgeMs: null, projects: [],
+    machine: { machineId, kind: "personal", ownerId: owner, trustedPeople: false, offlineHistory: "prohibited" },
+    members: [{ accountId: owner, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null,
+      devices: [deviceKey], projects: [] }],
+  });
+  const a = local("a");
+  selected = "all";
+  new HostDirectoryStore(db).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: owner }, Date.now());
+  const relay = { listen: vi.fn(async () => {}), stop: vi.fn(async () => {}), offer: vi.fn() };
+  const start = vi.fn(async (message: { turnId: string }, claim: { dispatch(): boolean }) => {
+    if (!claim.dispatch()) return { kind: "failed" };
+    return { kind: "accepted", turnId: message.turnId, executionId: "session" };
+  });
+  const ports = { startTurn: start, liveChat: () => ({ activeTurn: null }), agentConnection: () => ({ connected: true }) };
+  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay,
+    accountId: owner, currentAccount: () => owner, projects: () => selected, ports: ports as never, tripwire: new CredentialTripwire() });
+  try {
+    const principal = principalOf(host.controllers.register({ deviceKey, displayName: "Laptop",
+      repositories: { [a.repositoryId]: ["read", "run-agent"] } }));
+    const question = host.directory.question();
+    const reply = await askDirectoryAt(plane.origin)(question.signed, new AbortController().signal);
+    expect(host.directory.take(reply, question).ok).toBe(true);
+    await host.start();
+    expect(relay.listen).toHaveBeenCalledOnce();
+    expect(host.transport.socketPath).toBeNull();
+    const history = host.adapter.openHistory(vi.fn());
+    const read = (workspaceId: string, chatId: string) => host.adapter.read(principal, {
+      principal, operation: "chats.history", destination: { kind: "workspace", hostId: identity.hostId, workspaceId },
+      params: { chatId, limit: 1 },
+    }, false, history);
+    const [chat] = await host.port.listChats(a.id);
+    expect(await read(a.canonicalId, chat!.chatId)).toMatchObject({ ok: true, result: { rows: [{ message: { text: "a" } }] } });
+    const input = { operationId: randomUUID(), principal, operation: "AGENT_PROMPT",
+      destination: { kind: "workspace" as const, hostId: identity.hostId, workspaceId: a.canonicalId } };
+    const params = { chatId: chat!.chatId, prompt: "Remote message" };
+    const payloadDigest = createHash("sha256").update(canonicalRemoteOperationInput(input, params)).digest("hex");
+    const send = () => host.adapter.operate(principal, { ...input, payloadDigest }, params);
+    expect(await send()).toMatchObject({ ok: true, result: { state: "started" } });
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(start.mock.calls[0]![0]).toMatchObject({ chatId: a.chat.id, turnId: input.operationId, text: params.prompt });
+    expect((await send()).ok).toBe(true);
+    expect(start).toHaveBeenCalledOnce();
+    const b = local("later");
+    host.refresh();
+    const [next] = await host.port.listChats(b.id);
+    expect(await read(b.canonicalId, next!.chatId)).toMatchObject({ ok: true, result: { rows: [{ message: { text: "later" } }] } });
+    selected = new Set([b.repositoryId]);
+    expect(await read(a.canonicalId, chat!.chatId)).toMatchObject({ ok: false });
+    host.refresh();
+    expect((await host.adapter.prepareSnapshot(principal)).ok).toBe(true);
+    history?.close();
+  } finally {
+    await host.stop();
+    await plane.close();
+    db.close();
+  }
 });

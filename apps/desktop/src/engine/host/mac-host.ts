@@ -1,0 +1,98 @@
+import type Database from "better-sqlite3";
+import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
+import { RemoteHostTransport, type ControllerListener } from "../transport/remote-host";
+import { HostAdapter } from "./adapter";
+import { HostWorkspaceBindings } from "./bindings";
+import { controllerAuthority, type HostControllers } from "./controllers";
+import type { HostIdentity } from "./host-db";
+import { HostDirectory } from "./host-directory";
+import { MacEnginePort } from "./mac-engine-port";
+import { HostPairings } from "./pairing";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
+import { HostReceiptLedger } from "./receipt-ledger";
+import { HostTranscript } from "./transcript";
+
+type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
+  db: Database.Database;
+  identity: HostIdentity;
+  bootId: string;
+  runtimeDir: string;
+  signer: RemoteDeviceSigner;
+  relay(controllers: HostControllers): ControllerListener;
+};
+
+/** Attach to the profile's existing engine. Only remote receipts, pairings
+ * and bindings live in this ledger. Local keeps the only chat database. */
+export function composeMacHost(options: Options) {
+  const { db, identity, signer, bootId, runtimeDir, accountId } = options;
+  const port = new MacEnginePort({ ...options, emit: event => adapter.onAgentEvent(event) });
+  const controllers: HostControllers = port.controllers(db, identity, () => directory);
+  const directory = HostDirectory.open({ db, identity, signer, devices: controllers });
+  if (!directory) throw new Error("This Mac needs its own signed directory.");
+  const bindings = new HostWorkspaceBindings(db);
+  const adapter: HostAdapter = new HostAdapter({
+    ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
+    ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db),
+    transcript: new HostTranscript(db, Date.now, new SqliteTranscriptSenders(db)),
+    publish: (scope, event, routing) => transport.publish(scope, event, routing),
+  });
+  const transport = new RemoteHostTransport({
+    ...identity, bootId, runtimeDir, adapter, directory, authority: controllerAuthority(controllers),
+    repositoryApproved: id => port.repositoryApproved(id), binding: id => bindings.get(id),
+    admission: { kind: "device", signer, pairings: new HostPairings({ controllers, hostKey: signer.publicKey }),
+      relayOnly: true, relay: options.relay(controllers) },
+  });
+
+  let previous = "";
+  function refresh() {
+    const current = port.bindings();
+    const revision = JSON.stringify(current);
+    if (revision === previous) return;
+    // A Local workspace can precede enrollment or arrive from the window.
+    // Bind once and keep the generation across deselection and restart.
+    const remember = db.prepare(`INSERT OR IGNORE INTO remote_workspace_access
+      (workspace_id, creator_account, owner_account) VALUES (?, ?, ?)`);
+    for (const row of current) {
+      const existing = bindings.get(row.workspaceId);
+      if (!existing) bindings.create({ ...identity, ...row });
+      else if (existing.nativeWorkspaceId !== row.nativeWorkspaceId || existing.repositoryId !== row.repositoryId)
+        throw new Error("Local workspace binding changed.");
+      remember.run(row.workspaceId, accountId, accountId);
+    }
+    previous = revision;
+    for (const id of controllers.activeControllerIds()) controllers.accessChanged(id);
+  }
+
+  let sweep: NodeJS.Timeout | undefined;
+  let sweeping: Promise<unknown> | undefined;
+  const checking = new Set<Promise<unknown>>();
+  const unsubscribe = controllers.onChange(id => {
+    const check = Promise.resolve().then(() => adapter.endTurnsWithoutAccess(id)).catch(() => undefined);
+    checking.add(check);
+    void check.finally(() => checking.delete(check));
+  });
+  directory.onRenewed = () => transport.accessRenewed();
+  directory.onChange = ids => { for (const id of ids) controllers.accessChanged(id); };
+  return {
+    adapter, port, controllers, directory, transport, refresh,
+    async start() {
+      refresh();
+      adapter.recoverPrompts();
+      await transport.start();
+      sweep = setInterval(() => {
+        if (sweeping) return;
+        sweeping = Promise.resolve().then(refresh).then(() => adapter.expirePending())
+          .catch(() => undefined).finally(() => { sweeping = undefined; });
+      }, 1000);
+      sweep.unref();
+    },
+    async stop() {
+      clearInterval(sweep);
+      await sweeping;
+      unsubscribe();
+      adapter.stopQueuedTurns();
+      await transport.stop();
+      await Promise.allSettled(checking);
+    },
+  };
+}
