@@ -255,7 +255,7 @@ export interface Workspace {
   /** Null or omitted owner means Personal. */
   organizationId?: string | null;
   /** Omitted placement on a legacy row means Local. */
-  placement?: "local" | "cloud";
+  placement?: "local" | "cloud" | "remote";
   /** Permanent within the owner; older engines and control planes omit it. */
   number?: number | null;
   /** Null means Untitled; omission from an older engine keeps the branch label. */

@@ -84,6 +84,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
     commands: {
       list: async () => app.hosts(caller),
       connect: id => app.connect(caller, id),
+      open: (...args) => app.openWorkspace(caller, ...args),
       read: (...args) => app.read(caller, ...args),
       operate: (...args) => app.operate(caller, ...args),
       checkStatus: (...args) => app.checkStatus(caller, ...args),
@@ -163,6 +164,17 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       // The raw host pages by seq. Only the portable reader accepts a qualified beforeMsgId.
       expect(await app.read(caller, hostId, "messages.windowOlder", target, { chatId, beforeMsgId: "2", limit: 2 }))
         .toEqual({ ok: false, reason: "not-available" });
+      const panel = async (op: string, params: object) => (await bridge.request({ type: "WORKSPACE_REQUEST", op, params })).result;
+      expect(await panel("file.tree", { workspaceId: key })).toMatchObject({ files: expect.arrayContaining(["calls.jsonl"]) });
+      expect(await panel("file.read", { workspaceId: key, path: "calls.jsonl" })).toMatchObject({ kind: "text", content: expect.stringContaining("session/prompt") });
+      expect(await panel("file.read", { workspaceId: key, path: "missing.ts" })).toMatchObject({ kind: "error" });
+      expect(await panel("git.status", { workspaceId: key })).toMatchObject({ staged: [], unstaged: [{ path: "calls.jsonl", status: "modified" }], conflictState: null });
+      expect(await panel("git.diff", { workspaceId: key, mode: "worktree-vs-head", filePath: "calls.jsonl" })).toMatchObject({ patch: expect.stringContaining("+++ b/calls.jsonl") });
+      expect(await panel("messages.window", { chatId: chatKey, limit: 50 })).toMatchObject({ messages: before.entries.slice(0, 2).map(({ seq }) => ({
+        msgId: [hostId, workspaceId, 1, chatId, seq].join(":"), kind: "text",
+      })) });
+      await expect(panel("file.tree", { workspaceId: `${key}/src` })).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      await expect(limited.bridge.request({ type: "WORKSPACE_REQUEST", op: "file.tree", params: { workspaceId: key } })).rejects.toMatchObject({ reason: "unknown-workspace" });
       const metadata = await readOnInstalledHost(bridge, key, chatKey);
       expect(metadata.seeds).toEqual([
         { chatId: chatKey, messageId: [hostId, workspaceId, 1, chatId, before.entries[0]!.seq].join(":"), prompt: marker, answered: true },

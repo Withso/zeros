@@ -1,0 +1,103 @@
+import { negotiateWorkspaceSession, WorkspaceScopeSchema, type WorkspaceReply, type WorkspaceRequest, type WorkspaceScope } from "@zeros/protocol/workspace-client";
+import { openWorkspaceOperations, type WorkspaceOperations, type WorkspaceOperationSends } from "@zeros/protocol/workspace-operations";
+import type { RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import type { RemoteHostCommands } from "./remote-host-bridge";
+
+type CallResult = { ok: boolean; reason?: string; result?: unknown };
+type Code = Extract<WorkspaceReply["result"], { method: "error" }>["code"];
+export type RemoteScope = Extract<WorkspaceScope, { placement: "remote" }>;
+
+/** Any other refusal is of the one request: the connection stays open. */
+const CODES: Readonly<Record<string, Code>> = {
+  "capability-not-granted": "denied", expired: "expired", revoked: "revoked", "not-connected": "offline",
+  "host-changed": "scope-changed", "binding-changed": "scope-changed", "feature-off": "scope-changed",
+};
+
+/** One workspace on one host, over the connection main holds to it. The scope comes from main, so nothing in the window can widen it. */
+export class RemoteWorkspaceConnection {
+  private opening: Promise<{ client: WorkspaceOperations; scope: RemoteScope } | { reason: string }> | undefined;
+  private open: WorkspaceOperations | undefined;
+  private closed = false;
+  /** Why the host refused the request being sent. The client reports only the kind of refusal. */
+  private refusal: { reason?: string } | undefined;
+
+  constructor(
+    private readonly commands: Pick<RemoteHostCommands, "open" | "read">,
+    private readonly target: RemoteWorkspaceTarget,
+    /** Checked again before each read leaves: opening takes a while. */
+    private readonly current: () => boolean,
+    private readonly earlier?: WorkspaceOperationSends,
+  ) {}
+
+  async scope(): Promise<RemoteScope | { reason: string }> {
+    const opened = await this.connect();
+    return "reason" in opened ? opened : opened.scope;
+  }
+
+  async read(operation: string, params: Record<string, unknown>): Promise<CallResult> {
+    const opened = await this.connect();
+    if ("reason" in opened) return { ok: false, reason: opened.reason };
+    const refusal: { reason?: string } = {};
+    this.refusal = refusal;
+    const answer = opened.client.read(operation, params);
+    this.refusal = undefined;
+    const result = await answer;
+    if (result.ok) return { ok: true, result: result.value };
+    return { ok: false, reason: refusal.reason ?? (result.code === "stale-connection" ? "host-changed" : result.code) };
+  }
+
+  /** Changes whose end nobody saw, for the connection that follows this one. */
+  close(): WorkspaceOperationSends | undefined {
+    this.closed = true;
+    const sends = this.open?.sends() ?? this.earlier;
+    this.open?.close();
+    return sends;
+  }
+
+  get ended(): boolean {
+    return this.closed;
+  }
+
+  private connect() {
+    return this.opening ??= this.start();
+  }
+
+  private async start() {
+    const failed = (reason: string) => {
+      this.closed = true;
+      return { reason };
+    };
+    const answer = await this.commands.open(this.target.hostId, this.target.workspaceId).catch(() => null);
+    if (!answer?.ok) return failed(answer?.reason ?? "no-answer");
+    const parsed = WorkspaceScopeSchema.safeParse((answer.result as { scope?: unknown } | undefined)?.scope);
+    const scope = parsed.data;
+    if (scope?.placement !== "remote" || scope.hostId !== this.target.hostId || scope.workspaceId !== this.target.workspaceId) return failed("invalid-response");
+    const opened = await openWorkspaceOperations({
+      connect: async hello => {
+        const session = negotiateWorkspaceSession(hello, scope, ["operate", "status"]);
+        return session.ok ? session.value : session;
+      },
+      catalog: async () => null,
+      request: input => this.request(input),
+      close: () => { this.closed = true; },
+    }, scope, { sends: this.earlier });
+    if (!opened.ok) return failed(opened.code);
+    this.open = opened.value;
+    if (this.closed) opened.value.close();
+    return { client: opened.value, scope };
+  }
+
+  private async request(input: WorkspaceRequest): Promise<unknown> {
+    const { scope, connectionId, requestId } = input;
+    const refusal = this.refusal;
+    const reply = (result: unknown) => ({ scope, connectionId, requestId, result });
+    if (input.method !== "read") return reply({ method: "error", code: "unsupported" });
+    const { hostId, workspaceId } = this.target;
+    const answer = this.current() ? await this.commands.read(hostId, input.operation, { kind: "workspace", hostId, workspaceId }, input.params)
+      : { ok: false, reason: "feature-off" };
+    if (answer.ok) return reply({ method: "read", operation: input.operation, value: answer.result });
+    const reason = answer.reason ?? "refused";
+    if (refusal) refusal.reason = reason;
+    return reply({ method: "error", code: Object.hasOwn(CODES, reason) ? CODES[reason] : "unavailable" });
+  }
+}

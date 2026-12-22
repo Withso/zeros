@@ -917,7 +917,6 @@ async function readTranscriptPage(
 ): Promise<MessageWindowSnapshot> {
   const op = cursor.beforeMsgId === undefined ? "messages.window" : "messages.windowOlder";
   const params = { chatId, limit, ...cursor };
-  if (isRemoteDestinationValue(chatId)) throw remoteUnavailableError();
   const snapshot = (raw: MessageWindowResponse, source?: "worker" | "control-plane") => {
     const page = messageWindowSnapshot(bridge, chatId, raw, source);
     if (op === "messages.window" && (page.source === "worker" || page.source === "control-plane"))
@@ -925,7 +924,10 @@ async function readTranscriptPage(
         raw.messages.length < Math.min(1000, Math.max(1, limit));
     return page;
   };
-  if (!(bridge instanceof WorkspaceRuntimeClient)) return snapshot(await workspaceOp(bridge, op, params, timeoutMs) as MessageWindowResponse);
+  const remote = isRemoteDestinationValue(chatId);
+  // Only this client routes a remote chat to its host.
+  if (remote && !(bridge instanceof WorkspaceRuntimeClient)) throw remoteUnavailableError();
+  if (remote || !(bridge instanceof WorkspaceRuntimeClient)) return snapshot(await workspaceOp(bridge, op, params, timeoutMs) as MessageWindowResponse);
   const result = await readDesktopTranscript(bridge, chatId, limit, cursor, timeoutMs, async options => {
     const reply = await bridge.request({ type: "WORKSPACE_REQUEST", op, params }, options) as WorkspaceResponseLike | WorkspaceErrorLike;
     if (reply.type === "WORKSPACE_ERROR") throw new WorkspaceOpError(reply);
