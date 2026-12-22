@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { spawn as spawnPty } from "node-pty";
+import { spawnPty } from "./host-pty";
 import type { IsolatedShell } from "./terminals";
 import { boundedCommand, checkout, readyShell, type RunCommand } from "./workspace-shell";
 

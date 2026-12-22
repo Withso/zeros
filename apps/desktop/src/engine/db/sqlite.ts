@@ -9,6 +9,7 @@ const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
 export interface OpenSqliteOptions {
   readonly?: boolean;
   fileMustExist?: boolean;
+  hostLedger?: true;
 }
 
 type AnyFn = (...a: never[]) => unknown;
@@ -16,9 +17,11 @@ interface BunStatement {
   run(...a: unknown[]): { changes: number; lastInsertRowid: number | bigint };
   get(...a: unknown[]): unknown;
   all(...a: unknown[]): unknown[];
+  iterate(...a: unknown[]): Iterable<unknown>;
   finalize?(): void;
 }
 interface BunDatabase {
+  readonly inTransaction: boolean;
   prepare(sql: string): BunStatement;
   exec(sql: string): void;
   transaction<F extends AnyFn>(fn: F): F;
@@ -42,7 +45,7 @@ function mapBindArgs(args: unknown[]): unknown[] {
   return args;
 }
 
-function wrapBunStatement(stmt: BunStatement): BunStatement {
+function wrapBunStatement(stmt: BunStatement) {
   return {
     run: (...a: unknown[]) => stmt.run(...mapBindArgs(a)),
     get: (...a: unknown[]) => stmt.get(...mapBindArgs(a)),
@@ -50,10 +53,42 @@ function wrapBunStatement(stmt: BunStatement): BunStatement {
   };
 }
 
+// Only host.db relies on better-sqlite3's missing-row sentinel and scalar reads.
+// The Local engine already consumes Bun's native null on a miss.
+function ledgerStatement(stmt: BunStatement) {
+  // A single BLOB (for example, sealed host keys) is a positional value.
+  const bind = (args: unknown[]) => ArrayBuffer.isView(args[0]) ? args : mapBindArgs(args);
+  let scalar = false;
+  const read = (row: unknown) => {
+    if (row == null) return undefined;
+    if (!scalar) return row;
+    const value = Object.values(row as Record<string, unknown>)[0];
+    return value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : value;
+  };
+  return {
+    pluck(enabled = true) { scalar = enabled; return this; },
+    run: (...args: unknown[]) => stmt.run(...bind(args)),
+    get: (...args: unknown[]) => read(stmt.get(...bind(args))),
+    all: (...args: unknown[]) => stmt.all(...bind(args)).map(read),
+    *iterate(...args: unknown[]) {
+      for (const row of stmt.iterate(...bind(args))) yield read(row);
+    },
+  };
+}
+
+function ledgerPragma(db: BunDatabase, sql: string, options?: { simple?: boolean }) {
+  const stmt = db.prepare(`PRAGMA ${sql}`);
+  try {
+    return options?.simple ? ledgerStatement(stmt).pluck().get() : stmt.all();
+  } finally {
+    stmt.finalize?.();
+  }
+}
+
 /** Bound native statements under polling; finalize on eviction or close instead of waiting for GC. SQLite reprepares on schema changes. */
 const MAX_CACHED_STATEMENTS = 256;
 
-function wrapBunDb(db: BunDatabase): BetterSqlite3.Database {
+function wrapBunDb(db: BunDatabase, hostLedger = false): BetterSqlite3.Database {
   const stmtCache = new Map<string, BunStatement>();
   const finalize = (stmt: BunStatement | undefined): void => {
     try {
@@ -81,9 +116,10 @@ function wrapBunDb(db: BunDatabase): BetterSqlite3.Database {
     return stmt;
   };
   const wrapped = {
-    prepare: (sql: string) => wrapBunStatement(cachedPrepare(sql)),
+    prepare: (sql: string) => hostLedger ? ledgerStatement(cachedPrepare(sql)) : wrapBunStatement(cachedPrepare(sql)),
     exec: (sql: string) => db.exec(sql),
-    pragma: (s: string) => db.exec(`PRAGMA ${s}`),
+    pragma: (s: string, options?: { simple?: boolean }) =>
+      hostLedger ? ledgerPragma(db, s, options) : db.exec(`PRAGMA ${s}`),
     transaction: <F extends AnyFn>(fn: F): F => db.transaction(fn),
     close: () => {
       for (const stmt of stmtCache.values()) finalize(stmt);
@@ -91,6 +127,7 @@ function wrapBunDb(db: BunDatabase): BetterSqlite3.Database {
       db.close();
     },
   };
+  if (hostLedger) Object.defineProperty(wrapped, "inTransaction", { get: () => db.inTransaction });
   return wrapped as unknown as BetterSqlite3.Database;
 }
 
@@ -110,7 +147,7 @@ export function openSqlite(
       file,
       opts.readonly ? { readonly: true } : { create: true },
     );
-    return wrapBunDb(db);
+    return wrapBunDb(db, opts.hostLedger);
   }
   try {
     return new BetterSqlite3(file, {
