@@ -4,6 +4,7 @@ import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { relayIssuer } from "../../apps/control-plane/src/remote-hosts/relay-issuer";
 import { mf, start } from "../../apps/relay/test/harness";
@@ -15,7 +16,7 @@ import { createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/
 import * as identity from "../../apps/desktop/electron/remote-hosts/controller-identity";
 import { internalController } from "../../apps/desktop/electron/remote-hosts/internal-controller";
 import { fixtureSealing } from "../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
-import { cleanup, mark, prepare, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
+import { cleanup, mark, prepare, requireSuccess, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
 
 const windows = process.platform === "win32";
 const lease = "zd-1/0123456789ab";
@@ -43,14 +44,20 @@ function peer(root, origin, fixture) {
       async load(alias) { return keys.get(alias); },
       forget(alias) { keys.delete(alias); },
     });
-    vi.spyOn(identity, "changeDirectory").mockImplementation((dir, fn) => { expect(directories).toContain(dir); return fn(); });
-    vi.spyOn(identity, "readPrivateFile").mockImplementation((file, max = identity.CONTROLLER_FILE_LIMIT) => {
+    const storage = action => (...args) => {
+      try { return action(...args); } catch (error) { mark("peer storage"); throw error; }
+    };
+    vi.spyOn(identity, "changeDirectory").mockImplementation(storage((dir, fn) => {
+      expect(directories).toContain(dir);
+      return fn();
+    }));
+    vi.spyOn(identity, "readPrivateFile").mockImplementation(storage((file, max = identity.CONTROLLER_FILE_LIMIT) => {
       expect(directories).toContain(dirname(file));
       if (!existsSync(file)) return null;
       const bytes = readFileSync(file);
       expect(bytes.length).toBeLessThanOrEqual(max);
       return bytes.toString("utf8");
-    });
+    }));
     vi.spyOn(identity, "writeNewPrivateFile").mockImplementation((file, text) => {
       expect(directories).toContain(dirname(file));
       writeFileSync(file, text, { flag: "wx", mode: 0o600 });
@@ -84,8 +91,8 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
   };
   mark("controller");
   const client = peer(join(work, "peer"), origin, fixture);
-  let code, invitation, approve;
-  const permit = new Promise(done => { approve = done; });
+  const invited = Promise.withResolvers(), confirmed = Promise.withResolvers(), approved = Promise.withResolvers();
+  let expected = false;
   const stop = new AbortController();
   mark("relay invitation");
   const host = runRelayHost(["--relay", origin, "--profile", profile, "--preview", lease, "--repository", "web=" + repo,
@@ -93,26 +100,47 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
     account: { home: work, secret: async () => phrase, send },
     secret: async () => secret, signal: stop.signal,
     launch: { file: script, execArgv: ["--no-global-search-paths"] },
-    lines: { async *[Symbol.asyncIterator]() { yield await permit; } },
-    out(line) {
-      if (line.startsWith("{")) invitation = JSON.parse(line);
-      if (line.startsWith('Pairing request from "Test"') && code) approve(code);
+    lines: {
+      async *[Symbol.asyncIterator]() {
+        mark("host prompt");
+        const view = await confirmed.promise;
+        if (!view || !expected || stop.signal.aborted || Date.now() >= view.expiresAt) return;
+        mark("approval submitted");
+        yield view.code;
+      },
     },
-    err() {},
+    out(line) {
+      if (line.startsWith("{")) invited.resolve(JSON.parse(line));
+      if (line.startsWith("Pairing request from ")) expected = line.startsWith('Pairing request from "Test"');
+      if (line.startsWith("Approved device ")) {
+        mark("host approved");
+        approved.resolve();
+      }
+    },
+    err(line) {
+      if (line.startsWith("Repository web was not approved.")) invited.resolve(null);
+      if (line.startsWith("Pairing refused")) mark("host refused");
+    },
   });
   try {
     let paired;
     try {
       const ended = host.then(status => { throw Error("Provisioning stopped " + status); });
-      await Promise.race([expect.poll(() => !!invitation, limit).toBe(true), ended]);
+      const event = promise => Promise.race([promise, ended,
+        delay(limit.timeout, null, { signal: stop.signal }).then(() => { throw Error("deadline"); })]);
+      const invitation = await event(invited.promise);
+      if (!invitation) requireSuccess({ ok: false, reason: "repository-unavailable" });
       mark("relay pairing");
       paired = await client.pairRelay({ invitation, label: "Batch", source: "copied-text", controllerName: "Test",
-        confirmCode: async view => { code = view.code; return true; } });
-      expect(paired.ok).toBe(true);
+        confirmCode: async () => true,
+        onWaiting(view) { mark("controller confirmed"); confirmed.resolve(view); },
+      });
+      requireSuccess(paired);
+      await event(approved.promise);
       mark("relay shutdown");
     } finally {
       stop.abort();
-      approve("");
+      confirmed.resolve(null);
       await host;
     }
     if (windows) {
@@ -138,6 +166,14 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
     }
   } finally { client.shutdown(); }
 }
+
+it.runIf(process.platform === "linux")("reports the refused workspace operation without echoing peer data", async () => {
+  const session = { operate: async () => ({ ok: false, reason: "repository-not-granted", operationId: "private" }) };
+  const controller = { connect: async () => ({ ok: true, session }), shutdown() {} };
+  await expect(exerciseTerminal(controller, "private", "unused")).rejects.toThrow(/^repository-not-granted$/);
+  session.operate = async () => ({ ok: false, reason: "private-path", operationId: "private" });
+  await expect(exerciseTerminal(controller, "private", "unused")).rejects.toThrow(/^refused$/);
+});
 
 it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard user's installed logon task", async () => {
   const id = process.env.ZEROS_BATCH_ID;

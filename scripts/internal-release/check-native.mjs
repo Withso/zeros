@@ -10,12 +10,16 @@ for (const name of ["ubuntu", "mac"]) {
 console.log("Native entry points refuse an unconfirmed machine.");
 
 const progress = spawnSync(process.execPath, ["--input-type=module", "-e", `
-  import { mark } from "./scripts/internal-release/native-host.mjs";
+  import { mark, requireSuccess } from "./scripts/internal-release/native-host.mjs";
+  mark("relay pairing");
+  try { requireSuccess({ ok: false, reason: "approval-unknown", pending: "private" }); } catch {}
   mark("terminal readback");
   try { mark("private /home/someone/identifier"); } catch { process.exitCode = 1; }
 `], { encoding: "utf8", env: { ZEROS_BATCH_ID: "fixture" } });
 assert.equal(progress.status, 1);
-assert.equal(progress.stderr.trim(), "ZEROS_NATIVE_STEP=terminal readback");
+assert.deepEqual(progress.stderr.trim().split(/\r?\n/), [
+  "ZEROS_NATIVE_STEP=relay pairing", "ZEROS_NATIVE_REASON=approval-unknown", "ZEROS_NATIVE_STEP=terminal readback",
+]);
 
 if (process.argv[2] === "--foreground") {
   const { mkdtempSync, readdirSync, realpathSync, rmSync } = await import("node:fs");
@@ -71,7 +75,7 @@ case "$*" in
   *"cleanup"*) echo '{"ok":true}' ;;
   *"prepare"*)
     echo 'private /home/someone/identifier' >&2
-    echo '{"ok":false,"step":"'"$FAIL"'","label":"private"}'
+    echo '{"ok":false,"step":"'"$FAIL"'","reason":"'"$REASON"'","label":"private"}'
     exit 17 ;;
   *) exit 2 ;;
 esac
@@ -82,11 +86,11 @@ esac
     ]) {
       for (const step of ["terminal readback", "private /home/someone/identifier"]) {
         const result = spawnSync(process.execPath, ["scripts/internal-release/native-" + platform + ".mjs", ...args],
-          { encoding: "utf8", env: { PATH: folder, FAIL: step }, timeout: 5000 });
+          { encoding: "utf8", env: { PATH: folder, FAIL: step, REASON: step === "terminal readback" ? "expired" : step }, timeout: 5000 });
         assert.equal(result.status, 1);
         assert.equal(result.stderr, "");
         assert.deepEqual(JSON.parse(result.stdout), { platform, ok: false, step: "prepare", cleaned: true,
-          exitCode: 17, lastStep: step === "terminal readback" ? step : "prepare" });
+          exitCode: 17, ...(step === "terminal readback" ? { lastStep: step, reason: "expired" } : { lastStep: "prepare" }) });
       }
     }
     console.log("Session driver fixture checked transition evidence, redacted failures and cleanup.");

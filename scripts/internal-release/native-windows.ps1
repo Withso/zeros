@@ -32,11 +32,15 @@ function Get-TestFailure {
   if ($child.HasExited) { $report.exitCode = $child.ExitCode }
   # Only copy trusted labels. The test output may contain account names, paths or session data.
   $steps = Get-Content -LiteralPath "$PSScriptRoot\native-steps.json" -Raw | ConvertFrom-Json
+  $reasons = Get-Content -LiteralPath "$PSScriptRoot\native-reasons.json" -Raw | ConvertFrom-Json
   foreach ($stream in @($out, $err)) {
     if (!$stream -or !$stream.Wait(3000)) { continue }
     foreach ($line in $stream.Result -split '\r?\n') {
       if ($line -cmatch '^ZEROS_NATIVE_STEP=([a-z ]{1,40})$' -and $steps -ccontains $Matches[1]) {
         $report.lastStep = $Matches[1]
+      } elseif ($line -cmatch '^ZEROS_NATIVE_REASON=([a-z-]{1,48})$' -and $reasons -ccontains $Matches[1]) {
+        $report.reason = $Matches[1]
+        return
       }
     }
     if ($stream.Result -cmatch '\b(EACCES|EPERM|EROFS|ENOENT|ENOSPC|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ETIMEDOUT)\b') {

@@ -12,7 +12,7 @@ import { HostRepositories } from "../repositories";
 import { cloneFailure, HostRepositoryPreparations, privateFolder } from "../repository-preparation";
 import { openHostProfile, type OpenHostProfile } from "../start";
 import { cleanUpHostProcesses, git, tempDir } from "./host-process-fixtures";
-import { posixOnly, profileRoot, windowsOnly, windowsTimeout } from "./profile-fixtures";
+import { madeProfileRoot, onWindows, posixOnly, profileRoot, windowsOnly, windowsTimeout } from "./profile-fixtures";
 
 let profile: OpenHostProfile | null = null;
 afterEach(async () => {
@@ -22,12 +22,10 @@ afterEach(async () => {
 });
 
 function world() {
-  const t = tempDir("zprep-unit-");
+  const t = madeProfileRoot(path.join(tempDir("zprep-unit-"), "owner"));
   const root = profileRoot(path.join(t, "p"));
-  const folder = path.join(t, "code"), source = path.join(t, "web.git");
-  fs.mkdirSync(folder);
-  const seed = path.join(t, "seed");
-  fs.mkdirSync(seed);
+  const folder = madeProfileRoot(path.join(t, "code")), source = path.join(t, "web.git");
+  const seed = madeProfileRoot(path.join(t, "seed"));
   git(seed, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(seed, "README.md"), "x\n");
   git(seed, "add", "-A");
@@ -131,11 +129,12 @@ describe("the owner's clone folder", () => {
     const w = world();
     const refuses = (folder: string, why: RegExp) => expect(() => w.preparations.setFolder(folder), folder).toThrow(why);
     refuses("code", /absolute path/);
-    refuses(path.join(w.t, "missing"), /not a folder/);
+    if (!onWindows) refuses(path.join(w.t, "missing"), /not a folder/);
+    refuses(path.join(w.t, "seed", "README.md"), /not a folder/);
     refuses(path.join(w.t, "seed"), /itself a repository/);
     refuses(w.profileRoot, /overlaps/);
     refuses(w.t, /overlaps/);
-    refuses(path.join(w.profileRoot, "workspaces"), /overlaps/);
+    refuses(madeProfileRoot(path.join(w.profileRoot, "workspaces", "nested")), /overlaps/);
     expect(w.preparations.folder()).toBe(w.folder);
     expect(w.preparations.setFolder(null)).toBeNull();
     expect(w.preparations.folder()).toBeNull();

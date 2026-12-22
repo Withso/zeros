@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { spawn as pty } from "node-pty";
+import reasons from "./native-reasons.json" with { type: "json" };
 import steps from "./native-steps.json" with { type: "json" };
 
 const require = createRequire(import.meta.url);
@@ -35,6 +36,16 @@ export function mark(step) {
   if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_STEP=" + step + "\n");
 }
 
+class Refused extends Error {}
+
+export function requireSuccess(outcome) {
+  if (outcome.ok) return outcome;
+  const reason = [outcome.reason, outcome.reading?.cause, outcome.reading?.state].find(value => reasons.includes(value)) ?? "refused";
+  summary.reason = reason;
+  if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_REASON=" + reason + "\n");
+  throw new Refused(reason);
+}
+
 function run(file, args, expected = 0, options = {}) {
   const child = spawnSync(file, args, { timeout: 420000, encoding: "utf8", windowsHide: true, ...options });
   if (child.error || child.status !== expected) throw Error("command failed");
@@ -52,7 +63,7 @@ async function wait(check, ms = 90000) {
     try {
       const value = await check();
       if (value) return value;
-    } catch { /* A starting service has no admin channel yet. */ }
+    } catch (error) { if (error instanceof Refused) throw error; }
     await sleep(500);
   } while (Date.now() < deadline);
   throw Error("deadline");
@@ -138,27 +149,34 @@ export async function terminal(controller, hostId, checkout) {
   let session;
   try {
     mark("connect");
-    session = await wait(async () => {
-      const connection = await controller.connect(hostId);
-      return connection.ok && connection.session;
-    });
+    let last;
+    try {
+      session = await wait(async () => {
+        last = await controller.connect(hostId);
+        if (!last.ok && last.reading.state !== "unreachable") requireSuccess(last);
+        return last.ok && last.session;
+      });
+    } catch (error) {
+      if (!(error instanceof Refused) && last && !last.ok) requireSuccess(last);
+      throw error;
+    }
     mark("workspace");
     const created = await session.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
-    assert.ok(created.ok, created.reason === "notice-unavailable" ? "notice-unavailable" : "workspace refused");
+    requireSuccess(created);
     const dest = { kind: "workspace", hostId, workspaceId: created.result.workspaceId };
     mark("terminal open");
     const opened = await session.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
-    assert.ok(opened.ok);
+    requireSuccess(opened);
     const { terminalId } = opened.result;
     const data = windows ? "type proof.txt\r" : "cat proof.txt\r";
     mark("terminal write");
-    assert.ok((await session.operate("PTY_WRITE", dest, { terminalId, data })).ok);
+    requireSuccess(await session.operate("PTY_WRITE", dest, { terminalId, data }));
     mark("terminal readback");
     const expected = readFileSync(join(checkout, "proof.txt"), "utf8");
-    await wait(async () => (await session.read("PTY_LIST", dest, { terminalId })).result?.output?.includes(expected), 30000);
+    await wait(async () => requireSuccess(await session.read("PTY_LIST", dest, { terminalId })).result?.output?.includes(expected), 30000);
     mark("terminal close");
-    assert.ok((await session.operate("PTY_KILL", dest, { terminalId })).ok);
-    await wait(async () => (await session.read("PTY_LIST", dest)).result?.terminals?.length === 0);
+    requireSuccess(await session.operate("PTY_KILL", dest, { terminalId }));
+    await wait(async () => requireSuccess(await session.read("PTY_LIST", dest)).result?.terminals?.length === 0);
   } finally { controller.shutdown(); }
 }
 
@@ -175,7 +193,7 @@ async function localTerminal(current) {
     await wait(async () => code && (await callHostAdmin(profile, { op: "pairing.pending" })).pairings?.some(p => p.state === "confirmed"));
     await prompt(["connect", code], [["Capabilities for web", "read edit create-workspace terminal"], ["Type yes to approve", "yes"]]);
     const result = await paired;
-    assert.ok(result.ok && result.host.hostId === current.hostId);
+    assert.equal(requireSuccess(result).host.hostId, current.hostId);
     await terminal(controller, current.hostId, repo);
   } finally { controller.shutdown(); }
 }
