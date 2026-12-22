@@ -4,6 +4,7 @@ import {
   parseCloudScopedId,
 } from "../../platform/bridge/cloud-workspace-key";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { forkNotice, publishInstruction } from "../pr/pr-action-prompts";
 
 export interface SummaryGitFacts {
@@ -56,6 +57,7 @@ export function supportsSummaryGitStatus(
     !!workspace &&
     workspace.placement !== "cloud" &&
     !isCloudWorkspace(workspace.path) &&
+    !isRemoteDestinationValue(workspace.path) &&
     !isCloudWorkspace(workspace.id) &&
     !parseCloudScopedId(workspace.id) &&
     !isLocalMainWorkspace(workspace)
