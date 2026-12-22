@@ -1,6 +1,6 @@
 # Milestone B · proposed contract
 
-**Updated 22 December** after the advisor's decisions. Section 12 is new and wins where it differs from sections 1 to 11. The draft schemas are on `conductor/b-authority`: `packages/protocol/src/remote-directory.ts`, `remote-authority.ts` and `host.db` migration 21.
+**Updated 22 December** after the advisor's decisions. Section 13 says what is built, and wins over section 12, which wins over sections 1 to 11. The draft schemas are on `conductor/b-authority`: `packages/protocol/src/remote-directory.ts`, `remote-authority.ts` and `host.db` migration 21.
 
 For the lead's decision. Sections 1 to 11 describe the first proposal. Read against `e92f7d6b6` (A's final code). C uses the same contract.
 This file and `B-coverage.md` live on `conductor/b-coverage` only and are not meant to merge.
@@ -232,13 +232,12 @@ Proposed periods. Nothing else about a self-hosted machine is kept, and no conte
 
 | Record | Holds | Kept |
 |---|---|---|
-| Machine | Its id, host and profile id, public key, a name its owner gives, owner, settings, last answered at | Until it is released, then 30 days so it can be explained, without the name |
-| People on it | Account, trusted, full terminal, projects, limits | Until removed. Deleted with the account |
-| Devices | Account and public key, when added | Until removed or unpaired. Deleted with the account |
-| Directory | Nothing. It is made from the rows above for each request | Not stored |
-| Requests from a host | Counts and errors, no names | 30 days |
+| Machine | Its id, host and profile id, public key, a name its owner gives, owner, who enrolled it, settings, last answered at (to five minutes) | Until it is released, then 30 days so the host can still be told, without the name |
+| People on it | Account, trusted, full terminal, projects, limits, when added | Until removed or they leave the organization. Deleted with the account and at release |
+| Devices | Account and public key, when added | Until removed. Deleted with the person, the account and at release |
+| Directory | Only its number and a fingerprint of its content. The text is made from the rows above for each request | With the machine |
 | Changes by administrators | Who changed what for whom | As the organization's audit log |
-| Push permission | Person, machine, GitHub repository id, time, result | 30 days. The repository's name and the branch are used once and not kept |
+| Push permission | Person, machine, GitHub repository id, time, result | 30 days. The repository's name is used once and not kept. The branch is never sent |
 | Push token | The token itself, encrypted | Until it is revoked, at most 10 minutes after it was made, and retried until GitHub confirms |
 | Relay room | Room id, keys, byte counts | 30 days after it was last used, as today |
 
@@ -250,3 +249,35 @@ Proposed periods. Nothing else about a self-hosted machine is kept, and no conte
 
 1. **A project row alone starts no Cloud build: false, now fixed.** With Ready Copies on, one row without a repository made the background sweep prepare a base machine for its organization, and it appeared in Cloud's project lists. A project without a repository is now ignored in both places. Copies already ignored it. Rows for machines must not be written until every control-plane replica runs this.
 2. **Revoking a push token after ten minutes: possible by GitHub's documentation, not yet proven live.** The person's own token can't be used: their Mac and Cloud share it, and revoking it would sign both out. GitHub can instead make a second token limited to one repository, which the existing revoke call accepts. `scripts/check-github-scoped-token.mjs` checks this with a Dev App: that the token is separate, reaches one repository, stops working once revoked, and that making a dozen doesn't push out the shared one. A person connected with a personal access token has no such token, so their push is refused with `publish-refused` until they connect the App.
+
+## 13. What is built
+
+On `conductor/b-authority`. Nothing here reaches a person yet: no command enrolls a host, and the control plane's switch is off.
+
+### Who may start a program
+
+`launch-decision.ts` decides for agents, MCP servers, terminals, setup and run. Agents and terminals ask it now. Setup, run and MCP servers don't exist on a host yet, and must ask it when they do.
+
+| | Agent | MCP server | Terminal | Setup, run |
+|---|---|---|---|---|
+| Host nobody enrolled, or a personal machine | Yes | Yes | Full if its owner accepted that for the device, else separated | Only with a full terminal |
+| Organization, trusted | Yes | Yes | Full if an administrator allowed it **and** the host accepted it for the device, else separated | Only with a full terminal |
+| The same, where someone not trusted can edit | Yes | No | Separated | No |
+| Organization, not trusted | No | No | Separated, on Linux only | No |
+
+- **Why a trusted person's agent stays allowed beside someone not trusted:** it loads no settings, hooks or MCP servers from the checkout, and asks before it runs a command. What the other person wrote can still mislead it, as any repository can.
+- **A full terminal needs both sides.** The directory alone would let the control plane give more than the host's owner did.
+- **"Can edit" is about now.** Files someone left before losing access stay.
+
+### Enrolling and people: routes
+
+Under `/v1/remote-hosts/machines`, signed in: list, enroll, read, change settings, release, set or remove a person, add or remove a device. `POST /host/v1/directory` is the host's own, signed with its key.
+
+- **Proof:** a host and a device sign for one account and one purpose (`remote-machines.ts`). A proof is good for ten minutes.
+- **Leaving the organization** removes the person from its machines. Coming back gives nothing back.
+- **Releasing** ends everyone's access: for 30 days the host is still answered, with a directory that names no device.
+- **Revisions** follow the clock. A control plane restored from a backup never reuses one, and passes what a host already holds.
+
+### Not built
+
+Enrolling and placing from the command line, `workspace.access`, `workspace.share`, `workspace.reassign`, the `access` frame, `accessRevision`, the workspace limit, creating a project for machines, and real isolation for agents (milestone D).
