@@ -233,3 +233,48 @@ it("checks one project directly and indexes aliases once for recovery and unknow
   setWorkspaceRemoteRestricted(b.id, true);
   expect(mac.repositoryApproved(b.repositoryId)).toBe(false);
 });
+
+it("gives the listed owner later projects without re-pairing, and forgets the original selection immediately", async () => {
+  const { MacEnginePort } = await import("../mac-engine-port");
+  const { openHostStateDb } = await import("../host-db");
+  const a = local("a"), owner = randomUUID();
+  let person = owner, listed = true;
+  selected = "all";
+  const mac = new MacEnginePort({ accountId: owner, currentAccount: () => owner, projects: () => selected,
+    ports: {} as never, tripwire: new CredentialTripwire(), emit: vi.fn() });
+  const db = openHostStateDb(join(root, "host.db"), { bootId: randomUUID() });
+  try {
+    const directory = { machine: { kind: "personal" as const, id: owner }, refusal: () => listed ? null : "device-not-listed" as const,
+      member: () => ({ accountId: person, projectId: null, trustedMachine: true, otherWorkspaces: true, capabilities: [] }) };
+    const controllers = mac.controllers(db, { hostId: randomUUID(), profileId: randomUUID() }, () => directory);
+    expect(() => controllers.register({ deviceKey: Buffer.alloc(32, 2).toString("base64url"),
+      displayName: "Other Mac", repositories: { [a.repositoryId]: ["read", "edit"] } })).toThrow(/personal projects/);
+    const { controllerId } = controllers.register({ deviceKey: Buffer.alloc(32, 1).toString("base64url"),
+      displayName: "Other Mac", repositories: { [a.repositoryId]: ["read", "run-agent"] } });
+    const access = () => controllers.grant(controllerId)?.repositories;
+    const b = local("later");
+    local("company", randomUUID());
+    expect(access()).toEqual({ [a.repositoryId]: ["read", "run-agent"], [b.repositoryId]: ["read", "run-agent"] });
+    selected = new Set([b.repositoryId]);
+    expect(access()).toEqual({ [b.repositoryId]: ["read", "run-agent"] });
+    listed = false;
+    expect(access()).toEqual({});
+    listed = true;
+    person = randomUUID();
+    expect(access()).toEqual({});
+    person = owner;
+    expect(controllers.grant(controllerId)?.epoch).toBe(1);
+    openZerosDb().prepare("UPDATE workspaces SET organization_id = ? WHERE id = ?").run(randomUUID(), b.id);
+    expect(access()).toEqual({});
+    selected = "all";
+    expect(access()).toEqual({ [a.repositoryId]: ["read", "run-agent"] });
+    controllers.revoke(controllerId);
+    expect(controllers.grant(controllerId)).toBeUndefined();
+    selected = new Set();
+    const empty = controllers.register({ deviceKey: Buffer.alloc(32, 3).toString("base64url"),
+      displayName: "New Mac", repositories: {}, takesEmptyGrant: true });
+    expect(controllers.grant(empty.controllerId)?.repositories).toEqual({});
+    selected = "all";
+    expect(controllers.grant(empty.controllerId)?.repositories).toEqual({ [a.repositoryId]: ["read", "run-agent"] });
+  } finally { db.close(); }
+});

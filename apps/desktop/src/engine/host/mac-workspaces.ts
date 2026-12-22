@@ -29,6 +29,13 @@ function publicId(workspaceId: string, chatId: string) {
 
 type Shared = { workspace: Workspace; repositoryId: string; workspaceId: string; nativeWorkspaceId: string };
 
+const personalWorkspaces = `
+  FROM repos r JOIN workspaces w ON w.repo_root = r.root_path
+ WHERE r.hidden = 0 AND w.archived_at IS NULL AND w.placement = 'local'
+   AND w.organization_id IS NULL AND w.canonical_id IS NOT NULL AND w.kind <> 'design'
+   AND NOT EXISTS (SELECT 1 FROM remote_restricted_workspaces WHERE workspace_id = w.id)
+   AND NOT EXISTS (SELECT 1 FROM workspace_lifecycle_journal WHERE workspace_id = w.id)`;
+
 export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "listChats" | "chatWorkspace" | "openHistory"> {
   private indexed = false;
   private readonly aliases = new Map<string, { native: string; local: string }>();
@@ -39,23 +46,17 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
     return this.shared(getWorkspaceById(native));
   }
 
-  private projects(repositoryId?: string) {
+  projectIds() {
     const selected = this.selection();
-    if (!selected || (repositoryId && selected !== "all" && !selected.has(repositoryId))) return [];
-    const rows = openZerosDb().prepare(`
-      SELECT w.id AS nativeWorkspaceId, w.canonical_id AS workspaceId, r.canonical_id AS repositoryId
-        FROM repos r JOIN workspaces w ON w.repo_root = r.root_path
-       WHERE r.hidden = 0 AND w.archived_at IS NULL AND w.placement = 'local'
-         AND w.organization_id IS NULL AND w.canonical_id IS NOT NULL AND w.kind <> 'design'
-         AND NOT EXISTS (SELECT 1 FROM remote_restricted_workspaces WHERE workspace_id = w.id)
-         AND NOT EXISTS (SELECT 1 FROM workspace_lifecycle_journal WHERE workspace_id = w.id)
-         ${repositoryId === undefined ? "" : "AND r.canonical_id = ? LIMIT 1"}`
-    ).all(...(repositoryId === undefined ? [] : [repositoryId])) as Omit<Shared, "workspace">[];
-    return selected === "all" ? rows : rows.filter(row => selected.has(row.repositoryId));
+    if (!selected) return [];
+    const rows = openZerosDb().prepare(`SELECT DISTINCT r.canonical_id AS id ${personalWorkspaces}`).all() as { id: string }[];
+    return rows.map(({ id }) => id).filter(id => selected === "all" || selected.has(id));
   }
 
   repositoryApproved(repositoryId: string) {
-    return this.projects(repositoryId).length !== 0;
+    const selected = this.selection();
+    if (!selected || (selected !== "all" && !selected.has(repositoryId))) return false;
+    return !!openZerosDb().prepare(`SELECT 1 ${personalWorkspaces} AND r.canonical_id = ? LIMIT 1`).get(repositoryId);
   }
 
   private shared(workspace: Workspace | null, selected = this.selection()): Shared | null {
@@ -69,7 +70,12 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
   }
 
   bindings() {
-    return this.projects();
+    const selected = this.selection();
+    if (!selected) return [];
+    const rows = openZerosDb().prepare(`
+      SELECT w.id AS nativeWorkspaceId, w.canonical_id AS workspaceId, r.canonical_id AS repositoryId
+      ${personalWorkspaces}`).all() as Omit<Shared, "workspace">[];
+    return selected === "all" ? rows : rows.filter(row => selected.has(row.repositoryId));
   }
 
   async getWorkspace(native: string, repository?: string) {

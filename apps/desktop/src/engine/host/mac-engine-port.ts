@@ -1,3 +1,4 @@
+import type Database from "better-sqlite3";
 import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { z } from "zod";
 import { NATIVE_MODE_BY_POSTURE, PERMISSION_MODE_ORDER, POSTURE_BY_NATIVE } from "../../../shared/chat-permission-modes";
@@ -6,6 +7,8 @@ import { getChat, resolveWorkspaceIdForFolder, upsertChatIfOwnedOrAbsent, type C
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
 import { resolveChildSettings } from "../local-orchestration/spawn-settings";
 import type { HostAgentEvent, HostChatClaim, HostEnginePort } from "./adapter";
+import { HostControllers } from "./controllers";
+import type { HostAccessDirectory } from "./workspace-access";
 import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
 import { HOST_SESSION_PROVIDERS } from "./operation-params";
 import type { HistoryProtection } from "./stored-history-row";
@@ -70,6 +73,20 @@ export class MacEnginePort extends MacWorkspaces {
         return () => { if (options.ports.ownerQueue === observe) delete options.ports.ownerQueue; };
       },
     };
+  }
+
+  controllers(db: Database.Database, identity: { hostId: string; profileId: string },
+    directory: () => Pick<HostAccessDirectory, "machine" | "member" | "refusal"> | null) {
+    return new HostControllers(db, identity, {
+      repositoryActive: id => this.repositoryApproved(id),
+      macProjects: controllerId => {
+        const access = directory();
+        if (access?.machine?.kind !== "personal" || access.machine.id !== this.options.accountId || access.refusal(controllerId)) return [];
+        const projects = this.projectIds();
+        // On a personal machine there is one membership for every project.
+        return projects.length && access.member(controllerId, projects[0]!)?.accountId === this.options.accountId ? projects : [];
+      },
+    });
   }
 
   private current(repo: string, binding?: RemoteWorkspaceBinding) {
