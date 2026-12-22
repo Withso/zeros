@@ -345,6 +345,15 @@ export class RemoteCreateFlow {
     if (!this.live() || !reply.ok) return;
     const status = reply.result as { state?: unknown; result?: unknown } | undefined;
     switch (status?.state) {
+      case "queued":
+      case "running":
+        if (name !== "prompt") return;
+        if (status.state === "running") this.learn(name, status);
+        this.set(name, { status: "done", operationId });
+        return;
+      case "dropped":
+        if (name === "prompt") this.set(name, { status: "failed", reason: "dropped" });
+        return;
       case "succeeded":
         if (this.learn(name, status.result)) this.set(name, { status: "done", operationId });
         else this.set(name, { status: "confirmed", operationId });
