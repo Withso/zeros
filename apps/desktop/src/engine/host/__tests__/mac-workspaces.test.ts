@@ -1,6 +1,7 @@
 import { canonicalRemoteOperationInput } from "@zeros/protocol/remote-host";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { linkSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { MacWorkspaces, type ProjectSelection } from "../mac-workspaces";
 let root: string;
 let selected: ProjectSelection | null;
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "z-mac-"));
+  root = mkdtempSync(join(realpathSync(tmpdir()), "z-mac-"));
   setZerosDbPathForTesting(join(root, "zeros.db"));
   setChatWorkspaceResolver(folder => getWorkspaceByPath(folder)?.id ?? null);
   selected = null;
@@ -520,4 +521,60 @@ it("keeps secrets, expired permissions and requests from an earlier turn on the 
     expect(ports.cancelTurn).not.toHaveBeenCalled();
     expect(ports.answerPermission).not.toHaveBeenCalled();
   } finally { await close(); }
+});
+
+it("serves tracked files and changes only from a still-shared Mac checkout", async () => {
+  const { host, a, principal, identity, close } = await servedMac();
+  vi.stubEnv("ZEROS_WORKSPACES_DIR", root);
+  try {
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args,
+    ], { cwd, stdio: "ignore" });
+    git(root, "init", "-b", "main", a.repoRoot);
+    writeFileSync(join(a.repoRoot, "file"), "before\n");
+    git(a.repoRoot, "add", "file");
+    git(a.repoRoot, "commit", "-m", "base");
+    const checkout = a.chat.folder;
+    git(a.repoRoot, "worktree", "add", "-b", "work", checkout);
+    const file = join(checkout, "file");
+    writeFileSync(file, "after\n");
+    writeFileSync(join(checkout, "untracked"), "private");
+    const destination = { kind: "workspace", hostId: identity.hostId, workspaceId: a.canonicalId };
+    const read = (operation: string, params = {}) => host.adapter.read(principal, { principal, destination, operation, params });
+    expect(await read("checkout.list")).toMatchObject({ ok: true, result: { paths: ["file"] } });
+    expect(await read("checkout.read", { path: "file" })).toMatchObject({ ok: true, result: { text: "after\n" } });
+    expect((await read("checkout.read", { path: "untracked" })).ok).toBe(false);
+    expect(await read("git.status")).toMatchObject({ result: { files: [{ path: "file", worktree: "M" }] } });
+    expect(await read("git.hasChanges")).toMatchObject({ result: { changed: true } });
+    expect(await read("git.changeCounts")).toMatchObject({ result: { all: 1, staged: 0, unstaged: 1, uncommitted: 1 } });
+    expect(await read("git.changeLineCounts")).toMatchObject({ result: { additions: 1, deletions: 1 } });
+    expect(await read("git.diff", { path: "file" })).toMatchObject({ result: {
+      files: [{ path: "file", additions: 1, deletions: 1 }], patch: expect.stringContaining("-before\n+after"),
+    } });
+    expect((await read("git.branches")).ok).toBe(false);
+    const diff = host.port.diff.bind(host.port);
+    const moved = vi.spyOn(host.port, "diff").mockImplementationOnce(async (...args) => {
+      const value = await diff(...args);
+      expect(value?.files).toHaveLength(1);
+      selected = new Set();
+      return value;
+    });
+    expect((await read("git.diff")).ok).toBe(false);
+    expect(moved).toHaveBeenCalledOnce();
+    expect(selected).toEqual(new Set());
+    expect(await diff(a.id, a.repositoryId, { maxBytes: 2000, maxFiles: 1 })).toBeNull();
+    selected = "all";
+    rmSync(file);
+    linkSync(join(checkout, "untracked"), file);
+    expect((await read("git.diff", { path: "file" })).ok).toBe(false);
+    expect((await read("checkout.read", { path: "file" })).ok).toBe(false);
+    rmSync(file);
+    symlinkSync(join(checkout, "untracked"), file);
+    expect((await read("checkout.read", { path: "file" })).ok).toBe(false);
+    rmSync(join(checkout, ".git"));
+    expect((await read("git.status")).ok).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    await close();
+  }
 });
