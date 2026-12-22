@@ -117,7 +117,7 @@ export interface HostEnginePort {
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
     scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }): Promise<unknown>;
-  createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean): Promise<{ nativeWorkspaceId: string }>;
+  createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
   allocateNativeWorkspaceId(prompt?: string): string;
@@ -1936,7 +1936,8 @@ export class HostAdapter {
       const authorize = () => this.finalCheck(session, "read", target, null).ok && this.finalCheck(session, "create-workspace", target, null).ok;
       if (!authorize()) throw new HostFailure("access-changed");
       return { workspaceId: await this.create(operationId, target.repositoryId, {}, reservation =>
-        this.deps.port.createFromBranch!(reservation, from, authorize)) };
+        this.deps.port.createFromBranch!(reservation, from, authorize, this.deps.access?.machine?.kind === "organization"
+          ? () => this.seenIn(session, target.repositoryId) ?? [] : undefined)) };
     }
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");

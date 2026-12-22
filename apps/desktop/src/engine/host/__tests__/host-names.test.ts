@@ -60,6 +60,22 @@ describe("names other people's work left in the shared repository", () => {
     expect((await w.names("priya", w.hers)).branches).toEqual({ names: ["main", w.own(w.hers)].sort(), truncated: false });
   }, 90_000);
 
+  itDirectHost("cannot open a private branch tip remembered from a withdrawn share", async () => {
+    const w = await world();
+    const create = (branch: string) => w.operate("priya", "workspace.createFromBranch", null, { branch, expectedTarget: w.head });
+    await w.share("arun", w.his, "shared", ["priya"]);
+    expect((await w.names("priya", w.hers)).branches.names).toContain("secret-merger");
+    await w.share("arun", w.his, "private");
+    const missing = await create("missing");
+    expect(missing).toMatchObject({ ok: false });
+    const before = git(w.repo, "worktree", "list", "--porcelain");
+    expect(await create("secret-merger")).toEqual(missing);
+    expect(await create("secret-by-agent")).toEqual(missing);
+    expect(git(w.repo, "worktree", "list", "--porcelain")).toBe(before);
+    await w.share("arun", w.his, "shared", ["priya"]);
+    expect(await create("secret-merger")).toMatchObject({ ok: true });
+  }, 60_000);
+
   itDirectHost("can't be opened by guessing, and answer as a branch that does not exist", async () => {
     const w = await world();
     const open = (name: string) => w.operate("priya", "git.checkoutBranch", w.hers, { name, expectedHead: w.head, expectedTarget: w.head });

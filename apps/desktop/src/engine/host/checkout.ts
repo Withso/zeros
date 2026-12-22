@@ -165,10 +165,10 @@ export interface ShownNames { branch: ReadonlySet<string>; tag: ReadonlySet<stri
  * repository's own remote, or the one its main folder has open. Any other is
  * someone else's work, or the owner's, and is left out as if it were not there.
  */
-export async function branchShown(root: string, shown: ShownNames): Promise<(name: string) => boolean> {
+export async function branchShown(root: string, shown: ShownNames | (() => ShownNames)): Promise<(name: string) => boolean> {
   const published = new Set((await runGitRead(root, ["for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/"], options)).stdout.split("\n"));
   const main = /^branch refs\/heads\/(.+)$/m.exec((await runGitRead(root, ["worktree", "list", "--porcelain"], options)).stdout.split("\n\n")[0]!)?.[1];
-  return name => shown.branch.has(name) || published.has(name) || name === main;
+  return name => published.has(name) || name === main || (typeof shown === "function" ? shown() : shown).branch.has(name);
 }
 
 export async function readCheckout(

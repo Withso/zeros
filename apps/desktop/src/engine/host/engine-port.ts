@@ -273,16 +273,18 @@ export class RealHostEnginePort implements HostEnginePort {
     return { nativeWorkspaceId: created.workspaceId };
   }
 
-  async createFromBranch(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean) {
+  async createFromBranch(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces) {
     const { repositoryId, nativeWorkspaceId } = reservation;
     const root = this.repositories.root(repositoryId);
     if (!root) throw new HostEnginePortError("Repository unavailable.");
     return withWorkspaceGitMutation(root, async () => {
+      const visible = seen && await branchShown(root, () => this.shown(repositoryId, seen())!);
+      if (visible && !visible(input.branch)) throw new HostEnginePortError("Branch unavailable.");
       const ref = "refs/heads/" + input.branch;
       await runGitRead(root, ["check-ref-format", ref]);
       const current = watchFiles([path.join(root, ".git", ref), path.join(root, ".git/packed-refs")]);
       const check = () => {
-        if (!authorize() || root !== this.repositories.recordedRoot(repositoryId) || !current())
+        if (!authorize() || (visible && !visible(input.branch)) || root !== this.repositories.recordedRoot(repositoryId) || !current())
           throw new HostEnginePortError("Branch or access changed.");
       };
       const { stdout } = await runGitRead(root, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref]);
