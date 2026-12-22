@@ -84,9 +84,13 @@ export class SavedHistory {
     return this.on && !this.prohibits(hostId);
   }
 
-  /** Not before the computer said whose it is. */
+  /** It said whose it is. */
+  decided(hostId: string): boolean {
+    return this.hosts.get(hostId)?.kind !== undefined;
+  }
+
   savesFor(hostId: string): boolean {
-    return this.opensFor(hostId) && this.hosts.get(hostId)?.kind !== undefined;
+    return this.opensFor(hostId) && this.decided(hostId);
   }
 
   /** Before the host says anything on a new connection. */

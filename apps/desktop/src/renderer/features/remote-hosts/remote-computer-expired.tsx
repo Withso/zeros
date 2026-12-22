@@ -4,6 +4,7 @@ import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
+import { useRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 
 function expiredComputer(folder: string | null | undefined): string | null {
@@ -20,6 +21,13 @@ function expiredComputer(folder: string | null | undefined): string | null {
 export function useRemoteComputerExpired(folder: string | null | undefined): string | null {
   const read = () => expiredComputer(folder);
   return useSyncExternalStore(onRemoteRouterChange, read, read);
+}
+
+/** Nothing of the folder's chats is on this device, and its computer isn't connected. */
+export function useRemoteChatsOffline(folder: string | null | undefined): boolean {
+  const known = useRemoteChatsKnown(folder);
+  const connected = useSyncExternalStore(onRemoteRouterChange, () => !!folder && !!activeRemoteHostBridge()?.connected(folder), () => false);
+  return !known && !connected;
 }
 
 /** In place of the workspace's chats and tools. */

@@ -82,10 +82,17 @@ export class DeviceRegistrations {
     return (await this.machineOf(host, owner))?.organizationId ?? undefined;
   }
 
-  /** Those Zeros no longer lists for this person. Undefined: it gave no answer. */
-  async unlisted(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<string[] | undefined> {
-    const machines = await this.machines(owner);
-    return machines && hosts.filter(host => !machines.some(row => same(row, host))).map(host => host.hostId);
+  /**
+   * What Zeros lists for this person now. `confirmed`: with this pairing's own
+   * key. An administrator is given every computer of the organization, also one
+   * that removed them, so the row alone proves nothing. Undefined: no answer.
+   */
+  async standing(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<{ gone: string[]; confirmed: string[] } | undefined> {
+    const machines = await this.machines(owner), rowOf = (host: RegisteredHost) => machines?.find(row => same(row, host));
+    return machines && {
+      gone: hosts.filter(host => !rowOf(host)).map(host => host.hostId),
+      confirmed: hosts.filter(host => rowOf(host)?.devices?.includes(host.controllerKey)).map(host => host.hostId),
+    };
   }
 
   /** Signed out, another account, or the feature is off. */

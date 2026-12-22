@@ -7,6 +7,7 @@
 
 import { editChat } from "../../state/cloud-chat-edits";
 import { openSession } from "../../state/open-session";
+import { useRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import React, {
   useCallback,
   useEffect,
@@ -326,6 +327,8 @@ export function ConversationPaneLayout({
     [allChats, readOnly, selectedChatId],
   );
 
+  const chatsKnown = useRemoteChatsKnown(activeWorkspacePath);
+
   // A workspace in view must always have an active chat; a null selection renders
   // a dead pane.
   useEffect(() => {
@@ -339,6 +342,7 @@ export function ConversationPaneLayout({
       return;
     }
     if (visibleChats.length === 0) {
+      if (!chatsKnown) return;
       if (newAgentFolder !== activeWorkspacePath) {
         dispatch({
           type: "SET_NEW_AGENT_FOLDER",
@@ -366,6 +370,7 @@ export function ConversationPaneLayout({
   }, [
     readOnly,
     navigationOnly,
+    chatsKnown,
     activeChatId,
     activePage,
     visibleChats,

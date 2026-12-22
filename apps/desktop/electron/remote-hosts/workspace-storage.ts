@@ -115,6 +115,8 @@ export const SavedWorkspaceSchema = z.strictObject({
   workspaceId: z.uuid(), name: label, repository: z.strictObject({ repositoryId: label.min(1), name: label }),
   /** `owner/name`, where the computer's owner named it. */
   github: label.nullable(),
+  /** The project it belongs to. Null: on a computer of no organization. Left out: not known. */
+  projectId: z.uuid().nullable().optional(),
   /** The last work there. 0 for none. */
   updatedAt: z.number().nonnegative(),
 });
@@ -122,11 +124,15 @@ export type SavedWorkspace = z.infer<typeof SavedWorkspaceSchema>;
 const savedWorkspaces = z.strictObject({
   accountId: z.string(), hostId: z.string(), pairingId: z.string(), organizationId: name.nullable().optional(),
   /** Zeros listed the computer for this account. */
-  enrolled: z.boolean(), savedAt: time, workspaces: z.array(SavedWorkspaceSchema).max(SAVED_WORKSPACE_LIMIT),
+  enrolled: z.boolean(),
+  /** An organization's computer: until when its names may show, and how long one confirmation holds. */
+  limit: z.strictObject({ until: time, ageMs: time }).optional(),
+  savedAt: time, workspaces: z.array(SavedWorkspaceSchema).max(SAVED_WORKSPACE_LIMIT),
 });
 /** The workspaces one paired computer last confirmed. */
 export type SavedWorkspaces = z.infer<typeof savedWorkspaces>;
-export type WorkspaceNames = Omit<SavedWorkspaces, "accountId" | "hostId" | "savedAt">;
+/** `savedAt` as it was, for a change that isn't a new list. */
+export type WorkspaceNames = Omit<SavedWorkspaces, "accountId" | "hostId" | "savedAt"> & { savedAt?: number };
 type HostOwner = { accountId: string; hostId: string };
 
 async function protect<T>(operation: () => Promise<T>): Promise<T> {
@@ -629,9 +635,9 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
         verifyRoot();
         const before = await readable(readNames(owner)), next = change(before?.list ?? null);
         if (!next) return;
-        const { savedAt: _at, accountId: _account, hostId: _host, ...held } = before?.list ?? {};
-        if (before && !before.shouldReEncrypt && isDeepStrictEqual(savedWorkspaces.partial().parse(held), savedWorkspaces.partial().parse(next))) return;
-        return encode(savedWorkspaces.parse({ ...next, ...owner, savedAt: now() }));
+        const written = savedWorkspaces.parse({ savedAt: now(), ...next, ...owner });
+        if (before && !before.shouldReEncrypt && isDeepStrictEqual({ ...before.list, savedAt: 0 }, { ...written, savedAt: 0 })) return;
+        return encode(written);
       }, value => { if (value) replace(file, value); }));
     }),
     clear: ({ accountId, hostId }) => changeHistory(() => removeAll(namesPrefix(accountId, hostId))),

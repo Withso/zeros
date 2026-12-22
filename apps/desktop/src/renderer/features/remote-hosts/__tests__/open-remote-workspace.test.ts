@@ -14,6 +14,7 @@ import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { registerShellTabsActions } from "../../../shell/shell-tabs-actions";
 import { resolveSidebarDestination } from "../../../shell/sidebar-navigation-history";
 import { useTerminalStore } from "../../../shell/terminal/terminal-store";
+import { remoteChatsKnown } from "../../../state/remote-workspace-catalog";
 import { spawnDefaultChatForWorkspace } from "../../../state/spawn-default-chat";
 import { useWorkspaceStore } from "../../../state/store";
 import { peekLiveWorkspaceUnion } from "../../../state/use-projects";
@@ -123,8 +124,8 @@ describe("a workspace of a computer that is off", () => {
     bridge.apply({ kind: "hosts", enabled: true, hosts: [host({ savesHistory: true, ...change })] });
     hideExpiredRemoteWorkspaces(bridge);
   };
-  const history = vi.fn(async () => ({ ok: true, result: { chats: [savedChat] } }));
-  beforeEach(() => { Object.assign(commands, { history }); });
+  const history = vi.fn(async (_action?: { do: string }): Promise<{ ok: boolean; result: unknown }> => ({ ok: true, result: { chats: [savedChat] } }));
+  beforeEach(() => { history.mockImplementation(async () => ({ ok: true, result: { chats: [savedChat] } })); Object.assign(commands, { history }); });
   const title = () => useWorkspaceStore.getState().chats.filter(chat => chat.folder === key).map(chat => chat.title);
 
   it("opens with the chats this device kept, and has all of them once the computer answers", async () => {
@@ -139,6 +140,18 @@ describe("a workspace of a computer that is off", () => {
     await confirmRemoteWorkspaces(bridge);
     expect(title().sort()).toEqual(["Chat 0", "Chat 1"]);
     expect(findProjectForFolder(key, [])).toMatchObject({ name: "web" });
+  });
+
+  it("opens by its name when none of its chats is kept, and says so instead of starting one", async () => {
+    history.mockImplementation(async (action?: { do: string }) => ({ ok: true, result: action?.do === "workspaces"
+      ? { hosts: [{ hostId: HOST, organizationId: null, savedAt: 1, workspaces: [{ workspaceId: WS, name: "Fix it", repository: row.repository, github: null, updatedAt: 1 }] }] } : { chats: [] } }));
+    report({ connected: false });
+    expect(await openRemoteWorkspace(chatKey(0))).toBe(false);
+    expect(await openRemoteWorkspace(key)).toBe(true);
+    expect([title(), remoteChatsKnown(key)]).toEqual([[], false]);
+    report({});
+    await confirmRemoteWorkspaces(bridge);
+    expect([title().sort(), remoteChatsKnown(key)]).toEqual([["Chat 0", "Chat 1"], true]);
   });
 
   it("leaves the window when the computer says it is gone", async () => {
