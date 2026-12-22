@@ -1,5 +1,7 @@
 import type { z } from "zod";
-import type { RemoteAuthorityRefusal, RemoteWorkspaceAccess, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
+import type {
+  RemoteAuthorityRefusal, RemoteWorkspaceAccess, RemoteWorkspaceAccessSummarySchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema,
+} from "@zeros/protocol/remote-authority";
 import type { RemoteCapability, RemotePrincipal, RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { decideLaunch, sharedWith, type HostLaunch, type LaunchDecision, type LaunchFacts, type WorkspaceSharing } from "./launch-decision";
 
@@ -27,6 +29,11 @@ export interface HostAccessDirectory {
   member(controllerId: string, repositoryId: string): HostMember | undefined;
   view?(controllerId: string, binding: RemoteWorkspaceBinding, capabilities: RemoteCapability[]): RemoteWorkspaceAccess;
   share?(controllerId: string, binding: RemoteWorkspaceBinding, change: z.infer<typeof RemoteWorkspaceShareParamsSchema>): RemoteAuthorityRefusal | null;
+  reassign?(controllerId: string, binding: RemoteWorkspaceBinding, change: z.infer<typeof RemoteWorkspaceReassignParamsSchema>): RemoteAuthorityRefusal | null;
+  /** Both only for a workspace this device's person may see now. */
+  accessRevision?(controllerId: string, binding: RemoteWorkspaceBinding): string;
+  summary?(controllerId: string, binding: RemoteWorkspaceBinding): z.infer<typeof RemoteWorkspaceAccessSummarySchema>;
+  administers?(controllerId: string): boolean;
   sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined;
   /** What the launch decision needs beyond the grant, now. Null workspace: one that does not exist yet. */
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities">;

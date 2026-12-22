@@ -142,6 +142,9 @@ export type VerifiedCliAccount = {
    * headers. */
   fileLinkRequest?(method: "GET" | "POST" | "DELETE", path: string, body?: unknown):
     Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
+  /** Enrolled computers and their people (MACHINE_ROUTES) only, with deviceRequest's reply contract. */
+  machineRequest?(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown):
+    Promise<{ status: number; data: unknown; code?: string; retryAfter?: number }>;
 };
 /** A paired machine's command registration: the ids its device routes take, all lowercase UUIDs. */
 export type DeviceBinding = { deviceId: string; registrationId: string; instanceId: string };
@@ -171,6 +174,15 @@ const FILE_LINK_ROUTES: Record<"GET" | "POST" | "DELETE", RegExp> = {
   GET: new RegExp(`^/v1/cloud-v2/file-links(?:/${ID})?$`),
   POST: new RegExp(`^/v1/cloud-v2/file-links(?:/${ID}/(?:pause|resume|paths))?$`),
   DELETE: new RegExp(`^/v1/cloud-v2/file-links/${ID}$`),
+};
+/** What machineRequest may reach (`zeros host enroll|release|people|projects`): computers people control from another
+ * device, and who may use them. The other requests never reach these, and this reaches nothing else. */
+const MACHINE_ROUTES: Record<"GET" | "POST" | "PUT" | "PATCH" | "DELETE", RegExp> = {
+  GET: new RegExp(`^/v1/remote-hosts/machines/${ID}$`),
+  POST: new RegExp(`^/v1/remote-hosts/machines(?:/${ID}/projects)?$`),
+  PUT: new RegExp(`^/v1/remote-hosts/machines/${ID}/people/${ID}$`),
+  PATCH: new RegExp(`^/v1/remote-hosts/machines/${ID}$`),
+  DELETE: new RegExp(`^/v1/remote-hosts/machines/${ID}(?:/people/${ID})?$`),
 };
 const DEVICE_ID = new RegExp(`^${ID}$`);
 /** The three registration headers, only from ids that are lowercase UUIDs; anything else is refused. */
@@ -521,6 +533,21 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   };
   // The login lock is free while the caller runs. A disconnect or logout in
   // another process needs the same vault.
+  /** One signed-in JSON request to a route its caller already allowed. */
+  const call = async (method: string, path: string, body?: unknown) => {
+    const sends = method !== "GET" && method !== "DELETE";
+    const reply = await authorized(token => request(base + path, {
+      method, ...(sends && { body: JSON.stringify(body ?? {}) }),
+      headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
+    }));
+    if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
+    if (reply.status !== 200 && reply.status !== 201) {
+      const code = errorCode.safeParse(await json(reply).catch(() => null));
+      const after = retryAfter(reply, now());
+      return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
+    }
+    return { status: reply.status, data: await json(reply) };
+  };
   return onVerified({
     accountId: id,
     ...(sessionEndsAt !== undefined && { sessionEndsAt }),
@@ -638,18 +665,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     },
     async fileLinkRequest(method, path, body) {
       if (!Object.hasOwn(FILE_LINK_ROUTES, method) || !FILE_LINK_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
-      const sends = method === "POST";
-      const reply = await authorized(token => request(base + path, {
-        method, ...(sends && { body: JSON.stringify(body ?? {}) }),
-        headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
-      }));
-      if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
-      if (reply.status !== 200 && reply.status !== 201) {
-        const code = errorCode.safeParse(await json(reply).catch(() => null));
-        const after = retryAfter(reply, now());
-        return { status: reply.status, data: null, ...(code.success && { code: code.data.error.code }), ...(after !== undefined && { retryAfter: after }) };
-      }
-      return { status: reply.status, data: await json(reply) };
+      return call(method, path, body);
+    },
+    async machineRequest(method, path, body) {
+      if (!Object.hasOwn(MACHINE_ROUTES, method) || !MACHINE_ROUTES[method].test(path)) throw new Error("Invalid machine request");
+      return call(method, path, body);
     },
     async deviceEvents(device, signal) {
       const path = `/v1/cloud-v2/devices/${device.deviceId}/events`, bound = deviceHeaders(device);

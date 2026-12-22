@@ -2,7 +2,7 @@ import type { HostGithubAccess } from "./github-access";
 import type { PublishBinding } from "./publish-branch";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { hostGitActor, sameGitActor, type HostGitActor } from "./git-actor";
-import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema } from "@zeros/protocol/remote-authority";
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
@@ -48,6 +48,7 @@ import {
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
+import { WorkspaceLimitReached } from "./host-directory";
 import { hostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
@@ -377,6 +378,7 @@ const FAILURES = {
   "binding-failed": "The host created the workspace but could not record it.",
   "host-operation-failed": "The host could not complete this operation.",
   "sign-in-unavailable": "That agent can't be signed in to on this host now.",
+  "sign-in-administrators-only": "Everyone here uses the same agent sign-ins, so only an administrator of this organization can change them.",
   "sign-in-busy": "Another sign-in to that agent is running on this host. Try again when it finishes.",
   "sign-in-unsupported": "The host can't sign in to this version of that agent. Update it on the host.",
   "agent-unavailable": "This chat’s agent is not available on this computer. Check its installation and permissions.",
@@ -673,6 +675,19 @@ export class HostAdapter {
     }
   }
 
+  /** Whose a listed workspace is, on an enrolled host only: every session there reads it. */
+  private accessOf(session: RemotePrincipal, workspaceId: string): { access?: z.infer<typeof RemoteWorkspaceAccessSummarySchema> } {
+    const binding = this.deps.access?.summary && this.trustedBinding(workspaceId);
+    return binding ? { access: this.deps.access!.summary!(session.controllerId, binding) } : {};
+  }
+
+  /** What a device's saved copy of this workspace is kept under. Null once this session may not read it. */
+  workspaceRevision(session: RemotePrincipal, workspaceId: string): string | null {
+    const binding = this.visibleBinding(session, workspaceId);
+    return binding && this.deps.access?.accessRevision && authorizeRemote(this.deps.grant(session.controllerId), session, binding.repositoryId, "read", this.now()).ok
+      ? this.deps.access.accessRevision(session.controllerId, binding) : null;
+  }
+
   private visibleBinding(session: RemotePrincipal, id: string): RemoteWorkspaceBinding | undefined {
     const binding = this.trustedBinding(id);
     return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
@@ -798,7 +813,8 @@ export class HostAdapter {
     }
     await this.deps.ledger.settle(request.operationId, outcome.error ? "failed" : "succeeded", this.now(), outcome);
     if (changed) return refuse(changed);
-    const after = this.standing(session, capability, target, workspaceId);
+    // Giving a workspace away can end the giver's own sight of it. They still hear that it worked.
+    const after = request.operation === "workspace.reassign" && !outcome.error ? this.answers(session) : this.standing(session, capability, target, workspaceId);
     if (!after.ok) return refuse(after.reason);
     return outcome.error ? { ok: false, reason: "failed", error: outcome.error } : { ok: true, result: outcome.result ?? null };
   }
@@ -1387,7 +1403,7 @@ export class HostAdapter {
       const newest = [...row.chats].sort((a, b) => b.updatedAt - a.updatedAt || a.chatId.localeCompare(b.chatId));
       const chats = newest.slice(0, limits.chatsPerWorkspace).map(chatResult);
       const entry = {
-        ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), chats,
+        ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), ...this.accessOf(session, row.workspaceId), chats,
         ...(newest.length > chats.length ? { chatsTruncated: true as const } : {}),
       };
       const cost = size(entry);
@@ -1459,7 +1475,7 @@ export class HostAdapter {
       const delivering = this.approvalOnce();
       const workspaces = collected
         .filter(row => this.recheck(session, "read", row.target, row.workspaceId, delivering).ok)
-        .map(row => workspaceResult(row.workspaceId, row.view, row.target.repositoryId));
+        .map(row => ({ ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), ...this.accessOf(session, row.workspaceId) }));
       // Delivery verification runs Git too: a grant that lapsed during it
       // refuses the whole list rather than returning the rows checked earlier.
       const delivered = this.answers(session);
@@ -1867,10 +1883,12 @@ export class HostAdapter {
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
-    if (operation === "workspace.share") {
-      const binding = this.visibleBinding(session, workspaceId);
-      if (!binding || !this.deps.access?.share) throw new HostFailure("access-changed");
-      const failure = this.deps.access.share(session.controllerId, binding, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.share"]>);
+    if (operation === "workspace.share" || operation === "workspace.reassign") {
+      const binding = this.visibleBinding(session, workspaceId), { access } = this.deps;
+      if (!binding || !access?.share || !access.reassign) throw new HostFailure("access-changed");
+      const failure = operation === "workspace.share"
+        ? access.share(session.controllerId, binding, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.share"]>)
+        : access.reassign(session.controllerId, binding, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.reassign"]>);
       if (failure) throw new HostFailure(failure);
       return { workspaceId };
     }
@@ -1882,6 +1900,7 @@ export class HostAdapter {
       this.assertAccess(session, "read", target, workspaceId);
       this.assertAccess(session, "edit", target, workspaceId);
       this.assertAccess(session, "terminal", target, workspaceId);
+      this.assertAdministersSignIns(session);
       if (!this.deps.port.signIn) throw new HostFailure("sign-in-unavailable");
       const { provider, cols, rows } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_SIGN_IN"]>;
       const result = await this.deps.port.signIn(native, target.repositoryId, {
@@ -1897,6 +1916,7 @@ export class HostAdapter {
 
     if (operation === "AGENT_SIGN_IN_LINK" || operation === "AGENT_SIGN_IN_CANCEL") {
       // The same login as AGENT_SIGN_IN with no terminal, under the same grants.
+      this.assertAdministersSignIns(session);
       this.assertAccess(session, "read", target, workspaceId);
       this.assertAccess(session, "edit", target, workspaceId);
       this.assertAccess(session, "terminal", target, workspaceId);
@@ -2201,6 +2221,10 @@ export class HostAdapter {
    * creates anything, so a crash at any point leaves a record naming both. A
    * create the engine cannot prove finished or absent reports `unknown`.
    */
+  private assertAdministersSignIns({ controllerId }: RemotePrincipal): void {
+    if (this.deps.access?.administers && !this.deps.access.administers(controllerId)) throw new HostFailure("sign-in-administrators-only");
+  }
+
   private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
     let reservation: WorkspaceReservation;
     try {
@@ -2210,6 +2234,7 @@ export class HostAdapter {
       });
     } catch (error) {
       // Nothing was reserved, so the engine was never asked to create anything.
+      if (error instanceof WorkspaceLimitReached) throw new HostFailure("workspace-limit");
       this.diagnose(operationId, "reserve", error, "failed");
       throw error;
     }

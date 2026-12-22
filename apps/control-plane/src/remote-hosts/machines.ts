@@ -14,7 +14,7 @@ import type { DirectorySigner } from "./directory-signer.js";
 import {
   REMOTE_MACHINE_PROOF_MS, remoteMachineDeviceProof, remoteMachineHostProof,
   type RemoteMachine, type RemoteMachineDetail, type RemoteMachineDeviceSchema, type RemoteMachineEnrollSchema,
-  type RemoteMachinePersonSchema, type RemoteMachineSettingsSchema,
+  type RemoteMachinePersonSchema, type RemoteMachineProjectSchema, type RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
 import type { MachineScope, RemoteMachineSignals } from "./machine-signals.js";
 
@@ -228,7 +228,30 @@ export class RemoteMachines {
           accountId: person.accountId, name: person.name, trusted: person.trusted, fullTerminal: person.fullTerminal, devices: person.devices.length,
           projects: person.projects.map(({ revision: _revision, ...project }) => project),
         })),
+        organization: machine.org_id === null ? null : {
+          members: (await tx.query<{ id: string; name: string | null }>(`SELECT u.id, u.display_name AS name FROM organization_members m
+            JOIN users u ON u.id = m.user_id AND u.deleted_at IS NULL AND u.auth_status = 'active' WHERE m.org_id = $1 ORDER BY u.display_name, u.id LIMIT 1000`,
+          [machine.org_id])).rows.map(row => ({ accountId: row.id, name: shown(row.name, "Member") })),
+          projects: (await tx.query<{ id: string; name: string }>("SELECT id, name FROM cloud_projects WHERE org_id = $1 AND level = 'organization' ORDER BY lower(name), id LIMIT 1000",
+            [machine.org_id])).rows.map(row => ({ projectId: row.id, name: shown(row.name, "Project") })),
+        },
       };
+    });
+  }
+
+  /** A project for repositories on this organization's machines. It holds no repository, so no cloud build ever looks at it. */
+  async addProject(userId: string, machineId: string, { name }: Input<typeof RemoteMachineProjectSchema>): Promise<{ projectId: string }> {
+    return withSystemTx(this.pool, async tx => {
+      const machine = await this.administered(tx, userId, machineId, true);
+      if (!machine.org_id) throw new HttpError(409, "machine_personal", "A personal computer has no projects");
+      const count = Number((await tx.query<{ n: string }>("SELECT count(*) AS n FROM cloud_projects WHERE org_id = $1 AND level = 'organization'", [machine.org_id])).rows[0]!.n);
+      if (count >= 1000) throw new HttpError(409, "machine_limit", "This organization has too many projects");
+      const projectId = randomUUID();
+      const made = await tx.query(`INSERT INTO cloud_projects(id, org_id, name, level, created_by) VALUES ($1, $2, $3, 'organization', $4)
+        ON CONFLICT DO NOTHING`, [projectId, machine.org_id, name, userId]);
+      if (!made.rowCount) throw new HttpError(409, "project_name_taken", "This organization already has a project with that name");
+      await audit(tx, machine.org_id, userId, "remote_machine.project_added", { project_id: projectId });
+      return { projectId };
     });
   }
 
@@ -263,7 +286,9 @@ export class RemoteMachines {
       for (const project of input.projects)
         await tx.query(`INSERT INTO remote_machine_projects AS held (machine_id, user_id, project_id, revision, capabilities, other_workspaces, workspace_limit)
           VALUES ($1, $2, $3, ${NEXT("0")}, $4, $5, $6)
-          ON CONFLICT (machine_id, user_id, project_id) DO UPDATE SET revision = ${NEXT("held.revision")}, capabilities = excluded.capabilities,
+          ON CONFLICT (machine_id, user_id, project_id) DO UPDATE SET revision = CASE
+            WHEN ('read' = ANY(held.capabilities), held.other_workspaces) IS DISTINCT FROM ('read' = ANY(excluded.capabilities), excluded.other_workspaces)
+              THEN ${NEXT("held.revision")} ELSE held.revision END, capabilities = excluded.capabilities,
             other_workspaces = excluded.other_workspaces, workspace_limit = excluded.workspace_limit
           WHERE (held.capabilities, held.other_workspaces, held.workspace_limit) IS DISTINCT FROM (excluded.capabilities, excluded.other_workspaces, excluded.workspace_limit)`,
         [machineId, personId, project.projectId, [...project.capabilities].sort(), project.otherWorkspaces, project.workspaceLimit]);
@@ -290,6 +315,8 @@ export class RemoteMachines {
         [machineId, input.deviceKey])).rows[0];
       if (held?.user_id === userId) return;
       if (held) throw new HttpError(409, "machine_device_taken", "Another account uses this device here. Pair it again.");
+      if ((await tx.query("SELECT 1 FROM remote_machine_removed_devices WHERE machine_id = $1 AND device_key = $2", [machineId, input.deviceKey])).rowCount)
+        throw new HttpError(409, "machine_device_removed", "This device was removed from this computer. Pair it again.");
       const count = Number((await tx.query<{ n: string }>("SELECT count(*) AS n FROM remote_machine_devices WHERE machine_id = $1 AND user_id = $2",
         [machineId, userId])).rows[0]!.n);
       if (count >= REMOTE_MACHINE_LIMITS.devices) throw limited("devices for one person");

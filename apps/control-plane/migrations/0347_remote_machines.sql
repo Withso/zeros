@@ -81,6 +81,27 @@ CREATE TABLE remote_machine_devices (
 );
 CREATE INDEX remote_machine_devices_person ON remote_machine_devices (machine_id, user_id);
 
+-- Keys that were removed here, without whose they were. A pairing's key is used once: whoever still holds one, such as a
+-- stolen device that is still signed in, can't prove it again. The host's owner lets a new pairing in instead.
+CREATE TABLE remote_machine_removed_devices (
+  machine_id uuid NOT NULL REFERENCES remote_machines(id) ON DELETE CASCADE,
+  device_key text NOT NULL CHECK (device_key ~ '^[A-Za-z0-9_-]{43}$'),
+  removed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (machine_id, device_key)
+);
+-- However the row went: by itself, with its person, or because they left the organization.
+CREATE FUNCTION keep_removed_remote_device() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  INSERT INTO public.remote_machine_removed_devices(machine_id, device_key)
+    SELECT OLD.machine_id, OLD.device_key WHERE EXISTS (SELECT 1 FROM public.remote_machines WHERE id = OLD.machine_id)
+    ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER remote_machine_device_removed AFTER DELETE ON remote_machine_devices
+  FOR EACH ROW EXECUTE FUNCTION keep_removed_remote_device();
+
 -- Wakes a host that is waiting for its next directory, also when a row went because someone left the organization.
 CREATE FUNCTION notify_remote_machine() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -111,4 +132,8 @@ CREATE POLICY system_only ON remote_machine_projects USING (app_is_system()) WIT
 ALTER TABLE remote_machine_devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE remote_machine_devices FORCE ROW LEVEL SECURITY;
 CREATE POLICY system_only ON remote_machine_devices USING (app_is_system()) WITH CHECK (app_is_system());
-GRANT SELECT, INSERT, UPDATE, DELETE ON remote_machines, remote_machine_people, remote_machine_projects, remote_machine_devices TO zeros_app;
+ALTER TABLE remote_machine_removed_devices ENABLE ROW LEVEL SECURITY;
+ALTER TABLE remote_machine_removed_devices FORCE ROW LEVEL SECURITY;
+CREATE POLICY system_only ON remote_machine_removed_devices USING (app_is_system()) WITH CHECK (app_is_system());
+GRANT SELECT, INSERT, UPDATE, DELETE ON remote_machines, remote_machine_people, remote_machine_projects, remote_machine_devices,
+  remote_machine_removed_devices TO zeros_app;

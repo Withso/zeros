@@ -64,7 +64,7 @@ function setup() {
     return Response.json({ token: scoped, expires_at: new Date(Date.now()+3_600_000).toISOString() });
   };
   const restart = () => new RemoteGithubAccess(pool, keys, config, source, fetcher);
-  const send = (body: string) => githubRoute(restart()).request("/host/v1/github-access", { method: "POST", body });
+  const send = (body: string) => githubRoute(restart()).request("/v1/remote-hosts/github-access", { method: "POST", body });
   return { send, restart, calls, state, source, scoped, account };
 }
 

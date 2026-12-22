@@ -44,6 +44,7 @@ export const RemoteMachinePersonSchema = z.strictObject({
   })).max(200).refine(rows => new Set(rows.map(row => row.projectId)).size === rows.length, "A project is named twice"),
 }).refine(value => value.trusted || !value.fullTerminal, "A full terminal needs trust");
 
+export const RemoteMachineProjectSchema = z.strictObject({ name: label });
 const nullableTime = z.iso.datetime().nullable();
 export const RemoteMachineSchema = z.strictObject({
   machineId: uuid, kind: z.enum(["personal", "organization"]), organizationId: uuid.nullable(), name: z.string().max(100),
@@ -62,5 +63,9 @@ export const RemoteMachineDetailSchema = z.strictObject({
     accountId: uuid, name: z.string().max(200), trusted: z.boolean(), fullTerminal: z.boolean(), devices: z.int().nonnegative(),
     projects: RemoteMachinePersonSchema.shape.projects,
   })).max(200),
+  organization: z.strictObject({
+    members: z.array(z.strictObject({ accountId: uuid, name: z.string().max(200) })).max(1000),
+    projects: z.array(z.strictObject({ projectId: uuid, name: z.string().max(200) })).max(1000),
+  }).nullable(),
 });
 export type RemoteMachineDetail = z.infer<typeof RemoteMachineDetailSchema>;

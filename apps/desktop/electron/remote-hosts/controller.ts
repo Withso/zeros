@@ -3,6 +3,7 @@ import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent 
 import {
   RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
+  RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
@@ -342,6 +343,8 @@ const workspaceRow = {
   title: z.string().max(4096).nullable(),
   status: z.string().max(128),
   repository: z.object({ repositoryId: z.string().min(1).max(256), name: z.string().max(256) }).strict(),
+  /** On an enrolled host only. */
+  access: RemoteWorkspaceAccessSummarySchema.optional(),
 };
 const WorkspaceRowSchema = z.object(workspaceRow).strict();
 const PromptWorkspaceSchema = WorkspaceRowSchema.extend({

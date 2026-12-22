@@ -16,6 +16,7 @@ import {
 import type { HostAdmin, RelayOffer } from "./admin";
 import type { ListedController } from "./controllers";
 import type { DesktopStanding } from "./desktop-attachment";
+import { EnrollmentError, type EditableWorkspace, type EnrollmentView } from "./enrollment";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 import type { RepositoryState } from "./repositories";
@@ -79,6 +80,9 @@ export type HostAdminResult =
   | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
   | { ok: true; suggestion?: string | null; repository: { repositoryId: string; root: string; retired: boolean } }
   | { ok: true; preparation: { folder: string | null; usable: boolean } }
+  | { ok: true; enrollment: EnrollmentView | null }
+  | { ok: true; placed: true }
+  | { ok: true; editable: EditableWorkspace[] }
   | { ok: true; workspaces: ReturnType<HostWorkspaceAdmin["list"]> }
   | { ok: true; retired: boolean }
   | { ok: true; removal: WorkspaceRemovalOutcome }
@@ -90,7 +94,7 @@ export type HostAdminResult =
 export type HostAdminRefusal =
   | "unknown-controller" | "invalid-request" | "failed"
   | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant" | "outdated-controller"
-  | "unknown-repository" | "repository-refused" | "preparation-refused" | "not-available" | "pairing-refused"
+  | "unknown-repository" | "repository-refused" | "preparation-refused" | "not-available" | "pairing-refused" | "enrollment-refused"
   | Exclude<DesktopStanding, "ready">;
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
@@ -133,6 +137,9 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("preparation.folder"), folder: z.string().min(1).max(4096).nullable() }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.allow"), controllerId: uuid, preparation: RemotePreparationSchema }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.withdraw"), controllerId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("enrollment.show") }).strict(),
+  z.object({ ...envelope, op: z.literal("enrollment.place"), repositoryId: z.string().min(1).max(256), projectId: uuid.nullable() }).strict(),
+  z.object({ ...envelope, op: z.literal("enrollment.editable"), accountId: uuid }).strict(),
   z.object({ ...envelope, op: z.literal("workspaces.list") }).strict(),
   z.object({ ...envelope, op: z.literal("workspaces.retire"), workspaceId: uuid, generation: z.int().positive() }).strict(),
   z.object({
@@ -445,6 +452,21 @@ export class HostAdminChannel {
           try { grant = this.deps.admin.withdrawPreparation(request.controllerId); }
           catch (error) { return { ok: false, reason: "preparation-refused", message: (error as Error).message }; }
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
+        }
+        case "enrollment.show":
+          return this.deps.admin.enrollment ? { ok: true, enrollment: this.deps.admin.enrollment.show() } : { ok: false, reason: "not-available" };
+        case "enrollment.place":
+        case "enrollment.editable": {
+          const { enrollment } = this.deps.admin;
+          if (!enrollment) return { ok: false, reason: "not-available" };
+          try {
+            if (request.op === "enrollment.editable") return { ok: true, editable: enrollment.editable(request.accountId) };
+            enrollment.place(request.repositoryId, request.projectId);
+            return { ok: true, placed: true };
+          } catch (error) {
+            if (!(error instanceof EnrollmentError)) throw error;
+            return { ok: false, reason: "enrollment-refused", message: error.message };
+          }
         }
         case "workspaces.list":
           return this.deps.admin.workspaces ? { ok: true, workspaces: this.deps.admin.workspaces.list() } : { ok: false, reason: "not-available" };

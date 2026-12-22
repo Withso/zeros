@@ -21,7 +21,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
       for await (const part of request) text += part;
       const { payload, signature } = JSON.parse(text) as { payload: string; signature: string };
       if (!reachable) return void response.destroy();
-      if (request.url === "/host/v1/github-access") {
+      if (request.url === "/v1/remote-hosts/github-access") {
         const { hostId, profileId, intent } = RemoteGithubRequestSchema.parse(JSON.parse(payload));
         const signed = RemoteGithubIntentSchema.parse(JSON.parse(intent.payload));
         if (hostId !== audience.hostId || profileId !== audience.profileId || signed.hostId !== hostId || signed.profileId !== profileId ||
@@ -33,7 +33,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
         if (signed.use === "fetch") return void response.destroy();
         return void response.writeHead(200).end(JSON.stringify({ state: "refused", reason: "repository-refused" }));
       }
-      if (request.url !== "/host/v1/directory" ||
+      if (request.url !== "/v1/remote-hosts/directory" ||
           !nodeRemoteCrypto.verify(audience.hostKey, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`), signature))
         return void response.writeHead(403).end();
       const question = RemoteDirectoryRequestSchema.parse(JSON.parse(payload));

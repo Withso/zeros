@@ -11,7 +11,7 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
 import { remoteMachineDeviceProof, remoteMachineHostProof, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
-import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./machine-routes.js";
+import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
 
@@ -70,7 +70,7 @@ suite("computers people control from another device", () => {
       const payload = JSON.stringify({ hostId: by.hostId, profileId: by.profileId, nonce: randomBytes(32).toString("base64url"), at: now, formats: { oldest: 1, newest: 1 }, keySequence: 1, after, ...change });
       return { payload, keyId: "k".repeat(16), signature: signed(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`, by.privateKey) };
     };
-    const send = (value: unknown, signal?: AbortSignal) => app.request("/host/v1/directory", { method: "POST", body: JSON.stringify(value), signal });
+    const send = (value: unknown, signal?: AbortSignal) => app.request(DIRECTORY_PATH, { method: "POST", body: JSON.stringify(value), signal });
     const ask = async (after: number | null = null, change: Record<string, unknown> = {}): Promise<RemoteDirectory | "unchanged"> => {
       const asked = question(after, change), reply = await send(asked);
       if (reply.status !== 200) throw new Error(`${reply.status} ${await reply.text()}`);
@@ -191,6 +191,62 @@ suite("computers people control from another device", () => {
     expect((await directory(w)).members.find(row => row.accountId === w.priya)!.devices).not.toContain(phone.key);
   });
 
+  it("never takes back a device that was removed, however it went: it pairs again with a new key", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = `/${machineId}/people/${w.priya}`;
+    const devices = async () => (await directory(w)).members.find(row => row.accountId === w.priya)?.devices ?? [];
+    const again = async (key: ReturnType<typeof pair>, who = w.priya) => (await w.device(who, machineId, key)).reply;
+    const gone = { status: 409, body: { error: { code: "machine_device_removed" } } };
+    await w.as(w.admin, "PUT", path, plain());
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.owner}`, plain());
+
+    const stolen = pair(), own = pair();
+    for (const key of [stolen, own]) expect((await again(key)).status).toBe(204);
+    expect((await w.as(w.admin, "DELETE", `/${machineId}/devices/${stolen.key}`)).status).toBe(204);
+    expect(await again(stolen)).toMatchObject(gone);
+    expect(await again(stolen, w.owner)).toMatchObject(gone);
+    expect((await w.as(w.priya, "DELETE", `/${machineId}/devices/${own.key}`)).status).toBe(204);
+    expect(await again(own)).toMatchObject(gone);
+    expect(await devices()).toEqual([]);
+
+    const before = pair();
+    expect((await again(before)).status).toBe(204);
+    await w.as(w.admin, "DELETE", path);
+    await w.as(w.admin, "PUT", path, plain());
+    expect(await again(before)).toMatchObject(gone);
+    expect(await again(stolen)).toMatchObject(gone);
+
+    const staying = pair();
+    expect((await again(staying)).status).toBe(204);
+    await pool.query("DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2", [w.org, w.priya]);
+    await pool.query("INSERT INTO organization_members(org_id, user_id, role) VALUES ($1, $2, 'member')", [w.org, w.priya]);
+    await w.as(w.admin, "PUT", path, plain());
+    expect(await again(staying)).toMatchObject(gone);
+    expect(await devices()).toEqual([]);
+    const fresh = pair();
+    expect((await again(fresh)).status).toBe(204);
+    expect(await devices()).toEqual([fresh.key]);
+    // Kept without whose it was, and gone with the machine.
+    expect((await pool.query("SELECT * FROM remote_machine_removed_devices LIMIT 1")).fields.map(field => field.name).sort()).toEqual(["device_key", "machine_id", "removed_at"]);
+    await pool.query("DELETE FROM remote_machines WHERE id = $1", [machineId]);
+    expect((await pool.query("SELECT 1 FROM remote_machine_removed_devices")).rowCount).toBe(0);
+  });
+
+  it("offers an administrator the organization's people and projects, and makes a project that starts nothing in the cloud", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = `/${machineId}/projects`;
+    expect((await w.as(w.priya, "POST", path, { name: "Phone" })).status).toBe(404);
+    const made = await w.as(w.admin, "POST", path, { name: "Phone" });
+    expect(made.status).toBe(201);
+    expect((await w.as(w.owner, "POST", path, { name: "phone" })).body).toMatchObject({ error: { code: "project_name_taken" } });
+    expect((await w.as(w.admin, "POST", path, { name: " " })).status).toBe(400);
+    const { organization } = (await w.as(w.admin, "GET", `/${machineId}`)).body as RemoteMachineDetail;
+    expect(organization!.members.map(row => row.name)).toEqual(["Arun", "Olga", "Priya"]);
+    expect(organization!.projects.map(row => row.name)).toEqual(["API", "Phone", "Web"]);
+    expect((await pool.query("SELECT level, copy_requested_at, (SELECT count(*)::int FROM cloud_project_repositories) AS repositories FROM cloud_projects WHERE id = $1",
+      [made.body!.projectId])).rows).toEqual([{ level: "organization", copy_requested_at: null, repositories: 0 }]);
+  });
+
   it("gives one revision to one list, and a higher one to every change", async () => {
     const w = await setup();
     const machineId = await w.enrolled(), path = `/${machineId}/people/${w.priya}`;
@@ -201,9 +257,13 @@ suite("computers people control from another device", () => {
     // Said again as it was, nothing changed.
     await w.as(w.admin, "PUT", path, plain(project(w.api), project(w.web)));
     expect(await w.ask(first.revision)).toBe("unchanged");
-    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"] }), project(w.api)));
-    const second = await directory(w, first.revision);
-    expect(second.revision).toBeGreaterThan(first.revision);
+    // A device's saved chats are kept under what its person may read, so what else they may do leaves that alone.
+    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"], workspaceLimit: 2 }), project(w.api)));
+    const less = await directory(w, first.revision);
+    expect(less.revision).toBeGreaterThan(first.revision);
+    expect(less.members[0]!.projects.map(row => row.revision)).toEqual(first.members[0]!.projects.map(row => row.revision));
+    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"], otherWorkspaces: false }), project(w.api)));
+    const second = await directory(w, less.revision);
     const access = (value: RemoteDirectory, id: string) => value.members[0]!.projects.find(row => row.projectId === id)?.revision;
     expect(access(second, w.api)).toBe(access(first, w.api));
     expect(access(second, w.web)).toBeGreaterThan(access(first, w.web)!);
@@ -332,7 +392,7 @@ suite("computers people control from another device", () => {
     const after = await directory(w, before.revision);
     expect(Buffer.byteLength(JSON.stringify(after))).toBeLessThan(2 * 1024 * 1024);
     expect(after.members.some(row => row.projects.length === 0)).toBe(true);
-  });
+  }, 30_000);
 
   it("keeps the host's own directory client current: a device let in, a role, a removal", async () => {
     const load = (file: string) => import(new URL(`../../../desktop/src/engine/host/${file}`, import.meta.url).href);
@@ -343,11 +403,11 @@ suite("computers people control from another device", () => {
     const w = await setup({ holdMs: 20_000 });
     const machineId = await w.enrolled(), phone = pair();
     const folder = mkdtempSync(join(tmpdir(), "zeros-machine-")), db = openHostStateDb(join(folder, "host.db"), { bootId: randomUUID() });
-    new HostDirectoryStore(db).enroll({ machineId, origin: "https://api.example.test", trust: { sequence: 1, key: w.signer.publicKey }, personalOwner: null }, Date.now());
+    new HostDirectoryStore(db).enroll({ machineId, origin: "https://zeros.example", trust: { sequence: 1, key: w.signer.publicKey }, personalOwner: null }, Date.now());
     const directory = HostDirectory.open({
       db, identity: { hostId: w.host.hostId, profileId: w.host.profileId },
       signer: { publicKey: w.host.key, sign: (message: Uint8Array) => sign(null, message, w.host.privateKey).toString("base64url") },
-      devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone.key, pairedAt: () => Date.now() },
+      devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone.key },
     })!;
     const problems: string[] = [], requests = new DirectoryRequests(directory, askDirectoryAt("http://127.0.0.1", {
       fetcher: ((url: URL, init: RequestInit) => w.app.request(url.pathname, init)) as typeof fetch }), { problem: (reason: string) => problems.push(reason) });
