@@ -354,6 +354,17 @@ export async function runOwnMacProof(input: {
     await page.keyboard.press("Enter");
     await visibleOnce(page, model.again);
     if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Writer changed");
+    stage("again");
+    // By itself: nobody touches the switch.
+    await until(() => { const next = connector(owner.pid, engine); return !!next && next !== pid; }, 60_000);
+    await until(() => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId), 120_000);
+    await showMachines(page);
+    if (!await toggle.isChecked()) throw new Error("The switch went off");
+    await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
+    await back(page);
+    await openRemote();
+    await dock.waitFor({ timeout });
+    await visibleOnce(page, model.again);
   } catch (error) {
     // Its own failure would hide what went wrong first.
     await turnOff().catch(() => {});

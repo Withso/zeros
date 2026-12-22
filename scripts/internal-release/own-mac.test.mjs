@@ -19,7 +19,7 @@ test("shows only fixed steps and cannot pass a skipped, unfinished or failed run
 
 test("needs every step, including cleanup, and a successful exit", () => {
   const proof = observeProof(() => {});
-  for (const name of ["profile", "sign-in", "model", "chat", "confirm", "waiting", "pair", "open", "remote", "local", "kill", "survival", "cleanup", "complete"])
+  for (const name of ["profile", "sign-in", "model", "chat", "confirm", "waiting", "pair", "open", "remote", "local", "kill", "survival", "again", "cleanup", "complete"])
     proof.read("zeros-own-mac-step " + name + "\n");
   assert.equal(proof.finish(0).ok, true);
 });

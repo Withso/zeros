@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
-const stages = ["profile", "sign-in", "model", "chat", "confirm", "waiting", "pair", "open", "remote", "local", "kill", "survival", "cleanup", "complete"];
+const stages = ["profile", "sign-in", "model", "chat", "confirm", "waiting", "pair", "open", "remote", "local", "kill", "survival", "again", "cleanup", "complete"];
 
 export function observeProof(report) {
   let tail = "", step = "not available";
@@ -25,7 +25,7 @@ export function observeProof(report) {
     finish(code) {
       const ok = code === 0 && step === "complete" && seen.size === stages.length;
       return { ok, step, singleWriter: seen.has("complete"), paired: seen.has("open"),
-        sentOnce: seen.has("kill"), sameReply: seen.has("kill"), localAfterKill: seen.has("cleanup"),
+        sentOnce: seen.has("kill"), sameReply: seen.has("kill"), localAfterKill: seen.has("again"), reachableAfterKill: seen.has("cleanup"),
         cleaned: code === 0 && seen.has("complete") };
     },
   };
