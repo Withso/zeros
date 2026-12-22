@@ -36,7 +36,7 @@ import {
   type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 import {
-  checkoutReads, checkoutWrites, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
+  checkoutReads, checkoutWrites, checkoutSwitches, checkoutReadResults, checkoutWriteResults, CHECKOUT_REFUSALS, CheckoutRefused, CheckoutUncertain,
   type CheckoutRead, type CheckoutWrite,
 } from "../../../shared/remote-checkout-contract";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
@@ -1709,8 +1709,7 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutWrites, operation)) {
       const request = { operation, params } as CheckoutWrite;
       this.assertAccess(session, "read", target, workspaceId);
-      const switching = operation === "git.checkoutBranch" || operation === "git.merge" || operation === "git.continue" ||
-        operation === "git.abort";
+      const switching = checkoutSwitches.has(operation);
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
         (!switching || this.finalCheck(session, "edit", target, workspaceId).ok) &&

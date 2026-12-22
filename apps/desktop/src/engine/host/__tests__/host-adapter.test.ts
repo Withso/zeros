@@ -266,9 +266,10 @@ describe("host adapter", () => {
       "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
       "agents.list", "agents.signIn", "chats.list", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
-      "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
-      "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
-      "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
+      "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.diff", "git.discard", "git.discardHunk",
+      "git.fetch", "git.hasChanges", "git.listAllBranches", "git.log", "git.merge", "git.push", "git.rebase", "git.remoteBranches",
+      "git.reset", "git.restore", "git.revert", "git.show", "git.stage", "git.stageHunk", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
+      "git.unstage", "git.unstageHunk", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
       "workspace.create", "workspace.get", "workspace.list",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)

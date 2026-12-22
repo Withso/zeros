@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
+import { REMOTE_GIT_CHANGE_PARAMS, RemoteCheckoutPathSchema, RemoteGitInProgressParamsSchema } from "@zeros/protocol/remote-operation-catalog";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
 // Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
@@ -66,14 +66,30 @@ export const checkoutReads = {
   "git.tagList": empty,
 };
 
-const abortable = z.enum(["merge", "cherry-pick", "revert"]);
+export const checkoutSwitches = new Set(["git.checkoutBranch", "git.merge", "git.continue", "git.abort",
+  "git.reset", "git.cherryPick", "git.rebase", "git.revert"]);
+const abortable = z.enum(["merge", "cherry-pick", "revert", "rebase"]);
 const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() };
 
 const publishProject = z.string().max(140).regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/);
 const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
 const remoteBranch = { branch: publishedBranch, project: publishProject };
 
+export const checkoutFileChanges = {
+  "git.discard": REMOTE_GIT_CHANGE_PARAMS["git.discard"],
+  "git.restore": REMOTE_GIT_CHANGE_PARAMS["git.restore"],
+  "git.clean": REMOTE_GIT_CHANGE_PARAMS["git.clean"],
+  "git.discardHunk": REMOTE_GIT_CHANGE_PARAMS["git.discardHunk"],
+  "git.stageHunk": REMOTE_GIT_CHANGE_PARAMS["git.stageHunk"],
+  "git.unstageHunk": REMOTE_GIT_CHANGE_PARAMS["git.unstageHunk"],
+  "git.reset": REMOTE_GIT_CHANGE_PARAMS["git.reset"],
+};
+
 export const checkoutWrites = {
+  ...checkoutFileChanges,
+  "git.cherryPick": REMOTE_GIT_CHANGE_PARAMS["git.cherryPick"],
+  "git.revert": REMOTE_GIT_CHANGE_PARAMS["git.revert"],
+  "git.rebase": REMOTE_GIT_CHANGE_PARAMS["git.rebase"],
   "git.fetch": empty,
   // `merge` also joins diverged histories, and may stop with conflicts to resolve, then continue or abort.
   // `includeUntracked` asks for the `untracked` reply, which older controllers cannot parse; without it they are told `dirty`.
@@ -82,8 +98,8 @@ export const checkoutWrites = {
     mode: z.enum(["ff-only", "merge"]), expectedHead: oid, expectedTarget: oid, includeUntracked: z.literal(true).optional(),
   }),
   // Both name the in-progress operation and the index the controller reviewed, as `git.status` reported them.
-  "git.continue": z.strictObject({ kind: z.literal("merge"), expectedTarget: oid, expectedIndexFingerprint: digest }),
-  "git.abort": z.strictObject({ kind: abortable, expectedTarget: oid, expectedIndexFingerprint: digest }),
+  "git.continue": RemoteGitInProgressParamsSchema,
+  "git.abort": RemoteGitInProgressParamsSchema,
   "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
@@ -161,7 +177,22 @@ export function answersStashPage(params: unknown, { stashes, truncated }: StashP
     stashes.every((row, i) => row.index === offset + i);
 }
 
+const sequenceResult = (state: string) => z.union([
+  z.strictObject({ state: z.enum([state, "dirty"]), sha: oid }),
+  z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
+]);
+
 export const checkoutWriteResults = {
+  "git.discard": indexPaths,
+  "git.restore": indexPaths,
+  "git.clean": z.strictObject({ removed: paths }),
+  "git.discardHunk": indexPaths,
+  "git.stageHunk": indexPaths,
+  "git.unstageHunk": indexPaths,
+  "git.reset": z.strictObject({ sha: oid }),
+  "git.cherryPick": sequenceResult("picked"),
+  "git.revert": sequenceResult("reverted"),
+  "git.rebase": sequenceResult("rebased"),
   // `conflicted`: the merge stopped with HEAD unchanged and these paths unmerged.
   // `untracked`: refused untouched, because it would overwrite these files Git does not track here, ignored ones included.
   "git.merge": z.union([
@@ -170,7 +201,7 @@ export const checkoutWriteResults = {
     z.strictObject({ state: z.literal("untracked"), sha: oid, paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
   ]),
   "git.continue": z.union([
-    z.strictObject({ state: z.literal("merged"), sha: oid }),
+    z.strictObject({ state: z.enum(["merged", "continued"]), sha: oid }),
     z.strictObject({ state: z.literal("conflicted"), sha: oid, ...conflicts }),
   ]),
   "git.abort": z.strictObject({ state: z.literal("aborted"), kind: abortable, sha: oid }),
@@ -205,6 +236,7 @@ type Command<T extends Record<string, z.ZodType>> = {
   [K in keyof T]: { operation: K; params: z.infer<T[K]> }
 }[keyof T];
 export type CheckoutRead = Command<typeof checkoutReads>;
+export type CheckoutFileChange = Command<typeof checkoutFileChanges>;
 export type CheckoutWrite = Command<typeof checkoutWrites>;
 
 export class CheckoutUncertain extends Error {}

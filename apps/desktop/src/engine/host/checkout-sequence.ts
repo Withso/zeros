@@ -19,7 +19,7 @@ function simpleRebase(admin: string) {
     .every(line => !line.trim() || /^pick (?:[0-9a-f]{40}|[0-9a-f]{64})(?: |$)/.test(line));
 }
 
-async function unpublished(root: string, range: string, publisher: boolean) {
+export async function unpublished(root: string, range: string, publisher: boolean) {
   const count = async (...args: string[]) =>
     (await runGitRead(root, ["rev-list", "--count", range, ...args], { timeoutMs: 15_000 })).stdout.trim();
   const commits = await count();
@@ -31,8 +31,7 @@ export async function finishSequence(checkout: Checkout, request: Finish, before
   const { path: root, nativeWorkspaceId, admin, rebasingFrom } = checkout;
   const { expectedTarget, expectedIndexFingerprint } = request.params;
   const progress = await operationInProgress(root);
-  const expectedKind: string = request.params.kind;
-  if (!progress || progress.kind !== expectedKind || progress.target !== expectedTarget) return null;
+  if (!progress || progress.kind !== request.params.kind || progress.target !== expectedTarget) return null;
   const { kind } = progress;
   const head = await resolve(root, "HEAD");
   if (!head || await gitIndexFingerprint(root, undefined, head) !== expectedIndexFingerprint) return null;
@@ -75,10 +74,7 @@ export async function finishSequence(checkout: Checkout, request: Finish, before
   return { state: "conflicted", sha, conflicts: paths.conflicts, truncated: paths.truncated };
 }
 
-export type SequenceStart = {
-  operation: "git.rebase" | "git.revert" | "git.cherryPick";
-  params: { expectedHead: string; expectedTarget: string; expectedIndexFingerprint: string };
-};
+type SequenceStart = Extract<CheckoutWrite, { operation: "git.rebase" | "git.revert" | "git.cherryPick" }>;
 
 export async function startSequence(checkout: Checkout, request: SequenceStart, beforeSpawn: () => void, publisher: boolean) {
   const { path: root, nativeWorkspaceId: workspaceId } = checkout;

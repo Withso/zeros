@@ -1,7 +1,7 @@
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
-import { answersStashPage, type StashPage, base64Bytes, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
+import { answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -1769,7 +1769,7 @@ export function remoteLocalRefusal(input: {
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return "repository-not-granted";
   if (!allowed.includes(capability)) return "capability-not-granted";
-  if (CHECKOUT_SWITCHES.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
+  if (checkoutSwitches.has(input.operation) && !allowed.includes("edit")) return "capability-not-granted";
   if (capability === "terminal" && (!allowed.includes("read") || !allowed.includes("edit"))) return "capability-not-granted";
   // A provider sign-in runs outside the workspace sandbox on the host: every grant a real agent turn takes.
   // So do a chat's mode and model, as its turns do.
@@ -1781,7 +1781,6 @@ export function remoteLocalRefusal(input: {
 }
 
 /** Operations that rewrite the checkout as well as history, so the host also requires Edit. */
-const CHECKOUT_SWITCHES = new Set(["git.checkoutBranch", "git.merge", "git.continue", "git.abort"]);
 
 /** The params fit what the host admits for this operation or read (the host's own schemas). */
 function paramsAdmitted(operation: string, params: unknown): boolean {
@@ -1819,6 +1818,18 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       } else if (report.state !== "dirty" && (report.state === "diverged") !== (input.mode === "ff-only")) return false;
       return report.sha === input.expectedHead;
     }
+    case "git.reset":
+      return (result as { sha: string }).sha === (params as { expectedTarget: string }).expectedTarget;
+    case "git.revert":
+    case "git.cherryPick":
+    case "git.rebase": {
+      const report = result as { state: string; sha: string };
+      return (report.state !== "dirty" && (report.state !== "conflicted" || operation === "git.rebase")) ||
+        report.sha === (params as { expectedHead: string }).expectedHead;
+    }
+    case "git.continue":
+      return (result as { state: string }).state === "conflicted" ||
+        ((result as { state: string }).state === "merged") === ((params as { kind: string }).kind === "merge");
     case "git.abort":
       return (result as { kind: string }).kind === (params as { kind: string }).kind;
     case "git.status":
@@ -1887,6 +1898,14 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     }
     case "git.stashList":
       return answersStashPage(params, result as StashPage);
+    case "git.clean":
+      return isDeepStrictEqual((result as { removed: string[] }).removed, (params as { paths: string[] }).paths);
+    case "git.stageHunk":
+    case "git.unstageHunk":
+    case "git.discardHunk":
+      return isDeepStrictEqual((result as { paths: string[] }).paths, [(params as { path: string }).path]);
+    case "git.discard":
+    case "git.restore":
     case "git.stage":
     case "git.unstage":
       return isDeepStrictEqual((result as { paths: string[] }).paths, (params as { paths: string[] }).paths);

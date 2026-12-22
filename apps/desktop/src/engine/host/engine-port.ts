@@ -7,11 +7,12 @@ import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSyn
 import path from "node:path";
 import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
+import { changeReviewedFiles, isFileChange } from "./checkout-edits";
 import { changeFile } from "./checkout-files";
 import { bufferContent, digestAt, readCheckout, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent } from "./checkout";
 import { pathspecBatches } from "./checkout-pathspecs";
 import { concludeMerge, mergeIncoming, PSEUDO_REFS } from "./checkout-merge";
-import { finishSequence, startSequence, type SequenceStart } from "./checkout-sequence";
+import { finishSequence, startSequence } from "./checkout-sequence";
 import { HostCheckoutUploads } from "./checkout-uploads";
 import { allChangesFloor } from "../git/diff";
 import { commit } from "../git/ops";
@@ -760,7 +761,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get publishingEnabled() { return !!this.publishing; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite | SequenceStart, authorize: () => boolean, scope?: PublishScope) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
@@ -818,13 +819,13 @@ export class RealHostEnginePort implements HostEnginePort {
           () => this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index && authorize(),
           () => this.stillInPlace(proof) && authorize() ? worktreeIndexIdentity(proof) : null, (fd, full) => this.openedAt(fd, full));
       }
-      const sequence = request.operation === "git.continue" || request.operation === "git.abort" ||
+      const sequence = isFileChange(request) || request.operation === "git.continue" || request.operation === "git.abort" ||
         request.operation === "git.rebase" || request.operation === "git.revert" || request.operation === "git.cherryPick";
       const branch = sequence ? branchIdentity(proof) : undefined;
       if (branch === null) return null;
       let dispatched = false;
-      const beforeSpawn = () => {
-        if (!authorize() || !this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index ||
+      const beforeSpawn = (verify?: () => boolean) => {
+        if (!authorize() || (verify && !verify()) || !this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index ||
             (sequence && (dispatched || branchIdentity(proof) !== branch)))
           throw new HostEnginePortError("Checkout or access changed.");
         if (request.operation === "git.continue" || request.operation === "git.abort") {
@@ -840,6 +841,13 @@ export class RealHostEnginePort implements HostEnginePort {
           if (!root || !scope || !this.publishing) return null;
           return await exchangeBranch(this.publishing, { ...scope, repositoryId }, root, proof.path, request,
             () => this.stillInPlace(proof) && authorize(), beforeSpawn);
+        }
+        if (isFileChange(request)) {
+          const result = await changeReviewedFiles(nativeWorkspaceId, proof.path, request, beforeSpawn,
+            (fd, file) => this.openedAt(fd, file), () => !!scope && this.repositories.permitsUntracked(scope.controllerId),
+            this.publishing?.scope.repositoryId === repositoryId);
+          if (dispatched && !this.stillOwned(proof)) throw new CheckoutUncertain();
+          return result;
         }
         if (request.operation === "git.merge" || sequence) {
           const publisher = this.publishing?.scope.repositoryId === repositoryId;
