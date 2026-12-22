@@ -435,6 +435,28 @@ describe("a workspace", () => {
     expect(await give(arun)).toMatchObject({ ok: false, reason: "unknown-workspace" });
   });
 
+  it("shared or given away with the reply lost, is changed once however often it is asked again", async () => {
+    const host = await enrolledHost();
+    await answered(host);
+    const { arun, priya } = host.people, id = await workspaceOf(host, arun);
+    const send = (sent: ReturnType<typeof operation>) => host.services.adapter.operate(arun, sent.request, sent.params);
+    const row = () => host.profile.hostDb.prepare("SELECT owner_account AS owner, owner_revision AS given, revision FROM remote_workspace_access WHERE workspace_id = ?").get(id);
+    const share = operation(arun, "workspace.share", workspaceDestination(id), { visibility: "shared", accounts: [PRIYA], expectedRevision: 1 });
+    expect(await send(share)).toMatchObject({ ok: true });
+    const shared = row();
+    expect(await send(share)).toMatchObject({ ok: true, replayed: true });
+    expect(row()).toEqual(shared);
+    const give = operation(arun, "workspace.reassign", workspaceDestination(id), { toAccountId: PRIYA, expectedOwnerAccountId: ARUN, expectedOwnerRevision: 1 });
+    expect(await send(give)).toMatchObject({ ok: true });
+    const given = row();
+    expect(given).toMatchObject({ owner: PRIYA, given: 2 });
+    // It is no longer his to see, so he hears no more of it, and nothing moves again.
+    const after = await send(give);
+    expect(row()).toEqual(given);
+    expect(await list(host, priya)).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId: id }] } });
+    expect(after).toMatchObject({ reason: "unknown-workspace" });
+  });
+
   it("given away while its whole project sees it, moves nothing for anyone else", async () => {
     const host = await enrolledHost();
     const sam = { ...host.arun, accountId: SAM, name: "Sam", devices: [] };
