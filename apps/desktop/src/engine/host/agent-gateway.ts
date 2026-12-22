@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 import { AgentGateway } from "../agents/gateway";
 import { HostExecutionBoundary } from "../agents/containment/host-boundary";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
@@ -9,21 +9,8 @@ import { HostCredentialTripwire } from "./credential-sources";
 import { hostSandboxDenied } from "./sandbox-paths";
 import { hostCursorFiles, missingHostCursorFile } from "./host-cursor-files";
 
-declare const __ZEROS_HOST_PACKAGE__: boolean;
-
-/** The file every provider process of a host's sessions starts under, which owns and ends it. */
-export const HOST_SUPERVISOR_FILE = "host-process-supervisor.mjs";
-
-/**
- * The agent process supervisor: in a host package, the signed file beside
- * the engine, which the package's launcher verifies with the rest; in a
- * checkout, its source.
- */
-export function hostSupervisorScript(): string {
-  return typeof __ZEROS_HOST_PACKAGE__ !== "undefined" && __ZEROS_HOST_PACKAGE__
-    ? join(__dirname, HOST_SUPERVISOR_FILE)
-    : join(__dirname, "..", "agents", "containment", HOST_SUPERVISOR_FILE);
-}
+import { hostSupervisorScript } from "./supervisor-path";
+export { hostSupervisorScript, HOST_SUPERVISOR_FILE } from "./supervisor-path";
 
 /** A host package that lacks a file it was built with doesn't start; the message names what the owner can do. */
 export class HostPackageIncompleteError extends Error {}

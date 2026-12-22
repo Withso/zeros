@@ -123,7 +123,8 @@ describe("a workspace someone can see", () => {
     const asked = Object.entries(w.ask.reads).filter(([name]) => name !== "PTY_LIST" && name !== "agents.signIn");
     for (const [name, params] of asked) {
       const his = await w.read("arun", name, w.his, params), hers = await w.read("priya", name, w.his, params);
-      expect(his, name).toMatchObject(name === "AGENT_BACKGROUND_TASK_OUTPUT" ? { ok: false, reason: "not-available" } : { ok: true });
+      expect(his, name).toMatchObject(name === "workspace.runLog" ? { ok: false, reason: "full-terminal-required" }
+        : name === "AGENT_BACKGROUND_TASK_OUTPUT" ? { ok: false, reason: "not-available" } : { ok: true });
       if (name === "workspace.access") expect(hers).toMatchObject({ ok: true, result: { may: { share: false } } });
       else if (!["git.branches", "git.listAllBranches"].includes(name)) expect({ name, answer: hers }).toEqual({ name, answer: his });
       expect(await w.read("sam", name, w.his, params), name).toEqual({ ok: false, reason: "unknown-workspace" });
