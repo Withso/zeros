@@ -30,6 +30,7 @@ import {
 } from "./profile";
 import { holdPower } from "../power-assertion";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
+import { HostRepositoryError } from "./stored-path";
 import { createPrivateWindowsProfile } from "./windows-profile";
 
 declare const __ZEROS_HOST_PACKAGE__: boolean;
@@ -236,7 +237,8 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     const message = parsed.data;
     active = execute(message).then(
       data => reply(message.id, { ok: true, ...data }),
-      () => reply(message.id, { ok: false }),
+      // The owner named that folder on this terminal, so why it was refused is theirs to read.
+      error => reply(message.id, { ok: false, ...(error instanceof HostRepositoryError ? { message: error.message } : {}) }),
     ).finally(() => { active = undefined; });
   }
   let unregister: (() => void) | undefined;

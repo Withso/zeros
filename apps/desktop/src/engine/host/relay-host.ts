@@ -348,7 +348,7 @@ function childAdmin(child: ChildProcess) {
     const result = await reply;
     clearTimeout(timeout);
     waiting.delete(id);
-    if (!result?.ok) throw new Refused("The host refused " + action + ".");
+    if (!result?.ok) throw new Refused(typeof result?.message === "string" ? result.message : "The host refused " + action + ".");
     return result;
   };
   return {
@@ -446,7 +446,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const hostId = String((started.identity as { hostId?: unknown } | undefined)?.hostId ?? "");
     for (const [id, folder] of options.repositories) {
       try { await admin.send("approve-repository", { repositoryId: id, root: folder }); }
-      catch { err(`Repository ${id} was not approved. It may already be approved, or the folder is not a Git checkout.`); }
+      catch (error) { err(`Repository ${id} was not approved. ${error instanceof Refused ? error.message : "The host did not answer."}`); }
     }
     if (options.prepare.length) {
       const chosen = (await admin.send("preparation-folder", options.prepareFolder ? { folder: options.prepareFolder } : {}).catch(() => null))
