@@ -16,8 +16,15 @@ export const accountShell: IsolatedShell = (cwd, size, authorized) => {
   const shell = env.SHELL || userInfo().shell || pickShell();
   if (!isAbsolute(shell) || !authorized()) throw new Error("terminal-unavailable");
   const pty = spawnPty(shell, buildLoginArgs(), { ...size, cwd, env, name: env.TERM });
+  let force: NodeJS.Timeout | undefined;
+  pty.onExit(() => clearTimeout(force));
   return {
-    write: data => pty.write(data), resize: (cols, rows) => pty.resize(cols, rows), kill: signal => pty.kill(signal),
+    write: data => pty.write(data), resize: (cols, rows) => pty.resize(cols, rows),
+    kill(signal) {
+      // Give the login shell a chance to hang up its jobs before forcing it to exit.
+      force = setTimeout(() => pty.kill(signal), 2_000).unref();
+      pty.kill("SIGHUP");
+    },
     onData: receive => pty.onData(receive), onExit: end => pty.onExit(end),
   };
 };
