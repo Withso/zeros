@@ -1,3 +1,4 @@
+import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
 import type { GithubDialog } from "./github-dialog";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
@@ -250,6 +251,12 @@ export interface RemoteHostsServiceDeps {
   /** Absent where there is no Zeros account to register a device with. */
   registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop">;
   notices?: RemoteNotices;
+  consent?: {
+    unlocked(): boolean;
+    watch(host: { hostId: string; profileId: string }, signal: AbortSignal,
+      ask: (question: DeviceQuestion, pending: AbortSignal) => Promise<ConsentDecision>): Promise<void>;
+    present(owner: RemoteHostsOwner, event: { id: string; request: { kind: "terminal"; device: string } | { kind: "untracked" } | null }): void;
+  };
 }
 
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
@@ -538,8 +545,8 @@ export class RemoteHostsService {
           const connected = await this.connect(caller, hostId);
           const session = this.sessions.get(hostId);
           if (connected.ok && session) {
-            // Until the session ends, or the admission does, which ends its sessions.
-            await session.ended;
+            const stopWatching = this.watchConsent(caller, session, hostId, signal);
+            try { await session.ended; } finally { stopWatching?.abort(); }
             attempt = 0;
           }
           if (!live()) return;
@@ -553,6 +560,41 @@ export class RemoteHostsService {
       }
     };
     this.local = { stop, done: run().catch(() => undefined) };
+  }
+
+  private question?: { id: string; done(allow: boolean): void };
+
+  private watchConsent(caller: RemoteHostsCaller, session: RemoteHostSession, hostId: string, signal: AbortSignal) {
+    const { owner, deps: { consent } } = this;
+    if (!owner || !consent || this.localOnly) return;
+    const host = this.controller?.paired().find(row => row.hostId === hostId && row.carrier === "local");
+    if (!host) return;
+    const stop = new AbortController();
+    const attached = AbortSignal.any([signal, stop.signal]);
+    const current = () => this.owner === owner && !attached.aborted && !session.closed && this.sessions.get(hostId) === session;
+    void consent.watch({ hostId, profileId: host.profileId }, attached, async (question, pending) => {
+      if (!current() || this.question || pending.aborted) return "deny";
+      if (this.refusal(caller) || !consent.unlocked()) return "terminal";
+      const { id } = question;
+      return new Promise<ConsentDecision>(resolve => {
+        const done = (allow: boolean) => {
+          if (this.question?.id !== id) return;
+          this.question = undefined;
+          resolve(allow && current() && !pending.aborted && !this.refusal(caller) && consent.unlocked() ? "allow" : "deny");
+          consent.present(owner, { id, request: null });
+        };
+        this.question = { id, done };
+        pending.addEventListener("abort", () => done(false), { once: true });
+        consent.present(owner, { id, request: question.consent === "full-terminal" ? { kind: "terminal", device: question.device } : { kind: "untracked" } });
+      });
+    }).catch(() => {});
+    return stop;
+  }
+
+  answerConsent(caller: RemoteHostsCaller, id: string, allow: boolean): boolean {
+    if (!this.owns(caller) || this.question?.id !== id) return false;
+    this.question.done(allow);
+    return true;
   }
 
   /** The owner's window started a new document or is gone. */

@@ -178,6 +178,10 @@ itDirectHost("needs both the directory's and this computer's yes for a full term
   expect(await w.start("priya").send()).toMatchObject(refused);
   await directory(true);
   expect(await w.start("sam").send()).toMatchObject(refused);
+  const last = () => admin.listControllers().filter(row => row.wanted).map(row => [row.controllerId, row.wanted]);
+  expect(last()).toEqual([[w.principals.sam.controllerId, "full-terminal"]]);
+  admin.setFullTerminal(w.principals.sam.controllerId, true);
+  expect(last()).toEqual([]);
   expect(await w.start("priya").send()).toMatchObject({ ok: true });
   await vi.waitFor(async () => expect(await state()).toBe("running"), wait);
   admin.setFullTerminal(controllerId, false);
