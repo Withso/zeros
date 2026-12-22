@@ -8,7 +8,7 @@ export const checklist = [
 
 export function resultFor(platform, observed, completed, cleaned) {
   const checks = Object.fromEntries(checklist.map(key => [key, observed?.[key] === true]));
-  return { platform, ok: completed && cleaned && Object.values(checks).every(Boolean), checks, terminalOpened: observed?.terminalOpened === true, cleaned };
+  return { platform, ok: completed && cleaned && Object.values(checks).every(Boolean), checks, cleaned };
 }
 
 export function runFolder(platform, parent, id) {
