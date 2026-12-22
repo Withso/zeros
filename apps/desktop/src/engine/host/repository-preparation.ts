@@ -168,8 +168,8 @@ export class HostRepositoryPreparations {
     if (source?.kind === "ssh" && (!request.personal || !personalHost(this.db))) throw new RepositoryPrepareRefused("repository-ssh-not-supported");
     if (!source || !allowedNow(request, source)) throw new RepositoryPrepareRefused("repository-source-not-allowed");
 
-    const key = sourceKey(source);
-    const matches = request.cloneAgain ? [] : this.repositories.approvedIds().filter(id => request.usable(id) && this.cameFrom(id, key, source.kind === "ssh"));
+    const key = sourceKey(originSource(request.source) ?? source);
+    const matches = request.cloneAgain ? [] : this.repositories.approvedIds().filter(id => request.usable(id) && this.cameFrom(id, key));
     if (request.repositoryId !== undefined) {
       if (!matches.includes(request.repositoryId)) throw new RepositoryPrepareRefused("repository-not-available");
       withImmediate(this.db, () => this.db.prepare(`INSERT INTO host_repository_choices (controller_id, source, repository_id) VALUES (?, ?, ?)
@@ -188,9 +188,9 @@ export class HostRepositoryPreparations {
     return { repositoryId: await this.clone(request, source), origin: "cloned" };
   }
 
-  private cameFrom(repositoryId: string, key: string, ssh: boolean): boolean {
+  private cameFrom(repositoryId: string, key: string): boolean {
     const origin = this.repositories.origin(repositoryId);
-    const source = origin && (ssh ? parseRepositorySource(origin) : originSource(origin));
+    const source = origin && (originSource(origin) ?? parseRepositorySource(origin));
     return !!source && sourceKey(source) === key;
   }
 
