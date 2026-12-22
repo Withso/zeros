@@ -10,6 +10,7 @@ import { setHostGitEnvironment } from "../../git/host-git-environment";
 import type { HostAdmin } from "../admin";
 import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
+import { HostDirectoryStore } from "../directory-store";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, latestHostSchemaVersion, readHostIdentity } from "../host-db";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
@@ -797,6 +798,29 @@ posixOnly("zeros host pairing review and repositories", () => {
     await vi.waitFor(() => expect(host.out.join(" ")).toContain("Zeros host stopped."));
     expect(fs.existsSync(hostProfileLayout(profile).lockFile)).toBe(false);
     expect(await host.end()).toBe(0);
+  });
+
+  it("refuses enrolled Run agent pairings without Edit and Terminal", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const opened = openHostProfile({ root: profile });
+    try {
+      new HostDirectoryStore(opened.hostDb).enroll({ machineId: randomUUID(), personalOwner: null,
+        origin: "http://127.0.0.1:1", trust: { sequence: 1, key: generateDeviceKey().signer.publicKey } }, Date.now());
+    } finally { opened.release(); }
+    const host = await startHost(profile);
+    for (const extra of ["", " edit", " terminal", " edit terminal"]) {
+      const pairing = await requestPairing(host.status.controllerSocket!);
+      await confirmed(profile);
+      const answer = await review(profile, [pairing.code, "read create-workspace run-agent" + extra, "yes"]);
+      if (extra === " edit terminal") expect(answer.code).toBe(HOST_CLI_EXIT.ok);
+      else {
+        expect.soft(answer.code).toBe(HOST_CLI_EXIT.failed);
+        expect.soft(answer.err).toMatch(/run-agent on web also needs edit and terminal/i);
+      }
+      expect.soft(await pairing.verdict()).toMatchObject({ verdict: { kind: extra === " edit terminal" ? "approved" : "refused" } });
+      await pairing.client.close();
+    }
   });
 
   it("approves only after the owner types the controller's code and picks capabilities from nothing", async () => {
