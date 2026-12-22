@@ -1,0 +1,382 @@
+import { generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuthedUser } from "../auth.js";
+import { ed25519Verified } from "../cloud/local-commands/machines.js";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
+import { directorySigner } from "./directory-signer.js";
+import { remoteMachineDeviceProof, remoteMachineHostProof, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
+import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./machine-routes.js";
+import { RemoteMachineSignals } from "./machine-signals.js";
+import { RemoteMachines } from "./machines.js";
+
+const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const pair = () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  return { key: publicKey.export({ format: "jwk" }).x!, privateKey };
+};
+const signed = (text: string, key: KeyObject) => sign(null, Buffer.from(text, "utf8"), key).toString("base64url");
+const project = (projectId: string, change: Record<string, unknown> = {}) =>
+  ({ projectId, capabilities: ["read", "edit"], otherWorkspaces: true, workspaceLimit: null, ...change });
+const plain = (...projects: unknown[]) => ({ trusted: false, fullTerminal: false, projects });
+
+suite("computers people control from another device", () => {
+  let pool: pg.Pool, listening: pg.Pool, signals: RemoteMachineSignals;
+  beforeAll(async () => {
+    pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 });
+    listening = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2 });
+    signals = new RemoteMachineSignals(listening);
+    await signals.start();
+  });
+  afterAll(async () => { await signals.stop(); await listening.end(); await pool.end(); });
+  beforeEach(async () => { await resetMigratedTestDatabase(pool); });
+
+  async function setup(options: { holdMs?: number } = {}) {
+    let now = Date.now();
+    const secrets = [{ sequence: 1, secret: randomBytes(32) }], signer = directorySigner(secrets);
+    const machines = new RemoteMachines(pool, signer, signals, { now: () => now, holdMs: options.holdMs ?? 0 });
+    const org = randomUUID(), web = randomUUID(), api = randomUUID();
+    const person = async (name: string | null, role: "owner" | "admin" | "member" | null) => {
+      const id = randomUUID();
+      await pool.query("INSERT INTO users(id, email, display_name) VALUES ($1, $2, $3)", [id, `${id}@example.test`, name]);
+      if (role === "owner") await pool.query("INSERT INTO organizations(id, slug, name, created_by) VALUES ($1, $2, 'Acme', $3)", [org, `acme-${org}`, id]);
+      if (role) await pool.query("INSERT INTO organization_members(org_id, user_id, role) VALUES ($1, $2, $3)", [org, id, role]);
+      return id;
+    };
+    const owner = await person("Olga", "owner"), admin = await person("Arun", "admin"), priya = await person("Priya", "member"), stranger = await person("Sam", null);
+    await pool.query("INSERT INTO cloud_projects(id, org_id, name, level) VALUES ($1, $3, 'Web', 'organization'), ($2, $3, 'API', 'organization')", [web, api, org]);
+    let actor = admin;
+    const app = new Hono();
+    app.route("/", createRemoteDirectoryRoute(machines));
+    app.use("*", async (c, next) => { c.set("user", { id: actor } as AuthedUser); await next(); });
+    app.route("/", createRemoteMachineRoutes(machines));
+    const as = async (who: string, method: string, path = "", body?: unknown) => {
+      actor = who;
+      const reply = await app.request("/v1/remote-hosts/machines" + path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
+      const text = await reply.text();
+      return { status: reply.status, body: text ? JSON.parse(text) as Record<string, any> : null };
+    };
+    const host = { ...pair(), hostId: randomUUID(), profileId: randomUUID() };
+    const enrollment = (who: string, organizationId: string | null, change: Record<string, unknown> = {}, by = host) => ({
+      organizationId, hostId: by.hostId, profileId: by.profileId, hostKey: by.key, name: "Build box", at: now,
+      signature: signed(remoteMachineHostProof({ accountId: who, organizationId, hostId: by.hostId, profileId: by.profileId, at: now }), by.privateKey), ...change,
+    });
+    const question = (after: number | null, change: Record<string, unknown> = {}, by = host) => {
+      const payload = JSON.stringify({ hostId: by.hostId, profileId: by.profileId, nonce: randomBytes(32).toString("base64url"), at: now, formats: { oldest: 1, newest: 1 }, keySequence: 1, after, ...change });
+      return { payload, keyId: "k".repeat(16), signature: signed(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`, by.privateKey) };
+    };
+    const send = (value: unknown, signal?: AbortSignal) => app.request("/host/v1/directory", { method: "POST", body: JSON.stringify(value), signal });
+    const ask = async (after: number | null = null, change: Record<string, unknown> = {}): Promise<RemoteDirectory | "unchanged"> => {
+      const asked = question(after, change), reply = await send(asked);
+      if (reply.status !== 200) throw new Error(`${reply.status} ${await reply.text()}`);
+      const answer = RemoteDirectoryReplySchema.parse(await reply.json());
+      if (answer.state === "unchanged") return "unchanged";
+      expect(ed25519Verified(signer.publicKey, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.directory}\0${answer.directory.payload}`), answer.directory.signature)).toBe(true);
+      const directory = RemoteDirectorySchema.parse(JSON.parse(answer.directory.payload));
+      expect(directory.nonce).toBe(JSON.parse(asked.payload).nonce);
+      expect(directory.audience).toEqual({ hostId: host.hostId, profileId: host.profileId, hostKey: host.key });
+      return directory;
+    };
+    const enrolled = async (who = admin, organizationId: string | null = org) => {
+      const made = await as(who, "POST", "", enrollment(who, organizationId));
+      expect(made.status).toBe(201);
+      expect(made.body!.trust).toEqual({ sequence: 1, key: signer.publicKey });
+      return made.body!.machineId as string;
+    };
+    const device = async (who: string, machineId: string, key = pair(), change: Record<string, unknown> = {}) => ({ key: key.key, reply: await as(who, "POST", `/${machineId}/devices`,
+      { deviceKey: key.key, at: now, signature: signed(remoteMachineDeviceProof({ accountId: who, machineId, at: now }), key.privateKey), ...change }) });
+    return { app, machines, signer, org, web, api, owner, admin, priya, stranger, host, as, enrollment, question, send, ask, enrolled, device, person, advance: (ms: number) => { now += ms; }, now: () => now };
+  }
+  type World = Awaited<ReturnType<typeof setup>>;
+  const directory = async (w: World, after: number | null = null) => {
+    const answer = await w.ask(after);
+    if (answer === "unchanged") throw new Error("unchanged");
+    return answer;
+  };
+
+  it("enrolls an organization's machine for its administrators only, once, by the host's own key", async () => {
+    const w = await setup();
+    expect((await w.as(w.priya, "POST", "", w.enrollment(w.priya, w.org))).status).toBe(403);
+    expect((await w.as(w.stranger, "POST", "", w.enrollment(w.stranger, w.org))).status).toBe(404);
+    for (const change of [{ signature: "A".repeat(86) }, { hostKey: pair().key }, { hostId: randomUUID() }, { organizationId: null }])
+      expect(await w.as(w.admin, "POST", "", w.enrollment(w.admin, w.org, change))).toMatchObject({ status: 403, body: { error: { code: "machine_proof_invalid" } } });
+    // Someone who saw the owner's proof can't enroll the machine as their own.
+    expect((await w.as(w.admin, "POST", "", w.enrollment(w.owner, w.org))).status).toBe(403);
+    const old = w.enrollment(w.admin, w.org);
+    w.advance(11 * 60_000);
+    expect(await w.as(w.admin, "POST", "", old)).toMatchObject({ status: 409, body: { error: { code: "machine_clock_wrong" } } });
+
+    const machineId = await w.enrolled();
+    expect(await w.enrolled()).toBe(machineId);
+    expect(await w.as(w.admin, "POST", "", w.enrollment(w.admin, null))).toMatchObject({ status: 409, body: { error: { code: "machine_already_enrolled" } } });
+    expect(await directory(w)).toMatchObject({
+      maxAgeMs: 86_400_000, projects: [], members: [],
+      machine: { machineId, kind: "organization", ownerId: w.org, trustedPeople: false, offlineHistory: "prohibited" },
+    });
+    expect((await pool.query("SELECT action FROM audit_log WHERE org_id = $1", [w.org])).rows).toEqual([{ action: "remote_machine.enrolled" }]);
+  });
+
+  it("answers only the host that was enrolled, and only for its own question", async () => {
+    const w = await setup();
+    await w.enrolled();
+    const status = async (value: unknown) => (await w.send(value)).status;
+    const other = { ...pair(), hostId: w.host.hostId, profileId: w.host.profileId };
+    expect(await status(w.question(null))).toBe(200);
+    expect(await status(w.question(null, {}, other))).toBe(403);
+    expect(await status(w.question(null, { hostId: randomUUID() }))).toBe(403);
+    expect(await status({ ...w.question(null), payload: w.question(null).payload })).toBe(403);
+    expect(await status(w.question(null, { at: w.now() - 11 * 60_000 }))).toBe(409);
+    expect(await status(w.question(null, { formats: { oldest: 2, newest: 3 } }))).toBe(409);
+    expect(await status(w.question(null, { extra: 1 }))).toBe(400);
+    expect(await status("x")).toBe(400);
+    expect(await status({ ...w.question(null), payload: " ".repeat(5000) })).toBe(400);
+  });
+
+  it("names people and what they may do, and nothing by itself", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled();
+    const set = (body: unknown, who = w.admin, person = w.priya) => w.as(who, "PUT", `/${machineId}/people/${person}`, body);
+    expect((await set(plain(project(w.web)), w.priya)).status).toBe(404);
+    expect((await set(plain(project(w.web)), w.stranger)).status).toBe(404);
+    expect((await set(plain(project(w.web)), w.admin, w.stranger)).status).toBe(404);
+    expect((await set(plain(project(randomUUID())))).status).toBe(404);
+    expect((await set({ trusted: true, fullTerminal: false, projects: [] })).body).toMatchObject({ error: { code: "machine_trust_off" } });
+    expect((await set({ trusted: false, fullTerminal: true, projects: [] })).status).toBe(400);
+    expect((await set(plain(project(w.web, { capabilities: ["run-agent"] })))).status).toBe(400);
+    expect((await set(plain(project(w.web), project(w.web)))).status).toBe(400);
+    expect((await directory(w)).members).toEqual([]);
+
+    await pool.query("INSERT INTO github_authorizations(owner_user_id, app_variant, github_login, github_user_id) VALUES ($1, 'github.com', 'priya-dev', '42')", [w.priya]);
+    expect((await set(plain(project(w.web, { workspaceLimit: 3 })))).status).toBe(204);
+    const { key, reply } = await w.device(w.priya, machineId);
+    expect(reply.status).toBe(204);
+    expect(await directory(w)).toMatchObject({
+      projects: [{ projectId: w.web, name: "Web" }],
+      members: [{ accountId: w.priya, name: "Priya", role: "member", trusted: false, fullTerminal: false, devices: [key],
+        git: { githubUserId: "42", name: "priya-dev", email: "42+priya-dev@users.noreply.github.com" },
+        projects: [{ projectId: w.web, capabilities: ["edit", "read"], otherWorkspaces: true, workspaceLimit: 3 }] }],
+    });
+    // Once she is one of its people she may know of it, not run it.
+    expect((await set(plain(), w.priya)).status).toBe(403);
+    expect((await w.as(w.priya, "GET", `/${machineId}`)).status).toBe(403);
+    const listed = async (who: string) => (await w.as(who, "GET")).body!.machines as RemoteMachine[];
+    expect(await listed(w.priya)).toMatchObject([{ machineId, administer: false, devices: [key], hostKey: w.host.key }]);
+    expect(await listed(w.owner)).toMatchObject([{ machineId, administer: true, devices: null }]);
+    expect(await listed(w.stranger)).toEqual([]);
+    expect((await w.as(w.owner, "GET", `/${machineId}`)).body as RemoteMachineDetail).toMatchObject({ people: [{ accountId: w.priya, devices: 1 }] });
+  });
+
+  it("takes a device only from the person whose device proves its key", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled();
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain());
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.owner}`, plain());
+    const phone = pair();
+    expect((await w.device(w.admin, machineId)).reply.status).toBe(404);
+    expect((await w.device(w.stranger, machineId)).reply.status).toBe(404);
+    expect((await w.device(w.priya, machineId, phone, { deviceKey: pair().key })).reply.status).toBe(403);
+    expect((await w.device(w.priya, machineId, phone, { signature: signed(remoteMachineDeviceProof({ accountId: w.owner, machineId, at: w.now() }), phone.privateKey) })).reply.status).toBe(403);
+    expect((await w.device(w.priya, machineId, phone, { at: w.now() + 1 })).reply.status).toBe(403);
+    expect((await w.device(w.priya, machineId, phone)).reply.status).toBe(204);
+    expect((await w.device(w.priya, machineId, phone)).reply.status).toBe(204);
+    expect((await w.device(w.owner, machineId, phone)).reply.body).toMatchObject({ error: { code: "machine_device_taken" } });
+    for (let n = 1; n < 20; n++) expect((await w.device(w.priya, machineId)).reply.status).toBe(204);
+    expect((await w.device(w.priya, machineId)).reply.body).toMatchObject({ error: { code: "machine_limit" } });
+    expect((await w.as(w.owner, "DELETE", `/${machineId}/devices/${phone.key}`)).status).toBe(204);
+    expect((await directory(w)).members.find(row => row.accountId === w.priya)!.devices).not.toContain(phone.key);
+  });
+
+  it("gives one revision to one list, and a higher one to every change", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(), path = `/${machineId}/people/${w.priya}`;
+    await w.as(w.admin, "PUT", path, plain(project(w.web), project(w.api)));
+    const first = await directory(w);
+    expect(await w.ask(first.revision)).toBe("unchanged");
+    expect((await directory(w)).revision).toBe(first.revision);
+    // Said again as it was, nothing changed.
+    await w.as(w.admin, "PUT", path, plain(project(w.api), project(w.web)));
+    expect(await w.ask(first.revision)).toBe("unchanged");
+    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"] }), project(w.api)));
+    const second = await directory(w, first.revision);
+    expect(second.revision).toBeGreaterThan(first.revision);
+    const access = (value: RemoteDirectory, id: string) => value.members[0]!.projects.find(row => row.projectId === id)?.revision;
+    expect(access(second, w.api)).toBe(access(first, w.api));
+    expect(access(second, w.web)).toBeGreaterThan(access(first, w.web)!);
+    // Taken and given back, it is another access.
+    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"] })));
+    await w.as(w.admin, "PUT", path, plain(project(w.web, { capabilities: ["read"] }), project(w.api)));
+    expect(access(await directory(w), w.api)).toBeGreaterThan(access(first, w.api)!);
+  });
+
+  it("still reaches a host that knows more than a restored backup", async () => {
+    const w = await setup();
+    await w.enrolled();
+    const known = (await directory(w)).revision + 5_000_000;
+    const answer = await directory(w, known);
+    expect(answer.revision).toBeGreaterThan(known);
+    expect(await w.ask(answer.revision)).toBe("unchanged");
+  });
+
+  it("wakes a waiting host for a removal, a role and someone leaving, whose access never comes back by itself", async () => {
+    const w = await setup({ holdMs: 20_000 });
+    const machineId = await w.enrolled();
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    let held = await directory(w);
+    const next = async (change: () => Promise<unknown>) => {
+      const waiting = directory(w, held.revision);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const at = performance.now();
+      await change();
+      held = await waiting;
+      expect(performance.now() - at).toBeLessThan(2_000);
+      return held.members;
+    };
+    expect(await next(async () => {
+      await pool.query("UPDATE organization_members SET role = 'admin' WHERE org_id = $1 AND user_id = $2", [w.org, w.priya]);
+      await pool.query("INSERT INTO security_events(kind, org_id, user_id, payload) VALUES ('organization.authorization_changed', $1, $2, '{}')", [w.org, w.priya]);
+    })).toMatchObject([{ role: "admin" }]);
+    expect(await next(() => pool.query("DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2", [w.org, w.priya]))).toEqual([]);
+    await pool.query("INSERT INTO organization_members(org_id, user_id, role) VALUES ($1, $2, 'member')", [w.org, w.priya]);
+    expect((await directory(w)).members).toEqual([]);
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    held = await directory(w);
+    expect(await next(() => w.as(w.admin, "DELETE", `/${machineId}/people/${w.priya}`))).toEqual([]);
+  });
+
+  it("holds one question from each host, and lets go when the host does", async () => {
+    const w = await setup({ holdMs: 20_000 });
+    await w.enrolled();
+    const { revision } = await directory(w);
+    const first = w.ask(revision);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const gone = new AbortController(), second = w.send(w.question(revision), gone.signal);
+    expect(await first).toBe("unchanged");
+    gone.abort();
+    await second.catch(() => undefined);
+    await vi.waitFor(async () => expect((await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE state = 'idle in transaction' AND datname = current_database()")).rows[0].n).toBe(0));
+  });
+
+  it("ends every trust when the machine stops allowing it, and keeps settings to an organization's machines", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled();
+    expect((await w.as(w.admin, "PATCH", `/${machineId}`, { trustedPeople: true, offlineHistory: "allowed", maxAgeMs: 900_000 })).status).toBe(204);
+    expect((await w.as(w.admin, "PATCH", `/${machineId}`, { maxAgeMs: 899_999 })).status).toBe(400);
+    expect((await w.as(w.admin, "PATCH", `/${machineId}`, {})).status).toBe(400);
+    expect((await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, { trusted: true, fullTerminal: true, projects: [] })).status).toBe(204);
+    expect(await directory(w)).toMatchObject({ maxAgeMs: 900_000, machine: { trustedPeople: true, offlineHistory: "allowed" }, members: [{ trusted: true, fullTerminal: true }] });
+    expect((await w.as(w.priya, "PATCH", `/${machineId}`, { trustedPeople: false })).status).toBe(403);
+    expect((await w.as(w.admin, "PATCH", `/${machineId}`, { trustedPeople: false })).status).toBe(204);
+    expect(await directory(w)).toMatchObject({ machine: { trustedPeople: false, offlineHistory: "allowed" }, members: [{ trusted: false, fullTerminal: false }] });
+  });
+
+  it("gives a personal machine its owner and nobody else", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled(w.priya, null);
+    const { key, reply } = await w.device(w.priya, machineId);
+    expect(reply.status).toBe(204);
+    expect(await directory(w)).toMatchObject({ maxAgeMs: null, projects: [], machine: { kind: "personal", ownerId: w.priya, trustedPeople: false, offlineHistory: "allowed" },
+      members: [{ accountId: w.priya, devices: [key], projects: [] }] });
+    for (const who of [w.owner, w.admin, w.stranger]) {
+      expect((await w.as(who, "GET", `/${machineId}`)).status).toBe(404);
+      expect((await w.as(who, "DELETE", `/${machineId}`)).status).toBe(404);
+    }
+    expect((await w.as(w.priya, "PATCH", `/${machineId}`, { trustedPeople: true })).body).toMatchObject({ error: { code: "machine_personal" } });
+    expect((await w.as(w.priya, "PUT", `/${machineId}/people/${w.admin}`, plain())).body).toMatchObject({ error: { code: "machine_personal" } });
+    expect((await w.as(w.priya, "PATCH", `/${machineId}`, { name: "Studio" })).status).toBe(204);
+    expect((await w.as(w.priya, "GET")).body!.machines).toMatchObject([{ name: "Studio" }]);
+  });
+
+  it("tells a released machine that nobody may use it, for 30 days, without its name", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled();
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    await w.device(w.priya, machineId);
+    const { revision } = await directory(w);
+    expect((await w.as(w.priya, "DELETE", `/${machineId}`)).status).toBe(403);
+    expect((await w.as(w.owner, "DELETE", `/${machineId}`)).status).toBe(204);
+    expect(await directory(w, revision)).toMatchObject({ members: [], projects: [] });
+    expect((await w.as(w.admin, "GET")).body!.machines).toEqual([]);
+    expect((await pool.query("SELECT name FROM remote_machines")).rows).toEqual([{ name: null }]);
+    const again = await w.enrolled();
+    expect(again).not.toBe(machineId);
+    expect((await directory(w)).machine.machineId).toBe(again);
+    await pool.query("UPDATE remote_machines SET released_at = clock_timestamp() - interval '31 days' WHERE id = $1", [machineId]);
+    w.advance(61 * 60_000);
+    await w.ask(null);
+    await vi.waitFor(async () => expect((await pool.query("SELECT id FROM remote_machines")).rows).toEqual([{ id: again }]));
+  });
+
+  it("refuses an edit that would make the list too large to read, and keeps the one it had", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled();
+    // 200 projects for each person passes 2 MB long before 200 people.
+    const projects = Array.from({ length: 200 }, () => randomUUID());
+    await pool.query("INSERT INTO cloud_projects(id, org_id, name, level) SELECT id, $2, 'Project ' || id, 'organization' FROM unnest($1::uuid[]) id", [projects, w.org]);
+    const everything = { trusted: false, fullTerminal: false, projects: projects.map(id => project(id, { capabilities: ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"] })) };
+    const people = await Promise.all(Array.from({ length: 48 }, () => w.person("Person", "member")));
+    await pool.query("INSERT INTO remote_machine_people(machine_id, user_id, org_id) SELECT $1, id, $3 FROM unnest($2::uuid[]) id", [machineId, people, w.org]);
+    await pool.query(`INSERT INTO remote_machine_projects(machine_id, user_id, project_id, revision, capabilities, other_workspaces)
+      SELECT $1, u, p, 1700000000000, ARRAY['commit-local','create-workspace','edit','push-publish','read','run-agent','terminal'], true FROM unnest($2::uuid[]) u, unnest($3::uuid[]) p`, [machineId, people.slice(0, 36), projects]);
+    const before = await directory(w);
+    let refused: unknown = null;
+    for (const person of people.slice(36)) {
+      const reply = await w.as(w.admin, "PUT", `/${machineId}/people/${person}`, everything);
+      if (reply.status !== 204) { refused = reply; break; }
+    }
+    expect(refused).toMatchObject({ status: 409, body: { error: { code: "machine_directory_full" } } });
+    const after = await directory(w, before.revision);
+    expect(Buffer.byteLength(JSON.stringify(after))).toBeLessThan(2 * 1024 * 1024);
+    expect(after.members.some(row => row.projects.length === 0)).toBe(true);
+  });
+
+  it("keeps the host's own directory client current: a device let in, a role, a removal", async () => {
+    const load = (file: string) => import(new URL(`../../../desktop/src/engine/host/${file}`, import.meta.url).href);
+    const { openHostStateDb } = await load("host-db.ts");
+    const { HostDirectoryStore } = await load("directory-store.ts");
+    const { HostDirectory } = await load("host-directory.ts");
+    const { DirectoryRequests, askDirectoryAt } = await load("directory-requests.ts");
+    const w = await setup({ holdMs: 20_000 });
+    const machineId = await w.enrolled(), phone = pair();
+    const folder = mkdtempSync(join(tmpdir(), "zeros-machine-")), db = openHostStateDb(join(folder, "host.db"), { bootId: randomUUID() });
+    new HostDirectoryStore(db).enroll({ machineId, trust: { sequence: 1, key: w.signer.publicKey }, personalOwner: null }, Date.now());
+    const directory = HostDirectory.open({
+      db, identity: { hostId: w.host.hostId, profileId: w.host.profileId },
+      signer: { publicKey: w.host.key, sign: (message: Uint8Array) => sign(null, message, w.host.privateKey).toString("base64url") },
+      devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone.key, pairedAt: () => Date.now() },
+    })!;
+    const problems: string[] = [], requests = new DirectoryRequests(directory, askDirectoryAt("http://127.0.0.1", {
+      fetcher: ((url: URL, init: RequestInit) => w.app.request(url.pathname, init)) as typeof fetch }), { problem: (reason: string) => problems.push(reason) });
+    const becomes = (reason: string | null) => vi.waitFor(() => expect(directory.refusal("phone")).toBe(reason), { timeout: 2_000, interval: 10 });
+    try {
+      expect(directory.refusal("phone")).toBe("directory-required");
+      requests.start();
+      await becomes("device-not-listed");
+      await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+      await w.device(w.priya, machineId, phone);
+      await becomes(null);
+      db.prepare("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES ('web', '/r', '/r/.git', '1', '1', 0)").run();
+      db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(w.web);
+      await vi.waitFor(() => expect(directory.member("phone", "web")).toMatchObject({ accountId: w.priya, trustedMachine: false, capabilities: ["edit", "read"] }));
+      await pool.query("DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2", [w.org, w.priya]);
+      await becomes("not-a-member");
+      expect(problems).toEqual([]);
+    } finally {
+      await requests.stop();
+      db.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("never passes a name that hides or reorders text, and never an email address", async () => {
+    const w = await setup();
+    const machineId = await w.enrolled();
+    const odd = await w.person("Pri\u202eya\u0007", "member"), nameless = await w.person(null, "member");
+    for (const who of [odd, nameless]) expect((await w.as(w.admin, "PUT", `/${machineId}/people/${who}`, plain())).status).toBe(204);
+    expect((await directory(w)).members.map(row => row.name).sort()).toEqual(["Member", "Priya"]);
+  });
+});

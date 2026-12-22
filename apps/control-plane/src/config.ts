@@ -11,6 +11,7 @@ import { optionalIosClientId } from "./auth-token-contract.js";
 
 import { FEEDBACK_TYPES, type FeedbackType } from "./feedback-types.js";
 import { validateDatabaseConnections } from "./database-config.js";
+import type { DirectorySecret } from "./remote-hosts/directory-signer.js";
 import { developmentIdentity, previewRouterProof, type DevelopmentIdentity } from "./development-environment.js";
 import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
@@ -314,6 +315,10 @@ export type Config = {
   development?: DevelopmentIdentity;
   /** A Zeros Dev preview's secret router proof; never published. */
   previewRouterProof?: string;
+  /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Dev only: people's
+   * devices and machine access are recorded, and the periods they are kept are not approved for anywhere else yet.
+   * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS). */
+  remoteMachines?: { secrets: DirectorySecret[] };
   isProduction: boolean;
   deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
@@ -1392,6 +1397,19 @@ function traceExportUrl(raw: string | undefined): string | undefined {
   return url.toString();
 }
 
+function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], previewProof: string | undefined): Config["remoteMachines"] {
+  const enabled = env.REMOTE_MACHINES_ENABLED?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(enabled)) throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED must be off or on");
+  if (enabled === "off") return undefined;
+  if (channel !== "development") throw new Error("Invalid environment: REMOTE_MACHINES_ENABLED is for Dev only");
+  const configured = env.REMOTE_DIRECTORY_SECRETS?.trim();
+  // A preview has one secret; the signer derives this key from it under its own label.
+  if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }] };
+  const secrets = (configured ?? "").split(",").map(part => /^([1-9][0-9]{0,5}):([0-9a-f]{64})$/.exec(part.trim()));
+  if (secrets.some(match => !match)) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
+  return { secrets: secrets.map(match => ({ sequence: Number(match![1]), secret: Buffer.from(match![2]!, "hex") })) };
+}
+
 const RETIRED_RAILWAY_ENVIRONMENTS = new Set(["beta"]);
 
 export function loadConfig(
@@ -1415,6 +1433,7 @@ export function loadConfig(
     throw new Error(`Invalid environment: the "${channel}" Railway environment is retired`);
   const deploymentChannel = channel === "alpha" || channel === "production" ? channel : "development";
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
+  const remoteMachines = loadRemoteMachines(env, deploymentChannel, routerProof);
   validateDatabaseConnections(e);
   const migrationRole = validateMigrationRole(e.DATABASE_MIGRATION_ROLE);
   const baseAuth = loadAuthConfig(e);
@@ -1513,6 +1532,7 @@ export function loadConfig(
     ...(e.HOST ? { host: e.HOST } : {}),
     ...(development ? { development } : {}),
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
+    ...(remoteMachines ? { remoteMachines } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
     iosMinimumVersion: auth.iosScheme ? validateIosMinimumVersion(e.IOS_MINIMUM_VERSION) : null,

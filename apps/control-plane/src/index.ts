@@ -18,6 +18,9 @@ import { createApp } from "./app.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
 import { cloudGithubCredentialRetirement } from "./cloud/github-connections.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-events.js";
+import { directorySigner } from "./remote-hosts/directory-signer.js";
+import { RemoteMachineSignals } from "./remote-hosts/machine-signals.js";
+import { RemoteMachines } from "./remote-hosts/machines.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
 import { startSessionVerdicts } from "./session-verdicts.js";
 import { RailwayWorkOSProvider } from "./workos-provider.js";
@@ -116,7 +119,11 @@ const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands(workerWakes) ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
+const remoteMachineSignals = runtimeReady && servesHttpApi && config.remoteMachines ? new RemoteMachineSignals(listenerPool) : null;
+// Without it a host still hears of a change when its question ends, within 25 seconds.
+void remoteMachineSignals?.start().catch(() => console.error("[remote-machines] notifications_unavailable"));
 const app = createApp(config, pool, emailConfig, {
+  ...(remoteMachineSignals ? { remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), remoteMachineSignals) } : {}),
   ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
   securityEventBroker,
   ...(signInVerdicts ? { signInVerdicts: signInVerdicts.verdicts } : {}),
@@ -182,6 +189,7 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     cloudV2?.api.credentials.close() ?? Promise.resolve(),
     cloudV2?.localCommandSignals.close() ?? Promise.resolve(),
     cloudV2?.teamSharing.signals.close() ?? Promise.resolve(),
+    remoteMachineSignals?.stop() ?? Promise.resolve(),
     stopLocalCommands(),
     stopAuthority(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),

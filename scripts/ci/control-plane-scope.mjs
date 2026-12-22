@@ -51,6 +51,13 @@ export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   "apps/desktop/src/engine/host/device-keys.ts",
   "apps/desktop/src/engine/host/text-turns.ts",
   "apps/desktop/src/engine/host/operation-params.ts",
+  // The remote machines suite runs the host's own directory client against the real routes.
+  "apps/desktop/src/engine/host/directory-age.ts",
+  "apps/desktop/src/engine/host/directory-requests.ts",
+  "apps/desktop/src/engine/host/directory-store.ts",
+  "apps/desktop/src/engine/host/directory-trust.ts",
+  "apps/desktop/src/engine/host/host-db.ts",
+  "apps/desktop/src/engine/host/host-directory.ts",
   "apps/desktop/electron/cloud-chat-cache/",
   "apps/desktop/shared/cloud-chat-cache.ts",
   // The sync client suite drives the desktop sync connection and the renderer's Macs list against the real routes.
