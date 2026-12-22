@@ -4,8 +4,10 @@ import type { RemoteChatChoice } from "../../platform/bridge/remote-chat-queues"
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { toast } from "../../shared/ui/primitives/elements";
+import { fallbackChatTitle } from "../agent/chat-title";
 import { openRemoteWorkspace } from "./open-remote-workspace";
-import { RemoteCreates, type RemoteCreateFlow } from "./remote-create";
+import { refusalText } from "./remote-chat-words";
+import { REMOTE_TITLE_MAX_LENGTH, RemoteCreates, type RemoteCreateFlow } from "./remote-create";
 import { remoteDraftKey, RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
 
 /**
@@ -59,8 +61,10 @@ export function startCreate({ scope, agentId, baseBranch, choice, hold }: Omit<F
   const bridge = activeRemoteHostBridge();
   if (!bridge) return;
   const { hostId, repositoryId } = scope, text = createDrafts.get(scope)?.text ?? "";
+  // Named from its own words: Zeros' title service never gets a message for another computer. The computer names the workspace after it.
+  const title = fallbackChatTitle(text)?.slice(0, REMOTE_TITLE_MAX_LENGTH);
   const flow = creates.begin(scope, crypto.randomUUID(), bridge, {
-    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", agentId, ...(baseBranch && { baseBranch }),
+    hostId, repositoryId, chatId: crypto.randomUUID(), prompt: "", agentId, ...(title && { title }), ...(baseBranch && { baseBranch }),
   });
   if (!flow) return;
   firsts.set(flow, { scope, text, choice, hold });
@@ -74,9 +78,36 @@ async function settle(flow: RemoteCreateFlow, work: Promise<unknown>, ask = true
   const { phase, input } = flow.snapshot();
   waiting.delete(flow);
   if (phase === "done") return deliver(flow);
-  if (phase !== "waiting") return changed();
+  if (phase !== "waiting") return tell(flow);
   if (ask && activeRemoteHostBridge()?.host(input.hostId)?.connected) return settle(flow, flow.recover(), false);
   waiting.add(flow);
+  tell(flow);
+}
+
+export interface CreateTrouble { message: string; action?: { label: string; onClick(): void } }
+/** What a create that did not simply finish says, and what the person can do. Never a second create by itself. */
+export function createTrouble(flow: RemoteCreateFlow): CreateTrouble | null {
+  const { phase, steps, workspaceId, input: { hostId } } = flow.snapshot(), host = activeRemoteHostBridge()?.host(hostId), name = host?.name ?? "That computer";
+  const again = { label: "Start over", onClick: () => dropCreate(flow) };
+  if (phase === "failed") {
+    const failed = Object.values(steps).find(step => step.status === "failed"), reason = failed?.status === "failed" ? failed.reason : undefined;
+    return {
+      message: reason === "agent-unavailable" ? `That agent can’t start on ${name} now.` : refusalText(reason),
+      ...(workspaceId && { action: { label: "Open workspace", onClick: () => { openCreated(flow); dropCreate(flow); } } }),
+    };
+  }
+  if (phase === "interrupted" || phase === "unreadable") return { message: `${name} may have made the workspace. Look for it in the sidebar first.`, action: again };
+  if (phase !== "waiting") return null;
+  if (!host?.connected) return { message: `Waiting for ${name}. It may have made the workspace.` };
+  const actions = flow.stepActions(steps.workspace.status === "uncertain" ? "workspace" : "chat");
+  if (actions.includes("retry")) return { message: `${name} never got this.`, action: { label: "Try again", onClick: () => retryCreate(flow) } };
+  return { message: `No answer came back. ${name} may have made the workspace.`, action: actions.includes("check-status") ? { label: "Check again", onClick: () => checkCreate(flow) } : again };
+}
+const toastOf = (flow: RemoteCreateFlow) => `remote-create:${flow.snapshot().input.chatId}`;
+/** Said once when it happens, and again when Create is pressed meanwhile. */
+export function tell(flow: RemoteCreateFlow): void {
+  const trouble = createTrouble(flow);
+  if (trouble) toast.error(trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
   changed();
 }
 const online = new Set<string>();
@@ -93,12 +124,15 @@ onRemoteRouterChange(() => {
 
 export const checkCreate = (flow: RemoteCreateFlow) => void settle(flow, flow.recover(), false);
 export function retryCreate(flow: RemoteCreateFlow): void {
+  const first = firsts.get(flow)!;
+  first.text = createDrafts.get(first.scope)?.text ?? "";
   const { steps } = flow.snapshot();
   const step = (["workspace", "chat"] as const).find(name => steps[name].status === "uncertain");
   void settle(flow, step ? flow.retryStep(step) : flow.again());
 }
 /** The person looked, and goes on without it. */
 export function dropCreate(flow: RemoteCreateFlow): void {
+  toast.dismiss(toastOf(flow));
   waiting.delete(flow);
   creates.abandon(firsts.get(flow)!.scope);
   changed();
@@ -128,6 +162,7 @@ async function deliver(flow: RemoteCreateFlow): Promise<void> {
   if (createDrafts.get(scope)?.text === text) createDrafts.delete(scope);
   const here = shown === remoteDraftKey(scope);
   creates.abandon(scope);
+  toast.dismiss(toastOf(flow));
   changed();
   if (here) return void openRemoteWorkspace(chatKey);
   toast.success(`Workspace created on ${bridge.host(hostId)?.name ?? "that computer"}`, { action: { label: "Open", onClick: () => void openRemoteWorkspace(chatKey) } });

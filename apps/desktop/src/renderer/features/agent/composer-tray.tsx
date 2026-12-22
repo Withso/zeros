@@ -9,7 +9,7 @@ export const COMPOSER_TRAY_RADIUS = "rounded-[calc(var(--radius-lg)*2.75)]";
 /**
  * A composer that cannot act yet, or has something to say, sits on a slightly
  * larger bg1-raised tray with one status line beneath it and at most one
- * action, or two where a recovery can go either way. The tray paints outside the composer's box: its fill bleeds 4px
+ * action. The tray paints outside the composer's box: its fill bleeds 4px
  * around the card and its line hangs below it, so on a centered page nothing
  * above or at the card moves as the message comes and goes, and the tray only
  * grows downward. Content below the composer must leave room for the line.
@@ -19,12 +19,10 @@ export const COMPOSER_TRAY_RADIUS = "rounded-[calc(var(--radius-lg)*2.75)]";
 export function ComposerTray({
   message,
   action,
-  other,
   children,
 }: {
   message: ReactNode | null;
   action?: { label: string; onClick: () => void; onIntent?: () => void } | null;
-  other?: { label: string; onClick: () => void } | null;
   children?: ReactNode;
 }) {
   return (
@@ -41,8 +39,7 @@ export function ComposerTray({
           className="absolute inset-x-0 top-full flex h-9 min-w-0 items-center justify-between gap-3 pr-0.5 pl-2.5"
           role="status"
         >
-          <span className="text-fg3 min-w-0 flex-1 truncate text-xs">{message}</span>
-          {other && <Button variant="ghost" size="compact" className="shrink-0" onClick={other.onClick}>{other.label}</Button>}
+          <span className="text-fg3 min-w-0 truncate text-xs">{message}</span>
           {action && (
             <Button
               variant="ghost"
