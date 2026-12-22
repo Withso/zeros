@@ -419,3 +419,56 @@ describe("following up an uncertain send from the window", () => {
     expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [] } });
   });
 });
+
+it("asks once for simultaneous window pushes, remembers only Allow and never delivers a declined transfer", async () => {
+  const { service, h, sent, c } = await connected({ shared: "enrolled" });
+  const { workspaceId } = await startTurn(service);
+  const dest = workspaceDestination(workspaceId);
+  const project = "owner/web", push = { project, expectedHead: "a".repeat(40), expectedRemote: null };
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  let answer!: (allowed: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { answer = resolve; });
+  const ask = vi.fn(() => pending);
+  const transfers = () => sent.filter(frame => frame.type === "operate" &&
+    ["git.push", "git.fetch"].includes((frame.request as { operation: string }).operation));
+  const send = () => service.operate(OWNER, HOST, "git.push", dest, push, ask);
+  expect((await service.operate(SECOND, HOST, "git.push", dest, push, ask)).ok).toBe(false);
+  expect(ask).not.toHaveBeenCalled();
+  const both = Promise.all([send(), send()]);
+  await until(() => ask.mock.calls.length > 0, "the GitHub question");
+  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project);
+  await settle(50);
+  expect(ask).toHaveBeenCalledOnce();
+  answer(false);
+  for (const reply of await both) expect(reply).toMatchObject({ ok: false, reason: "github-declined",
+    error: { message: "You chose not to use this GitHub repository. Nothing was pushed or fetched." } });
+  expect(transfers()).toHaveLength(0);
+  expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  ask.mockResolvedValue(true);
+  await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask);
+  await send();
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(transfers()).toHaveLength(2);
+  h.db.prepare("UPDATE host_repository_github SET project='other/web'").run();
+  ask.mockResolvedValue(false);
+  expect(await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask)).toMatchObject({ reason: "github-declined" });
+  expect(ask).toHaveBeenCalledTimes(3);
+  expect(transfers()).toHaveLength(2);
+});
+
+it("reports a connection ending during GitHub consent without blaming the person or sending a push", async () => {
+  const { service, h, c, sent } = await connected({ shared: "enrolled" });
+  const { workspaceId } = await startTurn(service);
+  const project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  const session = sessionOf(service);
+  const result = await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId),
+    { project, expectedHead: "a".repeat(40), expectedRemote: null }, async () => {
+      session.close();
+      await session.ended;
+      return true;
+    });
+  expect(result).toMatchObject({ ok: false, reason: "not-connected" });
+  expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  expect(sent.some(frame => frame.type === "operate" && (frame.request as { operation: string }).operation === "git.push")).toBe(false);
+});

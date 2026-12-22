@@ -89,6 +89,7 @@ async function pairedDevice(root, accountId, relay, admin, approvals) {
     operate: (name, dest, params) => app.operate(caller, hostId, name, dest, params),
     answer: ask => app.answer(caller, hostId, { destination: { hostId, workspaceId: ask.workspaceId }, kind: ask.kind,
       requestId: ask.requestId, turnId: ask.turnId, resolverEpoch: ask.resolverEpoch }, { decision: "allow" }),
+    snapshot: () => events.findLast(e => e.kind === "sync")?.snapshot,
     events: () => events.flatMap(e => e.kind === "event" ? [e.event] : []),
   };
 }
@@ -149,7 +150,21 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, insta
     await restart();
     const run = await journey({ hostId, first, second, other, agentId: "opencode", mark });
     const { dest, chatId, workspaceId, privateId } = run;
-    const project = "example/web", push = { project, expectedHead: host.git("rev-parse", "HEAD"), expectedRemote: null };
+    expect(await first.operate("AGENT_PROMPT", dest, { chatId, prompt: "forged", sender: { accountId: other.accountId } }))
+      .toMatchObject({ ok: false, reason: "invalid-params" });
+    const live = run.running(first);
+    expect(new Set(live.map(entry => entry.sender.accountId))).toEqual(new Set([firstId, other.accountId]));
+    const status = async () => result(await first.read("git.status", dest));
+    await run.share(first, workspaceId, other);
+    expect(await run.visible(other)).toContain(workspaceId);
+    result(await other.operate("git.stage", dest, { paths: ["README.md"] }));
+    const commit = { message: "Shared change", expectedIndexFingerprint: (await status()).indexFingerprint };
+    expect(await first.operate("git.commit", dest, commit)).toMatchObject({ error: { code: "git-actor-missing" } });
+    const { sha } = result(await other.operate("git.commit", dest, commit));
+    expect(host.git("show", "-s", "--format=%an %ae", sha)).toBe("Priya priya@example.invalid");
+    await run.share(first, workspaceId);
+    mark("author");
+    const project = "example/web", push = { project, expectedHead: sha, expectedRemote: null };
     expect(await first.operate("git.push", dest, push)).toMatchObject({ reason: "github-not-set" });
     host.cli("host", "repositories", "github", "web", project, "--profile", host.profile);
     host.git("remote", "set-url", "origin", "git@github.com:other/repo.git");
@@ -176,6 +191,24 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, insta
     expect(await run.visible(other)).toEqual([privateId]);
     expect(await first.operate("git.fetch", dest, {})).toMatchObject({ error: { code: "github-unavailable" } });
     mark("offline");
+    const history = result(await second.read("messages.window", dest, { chatId }));
+    const transcript = second.snapshot().transcripts.find(row => row.workspaceId === workspaceId && row.chatId === chatId);
+    const matches = result(await second.read("messages.search", dest, { query: "local check" }));
+    for (const { sender, text, turnId } of live) {
+      const entry = expect.objectContaining({ kind: "user", sender, text, turnId });
+      expect(history.entries).toContainEqual(entry);
+      expect(transcript.entries).toContainEqual(entry);
+      expect(matches.hits).toContainEqual(expect.objectContaining({ sender, text, chatId }));
+    }
+    mark("history");
+    const store = new Database(hostStateDbFile(hostProfileLayout(host.profile)), { readonly: true, fileMustExist: true });
+    try {
+      const rows = store.prepare("SELECT turn_id, source, payer_id, provider FROM host_turn_payers").all();
+      const turns = [...live.map(entry => entry.turnId), active.turnId];
+      expect(rows).toHaveLength(turns.length);
+      for (const turn_id of turns) expect(rows).toContainEqual({ turn_id, source: "machine", payer_id: null, provider: "opencode" });
+    } finally { store.close(); }
+    mark("payer");
     const saved = result(await second.read("chats.queue", dest, { chatId }));
     expect(saved).toMatchObject({ paused: { reason: "stopped" }, waiting: [{ text: "retained", sender: { accountId: firstId } }] });
     expect(saved.waiting).toHaveLength(1);
@@ -203,12 +236,21 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, insta
     await expect.poll(() => promoted().length, limit).toBe(1);
     const turn = promoted()[0].turnId;
     await run.permission(second, turn);
+    expect(result(await second.operate("AGENT_CANCEL", dest, { chatId, turnId: active.turnId }))).toEqual({ cancelled: false });
+    expect(result(await second.operate("AGENT_STEER", dest, { chatId, turnId: active.turnId, prompt: "late" }))).toEqual({ state: "turn-ended" });
     await run.stop(turn);
     await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === turn), limit).toBe(true);
     expect(promoted()).toHaveLength(1);
     mark("resumed");
     const removed = await run.send(other, "remove access");
     const pending = await run.permission(other, removed.turnId);
+    const queued = await first.operate("AGENT_PROMPT", dest, { chatId, prompt: "remove me" });
+    expect(queued).toMatchObject({ ok: true, result: { state: "queued" } });
+    const remove = operationId => second.operate("AGENT_UNQUEUE", dest, { chatId, operationId });
+    expect(result(await remove(queued.operationId))).toEqual({ removed: true });
+    expect(result(await remove(run.running(first).find(entry => entry.turnId === removed.turnId).operationId))).toEqual({ removed: false });
+    expect(result(await second.read("chats.queue", dest, { chatId })).waiting).toEqual([]);
+    mark("lateActions");
     plane.publish({ members: [members[0]] });
     await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === removed.turnId && e.stopReason === "cancelled"), limit).toBe(true);
     expect((await other.answer(pending)).ok).toBe(false);
