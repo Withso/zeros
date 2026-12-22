@@ -68,3 +68,17 @@ it.each(["writeFileSync", "fsyncSync"] as const)("leaves nothing behind when the
   expect(fs.readdirSync(dir)).toEqual([]);
   acquire()();
 });
+
+it.each([undefined, "EPERM", "EACCES"])("takes an ended owner's place, leaving no gap where the system allows it (%s)", refused => {
+  const { dir, file } = fixture(JSON.stringify({ pid: 1, token: "ended" }));
+  // Another start that found no lock here would never learn which owner it follows.
+  const held: boolean[] = [];
+  const sync = fs.fsyncSync;
+  vi.spyOn(fs, "fsyncSync").mockImplementation(fd => { held.push(fs.existsSync(file)); sync(fd); });
+  if (refused) vi.spyOn(fs, "renameSync").mockImplementationOnce(() => { throw Object.assign(new Error("in use"), { code: refused }); });
+  const release = acquireExclusiveLock({ file, classify: () => "stale" });
+  if (!refused) expect(held).toEqual([true, true]);
+  expect(lockOwnerState(file)).toBe("live");
+  release();
+  expect(fs.readdirSync(dir)).toEqual([]);
+});

@@ -248,7 +248,8 @@ export function acquireExclusiveLock({
     }
     return { raw: held.raw, owner, stat: held.stat };
   };
-  acquire: for (let attempt = 0; attempt < 3; attempt++) {
+  /** Puts this owner's complete record at `file` with `place`; false when that found the name taken. */
+  const publish = place => {
     const temporary = path.join(directory, `${stem}-${token}.tmp`);
     let ownedTemporary = false;
     try {
@@ -260,22 +261,30 @@ export function acquireExclusiveLock({
       } finally {
         fs.closeSync(writing);
       }
-      try {
-        fs.linkSync(temporary, file);
-        activeLockTokens.add(token);
-        return () => {
-          try {
-            if (read()?.owner?.token === token) fs.unlinkSync(file);
-          } finally {
-            activeLockTokens.delete(token);
-          }
-        };
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
-      }
+      if (!place(temporary)) return false;
+      activeLockTokens.add(token);
+      return true;
     } finally {
       if (ownedTemporary) fs.rmSync(temporary, { force: true });
     }
+  };
+  const release = () => {
+    try {
+      if (read()?.owner?.token === token) fs.unlinkSync(file);
+    } finally {
+      activeLockTokens.delete(token);
+    }
+  };
+  acquire: for (let attempt = 0; attempt < 3; attempt++) {
+    if (publish(temporary => {
+      try {
+        fs.linkSync(temporary, file);
+        return true;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        return false;
+      }
+    })) return release;
     const snapshot = read();
     if (!snapshot) continue;
     const emptied = emptiedByPowerCut(snapshot.raw, snapshot.stat);
@@ -320,9 +329,23 @@ export function acquireExclusiveLock({
       }
     }
     if (fd === undefined) throw new LockBusyError(recoveryBusyMessage);
+    let replaced = false;
     try {
-      // Retire only the stale generation inspected before taking the fence.
-      if (read()?.raw === snapshot.raw) fs.unlinkSync(file);
+      // Retire only the stale generation inspected before taking the fence, and
+      // take its place in the same step. In a gap another start could take the
+      // lock without having seen the owner it follows.
+      replaced = publish(temporary => {
+        if (read()?.raw !== snapshot.raw) return false;
+        try {
+          fs.renameSync(temporary, file);
+          return true;
+        } catch (error) {
+          // Windows can refuse to replace a file that another start is reading.
+          if (!["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+          fs.unlinkSync(file);
+          return false;
+        }
+      });
     } finally {
       const held = fs.fstatSync(fd);
       fs.closeSync(fd);
@@ -332,6 +355,7 @@ export function acquireExclusiveLock({
         if (error.code !== "ENOENT") throw error;
       }
     }
+    if (replaced) return release;
   }
   throw new Error(changedMessage);
 }
