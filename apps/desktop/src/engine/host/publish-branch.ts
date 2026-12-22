@@ -1,3 +1,4 @@
+import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { execFile } from "node:child_process";
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,8 +21,8 @@ export const publishBinding = z.strictObject({
     z.strictObject({ kind: z.literal("loopback"), port: z.int().min(1024).max(65535) }),
     z.strictObject({
       kind: z.literal("github"),
-      owner: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/),
-      name: z.string().regex(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/).refine(name => !name.endsWith(".") && !/\.git$/i.test(name)),
+      owner: z.string().refine(owner => RemoteGithubProjectSchema.safeParse(owner + "/repo").success),
+      name: z.string().refine(name => RemoteGithubProjectSchema.safeParse("owner/" + name).success),
       token: z.instanceof(Buffer).refine(key => key.length > 0 && key.length <= 4096),
     }),
   ]),

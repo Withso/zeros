@@ -64,7 +64,7 @@ async function enroll(db: Database.Database, audience: RemoteDirectory["audience
     })),
   });
   onTestFinished(plane.close);
-  new HostDirectoryStore(db).enroll({ machineId, origin: "https://api.example.test", trust: plane.trust, personalOwner: null }, Date.now());
+  new HostDirectoryStore(db).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
   db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(projectId);
   return plane;
 }
@@ -173,9 +173,11 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
     const status = await callHostAdmin(host.profile, { op: "status" }) as { status: { hostId: string; profileId: string } };
     const { hostId, profileId } = status.status;
     const caller = { contents: 1, document: 1, appWindow: true };
+    const confirmed: string[] = [];
     async function device(accountId: string) {
       const resources = controllerResources(join(host.staging, randomUUID()), accountId, fixtureSealing());
-      const controller = new RemoteHostController({ ...resources, localOwner: undefined, openLocal: () => openHostAt(host.profile) });
+      const controller = new RemoteHostController({ ...resources,
+        confirmGithub: async request => { confirmed.push(request.project); return true; }, localOwner: undefined, openLocal: () => openHostAt(host.profile) });
       const events: RemoteHostsEvent[] = [];
       const session = randomUUID();
       const app = new RemoteHostsService({ controller: () => controller, identity: () => ({ account: accountId, session }),
@@ -215,7 +217,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
     expect(await running.exit).toBe(0);
     const db = new Database(hostStateDbFile(hostProfileLayout(host.profile)), { fileMustExist: true });
     const plane = await enroll(db, { hostId, profileId, hostKey: first.hostKey }, [first, second, other]).finally(() => db.close());
-    running = await host.start(plane.origin);
+    running = await host.start();
     await expect.poll(() => plane.asked.some(q => q.after === 1), { timeout: 10_000 }).toBe(true);
     await Promise.all([first.connect(), second.connect(), other.connect()]);
     await journey({ hostId, first, second, other, agentId: "opencode",
@@ -233,10 +235,15 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
     const own = result<{ workspaces: { workspaceId: string }[] }>(await first.read("workspace.list", undefined)).workspaces[0]!;
     const dest = { hostId, workspaceId: own.workspaceId, kind: "workspace" as const };
     const push = { project: "example/web", expectedHead: host.git("rev-parse", "HEAD").trim(), expectedRemote: null };
-    expect(await first.operate("git.push", dest, { ...push, project: "other/repo" })).toMatchObject({ error: { code: "publish-refused" } });
+    expect(await first.operate("git.push", dest, push)).toMatchObject({ reason: "github-not-set" });
+    host.cli("host", "repositories", "github", "web", push.project);
+    host.git("remote", "set-url", "origin", "git@github.com:other/repo.git");
+    expect(await first.operate("git.push", dest, { ...push, project: "other/repo" })).toMatchObject({ reason: "publish-refused" });
+    expect(confirmed).toEqual([]);
     expect(plane.github).toHaveLength(0);
     expect(await first.operate("git.push", dest, push)).toMatchObject({ error: { code: "publish-refused" } });
-    expect(await second.operate("git.fetch", dest, { project: push.project })).toMatchObject({ error: { code: "github-unavailable" } });
+    expect(await first.operate("git.fetch", dest, {})).toMatchObject({ error: { code: "github-unavailable" } });
+    expect(confirmed).toEqual([push.project]);
     expect(plane.github.map(i => [i.use, i.project])).toEqual([["push", push.project], ["fetch", push.project]]);
   }, 180_000);
 

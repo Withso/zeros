@@ -149,6 +149,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
+  agentAvailable?(chatId: string): Promise<boolean>;
   chatProvider?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
@@ -378,6 +379,7 @@ const FAILURES = {
   "sign-in-unavailable": "That agent can't be signed in to on this host now.",
   "sign-in-busy": "Another sign-in to that agent is running on this host. Try again when it finishes.",
   "sign-in-unsupported": "The host can't sign in to this version of that agent. Update it on the host.",
+  "agent-unavailable": "This chat’s agent is not available on this computer. Check its installation and permissions.",
   "agent-choice-invalid": "That agent doesn't offer this mode or model on the host now.",
   "agent-choice-unavailable": "This chat's agent has no mode or model to choose on the host now.",
   ...CHECKOUT_REFUSALS,
@@ -659,7 +661,13 @@ export class HostAdapter {
         if (scope === "created") creator = this.deps.bindings.creator?.(binding);
         if (scope === "created" && creator !== session.controllerId) return denied;
       }
-      return this.deps.access ? hostAccess(this.deps.access, session, repository, capability, binding) : { ok: true };
+      if (!this.deps.access) return { ok: true };
+      if (capability === "run-agent") {
+        const grant = this.deps.grant(session.controllerId);
+        for (const needed of ["read", "edit", "terminal", "run-agent"] as const)
+          if (!authorizeRemote(grant, session, repository, needed, this.now()).ok) return denied;
+      }
+      return hostAccess(this.deps.access, session, repository, capability, binding);
     } catch {
       return denied;
     }
@@ -1949,7 +1957,10 @@ export class HostAdapter {
         const bound = { ...scope, repositoryId: target.repositoryId };
         const reply = await this.deps.github.transfer(bound, operationId, request, authorize,
           (github, current) => change(current, { scope: bound, target: github }));
-        if ("refusal" in reply) throw new HostFailure(reply.refusal);
+        if ("refusal" in reply) {
+          if (reply.refusal === "capability-not-granted") throw new AccessChanged(reply.refusal);
+          throw new HostFailure(reply.refusal);
+        }
         result = reply.result;
       } else {
         try { result = await change(authorize); } finally { if (switching) this.membershipRevision++; }
@@ -2019,6 +2030,10 @@ export class HostAdapter {
             if (outcome === "turn-ended" || !current()) return { state: "turn-ended" };
           }
         }
+        if (this.deps.port.agentAvailable) {
+          if (!await this.deps.port.agentAvailable(chatId)) throw new HostFailure("agent-unavailable");
+          if (!this.promptAllowed(message)) throw new AccessChanged("capability-not-granted");
+        }
         const accepted = this.prompts.send(message);
         if (!accepted) throw new HostFailure("queue-full");
         return accepted;
@@ -2049,7 +2064,12 @@ export class HostAdapter {
         }
         throw new AccessChanged(reading.reason);
       }
-      const terminalAtStart = this.terminalAllowed(session, target, workspaceId);
+      // A native agent checks every command with its sender. An interactive
+      // shell has a separate consent and isolation decision.
+      const commandAllowed = () => this.deps.access
+        ? this.finalCheck(session, "run-agent", target, workspaceId).ok
+        : this.terminalAllowed(session, target, workspaceId);
+      const commandAtStart = commandAllowed();
       const editAtStart = this.finalCheck(session, "edit", target, workspaceId).ok;
       // Recorded before the provider starts: a provider may raise its first
       // prompt synchronously, and that prompt belongs to this turn's owner.
@@ -2075,7 +2095,7 @@ export class HostAdapter {
             this.deps.transcript!.openTurn(identity, provider!);
             this.deps.transcript!.append({ ...identity, kind: "user", text: prompt, sender });
           })),
-          mayRunCommand: () => terminalAtStart && this.terminalAllowed(session, target, workspaceId),
+          mayRunCommand: () => commandAtStart && commandAllowed(),
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;

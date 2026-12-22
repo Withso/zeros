@@ -9,7 +9,6 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { CheckoutUncertain, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { nodeRemoteCrypto } from "./device-keys";
 import type { PublishBinding } from "./publish-branch";
-import { originSource } from "./repository-source";
 
 type Transfer = Extract<CheckoutWrite, { operation: "git.push" | "git.fetch" }>;
 type Github = Extract<PublishBinding["target"], { kind: "github" }>;
@@ -69,12 +68,12 @@ export class HostGithubAccess {
   constructor(private readonly deps: {
     signer: RemoteDeviceSigner;
     deviceKey(controllerId: string): string | undefined;
-    origin(repositoryId: string): string | null;
+    project(repositoryId: string): string | null;
     ask: Ask;
   }) {}
 
   async transfer<T>(scope: PublishBinding["scope"], operationId: string, change: Transfer, allowed: () => boolean,
-    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: RemoteAuthorityRefusal } | { result: T }> {
+    run: (target: Github, current: () => boolean) => Promise<T>): Promise<{ refusal: RemoteAuthorityRefusal | "capability-not-granted" } | { result: T }> {
     const { hostId, profileId, controllerId, repositoryId } = scope;
     const use = change.operation === "git.push" ? "push" : "fetch";
     const refusal = use === "push" ? "publish-refused" : "fetch-refused";
@@ -83,13 +82,9 @@ export class HostGithubAccess {
     const deviceKey = this.deps.deviceKey(controllerId);
     if (!intent || !project || !deviceKey || !remoteGithubIntent(intent, { deviceKey, hostId, profileId, operationId, use, project }) ||
         !nodeRemoteCrypto.verify(deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature)) return { refusal };
-    const matches = () => {
-      const origin = this.deps.origin(repositoryId);
-      const source = origin && originSource(origin);
-      return source && source.kind === "web" && source.scheme === "https" && source.host === "github.com" &&
-        source.segments.length === 2 && source.segments.join("/").replace(/\.git$/, "") === project.toLowerCase();
-    };
-    if (!matches() || !allowed()) return { refusal };
+    const approved = this.deps.project(repositoryId);
+    if (!approved) return { refusal: "github-not-set" };
+    if (approved !== project || !allowed()) return { refusal };
     const payload = canonicalRemoteJson({ format: 1, hostId, profileId, intent } satisfies RemoteGithubRequest);
     const started = Date.now();
     let token: Buffer | undefined;
@@ -99,11 +94,12 @@ export class HostGithubAccess {
       let reply;
       try { reply = decode(bytes); } finally { bytes.fill(0); }
       if (!reply) return { refusal: "github-unavailable" };
-      if (reply.state === "refused") return { refusal: reply.reason === "repository-refused" ? refusal : reply.reason };
+      if (reply.state === "refused") return { refusal: reply.reason === "repository-refused" ? refusal :
+        reply.reason === "not-allowed" ? "capability-not-granted" : reply.reason };
       token = reply.token;
       const deadline = started + reply.expiresInMs;
-      const current = () => Date.now() < deadline && this.deps.deviceKey(controllerId) === deviceKey && allowed();
-      if (!current() || !matches() || !current()) return { refusal: "access-changed" };
+      const current = () => Date.now() < deadline && this.deps.deviceKey(controllerId) === deviceKey && this.deps.project(repositoryId) === approved && allowed();
+      if (!current()) return { refusal: "access-changed" };
       const [owner, name] = project.split("/");
       return { result: await run({ kind: "github", owner: owner!, name: name!, token }, current) };
     } catch (error) {

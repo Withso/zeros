@@ -43,6 +43,7 @@ const other: RemotePrincipal = { hostId: HOST, profileId: PROFILE, controllerId:
 const grantFor = (controllerId: string, repositories: RemoteGrant["repositories"], change: Partial<RemoteGrant> = {}) =>
   RemoteGrantSchema.parse({ hostId: HOST, profileId: PROFILE, controllerId, epoch: 1, issuedAt: NOW - 1000, repositories, ...change });
 
+const COMMAND: RemoteGrant["repositories"][string] = ["read", "create-workspace", "run-agent", "edit", "terminal"];
 const ALL: RemoteGrant["repositories"][string] = ["read", "create-workspace", "run-agent"];
 
 /** An in-memory engine whose agent is the fixture provider. */
@@ -2344,15 +2345,15 @@ describe("account-bound host access", () => {
   });
 
   function paired() {
-    const grants = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
-    const member = { accountId: "Priya", projectId: "p", otherWorkspaces: false, trustedMachine: true, capabilities: ALL };
+    const grants = { [ME]: grantFor(ME, { web: COMMAND }), [OTHER]: grantFor(OTHER, { web: COMMAND }) };
+    const member = { accountId: "Priya", projectId: "p", otherWorkspaces: false, trustedMachine: true, capabilities: COMMAND };
     const refusals: Record<string, ReturnType<HostAccessDirectory["refusal"]>> = {};
     const access = (sharing: Partial<HostWorkspaceSharing> = {}): HostWorkspaceSharing =>
       ({ projectId: "p", owner: "Arun", visibility: "project", sharedWith: [], creator: { accountId: "Arun", device: ME }, ...sharing });
     const directory: HostAccessDirectory = {
       refusal: id => refusals[id] ?? null,
       machine: { kind: "organization", id: "org" },
-      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: ALL } : member,
+      member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: COMMAND } : member,
       sharing: () => access(),
       launchFacts: id => ({ machine: "organization", person: { trusted: directory.member(id, "web")!.trustedMachine, fullTerminal: false },
         fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
@@ -2484,14 +2485,14 @@ describe("shared host turns", () => {
     const devices = [me, second, other, teammate];
     const accounts = new Map([[ME, senderId], [second.controllerId, senderId], [OTHER, ownerId], [teammate.controllerId, uuid(9)]]);
     const grants = Object.fromEntries(devices.map(device => [device.controllerId,
-      grantFor(device.controllerId, { web: ALL }, { epoch: device.grantEpoch })]));
+      grantFor(device.controllerId, { web: COMMAND }, { epoch: device.grantEpoch })]));
     const directory: HostAccessDirectory = {
       machine: { kind: "organization", id: uuid(10) },
       member(controllerId, repositoryId) {
         const accountId = accounts.get(controllerId);
         if (!accountId || repositoryId !== "web") return;
         return { accountId, epoch: grants[controllerId]!.epoch, projectId: uuid(11), otherWorkspaces: true,
-          trustedMachine: true, capabilities: ALL };
+          trustedMachine: true, capabilities: COMMAND };
       },
       refusal: () => null,
       launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
@@ -2614,6 +2615,49 @@ describe("shared host turns", () => {
     expect(port.provider.invocations).toBe(1);
     expect(again.transcript.window({ workspaceId: host.workspaceId, bindingGeneration: 1, chatId: host.chatId }).entries
       .filter(e => e.kind === "user" && e.text === "survives")).toHaveLength(1);
+  });
+
+  it("retains an already waiting prompt without repeating announcements during provider outages", async () => {
+    const host = await sharedChat();
+    const waiting = host.send(me,"already waiting");
+    await host.run(waiting);
+    host.start.mockResolvedValue(false);
+    host.finish();
+    for (let check = 0; check < 3; check++) {
+      await flush();
+      await host.adapter.expirePending();
+    }
+    await flush();
+    expect(host.events.filter(({ event }) => event.kind === "message" && event.operationId === waiting.input.operationId)).toHaveLength(1);
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["already waiting"]);
+    host.start.mockRestore();
+    await host.adapter.expirePending();
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+  });
+
+  it.each(["device","directory","trust"] as const)("checks %s again on approval without requiring an interactive shell", async lost => {
+    const host = await sharedChat();
+    const command = (host.start.mock.calls[0]![0] as Parameters<HostEnginePort["startTurn"]>[0]).mayRunCommand!;
+    expect(command()).toBe(true);
+    const member = host.directory.member;
+    if (lost === "device") host.grants[ME] = grantFor(ME, { web: COMMAND.filter(name => name !== "terminal") });
+    if (lost === "directory") host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(name => name !== "terminal") });
+    if (lost === "trust") {
+      const facts = host.directory.launchFacts;
+      host.directory.launchFacts = (...args) => ({ ...facts(...args), person: { trusted: false, fullTerminal: false } });
+    }
+    expect(command()).toBe(false);
+    const answer = vi.spyOn(host.port, "answer");
+    expect((await host.answer(me,"permission")).ok).toBe(false);
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it("requires the directory's Terminal permission even with an older wider pairing", async () => {
+    const host = await sharedChat();
+    const member = host.directory.member;
+    host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(name => name !== "terminal") });
+    expect(await host.run(host.send(me, "not allowed"))).toMatchObject({ ok: false, reason: "capability-not-granted" });
   });
 
   it("retries a refused Stop", async () => {
@@ -2798,7 +2842,7 @@ describe("shared host turns", () => {
     const secret = randomUUID();
     const ask = vi.fn(async () => Buffer.from(JSON.stringify({ state: "token", token: secret, expiresInMs: 60_000 })));
     const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey,
-      origin: () => "https://github.com/test/web.git", ask });
+      project: () => "test/web", ask });
     const host = await sharedChat(undefined, true, github);
     const capabilities: RemoteGrant["repositories"][string] = [...ALL, "push-publish"];
     host.grants[ME] = grantFor(ME, { web: capabilities });

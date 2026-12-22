@@ -59,3 +59,8 @@ it.skipIf(process.platform !== "linux")("requires the exact owner scope and live
   await expect(exchangeBranch(binding, scope, root, root, push, () => calls.length === 0, () => {})).rejects.toThrow();
   expect(calls).toEqual(["/published.git/info/refs"]);
 });
+
+it("accepts a confirmed .github repository for bare transport", async () => {
+  const { scope } = await fixture();
+  expect(publishBinding.safeParse({ scope, target: { kind: "github", owner: "owner", name: ".github", token: Buffer.alloc(32) } }).success).toBe(true);
+});

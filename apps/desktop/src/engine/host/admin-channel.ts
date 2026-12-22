@@ -1,3 +1,4 @@
+import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, type Stats, writeSync,
@@ -76,7 +77,7 @@ export type HostAdminResult =
   | { ok: true; refused: true }
   | { ok: true; standing: DesktopStanding }
   | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
-  | { ok: true; repository: { repositoryId: string; root: string; retired: boolean } }
+  | { ok: true; suggestion?: string | null; repository: { repositoryId: string; root: string; retired: boolean } }
   | { ok: true; preparation: { folder: string | null; usable: boolean } }
   | { ok: true; workspaces: ReturnType<HostWorkspaceAdmin["list"]> }
   | { ok: true; retired: boolean }
@@ -125,7 +126,8 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
     ...envelope, op: z.literal("desktop.attach"), pairingId: uuid, controllerKey: RemoteDeviceKeySchema, account: z.string().min(1).max(256),
   }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.list") }).strict(),
-  z.object({ ...envelope, op: z.literal("repositories.approve"), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
+  z.object({ ...envelope, op: z.literal("repositories.approve"), github: RemoteGithubProjectSchema.optional(), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
+  z.object({ ...envelope, op: z.literal("repositories.github"), repositoryId: z.string().min(1).max(256), project: RemoteGithubProjectSchema }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.show") }).strict(),
   z.object({ ...envelope, op: z.literal("preparation.folder"), folder: z.string().min(1).max(4096).nullable() }).strict(),
@@ -414,13 +416,16 @@ export class HostAdminChannel {
           return this.deps.admin.refusePairing(request.pairingId) ? { ok: true, refused: true } : { ok: false, reason: "unknown-pairing" };
         case "repositories.list":
           return { ok: true, repositories: this.deps.admin.listRepositories() };
+        case "repositories.github":
         case "repositories.approve":
           try {
-            this.deps.admin.approveRepository(request.repositoryId, request.root);
+            if (request.op === "repositories.github") this.deps.admin.confirmGithub(request.repositoryId, request.project);
+            else this.deps.admin.approveRepository(request.repositoryId, request.root, request.github);
           } catch (error) {
             return { ok: false, reason: "repository-refused", message: (error as Error).message };
           }
-          return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+          return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)!,
+            ...(request.op === "repositories.approve" && !request.github && { suggestion: this.deps.admin.suggestedGithub(request.repositoryId) }) };
         case "repositories.retire":
           if (!this.deps.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
           return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };

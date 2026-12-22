@@ -11,6 +11,7 @@ import type { DirectoryClock } from "./directory-age";
 import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "./prompt-store";
 import { askGithubAt, HostGithubAccess } from "./github-access";
+import { HostDirectoryStore } from "./directory-store";
 import { HostDirectory } from "./host-directory";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
@@ -275,14 +276,8 @@ export function resolveHostAdmission(
   return undefined;
 }
 
-function installedDirectory(): HostDirectoryOptions | undefined {
-  const origin = process.env.ZEROS_HOST_CONTROL_PLANE_ORIGIN;
-  return origin ? { origin, ask: askDirectoryAt(origin) } : undefined;
-}
-
 export interface HostDirectoryOptions {
   ask: AskDirectory;
-  origin?: string;
   problem?: (reason: DirectoryProblem) => void;
   clock?: DirectoryClock;
   timing?: DirectoryRequestOptions["timing"];
@@ -326,6 +321,7 @@ export function composeHostServices(
     isolatedTerminal: () => port.terminalIsolation ?? "none" }) : null;
   // Its grants alone would say more than its people may do.
   if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
+  const origin = directory && new HostDirectoryStore(db).read()!.origin;
   const access = options.access ?? directory ?? undefined;
   const bindings = new HostWorkspaceBindings(db, now, reservation => directory?.reserved(reservation));
   const ledger = new HostReceiptLedger(db, profile.bootId);
@@ -335,8 +331,8 @@ export function composeHostServices(
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     ...(access ? { access } : {}),
-    github: directory && signer && options.directory?.origin ? new HostGithubAccess({
-      signer, deviceKey: id => controllers.deviceKey(id), origin: id => repositories.origin(id), ask: askGithubAt(options.directory.origin),
+    github: origin && signer ? new HostGithubAccess({
+      signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(origin),
     }) : undefined,
     grant: controllerId => controllers.grant(controllerId),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
@@ -373,7 +369,7 @@ export function composeHostServices(
   }) : null;
   return {
     adapter, transport, controllers, repositories, port, pairings,
-    directoryRequests: directory && options.directory ? new DirectoryRequests(directory, options.directory.ask, options.directory) : null,
+    directoryRequests: directory && origin ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(origin), options.directory) : null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment }),
   };
 }
@@ -425,7 +421,7 @@ export function hostServeSteps(options: {
       deviceAdmission: options.deviceAdmission
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
-      directory: options.directory ?? installedDirectory(),
+      directory: options.directory,
       ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };
