@@ -221,7 +221,7 @@ export type ConnectOutcome =
   | { ok: true; session: RemoteHostSession; reused?: true }
   | { ok: false; reading: RemoteHostStateReading };
 
-export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
+export type RemoteCallResult = { ok: boolean; started?: false; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
 
 export interface ConnectOptions {
   /**
@@ -330,6 +330,7 @@ const RefusalSchema = z.object({
   ok: z.literal(false),
   reason: z.string().min(1).max(128),
   error: ErrorSchema.optional(),
+  started: z.literal(false).optional(),
 }).strict();
 const ResultSchema = z.union([
   z.object({ ok: z.literal(true), result: z.unknown().optional(), replayed: z.literal(true).optional() }).strict(),
@@ -2440,6 +2441,10 @@ export class RemoteHostSession {
       if (reply.ok && !OPERATION_RESULTS.AGENT_PROMPT.safeParse(reply.result).success)
         return this.malformed() ?? refuse("invalid-response");
       if (reply.reason === "outcome-unknown") await queue.noteReceipt(scope, operationId);
+      if (reply.started === false) {
+        await queue.restoreUnsent(scope, operationId);
+        return check() ?? reply;
+      }
       if (reply.ok || (reply.reason === "failed" && reply.error)) {
         await queue.noteReceipt(scope, operationId);
         if (reply.ok) await queue.settle(scope, operationId);
@@ -2562,7 +2567,7 @@ export class RemoteHostSession {
       return { ...result, operationId };
     }
     // A failure the host recorded for this operation (it carries the recorded error), or a refusal given before any receipt was claimed.
-    const definitive = (result.reason === "failed" && result.error !== undefined) || NOT_STARTED.has(result.reason ?? "");
+    const definitive = result.started === false || (result.reason === "failed" && result.error !== undefined) || NOT_STARTED.has(result.reason ?? "");
     if (definitive) this.controller.settleSend(operationId);
     else if (send) send.status = "may-have-run";
     return { ...result, operationId };

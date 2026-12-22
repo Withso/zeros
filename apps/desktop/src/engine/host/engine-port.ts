@@ -602,6 +602,12 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  get requiresCommandAccess() { return this.sessions !== null; }
+
+  promptScopeAllowed(scope: Parameters<HostTextTurns["allows"]>[0]) {
+    return this.textTurns?.allows(scope) ?? true;
+  }
+
   async agentAvailable(chatId: string): Promise<boolean> {
     const provider = this.chatProvider(chatId);
     if (!this.sessions) return this.textTurns !== null && provider === (this.textTurns?.agentId ?? FIXTURE_AGENT);

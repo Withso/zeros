@@ -47,9 +47,13 @@ export class HostTextTurns {
     private readonly permits?: (scope: Request["scope"]) => boolean,
   ) {}
 
+  allows(scope: Request["scope"]): boolean {
+    return !this.permits || this.permits(scope);
+  }
+
   start(input: TextRequest): boolean {
     const { chatId, turnId, scope } = input;
-    const authorize = () => (!this.permits || this.permits(scope)) && input.authorize();
+    const authorize = () => this.allows(scope) && input.authorize();
     if (this.stopped || this.active.has(chatId) || this.active.size >= 4 || !authorize() || input.dispatch?.() === false) return false;
     const abort = new AbortController();
     const ended = this.run({ ...input, authorize }, abort).finally(() => this.active.delete(chatId));
