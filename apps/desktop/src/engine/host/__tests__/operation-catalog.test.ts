@@ -20,18 +20,25 @@ it("lists each operation it serves once, at a revision the contract knows, and s
   expect(operations.filter(row => row.state === "unavailable")).toEqual(REMOTE_EXCLUDED_OPERATIONS.map(operation =>
     ({ operation, revision: 1, state: "unavailable", reason: "not-on-this-placement" })));
   for (const { operation, revision } of operations) expect(revision, operation).toBe(HOST_OPERATION_REVISIONS[operation] ?? 1);
-  for (const [operation, revision] of Object.entries(HOST_OPERATION_REVISIONS)) expect(revision, operation).toBeLessThanOrEqual(REMOTE_OPERATION_REVISIONS[operation] ?? 1);
+});
+
+it("serves the protocol revision of every implemented operation", () => {
+  // The current preparer still refuses cloneAgain.
+  const revisions: Readonly<Record<string, number>> = { ...REMOTE_OPERATION_REVISIONS, "repository.prepare": 1 };
+  const { operations } = OperationCatalogSchema.parse(hostOperationCatalog(everything));
+  const announced = Object.fromEntries(operations.filter(row => row.state === "available").map(row => [row.operation, row.revision]));
+  expect(announced).toEqual(Object.fromEntries(served.map(name => [name, revisions[name] ?? 1])));
 });
 
 it("says which operations this host lacks, and what its owner would turn on", () => {
   const row = (operation: string, features: Set<HostFeature>) => hostOperationCatalog(features).operations.find(entry => entry.operation === operation);
   const without = (feature: HostFeature) => new Set([...everything].filter(name => name !== feature));
-  expect(row("git.push", without("publishing"))).toEqual({ operation: "git.push", revision: 1, state: "unavailable", reason: "not-set-up", detail: "github" });
+  expect(row("git.push", without("publishing"))).toEqual({ operation: "git.push", revision: 2, state: "unavailable", reason: "not-set-up", detail: "github" });
   expect(row("repository.prepare", without("preparation"))).toEqual({
     operation: "repository.prepare", revision: 1, state: "unavailable", reason: "not-set-up", detail: "clone-folder",
   });
   expect(row("PTY_CREATE", without("terminals"))).toEqual({ operation: "PTY_CREATE", revision: 1, state: "unavailable", reason: "not-in-this-version" });
-  expect(row("git.push", everything)).toEqual({ operation: "git.push", revision: 1, state: "available" });
+  expect(row("git.push", everything)).toEqual({ operation: "git.push", revision: 2, state: "available" });
 });
 
 it("still offers a sign-in's own terminal on a host that opens no other", () => {

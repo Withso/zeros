@@ -100,7 +100,7 @@ describe("a controller's session capabilities", () => {
     const asked = () => sent.filter(frame => (frame.request as { operation?: string } | undefined)?.operation === "session.operations").length;
     const session = await connect({ announce: ["operation-catalog"] });
     const catalog = await session.read("session.operations");
-    expect(catalog).toMatchObject({ ok: true, result: { operations: expect.arrayContaining([{ operation: "git.diff", revision: 1, state: "available" }]) } });
+    expect(catalog).toMatchObject({ ok: true, result: { operations: expect.arrayContaining([{ operation: "git.diff", revision: 2, state: "available" }]) } });
     expect(asked()).toBe(1);
     expect(await session.read("session.operations", workspaceDestination(crypto.randomUUID()))).toEqual({ ok: false, reason: "invalid-request" });
     expect(await session.read("session.operations", undefined, { all: true })).toEqual({ ok: false, reason: "invalid-request" });

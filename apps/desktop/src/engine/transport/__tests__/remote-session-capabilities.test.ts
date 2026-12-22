@@ -85,7 +85,7 @@ describe("session capabilities", () => {
       const { client, principal } = await admit(h, issued.controllerId, issued.secret);
       expect(await client.call("read", capabilities(principal, ["operation-catalog", "later-thing"]))).toEqual({ ok: true, result: { accepted: ["operation-catalog"] } });
       const answer = await client.call("read", catalog(principal));
-      expect(OperationCatalogSchema.parse(answer.result).operations).toContainEqual({ operation: "git.diff", revision: 1, state: "available" });
+      expect(OperationCatalogSchema.parse(answer.result).operations).toContainEqual({ operation: "git.diff", revision: 2, state: "available" });
       answers.push(answer.result);
       expect(await client.call("read", catalog({ ...principal, controllerId: SIGN_IN_ID }))).toEqual({ ok: false, reason: "identity-changed" });
       for (const more of [{ destination: workspaceDestination(SIGN_IN_ID) }, { params: { all: true } }])

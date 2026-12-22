@@ -9,7 +9,10 @@ import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "./operation-params";
  * says what each means). Raised with the handler that serves it, never before:
  * a client then sends params an earlier handler would ignore.
  */
-export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object.freeze({ "git.merge": 2 });
+export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object.freeze({
+  "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
+  "git.branches": 2, "git.tagList": 2, "git.diff": 2, "git.status": 2, AGENT_PROMPT: 2,
+});
 
 type Missing = Pick<UnsupportedOperation, "reason" | "detail">;
 const absent: Missing = { reason: "not-in-this-version" };
