@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { RemoteTranscriptTextSchema } from './remote-agents';
+import { RemoteGithubProjectSchema } from './remote-github';
 import { RemoteCapabilitySchema } from './remote-host';
 
 /**
@@ -33,6 +34,8 @@ export const RemoteAccessRevisionSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z
 /** `workspace.access`: only for a workspace this person may see. */
 export const RemoteWorkspaceAccessSchema = z.strictObject({
   workspaceId: uuid, accessRevision: RemoteAccessRevisionSchema,
+  /** The GitHub repository the host's owner named for it. Null: they named none, or nobody enrolled this host. */
+  github: RemoteGithubProjectSchema.nullable(),
   /** Null on a host nobody enrolled. */
   sharing: z.strictObject({
     /** Null on a personal machine: project rules don't apply there, and the device's own grant decides. */
@@ -145,6 +148,7 @@ export const REMOTE_AUTHORITY_REFUSALS = {
   'publish-refused': 'GitHub did not allow this push with your account. Nothing was pushed.',
   'fetch-refused': 'GitHub did not let your account read this repository. Nothing was fetched.',
   'github-unavailable': 'Zeros could not check your GitHub access. Nothing was pushed or fetched. Try again.',
-  'device-clock-wrong': 'The clock on this device is wrong. Correct it, then try again.',
+  'device-clock-wrong': 'This took too long, or the clock on this device is wrong. Try again.',
+  'github-not-set': 'The owner of this computer has not said which GitHub repository this is.',
 } as const;
 export type RemoteAuthorityRefusal = keyof typeof REMOTE_AUTHORITY_REFUSALS;

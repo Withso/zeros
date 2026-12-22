@@ -60,12 +60,12 @@ describe('people on a host', () => {
     const person = { accountId: uuid(1), name: null };
     const sharing = { projectId: null, creator: person, owner: person, ownerRevision: 1, visibility: 'private', sharedWith: [], revision: 1 };
     const may = { capabilities: ['read'], share: true, agents: true, terminal: 'full', untrackedFiles: true };
-    expect(ok(RemoteWorkspaceAccessSchema, { workspaceId: uuid(4), accessRevision: 'a1', sharing, may })).toBe(true);
+    expect(ok(RemoteWorkspaceAccessSchema, { workspaceId: uuid(4), accessRevision: 'a1', github: 'withso/zeros', sharing, may })).toBe(true);
   });
 
   it('describes a host nobody enrolled without inventing people', () => {
     const may = { capabilities: ['read'], share: false, agents: false, terminal: 'none', untrackedFiles: false };
-    expect(ok(RemoteWorkspaceAccessSchema, { workspaceId: uuid(4), accessRevision: 'a1', sharing: null, may })).toBe(true);
+    expect(ok(RemoteWorkspaceAccessSchema, { workspaceId: uuid(4), accessRevision: 'a1', github: null, sharing: null, may })).toBe(true);
     const frame = { type: 'access', account: null, machine: null, expiresInMs: null, changed: [], removed: [] };
     expect(ok(RemoteAccessFrameSchema, frame)).toBe(true);
     expect(ok(RemoteAccessFrameSchema, { ...frame, changed: [{ workspaceId: uuid(4), accessRevision: 'has space' }] })).toBe(false);

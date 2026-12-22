@@ -55,6 +55,13 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */
   'git.branches': 2,
   'git.tagList': 2,
+  /** `intent`, on an enrolled host. */
+  'git.fetch': 2,
+  'git.push': 2,
+  /** `path`: one file's change, so a large file never hides another. */
+  'git.diff': 2,
+  /** `offset` and `limit`. */
+  'git.status': 2,
 });
 
 /** What every host offers from before the catalogue. Closed: a later operation is only ever announced. */

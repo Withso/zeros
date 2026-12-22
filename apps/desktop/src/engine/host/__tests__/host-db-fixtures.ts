@@ -34,7 +34,7 @@ export function downgradeHostDbToVersion7(db: Database.Database): void {
     BEGIN IMMEDIATE;
     ${people ? `DROP TRIGGER host_device_consents_follow;
       ${["host_clone_key", "host_device_consents", "host_workspace_refs", "remote_workspace_shares", "remote_workspace_access", "host_repository_projects",
-        "host_people", "host_directory", "host_transcript_senders", "host_turn_payers", "host_running", "host_prompt_pauses", "host_prompt_queue", "host_prompt_states"].map(name => `DROP TABLE ${name};`).join(" ")}` : ""}
+        "host_repository_github", "host_people", "host_directory_devices", "host_directory", "host_transcript_senders", "host_turn_payers", "host_running", "host_prompt_pauses", "host_prompt_queue", "host_prompt_states"].map(name => `DROP TABLE ${name};`).join(" ")}` : ""}
     ${preparing ? `DROP TABLE host_repository_preparations; DROP TABLE host_repository_choices; DROP TABLE host_preparation_folder;
       DROP TRIGGER host_prepared_repositories_follow; DROP TABLE host_prepared_repositories;
       DROP TRIGGER host_controllers_epoch;
