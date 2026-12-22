@@ -218,7 +218,7 @@ describe("chats kept on this device", () => {
   });
   const files = ({ c }: World) => readdirSync(c.profile.root).filter(name => name.startsWith("workspace-saved-history-"));
   const disconnect = async ({ service }: World) => {
-    sessionOf(service).close();
+    service.disconnect(OWNER, HOST);
     await until(() => !service.hosts(OWNER).hosts[0]!.connected, "the end of the connection");
   };
 
@@ -550,6 +550,15 @@ describe("the window's stream of a host's content", () => {
     expect(next.slice(1).map(event => [event.stream, event.seq])).toEqual(next.slice(1).map((_, index) => [next[0]!.stream, index + 1]));
   });
 
+  it("comes back by itself after its connection drops, and stays away after Disconnect", async () => {
+    const { service, delivered } = await connected();
+    sessionOf(service).close();
+    await until(() => service.hosts(OWNER).hosts[0]!.connected && delivered().filter(event => event.kind === "sync").length === 2, "the connection");
+    service.disconnect(OWNER, HOST);
+    await settle(100);
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: false });
+  });
+
   it("needs one connection to come back from a lost one, as the window reads what main sends", async () => {
     const { h, c, service, emitted, sent } = await connected();
     const { turnId } = await startTurn(service);
@@ -565,13 +574,14 @@ describe("the window's stream of a host's content", () => {
     await until(() => emitted.some(event => event.kind === "event"), "an event");
     show();
     expect(JSON.stringify(view.content(HOST))).toContain("first");
+    const hellos = () => sent.filter(frame => frame.type === "hello").length;
+    const before = hellos();
     const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
     live.session.close();
     await until(() => emitted.some(event => event.kind === "hosts"), "the lost connection's report");
     show();
     expect(view.content(HOST)).toBeNull();
-    const hellos = () => sent.filter(frame => frame.type === "hello").length;
-    const before = hellos();
+    // It comes back by itself: this Connect joins that try.
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
     show();
     expect(JSON.stringify(view.content(HOST))).toContain("first");
@@ -589,10 +599,7 @@ describe("the window's stream of a host's content", () => {
     expect(next[0]!.stream).not.toBe(delivered()[0]!.stream);
     expect(c.controller.status(HOST).connected).toBe(true);
     // Never an admission of its own: a host not connected is refused.
-    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
-    live.session.close();
-    await until(() => !c.controller.status(HOST).connected, "the connection to end");
-    await settle(10);
+    service.disconnect(OWNER, HOST);
     expect(await service.resync(OWNER, HOST)).toEqual({ ok: false, reason: "not-connected" });
   });
 });
