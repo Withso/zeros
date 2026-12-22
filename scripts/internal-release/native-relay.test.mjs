@@ -15,7 +15,7 @@ import { createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/
 import * as identity from "../../apps/desktop/electron/remote-hosts/controller-identity";
 import { internalController } from "../../apps/desktop/electron/remote-hosts/internal-controller";
 import { fixtureSealing } from "../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
-import { cleanup, prepare, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
+import { cleanup, mark, prepare, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
 
 const windows = process.platform === "win32";
 const lease = "zd-1/0123456789ab";
@@ -23,12 +23,16 @@ const limit = { timeout: 90000, interval: 500 };
 const random = () => randomBytes(32).toString("hex");
 
 // Only the test peer lacks macOS directory sync and Keychain. The host uses its normal user ACL and DPAPI.
-function peer(root, origin) {
-  if (windows) {
-    createPrivateWindowsProfile(root);
+function peer(root, origin, fixture) {
+  if (fixture) {
+    if (windows) createPrivateWindowsProfile(root);
+    else mkdirSync(root, { mode: 0o700 });
+    const uncertain = join(root, "uncertain");
+    mkdirSync(uncertain, { mode: 0o700 });
+    const directories = [root, uncertain];
     const keys = new Map();
     vi.spyOn(identity, "accountControllerProfile").mockReturnValue({ root, keys: root, hosts: join(root, "hosts.json"),
-      pins: root, sshRuns: root, uncertain: join(root, "uncertain") });
+      pins: root, sshRuns: root, uncertain });
     vi.spyOn(identity, "sealedPairingKeys").mockReturnValue({
       async create(alias) {
         expect(keys.has(alias)).toBe(false);
@@ -39,29 +43,31 @@ function peer(root, origin) {
       async load(alias) { return keys.get(alias); },
       forget(alias) { keys.delete(alias); },
     });
-    vi.spyOn(identity, "changeDirectory").mockImplementation((dir, fn) => { expect(dir).toBe(root); return fn(); });
+    vi.spyOn(identity, "changeDirectory").mockImplementation((dir, fn) => { expect(directories).toContain(dir); return fn(); });
     vi.spyOn(identity, "readPrivateFile").mockImplementation((file, max = identity.CONTROLLER_FILE_LIMIT) => {
-      expect(dirname(file)).toBe(root);
+      expect(directories).toContain(dirname(file));
       if (!existsSync(file)) return null;
       const bytes = readFileSync(file);
       expect(bytes.length).toBeLessThanOrEqual(max);
       return bytes.toString("utf8");
     });
     vi.spyOn(identity, "writeNewPrivateFile").mockImplementation((file, text) => {
-      expect(dirname(file)).toBe(root);
+      expect(directories).toContain(dirname(file));
       writeFileSync(file, text, { flag: "wx", mode: 0o600 });
     });
   }
   return internalController(root, "peer", fixtureSealing(), { account: { origin } });
 }
 
-async function provision({ work, repo, profile, script, secret, enable, serving, terminal }) {
+async function provision({ work, repo, profile, script, secret, enable, serving, terminal, fixture = windows }) {
+  mark("relay runtime");
   const issuer = relayIssuer(randomBytes(32), "staging");
   await mf.dispose();
   await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
     RUN_UNTIL: String(Date.now() + 10 * 60000) });
   const origin = "http://127.0.0.1:" + (await mf.ready).port;
   const account = randomUUID(), phrase = random(), access = random();
+  mark("account vault");
   const vault = accountVault(work, lease.replace("/", "-"));
   try {
     vault.save(phrase, { account, session: { accessToken: access, refreshToken: random(), providerSubject: "fixture",
@@ -76,10 +82,12 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
     if (path === "/v1/remote-hosts/relay/ticket") return globalThis.Response.json({ ticket: issuer.ticket(owner, body), expiresAt: body.issuedAt + 600000 });
     return new globalThis.Response(null, { status: 403 });
   };
-  const client = peer(join(work, "peer"), origin);
+  mark("controller");
+  const client = peer(join(work, "peer"), origin, fixture);
   let code, invitation, approve;
   const permit = new Promise(done => { approve = done; });
   const stop = new AbortController();
+  mark("relay invitation");
   const host = runRelayHost(["--relay", origin, "--profile", profile, "--preview", lease, "--repository", "web=" + repo,
     "--grant", "read,edit,create-workspace,terminal", "--terminal"], {
     account: { home: work, secret: async () => phrase, send },
@@ -97,16 +105,20 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
     try {
       const ended = host.then(status => { throw Error("Provisioning stopped " + status); });
       await Promise.race([expect.poll(() => !!invitation, limit).toBe(true), ended]);
+      mark("relay pairing");
       paired = await client.pairRelay({ invitation, label: "Batch", source: "copied-text", controllerName: "Test",
         confirmCode: async view => { code = view.code; return true; } });
       expect(paired.ok).toBe(true);
+      mark("relay shutdown");
     } finally {
       stop.abort();
       approve("");
       await host;
     }
     if (windows) {
+      mark("logon task");
       enable(origin);
+      mark("relay service");
       const active = await serving();
       expect(active.hostId).toBe(paired.host.hostId);
       await terminal(client, active.hostId, repo);
@@ -133,10 +145,13 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
   const signal = join(homedir(), ".session-" + id);
   try {
     await prepare(provision);
+    mark("ready signal");
     writeFileSync(signal + ".ready", summary.label, { flag: "wx" });
+    mark("login cycle");
     await expect.poll(() => existsSync(signal + ".returned"), { timeout: 600000, interval: 1000 }).toBe(true);
     await verify();
     expect(summary.relay && summary.terminal && summary.service && summary.storage === "dpapi").toBe(true);
+    mark("cleanup");
   } finally {
     cleanup();
     rmSync(signal + ".ready", { force: true });
@@ -144,7 +159,7 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
   }
 }, 1500000);
 
-it.runIf(process.platform === "linux")("exercises the loopback issuer and peer with a disposable foreground host", async () => {
+it.runIf(process.platform === "linux").each([false, true])("serves a loopback terminal with the Windows fixture peer enabled: %s", async fixture => {
   const work = mkdtempSync(join(realpathSync.native("/tmp"), "loop-"));
   const profile = join(work, "p"), repo = join(work, "r"), secret = random();
   vi.stubEnv("HOME", work);
@@ -159,8 +174,9 @@ it.runIf(process.platform === "linux")("exercises the loopback issuer and peer w
     execFileSync("git", ["-C", repo, "add", "proof.txt"]);
     execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
     expect(await runInternalHost(["init", "--profile", profile], { secret: async () => secret, io: { out() {}, err() {} } })).toBe(0);
-    await provision({ work, profile, repo, secret, script: join(install, "zeros.cjs") });
+    await provision({ work, profile, repo, secret, script: join(install, "zeros.cjs"), fixture });
   } finally {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(work, { recursive: true, force: true });
   }
