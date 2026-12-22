@@ -11,6 +11,7 @@ import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { resolveComposerPlaceholder } from "../agent/composer-placeholder";
+import { fallbackChatTitle } from "../agent/chat-title";
 import { PlanModeFrame } from "../agent/composer-pills";
 import { isNewRemoteChat, useIsNewRemoteChat } from "../../state/remote-new-chats";
 import type { ChatThread } from "../../state/store";
@@ -139,7 +140,9 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
     const saved = await attempt(async () => {
       if (agent && isNewRemoteChat(chatId)) {
         dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: agent.provider } });
-        await createRemoteChat(chatId, agent.provider, firstChoice);
+        const title = fallbackChatTitle(text);
+        await createRemoteChat(chatId, agent.provider, title, firstChoice);
+        if (title) dispatch({ type: "UPDATE_CHAT_TITLE_IF", id: chatId, title, expectedTitle: chat.title });
         void sessions?.hydrateChat(chatId).catch(NOTHING);
       }
       await queues.act(chatId, {

@@ -48,11 +48,11 @@ it("starts one chat in a workspace without any, and another for each New chat, w
 it("makes the chat there under one id, however often it is asked", async () => {
   const { id } = await spawnNewChatTab(args), to = { kind: "workspace", hostId: HOST, workspaceId: WORKSPACE }, chatId = parseRemoteScopedId(id)!.id;
   operate.mockResolvedValueOnce({ ok: false, reason: "uncertain" });
-  await expect(createRemoteChat(id, "codex", { modeId: "plan", modelId: null })).rejects.toMatchObject({ reason: "uncertain" });
+  await expect(createRemoteChat(id, "codex", "Fix the build", { modeId: "plan", modelId: null })).rejects.toMatchObject({ reason: "uncertain" });
   expect(isNewRemoteChat(id)).toBe(true);
-  await createRemoteChat(id, "codex", { modeId: "plan", modelId: "gpt" });
+  await createRemoteChat(id, "codex", "Fix the build", { modeId: "plan", modelId: "gpt" });
   expect(operate.mock.calls).toEqual([
-    [to, "chats.upsert", { chat: { chatId, agentId: "codex" } }], [to, "chats.upsert", { chat: { chatId, agentId: "codex" } }],
+    [to, "chats.upsert", { chat: { chatId, agentId: "codex", title: "Fix the build" } }], [to, "chats.upsert", { chat: { chatId, agentId: "codex", title: "Fix the build" } }],
     [to, "AGENT_SET_MODE", { chatId, modeId: "plan" }], [to, "AGENT_SET_MODEL", { chatId, modelId: "gpt" }],
   ]);
   expect([isNewRemoteChat(id), readsFromHost(id)]).toEqual([false, true]);
@@ -61,8 +61,9 @@ it("makes the chat there under one id, however often it is asked", async () => {
 it("stays unsent when its computer refuses it", async () => {
   const { id } = await spawnNewChatTab(args);
   operate.mockResolvedValue({ ok: false, reason: "capability-not-granted" });
-  await expect(createRemoteChat(id, "codex", { modeId: null, modelId: null })).rejects.toMatchObject({ reason: "capability-not-granted" });
+  await expect(createRemoteChat(id, "codex", null, { modeId: null, modelId: null })).rejects.toMatchObject({ reason: "capability-not-granted" });
   expect(isNewRemoteChat(id)).toBe(true);
+  expect(operate.mock.lastCall![2]).toEqual({ chat: { chatId: parseRemoteScopedId(id)!.id, agentId: "codex" } });
 });
 
 it("offers only agents that can work there, the person's own default first", () => {
