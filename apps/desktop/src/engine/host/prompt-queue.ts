@@ -1,7 +1,8 @@
 import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
 import type { HostPromptChoice } from "./agent-sessions";
 
-export type HostSender = { accountId: string | null; controllerId: string; operationId: string };
+type Actor = { accountId: string | null; controllerId: string };
+export type HostSender = Actor & { operationId: string };
 export type PromptChat = {
   workspaceId: string;
   chatId: string;
@@ -26,7 +27,7 @@ export interface HostPromptStore {
   save(key: string, state: QueueState | null, changes: PromptStatus[]): void;
 }
 
-export function sameSender(a: HostSender, b: HostSender): boolean {
+export function sameSender(a: Actor, b: Actor): boolean {
   return a.accountId === null ? b.accountId === null && a.controllerId === b.controllerId : a.accountId === b.accountId;
 }
 
@@ -66,7 +67,7 @@ export class HostPromptQueue {
     const { workspaceId, chatId, target, sender } = message;
     const chat = this.chats.get(keyOf(message)) ?? { workspaceId, chatId, target, waiting: [] };
     const first = chat.pausedBy && sameSender(chat.pausedBy, sender);
-    if (chat.waiting.length >= 32 && (chat.active || !first)) return null;
+    if (chat.waiting.length >= 32 && chat.active) return null;
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
     const result = this.advance({ ...chat, waiting, pausedBy: undefined }, [], message);
     if (result.active?.sender.operationId === sender.operationId)
@@ -94,7 +95,7 @@ export class HostPromptQueue {
     return true;
   }
 
-  remove(input: PromptChat, id: string, actor: HostSender, owner: boolean): boolean {
+  remove(input: PromptChat, id: string, actor: Actor, owner: boolean): boolean {
     const chat = this.chats.get(keyOf(input));
     const message = chat?.waiting.find(item => item.sender.operationId === id);
     if (!chat || !message || (!owner && !sameSender(message.sender, actor))) return false;
@@ -150,6 +151,12 @@ export class HostPromptQueue {
     this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })));
     if (keep) this.chats.set(key, chat);
     else this.chats.delete(key);
-    for (const change of changes) this.hooks.publish(change);
+    for (const change of changes) {
+      try {
+        this.hooks.publish(change);
+      } catch {
+        // Status is durable. Failure to notify a subscriber cannot revoke acceptance.
+      }
+    }
   }
 }

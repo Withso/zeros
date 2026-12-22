@@ -2694,6 +2694,35 @@ describe("shared host turns", () => {
       expect(host.prompts()).toEqual(["first"]);
     });
 
+  it("lets a current participant resume a paused queue but refuses a stale grant", async () => {
+    const host = await sharedChat();
+    const pending = host.send(other, "waiting");
+    await host.run(pending);
+    await host.stop(me, host.turnId);
+    await flush();
+    const resume = (session: RemotePrincipal) => host.adapter.resumePrompts(session, host.workspaceId, host.chatId);
+    expect(await resume({ ...other, grantEpoch: 2 })).toBe(false);
+    expect(host.prompts()).toEqual(["first"]);
+    expect(await resume(other)).toBe(true);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "waiting"]);
+  });
+
+  it("rechecks ownership on removal and makes the drop visible to the original sender", async () => {
+    const host = await sharedChat();
+    const next = host.send(me, "remove");
+    await host.run(next);
+    host.directory.sharing = () => ({ ownerId: host.accounts.get(teammate.controllerId)!, projectId: uuid(11), visibility: "project" });
+    const remove = (session: RemotePrincipal) =>
+      host.adapter.removeQueuedPrompt(session, host.workspaceId, host.chatId, next.input.operationId);
+    expect(await remove(other)).toBe(false);
+    expect(await remove(teammate)).toBe(true);
+    expect(await host.adapter.status(me, next.input, next.params)).toMatchObject({ ok: true, result: { state: "dropped" } });
+    host.finish();
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
   it("refuses Stop after Run agent is withdrawn, even for a visible chat", async () => {
     const host = await sharedChat();
     host.grants[teammate.controllerId] = grantFor(teammate.controllerId, { web: ["read"] });

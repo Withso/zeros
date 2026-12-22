@@ -112,6 +112,30 @@ describe("host prompt queue", () => {
     expect(again.starts).toEqual([]);
   });
 
+  it("uses the freed running slot when another sender releases a full paused queue", () => {
+    const { queue, starts } = boot();
+    const first = prompt("first");
+    queue.send(first);
+    for (let i = 0; i < 32; i++) queue.send(prompt(String(i)));
+    queue.pause(first, first.sender);
+    queue.finish(first);
+    expect(queue.send(prompt("last", sender("b", "other")))).toEqual({ state: "queued", ahead: 31 });
+    expect(starts).toEqual(["first", "0"]);
+  });
+
+  it("keeps an accepted turn runnable when its live announcement fails", () => {
+    const store = new Store();
+    const start = vi.fn(async () => true);
+    const queue = new HostPromptQueue(store, {
+      allowed: () => true, start, newId: randomUUID, interrupted: vi.fn(),
+      publish: () => { throw new Error("transport disconnected"); },
+    });
+    const message = prompt("first");
+    expect(queue.send(message)).toMatchObject({ state: "started" });
+    expect(start).toHaveBeenCalledOnce();
+    expect(store.status(message.sender.operationId)?.state).toBe("running");
+  });
+
   it("never launches an unsaved message or removes one that already started", () => {
     const { store, starts, queue } = boot();
     vi.spyOn(store, "save").mockImplementationOnce(() => { throw new Error("write failed"); });

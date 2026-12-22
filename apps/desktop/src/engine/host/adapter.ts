@@ -509,6 +509,34 @@ export class HostAdapter {
     this.prompts?.recover();
   }
 
+  async resumePrompts(session: RemotePrincipal, workspaceId: string, chatId: string): Promise<boolean> {
+    return this.changeWaiting(session, workspaceId, chatId);
+  }
+
+  async removeQueuedPrompt(session: RemotePrincipal, workspaceId: string, chatId: string, operationId: string): Promise<boolean> {
+    if (!uuid.safeParse(operationId).success) return false;
+    return this.changeWaiting(session, workspaceId, chatId, operationId);
+  }
+
+  private async changeWaiting(session: RemotePrincipal, workspaceId: string, chatId: string, remove?: string) {
+    if (!this.prompts || this.queueClosed || !uuid.safeParse(workspaceId).success || !uuid.safeParse(chatId).success ||
+        session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return false;
+    const binding = this.visibleBinding(session, workspaceId);
+    if (!binding) return false;
+    const target = workspaceTarget(binding);
+    const { controllerId } = session;
+    const accountId = this.deps.access?.member(controllerId, target.repositoryId)?.accountId ?? null;
+    if (!this.finalCheck(session, "run-agent", target, workspaceId).ok ||
+        await this.deps.port.chatWorkspace(chatId) !== target.nativeWorkspaceId || this.queueClosed ||
+        !this.recheck(session, "run-agent", target, workspaceId).ok ||
+        !this.finalCheck(session, "read", target, workspaceId).ok ||
+        !this.accountCurrent({ controllerId, accountId }, target.repositoryId)) return false;
+    const chat = { workspaceId, chatId, target };
+    if (remove === undefined) return this.prompts.resume(chat);
+    const owner = !!accountId && this.deps.access?.sharing(binding)?.ownerId === accountId;
+    return this.prompts.remove(chat, remove, { controllerId, accountId }, owner);
+  }
+
   private sender(session: RemotePrincipal, repositoryId: string, operationId: string): HostSender {
     const { controllerId } = session;
     const accountId = this.deps.access?.member(controllerId, repositoryId)?.accountId ?? null;
@@ -521,7 +549,7 @@ export class HostAdapter {
       controllerId: message.sender.controllerId, grantEpoch: message.grantEpoch };
   }
 
-  private accountCurrent(sender: HostSender, repositoryId: string) {
+  private accountCurrent(sender: Pick<HostSender, "controllerId" | "accountId">, repositoryId: string) {
     if (!this.deps.access) return sender.accountId === null;
     try {
       return sender.accountId !== null && this.deps.access.member(sender.controllerId, repositoryId)?.accountId === sender.accountId;
