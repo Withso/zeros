@@ -119,10 +119,12 @@ describe.runIf(process.platform === "linux" && process.env.ZEROS_TEST_LIVE_SHARE
   }, 20 * 60_000);
 
   it("shows the owner the member's message in their window, where they stop, resume and push by clicks", async () => {
-    const { window, host, checkClean } = await rehearse({ clicks: true });
+    const { window, host, preview, checkClean } = await rehearse({ clicks: true });
     expect(host).toMatchObject({ ok: true, step: "done" });
     expect(window).toMatchObject({ ok: true, step: "done" });
-    expect(window.window).toMatchObject({ "the member's waiting message": "done", "press Stop": "done", "the pause": "done", "press Resume": "done" });
+    expect(window.window).toMatchObject({ "the member's waiting message": "done", "press Stop": "done", "the pause": "done", "press Resume": "done", "press Push": "done", "why the push stopped": "done" });
+    expect(window.questions).toHaveLength(2);
+    expect(preview.asked.filter(({ path }) => path === "/v1/remote-hosts/github-access")).toHaveLength(1);
     await checkClean();
   }, 20 * 60_000);
 

@@ -17,8 +17,12 @@ export type ModelStep = typeof MODEL_STEPS[number];
 export const promptFor = (step: ModelStep) => `Run local check ${step}`;
 export const EDITED = "README.md";
 
+interface Scripted { command: string; lines: number; onTool?(content: unknown): void }
+
 /** Serves the model and gives the OpenCode of this home its configuration and synthetic credential. */
-export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string }, commands?: { command: string; lines: number; onTool?(content: unknown): void }[]) {
+export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string },
+  /** In the order asked, or by the newest message: then no step can use up another's answer. */
+  commands?: Scripted[] | ((message: string) => Scripted)) {
   const windows = process.platform === "win32";
   const marker = randomUUID();
   const seen = {
@@ -55,7 +59,7 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
     if (body.tools?.length && body.messages.at(-1)?.role !== "tool") {
       const messages = JSON.stringify(body.messages.filter(message => message.role === "user"));
       seen.context.push(MODEL_STEPS.filter(step => messages.includes(promptFor(step))));
-      const scripted = commands?.shift();
+      const scripted = typeof commands === "function" ? commands(JSON.stringify(body.messages.filter(message => message.role === "user").at(-1)?.content)) : commands?.shift();
       const command = commands ? scripted?.command : commandFor(seen.context.length);
       lines = scripted?.lines ?? 0;
       onTool = scripted?.onTool;

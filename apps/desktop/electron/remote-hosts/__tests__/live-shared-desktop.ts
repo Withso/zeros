@@ -246,7 +246,8 @@ export async function ownerJourney(window: Window, options: {
     step("press Push and allow");
     questions.answer("Allow");
     const pushed = await push(2);
-    if (pushed) check("Allow asks GitHub, which this preview can't", pushed === "github-unavailable", `Push answered ${pushed}`);
+    if (!pushed) await sees("why the push stopped", theirs);
+    else check("Allow asks GitHub, which this preview can't", pushed === "github-unavailable", `Push answered ${pushed}`);
     await questions.refresh?.();
     check("the system asked again after Cancel", questions.asked().length === 2);
     const after = await host.view();
