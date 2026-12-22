@@ -1,0 +1,224 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import Database from "better-sqlite3";
+import { expect, it, vi } from "vitest";
+import { hostProfileLayout, hostStateDbFile } from "../../apps/desktop/src/engine/host/profile";
+import { generateDeviceKey } from "../../apps/desktop/src/engine/host/device-keys";
+import * as identity from "../../apps/desktop/electron/remote-hosts/controller-identity";
+import { RemoteHostController } from "../../apps/desktop/electron/remote-hosts/controller";
+import { DevControllerRelay } from "../../apps/desktop/electron/remote-hosts/controller-relay";
+import { controllerResources } from "../../apps/desktop/electron/remote-hosts/direct-controller";
+import { RemoteHostsService } from "../../apps/desktop/electron/remote-hosts/service";
+import { fixtureSealing } from "../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
+import { enroll, journey, permissions, result } from "../../apps/desktop/electron/remote-hosts/__tests__/shared-host-cases";
+import { install, localRelay } from "./shared-release.mjs";
+import { checklist } from "./shared-checks.mjs";
+
+const limit = { timeout: 45_000, interval: 200 };
+const caller = { contents: 1, document: 1, appWindow: true };
+
+// The simulated Mac peers have no Keychain or POSIX directory fsync on a Windows guest.
+function portablePeers(roots) {
+  const inside = path => roots.has(path) || roots.has(dirname(path)) && path.endsWith("github-approvals");
+  const check = dir => { if (!inside(dir)) throw Error("Outside test peer"); };
+  vi.spyOn(identity, "accountControllerProfile").mockImplementation(root => {
+    check(root);
+    return { root, keys: root, hosts: join(root, "hosts.json"), pins: root, sshRuns: root, uncertain: root };
+  });
+  const keys = new Map();
+  vi.spyOn(identity, "sealedPairingKeys").mockImplementation(({ root }) => ({
+    async create(alias) {
+      const signer = generateDeviceKey().signer;
+      keys.set(join(root, alias), signer);
+      return signer;
+    },
+    async load(alias) { return keys.get(join(root, alias)); },
+    forget(alias) { keys.delete(join(root, alias)); },
+  }));
+  vi.spyOn(identity, "ensurePrivateDirectory").mockImplementation(dir => { check(dir); mkdirSync(dir, { recursive: true }); return dir; });
+  vi.spyOn(identity, "changeDirectory").mockImplementation((dir, fn) => { check(dir); return fn(); });
+  vi.spyOn(identity, "readPrivateFile").mockImplementation((file, max = identity.CONTROLLER_FILE_LIMIT) => {
+    check(dirname(file));
+    if (!existsSync(file)) return null;
+    const bytes = readFileSync(file);
+    if (bytes.length > max) throw Error("Peer record too large");
+    return bytes.toString("utf8");
+  });
+  vi.spyOn(identity, "writeNewPrivateFile").mockImplementation((file, text) => {
+    check(dirname(file));
+    writeFileSync(file, text, { flag: "wx", mode: 0o600 });
+  });
+}
+
+async function pairedDevice(root, accountId, relay, admin, approvals) {
+  const seal = fixtureSealing(), events = [];
+  const make = () => {
+    const resources = controllerResources(root, accountId, seal);
+    return new RemoteHostController({
+      ...resources, localOwner: undefined,
+      confirmGithub: async request => { approvals.push(request.project); return true; },
+      relay: new DevControllerRelay({ enabled: true, staging: relay.staging, keys: resources.keys, store: resources.store, sealing: seal }),
+    });
+  };
+  let controller = make(), app;
+  const { invitation } = await admin("invite");
+  let code;
+  const pairing = controller.pairRelay({ invitation, label: "Test", source: "copied-text", controllerName: "Peer",
+    confirmCode: async view => { code = view.code; return true; } });
+  await expect.poll(async () => (await admin("review")).offer?.confirmed, limit).toBe(true);
+  const { offer } = await admin("review");
+  await admin("approve", { pairingId: offer.pairingId, code, repositories: { web: permissions } });
+  const paired = await pairing;
+  if (!paired.ok) throw Error("Pairing failed");
+  const { hostId, controllerKey, hostKey } = paired.host;
+  controller.shutdown();
+  return {
+    accountId, controllerKey, hostKey,
+    async connect() {
+      controller = make();
+      const session = randomUUID();
+      app = new RemoteHostsService({ controller: () => controller, identity: () => ({ account: accountId, session }),
+        authorizer: { entitled: () => true }, emit: (_, event) => events.push(event) });
+      expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
+      result(await app.connect(caller, hostId));
+    },
+    close() { app?.contentsEnded(caller.contents); controller.shutdown(); app = undefined; },
+    read: (name, dest, params = {}) => app.read(caller, hostId, name, dest, params),
+    operate: (name, dest, params) => app.operate(caller, hostId, name, dest, params),
+    answer: ask => app.answer(caller, hostId, { destination: { hostId, workspaceId: ask.workspaceId }, kind: ask.kind,
+      requestId: ask.requestId, turnId: ask.turnId, resolverEpoch: ask.resolverEpoch }, { decision: "allow" }),
+    events: () => events.flatMap(e => e.kind === "event" ? [e.event] : []),
+  };
+}
+
+async function untrustedTerminal(device, dest, isolated) {
+  const response = await device.operate("PTY_CREATE", dest, { cols: 80, rows: 24 });
+  if (!isolated) {
+    expect(response).toMatchObject({ ok: false, reason: "isolation-unavailable" });
+    return;
+  }
+  expect(process.platform).toBe("linux");
+  const { terminalId } = result(response);
+  try {
+    const data = "test ! -r .git/config && test ! -s .git && printf 'sepa%s\\n' rated && cat README.md\r";
+    result(await device.operate("PTY_WRITE", dest, { terminalId, data }));
+    await expect.poll(async () => (await device.read("PTY_LIST", dest, { terminalId })).result?.output, limit)
+      .toMatch(/separated[\r\n]+original/);
+  } finally { result(await device.operate("PTY_KILL", dest, { terminalId })); }
+}
+
+it.runIf(!!process.env.ZEROS_SHARED_RUN)("checks two people on one signed, installed host", async () => {
+  const root = realpathSync.native(process.env.ZEROS_SHARED_RUN);
+  const checks = {}, cleanup = [], devices = [], approvals = [];
+  const mark = key => {
+    if (!checklist.includes(key)) throw Error("Unknown check");
+    checks[key] = true;
+    writeFileSync(join(root, "checks.json"), JSON.stringify(checks), { mode: 0o600 });
+  };
+  try {
+    const host = await install(root, mark);
+    cleanup.push(host.model.close);
+    const relay = await localRelay(host, cleanup);
+    let processHost = await relay.start("provision");
+    const { hostId, profileId } = processHost.identity;
+    await processHost.admin("approve-repository", { repositoryId: "web", root: host.repo });
+    const roots = new Set([1, 2, 3].map(n => join(host.folder, "peer" + n)));
+    if (process.platform === "win32" || process.env.ZEROS_TEST_PORTABLE_PEER === "1") portablePeers(roots);
+    const firstId = randomUUID();
+    for (const dir of roots) {
+      mkdirSync(dir, { mode: 0o700 });
+      devices.push(await pairedDevice(dir, devices.length === 2 ? randomUUID() : firstId, relay, processHost.admin, approvals));
+    }
+    const [first, second, other] = devices;
+    expect(new Set(devices.map(device => device.controllerKey)).size).toBe(3);
+    expect(new Set(devices.map(device => device.hostKey)).size).toBe(1);
+    mark("paired");
+    await relay.stop();
+    const db = new Database(hostStateDbFile(hostProfileLayout(host.profile)), { fileMustExist: true });
+    const plane = await enroll(db, { hostId, profileId, hostKey: first.hostKey }, devices).finally(() => db.close());
+    const restart = async () => {
+      for (const device of devices) device.close();
+      await relay.stop();
+      processHost = await relay.start("resume");
+      expect(processHost.identity).toMatchObject({ hostId, profileId });
+      await expect.poll(() => plane.asked.some(q => q.after === 1), limit).toBe(true);
+      for (const device of devices) await device.connect();
+    };
+    await restart();
+    const run = await journey({ hostId, first, second, other, agentId: "opencode", mark });
+    const { dest, chatId, workspaceId, privateId } = run;
+    const project = "example/web", push = { project, expectedHead: host.git("rev-parse", "HEAD"), expectedRemote: null };
+    expect(await first.operate("git.push", dest, push)).toMatchObject({ reason: "github-not-set" });
+    host.cli("host", "repositories", "github", "web", project, "--profile", host.profile);
+    host.git("remote", "set-url", "origin", "git@github.com:other/repo.git");
+    expect(await first.operate("git.push", dest, { ...push, project: "other/repo" })).toMatchObject({ reason: "publish-refused" });
+    expect(plane.github).toHaveLength(0);
+    expect(await first.operate("git.push", dest, push)).toMatchObject({ error: { code: "publish-refused" } });
+    expect(await first.operate("git.fetch", dest, {})).toMatchObject({ error: { code: "github-unavailable" } });
+    expect(approvals).toEqual([project]);
+    expect(plane.github.map(i => [i.use, i.project])).toEqual([["push", project], ["fetch", project]]);
+    mark("approvedRepository");
+
+    const active = await run.send(first, "before restart");
+    await run.permission(first, active.turnId);
+    expect(processHost.provider()).toBe(true);
+    mark("openCode");
+    expect(await run.send(first, "retained")).toMatchObject({ state: "queued" });
+    await run.stop(active.turnId);
+    await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === active.turnId), limit).toBe(true);
+    const members = plane.facts.members;
+    plane.publish({ members: [members[0], { ...members[1], trusted: false }] });
+    await expect.poll(() => plane.asked.some(q => q.after === 2), limit).toBe(true);
+    plane.reach(false);
+    await restart();
+    expect(await run.visible(other)).toEqual([privateId]);
+    expect(await first.operate("git.fetch", dest, {})).toMatchObject({ error: { code: "github-unavailable" } });
+    mark("offline");
+    const saved = result(await second.read("chats.queue", dest, { chatId }));
+    expect(saved).toMatchObject({ paused: { reason: "stopped" }, waiting: [{ text: "retained", sender: { accountId: firstId } }] });
+    expect(saved.waiting).toHaveLength(1);
+    mark("restart");
+    await run.share(first, workspaceId, other);
+    expect(await run.visible(other)).toContain(workspaceId);
+    expect(processHost.provider()).toBe(false);
+    const before = host.model.seen.context.length;
+    expect(await other.operate("AGENT_PROMPT", dest, { chatId, prompt: "must not start" }))
+      .toMatchObject({ ok: false, reason: "isolation-unavailable" });
+    expect(result(await other.read("workspace.access", dest)).may.agents).toBe(false);
+    mark("untrustedAgent");
+    for (let n = 0; n < 3; n++) { await delay(250); expect(processHost.provider()).toBe(false); }
+    expect(result(await first.read("chats.queue", dest, { chatId }))).toEqual(saved);
+    expect(host.model.seen.context).toHaveLength(before);
+    mark("noProvider");
+    await untrustedTerminal(other, { ...dest, workspaceId: privateId }, relay.isolated);
+    checks.terminalOpened = relay.isolated;
+    mark("terminal");
+    plane.publish({ members });
+    plane.reach(true);
+    await expect.poll(() => plane.asked.some(q => q.after === 3), limit).toBe(true);
+    expect(result(await second.operate("AGENT_RESUME_QUEUE", dest, { chatId }))).toEqual({ resumed: true });
+    const promoted = () => run.running(first).filter(e => e.text === "retained");
+    await expect.poll(() => promoted().length, limit).toBe(1);
+    const turn = promoted()[0].turnId;
+    await run.permission(second, turn);
+    await run.stop(turn);
+    await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === turn), limit).toBe(true);
+    expect(promoted()).toHaveLength(1);
+    mark("resumed");
+    const removed = await run.send(other, "remove access");
+    const pending = await run.permission(other, removed.turnId);
+    plane.publish({ members: [members[0]] });
+    await expect.poll(() => first.events().some(e => e.kind === "done" && e.turnId === removed.turnId && e.stopReason === "cancelled"), limit).toBe(true);
+    expect((await other.answer(pending)).ok).toBe(false);
+    expect((await other.read("workspace.list")).ok).toBe(false);
+    mark("removal");
+  } finally {
+    let failed = false;
+    for (const device of devices) try { device.close(); } catch { failed = true; }
+    for (const close of cleanup.reverse()) try { await close(); } catch { failed = true; }
+    vi.restoreAllMocks();
+    if (failed) throw Error("Cleanup failed");
+  }
+});

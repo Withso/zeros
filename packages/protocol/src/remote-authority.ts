@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { RemoteTranscriptTextSchema } from './remote-agents';
 import { RemoteGithubProjectSchema } from './remote-github';
 import { RemoteCapabilitySchema } from './remote-host';
+import { RemotePersonSchema, RemoteSenderSchema, type RemotePerson, type RemoteSender } from './remote-people';
 
 /**
  * People on a host: who owns, may see and sent what. Sent only to a session
@@ -12,18 +13,9 @@ import { RemoteCapabilitySchema } from './remote-host';
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
 const revision = z.int().positive();
-const name = z.string().min(1).max(200);
 const people = z.array(uuid).max(200).refine(ids => new Set(ids).size === ids.length, 'A person is named twice');
 
-/** `name`: the last one this host knew, also for someone who left. Null: it never knew one. */
-export const RemotePersonSchema = z.strictObject({ accountId: uuid, name: name.nullable() });
-export type RemotePerson = z.infer<typeof RemotePersonSchema>;
-
-/** Taken by the host from the authenticated session. A request that names one is refused. */
-export const RemoteSenderSchema = z.strictObject({
-  accountId: uuid.nullable(), controllerId: uuid, operationId: uuid, name: name.nullable(),
-});
-export type RemoteSender = z.infer<typeof RemoteSenderSchema>;
+export { RemotePersonSchema, RemoteSenderSchema, type RemotePerson, type RemoteSender };
 
 // ── Workspaces ──────────────────────────────────────────
 

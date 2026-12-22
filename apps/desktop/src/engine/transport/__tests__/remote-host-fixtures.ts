@@ -307,6 +307,7 @@ export async function startHarness(
     directory?: (deps: import("../../host/host-directory").HostDirectoryDeps) => Promise<import("../../host/host-directory").HostDirectory>;
     access?: import("../../host/workspace-access").HostAccessDirectory;
     sharedTurns?: boolean;
+    accessFrames?: ConstructorParameters<typeof RemoteHostTransport>[0]["directory"];
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
@@ -351,7 +352,7 @@ export async function startHarness(
   adapter.recoverPrompts();
   const transport = sink.transport = new RemoteHostTransport({
     hostId, profileId: PROFILE, bootId, runtimeDir,
-    authority: controllerAuthority(controllers), adapter, directory: directory ?? undefined,
+    authority: controllerAuthority(controllers), adapter, directory: options.accessFrames ?? directory ?? undefined,
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),
     binding: workspaceId => bindings.get(workspaceId),
     now,

@@ -7,6 +7,7 @@
  */
 import { z } from 'zod';
 import { messageSearchInput } from './message-search';
+import { RemoteSenderSchema } from './remote-people';
 import type { PermissionOptionKind, ToolCallStatus, ToolKind } from './agent-events';
 import {
   authorizeRemote,
@@ -394,6 +395,8 @@ export const RemoteMessageSearchParamsSchema = z.strictObject({
 
 const searchHit = z.strictObject({
   chatId: canonicalId, seq: z.int().positive(), recordedAt: time, text: z.string().min(1).max(REMOTE_SEARCH_MAX_BYTES),
+  /** Who wrote it, only to a session with `authority`. Null: written before the host kept senders. */
+  sender: RemoteSenderSchema.nullable().optional(),
 });
 export const RemoteMessageSearchResultSchema = z.strictObject({
   workspaceId: canonicalId, bindingGeneration: z.int().positive(),
