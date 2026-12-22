@@ -353,6 +353,7 @@ export interface HostAdapterDeps {
 /** Fixed, path-free error text for stored outcomes. */
 const FAILURES = {
   "queue-full": REMOTE_AUTHORITY_REFUSALS["queue-full"],
+  "publish-refused": REMOTE_AUTHORITY_REFUSALS["publish-refused"],
   "git-actor-missing": REMOTE_AUTHORITY_REFUSALS["git-actor-missing"],
   "payer-unavailable": REMOTE_AUTHORITY_REFUSALS["payer-unavailable"],
   "chat-not-in-workspace": "That chat belongs to another workspace.",
@@ -667,7 +668,7 @@ export class HostAdapter {
     if (!this.prompts && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
         request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
         ("modeId" in checked.data || "modelId" in checked.data)))) return refuse("not-available");
-    if ((request.operation === "git.fetch" || request.operation === "git.push" || request.operation === "git.merge") &&
+    if ((request.operation === "git.fetch" || (request.operation === "git.push" && !this.deps.access) || request.operation === "git.merge") &&
         !this.deps.port.publishingEnabled) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
@@ -1846,6 +1847,8 @@ export class HostAdapter {
       const switching = operation === "git.checkoutBranch" || operation === "git.merge" || operation === "git.continue" ||
         operation === "git.abort";
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
+      // A launch-time binding has no evidence that this person requested a push.
+      if (operation === "git.push" && this.deps.access) throw new HostFailure("publish-refused");
       const writesCommit = operation === "git.commit" || operation === "git.merge" || operation === "git.continue";
       const actor = writesCommit ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       if (actor === null) throw new HostFailure("git-actor-missing");

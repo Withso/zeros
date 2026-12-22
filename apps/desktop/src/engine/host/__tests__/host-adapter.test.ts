@@ -2692,6 +2692,27 @@ describe("shared host turns", () => {
     expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
   });
 
+  it("never uses a host launch credential for an unsigned push on an enrolled host", async () => {
+    const host = await sharedChat();
+    const capabilities: RemoteGrant["repositories"][string] = [...ALL, "push-publish"];
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    const member = host.directory.member;
+    host.directory.member = (id, repo) => {
+      const current = member(id, repo);
+      return current && { ...current, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } };
+    };
+    const changeCheckout = vi.fn();
+    Object.assign(host.port, { publishingEnabled: true, changeCheckout });
+    const push = request("git.push", host.destination, { project: "test/web", expectedHead: "a".repeat(40), expectedRemote: null });
+    for (let attempt = 0; attempt < 2; attempt++)
+      expect(await host.run(push)).toMatchObject({ ok: false, error: { code: "publish-refused" } });
+    expect(changeCheckout).not.toHaveBeenCalled();
+    expect(host.ledger.get(push.input.operationId)).toMatchObject({ state: "failed", outcome: { error: { code: "publish-refused" } } });
+    const prompt = request("AGENT_PROMPT", host.destination, { chatId: host.chatId, prompt: "read", signature: "invalid" });
+    expect(await host.run(prompt)).toMatchObject({ ok: false, reason: "invalid-params" });
+    expect(host.ledger.get(prompt.input.operationId)).toBeUndefined();
+  });
+
   it("requires the sender's current Git identity and never trusts a supplied name", async () => {
     const host = await sharedChat();
     const capabilities: RemoteGrant["repositories"][string] = [...ALL, "commit-local"];
