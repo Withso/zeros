@@ -125,10 +125,9 @@ async function connected(options: {
   return { h, c, service, emitted, delivered, sent, hold, gate, away, carrier, alerts, open, update, tell, leave: async () => { await register!(null, permissions); tell(); } };
 }
 
-async function startTurn(service: RemoteHostsService) {
+async function startTurn(service: RemoteHostsService, chatId = uuid(91)) {
   const created = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
   const workspaceId = (created.result as { workspaceId: string }).workspaceId;
-  const chatId = uuid(91);
   expect((await service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } })).ok).toBe(true);
   const started = await service.operate(OWNER, HOST, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" });
   return { workspaceId, chatId, turnId: (started.result as { turnId: string }).turnId };
@@ -899,6 +898,54 @@ describe("the window's stream of a host's content", () => {
       });
       added.show();
       expect(added.told).toEqual(["resynced"]);
+    });
+
+    it("takes the snapshot it was due when the connection drops again while it catches up", async () => {
+      const w = await shown(), { principal } = sessionOf(w.service);
+      w.away.on = true;
+      sessionOf(w.service).close();
+      await until(() => w.emitted.some(event => event.kind === "hosts" && event.hosts.some(host => !host.connected)), "the lost connection's report");
+      const { request, params } = operation(principal, "workspace.create", repoDestination("web"), {});
+      expect(await w.h.adapter.operate(principal, request, params)).toMatchObject({ ok: true });
+      w.show();
+      w.told.length = 0;
+      w.away.on = false;
+      w.hold.type = "snapshot";
+      const attempt = w.service.connect(OWNER, HOST);
+      await until(() => w.hold.held, "the snapshot");
+      w.hold.type = null;
+      w.hold.ids.clear();
+      w.carrier.drop();
+      expect((await attempt).ok).toBe(false);
+      expect(await w.service.connect(OWNER, HOST)).toEqual({ ok: true });
+      w.show();
+      expect(w.told).toEqual(["resynced"]);
+      expect(w.says("first")).toBe(true);
+    });
+
+    it("goes on with an agent in one workspace after another was lost", async () => {
+      const w = await shown("enrolled"), lost = await startTurn(w.service, uuid(92));
+      w.h.port.text(lost.turnId, "private");
+      await until(() => { w.show(); return w.says("private"); }, "the other chat");
+      await w.service.read(OWNER, HOST, "workspace.list", undefined, {});
+      await w.drop(() => { w.h.port.workspaces.delete([...w.h.port.workspaces.keys()].at(-1)!); w.h.port.text(w.turnId, "while away"); });
+      await until(() => { w.show(); return w.says("while away"); }, "what it missed");
+      expect(w.told).toEqual(["0 changed, 1 removed", "replayed"]);
+      expect([w.says("first"), w.says("private")]).toEqual([true, false]);
+      await w.text("and on");
+    });
+
+    it("goes on when the person's role was read again meanwhile, as after changing the organization and back", async () => {
+      const w = await shown();
+      await w.drop(async () => {
+        for (let turn = 0; turn < 2; turn += 1) w.service.resume(w.service.suspend()!);
+        w.show();
+        expect(w.says("first")).toBe(true);
+        w.h.port.text(w.turnId, "while away");
+      });
+      await until(() => { w.show(); return w.says("while away"); }, "what it missed");
+      expect(w.told).toEqual(["replayed"]);
+      expect(w.says("first")).toBe(true);
     });
 
     it("drops it at once after Disconnect, and when its computer turns this person away", async () => {

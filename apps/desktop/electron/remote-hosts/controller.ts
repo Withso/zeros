@@ -1575,7 +1575,12 @@ export class RemoteHostController {
         announce: options.announce ?? CONTROLLER_SESSION_CAPABILITIES,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
-        ...(options.onWorkspaces ? { onWorkspaces: options.onWorkspaces } : {}),
+        ...(options.onWorkspaces ? { onWorkspaces: (rows, known) => {
+          const same = options.onWorkspaces!(rows, known);
+          // Also when this connection ends before its snapshot: the next one knows these workspaces already.
+          if (!same) this.cursors.delete(hostId);
+          return same;
+        } } : {}),
         ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         ...(options.onGrant ? { onGrant: options.onGrant } : {}),

@@ -155,6 +155,8 @@ export type TestCarrier = OpenCarrier & {
   routes: Map<string, string>;
   /** Delivers every held frame, in one chunk. */
   release(): void;
+  /** Cuts every open connection. */
+  drop(): void;
 };
 
 /**
@@ -163,7 +165,7 @@ export type TestCarrier = OpenCarrier & {
  * run's pin; its end is an ordinary `ended`.
  */
 export function socketCarrier(socketPath: () => string, gate: DropGate = { dropNext: false }, script: CarrierScript = {}): TestCarrier {
-  const releases = new Set<() => void>();
+  const releases = new Set<() => void>(), sockets = new Set<net.Socket>();
   const open = ((target) => {
     open.opened += 1;
     const reading = readSshHostPin(target.pinDirectory, target.hostKeyAlias);
@@ -173,6 +175,7 @@ export function socketCarrier(socketPath: () => string, gate: DropGate = { dropN
       return { ok: false, evidence: { kind: "ssh-host-key-pin-mismatch" } };
     open.launched += 1;
     const socket = net.createConnection(open.routes.get(target.hostKeyAlias) ?? socketPath());
+    sockets.add(socket.once("close", () => sockets.delete(socket)));
     const ended = new Promise<SshCarrierEvidence>(resolve => socket.once("close", () => resolve({ kind: "ended", code: 0, signal: null })));
     const stream = scriptedStream(socket, gate, script, releases);
     return { ok: true, connection: { stream, ended, close: () => socket.end(), pin: reading.pin } };
@@ -183,6 +186,7 @@ export function socketCarrier(socketPath: () => string, gate: DropGate = { dropN
   open.release = () => {
     for (const release of [...releases]) release();
   };
+  open.drop = () => { for (const socket of sockets) socket.destroy(); };
   return open;
 }
 
