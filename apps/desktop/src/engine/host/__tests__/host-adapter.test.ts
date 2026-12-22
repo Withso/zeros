@@ -1,3 +1,6 @@
+import { remoteGithubSigned } from "@zeros/protocol/remote-github";
+import { HostGithubAccess } from "../github-access";
+import { generateDeviceKey } from "../device-keys";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -217,6 +220,7 @@ function setup(
   access?: HostAccessDirectory,
   workspaceScope?: (id: string) => "created" | "repository" | undefined,
   queue = false,
+  github?: HostGithubAccess,
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -232,6 +236,7 @@ function setup(
   const edits = new HostFixtureEdits(db, () => NOW);
   const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
+    github,
     promptStore: queue ? new SqlitePromptStore(db) : undefined,
     hostId: HOST, profileId: PROFILE, ledger, bindings, port, workspaceScope, ...(access ? { access } : {}),
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
@@ -2471,7 +2476,7 @@ describe("shared host turns", () => {
   const senderId = uuid(7);
   const ownerId = uuid(8);
 
-  async function sharedChat(script?: readonly FixtureStep[], enrolled = true) {
+  async function sharedChat(script?: readonly FixtureStep[], enrolled = true, github?: HostGithubAccess) {
     const devices = [me, second, other, teammate];
     const accounts = new Map([[ME, senderId], [second.controllerId, senderId], [OTHER, ownerId], [teammate.controllerId, uuid(9)]]);
     const grants = Object.fromEntries(devices.map(device => [device.controllerId,
@@ -2487,7 +2492,7 @@ describe("shared host turns", () => {
       refusal: () => null,
       sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
-    const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true);
+    const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true, github);
     const workspaceId = await createWorkspace(host);
     const chatId = await createChat(host, workspaceId);
     const destination = ws(workspaceId);
@@ -2692,6 +2697,45 @@ describe("shared host turns", () => {
     clock.now += 86_400_001;
     await host.adapter.expirePending();
     expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
+  });
+
+  it("keeps transfer credentials and delivery signatures out of receipts, diagnostics and transcripts, including on retry", async () => {
+    const device = generateDeviceKey().signer;
+    const secret = randomUUID();
+    const ask = vi.fn(async () => Buffer.from(JSON.stringify({ state: "token", token: secret, expiresInMs: 60_000 })));
+    const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey,
+      origin: () => "https://github.com/test/web.git", ask });
+    const host = await sharedChat(undefined, true, github);
+    const capabilities: RemoteGrant["repositories"][string] = [...ALL, "push-publish"];
+    host.grants[ME] = grantFor(ME, { web: capabilities });
+    const original = host.directory.member;
+    host.directory.member = (id, repository) => {
+      const member = original(id, repository);
+      return member && { ...member, capabilities };
+    };
+    let seen = false;
+    const changeCheckout: NonNullable<HostEnginePort["changeCheckout"]> = async (_, __, ___, current, scope) => {
+      const target = scope?.publishing?.target;
+      seen = current() && target?.kind === "github" && target.token.toString() === secret;
+      throw new Error(secret);
+    };
+    Object.assign(host.port, { changeCheckout });
+    const project = "test/web";
+    const { input } = request("git.fetch", host.destination, { project });
+    const payload = JSON.stringify({ format: 1, hostId: HOST, profileId: PROFILE, operationId: input.operationId, use: "fetch", project, at: NOW });
+    const signature = device.sign(remoteGithubSigned("intent", payload));
+    const params = { project, intent: { signature, deviceKey: device.publicKey, payload } };
+    const first = await host.adapter.operate(me, input, params);
+    expect(first).toMatchObject({ ok: false, error: { code: "github-unavailable" } });
+    expect(seen).toBe(true);
+    const status = await host.adapter.status(me, input, { project });
+    expect(status).toMatchObject({ ok: true, result: { state: "failed" } });
+    const retry = await host.adapter.operate(me, input, params);
+    expect(retry).toMatchObject({ ok: false, error: { code: "github-unavailable" } });
+    expect(ask).toHaveBeenCalledTimes(1);
+    const saved = host.db.serialize();
+    const shown = JSON.stringify([first, status, retry, host.events, host.diagnostics]);
+    expect([secret, signature, payload].some(value => shown.includes(value) || saved.includes(value))).toBe(false);
   });
 
   it("never uses a host launch credential for an unsigned push on an enrolled host", async () => {
