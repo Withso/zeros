@@ -473,3 +473,43 @@ it("reports a connection ending during GitHub consent without blaming the person
   expect(c.controller.uncertainSends(HOST)).toEqual([]);
   expect(sent.some(frame => frame.type === "operate" && (frame.request as { operation: string }).operation === "git.push")).toBe(false);
 });
+
+it.each(["git.push", "git.fetch", "chats.upsert"] as const)("waits 100 seconds only for Git transfers through the service (%s)", async operation => {
+  const { service, h, hold, carrier } = await connected({ shared: "unenrolled", timeoutMs: 20_000 });
+  const { workspaceId, chatId } = await startTurn(service);
+  const dest = workspaceDestination(workspaceId);
+  const sha = "a".repeat(40), project = "owner/web";
+  const changeCheckout = vi.fn(async () => ({
+    state: operation === "git.push" ? "published" : "fetched", project, sha, branch: "zeros/" + workspaceId,
+  }));
+  Object.assign(h.port, { publishingEnabled: true, changeCheckout });
+  const params = operation === "git.push" ? { project, expectedHead: sha, expectedRemote: null }
+    : operation === "git.fetch" ? {} : { chat: { chatId, title: "changed" } };
+  hold.type = "operate";
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    let settled = false;
+    const delayed = service.operate(OWNER, HOST, operation, dest, params).finally(() => { settled = true; });
+    await vi.waitFor(() => expect(hold.held).toBe(true));
+    await vi.advanceTimersByTimeAsync(21_000);
+    if (operation === "chats.upsert") {
+      expect(await delayed).toMatchObject({ ok: false, reason: "uncertain" });
+      return;
+    }
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(78_000);
+    expect(settled).toBe(false);
+    carrier.release();
+    expect(await delayed).toMatchObject({ ok: true, result: { sha } });
+    expect(changeCheckout).toHaveBeenCalledOnce();
+    expect(service.uncertain(OWNER, HOST)).toMatchObject({ result: { sends: [] } });
+    hold.held = false;
+    const unanswered = service.operate(OWNER, HOST, operation, dest, params);
+    await vi.waitFor(() => expect(hold.held).toBe(true));
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await unanswered).toMatchObject({ ok: false, reason: "uncertain" });
+  } finally {
+    vi.useRealTimers();
+    carrier.release();
+  }
+});
