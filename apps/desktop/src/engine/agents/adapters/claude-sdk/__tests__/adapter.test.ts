@@ -27,6 +27,7 @@ import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
+import { sessionDir } from "../../../session-paths";
 import { remoteDecisionOption, type RemotePermissionOption } from "@zeros/protocol/remote-agents";
 import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
 
@@ -3765,7 +3766,8 @@ describe("ClaudeSdkAdapter", () => {
       sessionId: session.sessionId,
       prompt: [textBlock("a")] as never,
     });
-    await tick(); // let the consumer persist the captured session id
+    const saved = path.join(sessionDir(session.sessionId), "claude-sdk.json");
+    await vi.waitFor(async () => expect(await readFile(saved, "utf8")).toContain("sdk-7"));
 
     // Simulate an engine restart: a FRESH adapter loads the SAME session id.
     const q2 = makeScriptedQuery([[assistantText("more"), resultOk("sdk-7")]]);

@@ -1125,7 +1125,8 @@ export class CloudWorker {
   }
 
   private workspaceGitEnvironment(repository: string): NodeJS.ProcessEnv {
-    return this.fixture ? fixtureGitEnvironment(this.gitEnvironment, repository, this.fixture) : this.gitEnvironment;
+    // In a shared workspace each commit is a person's own, and these entries would win over theirs.
+    return this.fixture ? fixtureGitEnvironment(this.gitEnvironment, repository, this.fixture, !this.acting) : this.gitEnvironment;
   }
 
   private async initialize(scope: WorkspaceScope, config: WorkerConfig, timing?: StartupTimingObserver): Promise<boolean> {
