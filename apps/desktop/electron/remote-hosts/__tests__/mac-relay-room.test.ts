@@ -16,6 +16,14 @@ import { startMacServing } from "../../../src/engine/host/mac-serving";
 import { inviteMachine } from "../../../src/engine/host/machine-invite";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
+import { setChatWorkspaceResolver, upsertChat } from "../../../src/engine/db/chats";
+import { upsertChatMessagesBulk } from "../../../src/engine/db/messages";
+import { projectForRoot, upsertRepoByRoot } from "../../../src/engine/db/projects";
+import { getWorkspaceByPath, insertWorkspace } from "../../../src/engine/git/state";
+import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
+import { setRemoteRouter } from "../../../src/renderer/platform/bridge/remote-router";
+import { decodeStoredAgentMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { MAC_REFUSALS, type MacRefusal } from "../../../shared/mac-access";
 import { DevControllerRelay } from "../controller-relay";
 import { RemoteHostController } from "../controller";
@@ -87,7 +95,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   onTestFinished(() => writer.release());
   let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
   const asked: string[] = [], outcomes: Array<MacRefusal | null> = [], workers = new Set<ChildProcess>();
-  const state = { signedIn: true, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
+  const state = { signedIn: true, directory: true, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
   const request = async (path: string, body: Record<string, never>) => {
     asked.push(path.split("/").at(-1)!);
     if (path !== "/v1/remote-hosts/machines") return { status: 200, data: await state.answer(path, body) };
@@ -102,7 +110,12 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   };
   const engine = () => new MacAccess({ data, profileKey, ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as never },
     options => startMacServing({ ...options, origin: relay.origin }, connector => openMacConnector(
-      { ...connector, start: room => connector.start({ ...room, askDirectory: (...args) => askDirectoryAt(plane.origin)(...args) }) },
+      { ...connector,
+        start: room => connector.start({ ...room, askDirectory: async (...args) => {
+          if (!state.directory) throw new Error("Zeros doesn't answer");
+          return askDirectoryAt(plane.origin)(...args);
+        } }),
+        publish: async () => { await state.publishing(); return connector.publish(); } },
       (file, args, launch) => {
         const child = spawn(file, [worker, ...args], launch);
         workers.add(child.once("exit", () => workers.delete(child)));
@@ -147,11 +160,16 @@ function laptop(relay: Relay, account: string) {
     const controller = new RemoteHostController({ ...resources, keys, localOwner: undefined, timeoutMs: 15_000,
       relay: new DevControllerRelay({ account: { origin: relay.origin }, enabled: true, keys, store: resources.store, sealing }) });
     const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }),
-      authorizer: { entitled: () => true }, emit: () => {} });
+      authorizer: { entitled: () => true }, emit: (_, event) => setImmediate(() => window.apply(structuredClone(event) as RemoteHostsMessage)) });
+    const window = new RemoteHostBridge({ active: () => true, commands: {
+      list: async () => service.hosts(caller), connect: id => service.connect(caller, id), resync: id => service.resync(caller, id),
+      open: (...args) => service.openWorkspace(caller, ...args), operations: id => service.read(caller, id, "session.operations", undefined, {}),
+      read: (...args) => service.read(caller, ...args), pending: id => service.pending(caller, id),
+    } as Partial<RemoteHostCommands> as RemoteHostCommands });
     expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
-    const quit = () => controller.shutdown();
+    const quit = () => { window.close(); controller.shutdown(); };
     onTestFinished(quit);
-    return { controller, service, created, quit };
+    return { controller, service, window, created, quit };
   };
   /** Whether it holds the pass that outlives the Relay's room. */
   const recovers = () => readdirSync(files, { recursive: true }).some(name => /recovery-[^/]*\.sealed$/.test(String(name)));
@@ -218,7 +236,7 @@ async function paired() {
   const hostId = await pair(m, device);
   await vi.waitFor(async () => expect(await device.service.connect(caller, hostId)).toEqual({ ok: true }), { timeout: 10_000, interval: 500 });
   await vi.waitFor(() => expect(files.recovers()).toBe(true), { timeout: 5_000 });
-  return { m, files, device, hostId };
+  return { relay, m, files, device, hostId };
 }
 
 it("brings a paired device back by itself, without a code, after off and on at once", { timeout: 60_000 }, async () => {
@@ -315,4 +333,75 @@ it("keeps its room when the app quits or its person signs out", { timeout: 60_00
   await m.quit();
   expect(m.room()).toMatchObject({ registered: true });
   expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
+});
+
+it.each(["for the first time", "again"])("goes on trying when it loses Relay just as it comes online %s", { timeout: 60_000 }, async when => {
+  const relay = await localRelay(), m = mac(relay, person(relay));
+  if (when === "again") {
+    expect(await m.on()).toBeNull();
+    await relay.stop();
+    await relay.start();
+  }
+  let lost = 0;
+  m.state.publishing = async () => { if (!lost++) await relay.stop(); };
+  const on = when === "again" ? null : m.on();
+  await vi.waitFor(() => expect(lost).toBe(1), { timeout: 20_000 });
+  await relay.start();
+  await vi.waitFor(() => expect(lost).toBe(2), { timeout: 20_000 });
+  expect(await on).toBeNull();
+  expect([m.workers.size, runningMacHosts().length]).toEqual([1, 1]);
+});
+
+it("goes on trying while Zeros doesn't say whose Mac it is", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), m = mac(relay, person(relay));
+  m.state.directory = false;
+  let tries = 0;
+  m.state.publishing = async () => { m.state.directory = ++tries > 1; };
+  expect(await m.on()).toBeNull();
+  expect([tries, m.workers.size, runningMacHosts().length]).toEqual([2, 1, 1]);
+});
+
+/** A chat of this Mac's own, with what its agent says in it. */
+function ownChat() {
+  const repoRoot = folder("mrepo-"), path = folder("mspace-"), id = "ws_123abc-notes", chatId = "chat-notes", workspaceId = randomUUID();
+  setChatWorkspaceResolver(at => getWorkspaceByPath(at)?.id ?? null);
+  onTestFinished(() => setChatWorkspaceResolver(null));
+  upsertRepoByRoot({ repoRoot });
+  insertWorkspace({ id, canonicalId: workspaceId, repoRoot, repoSlug: "notes", path, organizationId: null, placement: "local", agentId: "opencode",
+    branch: "work", baseBranch: "main", status: "in-progress", archivedAt: null, createdAt: 1, prNumber: null, prState: null, prUrl: null, stashRef: null, lastActiveAt: null });
+  expect(projectForRoot(repoRoot)).toBeTruthy();
+  upsertChat({ id: chatId, folder: path, agentId: "opencode", model: null, agentName: "OpenCode", title: "Notes", effort: "medium", fast: false, permissionMode: "default",
+    lastModeId: null, prePlanModeId: null, additionalDirectories: [], createdAt: 1, updatedAt: 2, sessionId: null, pinned: false, archived: false, sourceChatId: null, kind: null });
+  return { workspaceId, say: (msgId: string, text: string) => upsertChatMessagesBulk(chatId, [{ msgId, kind: "text", createdAt: 1,
+    payload: JSON.stringify({ id: msgId, kind: "text", role: "agent", createdAt: 1, text }) }]) };
+}
+const texts = (messages: AgentMessage[] | null) => messages?.map(message => (message as { text?: string }).text) ?? null;
+
+it.each(["the network", "remote access"])("keeps this Mac's open chat on the other computer while %s is off, and then has what was written meanwhile", { timeout: 90_000 }, async what => {
+  const notes = ownChat();
+  notes.say("a1", "Look");
+  const { relay, m, device: { service, window }, hostId } = await paired();
+  // The type graph of these includes browser components.
+  const { bridgeMessageWindowSnapshot } = await vi.importActual<{ bridgeMessageWindowSnapshot(client: object, chat: string, limit: number): Promise<{ messages: never[] }> }>(
+    "../../../src/renderer/platform/bridge/workspace-bridge");
+  const { WorkspaceRuntimeClient } = await vi.importActual<{ WorkspaceRuntimeClient: new (cloud: object) => { dispose(): void } }>(
+    "../../../src/renderer/platform/bridge/workspace-runtime-client");
+  setRemoteRouter(window);
+  const client = new WorkspaceRuntimeClient({ open: async () => { throw new Error("cloud"); }, workspaces: () => [] });
+  onTestFinished(() => { setRemoteRouter(null); client.dispose(); });
+  const listed = await service.read(caller, hostId, "chats.list", { kind: "workspace", hostId, workspaceId: notes.workspaceId } as never, {});
+  const chat = remoteScopedId({ hostId, workspaceId: notes.workspaceId }, (listed as { result: { chats: { chatId: string }[] } }).result.chats[0]!.chatId);
+  const read = async () => texts((await bridgeMessageWindowSnapshot(client, chat, 200)).messages.map(row => decodeStoredAgentMessage(row, "local")));
+  await vi.waitFor(async () => expect(await read()).toEqual(["Look"]), { timeout: 10_000, interval: 500 });
+
+  if (what === "the network") await relay.stop();
+  else await m.off();
+  await vi.waitFor(() => expect(window.host(hostId)?.connected).toBe(false), { timeout: 20_000 });
+  notes.say("a1", "Looking");
+  notes.say("a2", "Done");
+  expect(texts(await window.savedMessages(chat))).toEqual(["Look"]);
+
+  if (what === "the network") await relay.start();
+  else expect(await m.on()).toBeNull();
+  await vi.waitFor(async () => expect(await read()).toEqual(["Looking", "Done"]), { timeout: 60_000, interval: 500 });
 });

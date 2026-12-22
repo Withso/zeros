@@ -27,7 +27,8 @@ export function openMacConnector(options: {
   save(record: Room): void;
   ready(): void;
   start(room: { roomId: string; roomKey: string; link: RelayChildLink; token: string; askDirectory: AskDirectory }): Promise<void>;
-  publish(): Promise<void>;
+  /** False when this connection came to nothing: the connector makes another one. */
+  publish(): Promise<boolean>;
   /** It stays on and is tried again. */
   refused(reason: MacRefusal): void;
 }, launch: Launch = spawn) {

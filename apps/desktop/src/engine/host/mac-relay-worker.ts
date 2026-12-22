@@ -79,7 +79,7 @@ export async function runMacRelay() {
       let attempt: RelayAttempt = { kind: "failed" };
       try {
         connector = await RelayConnector.connect({ enabled: true, account, token, link, roomId, roomKey, slot, signal, runtimeDir: "" });
-        await call("publish");
+        if (await call("publish") !== true) throw new Error("Not published");
         if (!record.registered) {
           await call("save", { ...record, registered: true });
           record.registered = true;

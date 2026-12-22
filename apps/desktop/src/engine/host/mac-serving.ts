@@ -139,10 +139,10 @@ export async function startMacServing(options: Options, connect = openMacConnect
       },
       async publish() {
         if (!host || !ingress || !current()) throw new Error("Not serving");
-        await ingress.publish();
-        if (channel || !current()) return;
-        for (let n = 0; !active() && n < 100; ++n) await wait(100, undefined, { signal });
-        requireLive();
+        try { await ingress.publish(); } catch { return false; }
+        if (channel) return true;
+        for (let n = 0; !active() && ingress.connected && n < 100; ++n) await wait(100, undefined, { signal });
+        if (!active() || !ingress.connected) return false;
         const relay: RelayPairingAdmin = {
           invite: async () => requireLive().authority.invite(await requireLive().publish()),
           inviting: id => requireLive().authority.inviting(id),
@@ -165,9 +165,10 @@ export async function startMacServing(options: Options, connect = openMacConnect
           status: () => { throw new Error("No desktop access"); },
         });
         await channel.start();
-        if (!current()) return;
+        if (!current()) return false;
         unregister = registerMacHost(data, identity);
         settle(null);
+        return true;
       },
       refused(reason) {
         signal.throwIfAborted();
