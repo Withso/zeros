@@ -27,6 +27,8 @@ export interface PublishedVersion {
 }
 
 export interface ServiceUpdateDeps {
+  recoverOnly?: boolean;
+  beforeStop?: () => void;
   releases?: {
     current(previous?: UpdateBuild): UpdateBuild;
     candidate(): UpdateBuild;
@@ -333,6 +335,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       restore(stopped);
       if (pending.phase === "rollback")
         throw new UpdateRefused(`Recovered the interrupted rollback. Services run version ${installed.version} again.`);
+      if (deps.recoverOnly) return installed.version;
       return updateWithServices(root, publishLocked, deps);
     }
     published = { version: installed.version, reject: () => releases.reject(pending.to) };
@@ -354,6 +357,10 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       writePrivateFile(root, UPDATE_ID, journal.id, { exclusive: false });
     }
     for (const target of running) {
+      try { deps.beforeStop?.(); } catch (error) {
+        restore(stopped);
+        throw error;
+      }
       if (journal) {
         journal.services.push({ label: target.label, ...before.get(target)!, manual: false });
         savePending(root, journal);
@@ -391,7 +398,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       const said = signals.get(target);
       log(`Started the ${target.name} on version ${published.version}${said ? ": " + said : ""}.`);
     }
-    if (pending && releases) {
+    if (pending && releases && !deps.recoverOnly) {
       let requested;
       try { requested = releases.candidate(); } catch { /* report the recovered version below */ }
       if (requested?.digest !== pending.to.digest)

@@ -1,11 +1,14 @@
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { get, type IncomingMessage } from "node:http";
+import { setTimeout as pause } from "node:timers/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { hostApprovalCode } from "../../src/engine/host/approval-args";
 import { acquireHostProfileLock, HostProfileBusyError } from "../../src/engine/host/profile-lock";
+import { readPrivateFile } from "../../src/engine/host/private-file";
 import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
@@ -46,8 +49,7 @@ function read(file: string, max = 16384) {
   } finally { closeSync(fd); }
 }
 
-function signed(file: string) {
-  const record = read(file);
+function signed(record: Buffer) {
   const { payload, signature } = z.strictObject({ payload: z.string(),
     signature: z.string().regex(/^[\w-]{86}$/) }).parse(JSON.parse(record.toString()));
   const sig = Buffer.from(signature, "base64url");
@@ -57,26 +59,49 @@ function signed(file: string) {
 
 // Services retain this executable path across host updates and rollback.
 function bootstrap(dir: string, release: Buffer, manager: Buffer) {
-  const { record, contents } = signed(join(dir, "bootstrap.json"));
+  const { record, contents } = signed(read(join(dir, "bootstrap.json")));
   const [, , , first, hash, files] = bootstrapManifest.parse(contents);
   if (first !== digest(release) || hash !== digest(manager)) throw unavailable();
   return [{ name: "bootstrap.json", data: record }, ...files.map(file => ({ name: file.name, data: checked(dir, file) }))];
 }
 
-function inspect(dir: string, installed: boolean) {
-  if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw unavailable();
-  const { record, contents } = signed(join(dir, "release.json"));
+const compatibility = z.strictObject({
+  node: z.int().positive(), protocol: z.int().positive(), remote: z.array(z.int().positive()).min(1).max(16),
+  schema: z.int().positive(), hostSchema: z.int().positive(),
+});
+type Compatibility = z.infer<typeof compatibility>;
+
+function parseUpdate(record: Buffer, release: Buffer) {
+  const [, hash, info] = z.tuple([z.literal("zeros.internal.update.v1"), asset.shape.digest, compatibility])
+    .parse(signed(record).contents);
+  if (hash !== digest(release)) throw unavailable();
+  return { record, compatibility: info };
+}
+
+function parseRelease(record: Buffer) {
+  const { contents } = signed(record);
   const [, , , version, files] = manifest.parse(contents);
   const inventory = new Set<string>(files.map(file => file.name));
   if (inventory.size !== files.length || !["zeros.cjs", "host.cjs", "sqlite.node", windows ? "terminal.exe" : "pty.node"]
     .every(name => inventory.has(name))) throw unavailable();
+  return { version, files, inventory };
+}
+
+function inspect(dir: string, installed: boolean) {
+  if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw unavailable();
+  if (installed && basename(dir) === READY && !privateStage(dirname(dir), READY)) throw unavailable();
+  const record = read(join(dir, "release.json"));
+  const { version, files, inventory } = parseRelease(record);
+  const info = join(dir, "update.json");
+  const update = lstatSync(info, { throwIfNoEntry: false }) ? parseUpdate(read(info), record) : null;
   if (installed) {
+    if (update) inventory.add("update.json");
     inventory.add("release.json");
     if (readdirSync(dir).some(name => !inventory.has(name))) throw unavailable();
     if (windows) assertWindowsStorage(dir, [...inventory].map(name => join(dir, name)));
   }
   for (const item of files) checked(dir, item);
-  return { record, version, files };
+  return { record, version, files, update };
 }
 
 function checked(dir: string, item: { name: string; bytes: number; digest: string }) {
@@ -93,6 +118,9 @@ function save(path: string, data: Buffer, executable = false, created?: string[]
     fsyncSync(fd);
   } finally { closeSync(fd); }
 }
+
+const executableAsset = (name: string) =>
+  ["spawn-helper", "terminal.exe", "claude", "codex", "cursor-rg", "cursor-sandbox"].includes(name);
 
 function publish(root: string, from: string, release: ReturnType<typeof inspect>, current: number, owned: () => void,
   publication: { version?: number } = {}) {
@@ -111,9 +139,9 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
   const created: string[] = [];
   try {
     for (const item of files) {
-      const executable = ["spawn-helper", "terminal.exe", "claude", "codex", "cursor-rg", "cursor-sandbox"].includes(item.name);
-      save(join(staging, item.name), checked(from, item), executable, created);
+      save(join(staging, item.name), checked(from, item), executableAsset(item.name), created);
     }
+    if (release.update) save(join(staging, "update.json"), release.update.record, false, created);
     save(join(staging, "release.json"), record, false, created);
     if (!windows) syncDirectory(staging);
     inspect(staging, true);
@@ -134,25 +162,25 @@ function publish(root: string, from: string, release: ReturnType<typeof inspect>
 }
 
 // An interrupted publish can leave a private staging directory. Never load or delete its contents.
-function unfinished(root: string, name: string) {
-  if (!name.startsWith(".stage-") || !z.uuidv4().safeParse(name.slice(7)).success) return false;
+function privateStage(root: string, name: string) {
+  if (name !== READY && (!name.startsWith(".stage-") || !z.uuidv4().safeParse(name.slice(7)).success)) return false;
   const dir = join(root, name);
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || realpathSync.native(dir) !== dir) throw unavailable();
   if (windows) assertWindowsStorage(dir, []);
   else if (stat.uid !== lstatSync(root).uid || (stat.mode & 0o077)) throw unavailable();
   return readdirSync(dir, { withFileTypes: true }).every(entry =>
-    entry.isFile() && (entry.name === "release.json" || names.safeParse(entry.name).success));
+    entry.isFile() && (entry.name === "release.json" || entry.name === "update.json" || names.safeParse(entry.name).success));
 }
 
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
-  const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, ...bootstrapNames];
+  const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, POLICY, READY, ...bootstrapNames];
   const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
     z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && lstatSync(join(root, name)).isFile();
   const versions = entries.filter(name => !fixed.includes(name) &&
-    (removing || (name !== PENDING_UPDATE && name !== UPDATE_ID && !temporary(name) && !unfinished(root, name)))).map(name => {
+    (removing || (name !== PENDING_UPDATE && name !== UPDATE_ID && !temporary(name) && !privateStage(root, name)))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -163,7 +191,7 @@ function installedVersions(root: string, removing = false) {
   const dir = join(root, "build-" + latest);
   const manifest = inspect(dir, true);
   if (manifest.version !== latest) throw unavailable();
-  return { versions, latest, dir, digest: digest(manifest.record) };
+  return { versions, latest, dir, digest: digest(manifest.record), update: manifest.update };
 }
 
 /** Runs `step` holding the installation lock and the run lock, which a running host holds. */
@@ -183,6 +211,7 @@ function removeVersion(path: string, n: number, owned: () => void) {
   if (release.version !== n) throw unavailable();
   owned();
   for (const file of release.files) unlinkSync(join(path, file.name));
+  if (release.update) unlinkSync(join(path, "update.json"));
   unlinkSync(join(path, "release.json"));
   rmdirSync(path);
 }
@@ -247,19 +276,29 @@ function rollBack(root: string, expected?: { version: number; dev: bigint; ino: 
  * refused unless `retry`. `reject` records it, then takes back exactly that
  * version while it is still the newest.
  */
-function publishNext(root: string, source: string, retry: boolean, expected?: UpdateBuild): PublishedVersion {
+function publishNext(root: string, source: string, retry: boolean, expected?: UpdateBuild, activate?: () => void): PublishedVersion {
   // Keep the outcome through both lock releases, which can fail after publication.
   const publication: { version?: number } = {};
   try {
     return locked(root, (owned, latest) => {
       const rejected = readRejected(root);
-      const next = inspect(source, false);
+      const next = inspect(source, !!activate);
       if (expected && (next.version !== expected.version || digest(next.record) !== expected.digest)) throw unavailable();
       if (rejected?.version === next.version && !retry) {
         throw new UpdateRefused(`Version ${next.version} was rolled back at ${rejected.at} because a service did not serve on it. ` +
           "Add --retry to try it again.");
       }
-      const version = publish(root, source, next, latest, owned, publication);
+      const { version } = next;
+      if (activate) {
+        const current = inspect(join(root, "build-" + latest), true);
+        if (version <= latest || !next.update || !current.update ||
+            !compatible(current.update.compatibility, next.update.compatibility)) throw unavailable();
+        owned();
+        activate();
+        publication.version = version;
+        renameSync(source, join(root, "build-" + version));
+        if (!windows) syncDirectory(root);
+      } else publish(root, source, next, latest, owned, publication);
       if (rejected && version >= rejected.version) writeRejected(root, null);
       const path = join(root, "build-" + version);
       const made = lstatSync(path, { bigint: true });
@@ -312,11 +351,159 @@ function releases(root: string, source: string) {
   };
 }
 
+const POLICY = "update-policy.json";
+const READY = ".update-ready";
+const policy = z.discriminatedUnion("enabled", [
+  z.strictObject({ enabled: z.literal(false), port: z.int().optional() }),
+  z.strictObject({
+    enabled: z.literal(true), port: z.int().min(1).max(65535), hourUTC: z.int().min(0).max(23).optional(),
+    deferUntil: z.iso.datetime().optional(),
+  }),
+]);
+
+function readPolicy(root: string) {
+  const text = readPrivateFile(root, POLICY, 4096);
+  if (text === null) return null;
+  const configured = policy.parse(JSON.parse(text));
+  if (!configured.enabled) return null;
+  if ((configured.deferUntil && Date.parse(configured.deferUntil) > Date.now()) ||
+      (configured.hourUTC !== undefined && configured.hourUTC !== new Date().getUTCHours())) return "deferred";
+  return { text, port: configured.port };
+}
+
+async function download(port: number, name: string, limit: number, signal: AbortSignal) {
+  // Internal distribution accepts only a local feed, with fixed asset names and no redirects.
+  const response = await new Promise<IncomingMessage>((done, fail) => {
+    get({ host: "127.0.0.1", port, path: "/" + name, agent: false, signal }, done).on("error", fail);
+  });
+  if (response.statusCode !== 200 || response.headers["content-encoding"]) {
+    response.destroy();
+    throw unavailable();
+  }
+  const data = Buffer.allocUnsafe(limit);
+  let size = 0;
+  for await (const chunk of response) {
+    if (size + chunk.length > limit) throw unavailable();
+    size += chunk.copy(data, size);
+  }
+  return data.subarray(0, size);
+}
+
+function compatible(active: Compatibility, next: Compatibility) {
+  return active.node === 24 && active.node === next.node && active.protocol === next.protocol &&
+    active.schema === next.schema && active.hostSchema === next.hostSchema &&
+    active.remote.every(version => next.remote.includes(version));
+}
+
+async function stageUpdate(root: string, port: number, owned: () => void) {
+  const current = installedVersions(root);
+  const active = current.update?.compatibility;
+  if (!active) throw new UpdateRefused("This build lacks signed compatibility information. Use a manual update.");
+  const signal = AbortSignal.timeout(120_000);
+  const release = await download(port, "release.json", 16384, signal);
+  const { version, files } = parseRelease(release);
+  if (version < current.latest || (version === current.latest && digest(release) !== current.digest)) throw unavailable();
+  if (version === current.latest) return null;
+  if (readRejected(root)?.version === version) throw new UpdateRefused(`Version ${version} was rejected. Use a manual update to retry.`);
+  const metadata = await download(port, "update.json", 16384, signal);
+  const next = parseUpdate(metadata, release);
+  if (!compatible(active, next.compatibility)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
+  const ready = join(root, READY);
+  owned();
+  if (lstatSync(ready, { throwIfNoEntry: false })) {
+    const cached = inspect(ready, true);
+    if (cached.record.equals(release) && cached.update?.record.equals(metadata)) return ready;
+    const retired = join(root, ".stage-" + randomUUID());
+    owned();
+    renameSync(ready, retired);
+    removeVersion(retired, cached.version, owned);
+  }
+  const staging = join(root, ".stage-" + randomUUID());
+  if (windows) createPrivateWindowsProfile(staging);
+  else mkdirSync(staging, { mode: 0o700 });
+  const made = lstatSync(staging, { bigint: true });
+  const check = () => {
+    owned();
+    const now = lstatSync(staging, { bigint: true });
+    if (!now.isDirectory() || now.dev !== made.dev || now.ino !== made.ino) throw unavailable();
+  };
+  const created: string[] = [];
+  try {
+    for (const item of files) {
+      const data = await download(port, item.name, item.bytes, signal);
+      if (data.length !== item.bytes || digest(data) !== item.digest) throw unavailable();
+      check();
+      save(join(staging, item.name), data, executableAsset(item.name), created);
+    }
+    save(join(staging, "release.json"), release, false, created);
+    save(join(staging, "update.json"), metadata, false, created);
+    inspect(staging, true);
+    if (!windows) syncDirectory(staging);
+    check();
+    renameSync(staging, ready);
+  } catch (error) {
+    check();
+    for (const file of created) unlinkSync(file);
+    rmdirSync(staging);
+    throw error;
+  }
+  if (!windows) syncDirectory(root);
+  return ready;
+}
+
+async function automaticUpdate(root: string) {
+  const unlock = updateLock(root);
+  try {
+    const configured = readPolicy(root);
+    if (!configured) return console.log("Automatic updates disabled.");
+    if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) {
+      const version = serviceAwareUpdate(root, () => { throw unavailable(); },
+        { releases: releases(root, join(root, READY)), recoverOnly: true });
+      return console.log("Recovered internal host version", version);
+    }
+    if (configured === "deferred") return console.log("Automatic update deferred.");
+    const { lock, owned } = lockHostInstallation(root, false);
+    lock.release();
+    const source = await stageUpdate(root, configured.port, owned);
+    if (!source) return console.log("No newer compatible version.");
+    const confirm = () => {
+      const now = readPolicy(root);
+      if (!now || now === "deferred" || now.text !== configured.text) throw new UpdateRefused("Automatic update deferred.", 0);
+      owned();
+    };
+    confirm();
+    const version = serviceAwareUpdate(root, expected => publishNext(root, source, false, expected, confirm),
+      { releases: releases(root, source), beforeStop: confirm });
+    console.log("Installed internal host version", version);
+  } finally { unlock(); }
+}
+
+async function watchUpdates(root: string) {
+  const { lock, owned } = lockHostInstallation(root, false);
+  lock.release();
+  while (true) {
+    owned();
+    if (!readPolicy(root)) break;
+    try { await automaticUpdate(root); }
+    catch (error) {
+      if (error instanceof UpdateRefused && error.exit === 8) throw error;
+      console.error(error instanceof UpdateRefused ? error.message : "Automatic check failed. Will retry.");
+    }
+    await pause(15 * 60_000);
+  }
+  console.log("Automatic updates disabled.");
+}
+
 function main(args: string[]) {
   if (process.versions.node.split(".")[0] !== "24") throw unavailable();
   const [action, dest, source] = args;
   if (action === "update" && __filename === join(dirname(__filename), "zeros.cjs")) {
     const root = dirname(__filename);
+    if (dest === "--automatic") {
+      if (args.length === 2) return automaticUpdate(root);
+      if (args.length === 3 && source === "--watch") return watchUpdates(root);
+      throw unavailable();
+    }
     if (args.length === 2 && dest === "--roll-back") {
       const release = updateLock(root);
       try {
@@ -339,7 +526,9 @@ function main(args: string[]) {
   const manager = install ? read(__filename, 8 * 1024 * 1024) : null;
   const support = standalone && install && manager ? bootstrap(source!, install.record, manager) : [];
   const { lock, owned } = lockHostInstallation(root, installing);
+  let unlock: (() => void) | undefined;
   try {
+    if (action === "uninstall") unlock = updateLock(root);
     if (install && manager) {
       if (readdirSync(root).some(name => name !== "install.lock")) throw unavailable();
       const version = publish(root, source!, install, 0, owned);
@@ -375,6 +564,8 @@ function main(args: string[]) {
         if (standalone) bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(__filename, 8 * 1024 * 1024));
         // Every version is checked before any is removed.
         for (const n of versions) if (inspect(join(root, "build-" + n), true).version !== n) throw unavailable();
+        const ready = join(root, READY);
+        if (lstatSync(ready, { throwIfNoEntry: false })) removeVersion(ready, inspect(ready, true).version, owned);
         for (const n of versions) removeVersion(join(root, "build-" + n), n, owned);
         writeRejected(root, null);
         owned();
@@ -389,11 +580,13 @@ function main(args: string[]) {
       if (holding && run) process.once("exit", () => run.release());
       createRequire(__filename)(join(dir, "zeros.cjs"));
     } finally { if (!holding) run?.release(); }
-  } finally { lock.release(); }
+  } finally {
+    try { unlock?.(); } finally { lock.release(); }
+  }
 }
-try { main(process.argv.slice(2)); }
-catch (error) {
+function failed(error: unknown) {
   console.error(error instanceof UpdateRefused ? error.message : "Internal host unavailable. Check the build, folder and running processes.");
   process.exitCode = error instanceof UpdateRefused ? error.exit : 1;
   if (process.connected) process.disconnect();
 }
+try { main(process.argv.slice(2))?.catch(failed); } catch (error) { failed(error); }

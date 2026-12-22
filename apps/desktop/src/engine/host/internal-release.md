@@ -88,3 +88,17 @@ An invalid or stale record or changed storage requires inspection (exit 8). Keep
 A later `update` skips a rejected version unless you add `--retry`; a newer version clears the record. An update replaces the versioned program and keeps the original trusted launcher. Some older launchers refuse a running service. Others stop it without checking for active work. For an existing installation, confirm that work has finished and stop services manually before upgrading. To adopt these checks, use a verified new launcher in a separate fresh installation, then switch services while stopped. Preserve the existing profile and verify compatibility before starting.
 
 Run `node "$INSTALL/zeros.cjs" uninstall` to remove verified program files and the launcher. The installation directory, login, profiles, grants, worktrees and repositories remain. Revoke device access, stop any startup entry and log out separately if retiring a machine.
+
+### Automatic updates in an isolated installation
+
+Automatic checks are off by default. Use a fresh internal launcher for this exercise. The build signs `update.json` alongside `release.json`, binding the release digest to its Node major, Local protocol, supported remote client versions and both database schema versions. Older packages remain available for manual updates. Automatic updates require both signed descriptions, matching platform and architecture, Node 24, unchanged Local protocol and schemas, and support for all previously supported remote clients.
+
+The test feed serves those two files and the signed inventory’s assets at the root of an IPv4 loopback HTTP server. There is no production feed. The installation owner can atomically place a private `update-policy.json` in the installation directory (mode 0600 on Unix, inherited private ACL on Windows). Example for a disposable feed listening on port 41000, with an optional UTC maintenance hour and optional deferral until a UTC timestamp.
+
+```json
+{"enabled":true,"port":41000,"hourUTC":3,"deferUntil":"2027-01-01T00:00:00Z"}
+```
+
+Run `zeros update --automatic` from a scheduler for one check, or `zeros update --automatic --watch` for a foreground check every 15 minutes. No job is registered by installation. Remove the policy or replace it with `{"enabled":false}` to disable checks. Stop the watcher before uninstalling. The policy file belongs to the administrator and remains after uninstall.
+
+The launcher verifies and stages a release before requesting any idle stops. A busy service defers activation. The next check verifies the feed metadata again and can reuse the staged files. The launcher rechecks the policy before stopping each service and before publication. Recovery of an interrupted update takes priority over scheduling a new one. Failed health checks follow the same rollback and migration rules as manual updates. Managed Cloud runtime distribution is independent.

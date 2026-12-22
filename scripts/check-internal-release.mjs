@@ -1,7 +1,8 @@
 // A throwaway issuer and clean consumer. No provider login or checkout in the install path.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -44,10 +45,11 @@ const build = (n, name, signer = approved) => {
   assert.equal(child.status, 0, "release build");
   return folder;
 };
-const invoke = (script, args, expectSuccess) => {
-  const [binary, ...argv] = !standalone ? [process.execPath, "--no-global-search-paths", script]
+const commandLine = script => !standalone ? [process.execPath, "--no-global-search-paths", script]
     : windows ? [join(clean.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-File", script]
     : [script];
+const invoke = (script, args, expectSuccess) => {
+  const [binary, ...argv] = commandLine(script);
   const child = spawnSync(binary, [...argv, ...args], {
     cwd: dir, env: consumer, encoding: "utf8", timeout: 120_000,
   });
@@ -146,6 +148,33 @@ try {
   invoke(installed, ["--help"], false);
   writeFileSync(live, saved);
   assert.match(run("--help"), /Zeros internal CLI/);
+  assert.match(run("update", "--automatic"), /disabled/);
+  const next = build(3, "automatic");
+  const assets = new Set(["update.json", "release.json",
+    ...JSON.parse(JSON.parse(readFileSync(join(next, "release.json"), "utf8")).payload)[4].map(file => file.name)]);
+  const feed = createServer((request, response) => {
+    const name = request.url.slice(1);
+    if (!assets.has(name)) return response.writeHead(404).end();
+    response.end(readFileSync(join(next, name)));
+  });
+  await new Promise(resolve => feed.listen(0, "127.0.0.1", resolve));
+  const policy = join(root, "update-policy.json");
+  try {
+    writeFileSync(policy, JSON.stringify({ enabled: true, port: feed.address().port }), { flag: "wx", mode: 0o600 });
+    const [binary, ...argv] = commandLine(installed);
+    const status = await new Promise((resolve, reject) => {
+      const child = spawn(binary, [...argv, "update", "--automatic"], { cwd: dir, env: consumer, stdio: "ignore", timeout: 180000 });
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    assert.equal(status, 0, "automatic update");
+    assert.match(run("build-version"), /version 3/);
+    assert.match(run("--help"), /Zeros internal CLI/);
+    assert.equal(existsSync(live), true);
+  } finally {
+    feed.close();
+    rmSync(policy, { force: true });
+  }
   const unrelated = join(root, "unrelated");
   writeFileSync(unrelated, "preserve me", { flag: "wx" });
   invoke(installed, ["uninstall"], false);
@@ -163,7 +192,7 @@ try {
   if (standalone) for (const name of [node, command, "NODE-LICENSE", "zeros.cjs", "bootstrap.json"])
     assert.equal(existsSync(join(root, name)), false, name);
   assert.equal(readFileSync(profile, "utf8"), "untouched");
-  console.log("Verified", standalone ? "standalone" : "managed", "install, signer, native integrity, update, downgrade refusal, roll-back and uninstall on", process.platform);
+  console.log("Verified", standalone ? "standalone" : "managed", "install, signer, native integrity, manual and automatic update, downgrade refusal, roll-back and uninstall on", process.platform);
 } catch (error) {
   console.error("Release check failed", error.code, error instanceof assert.AssertionError ? error.message : "");
   throw error;
