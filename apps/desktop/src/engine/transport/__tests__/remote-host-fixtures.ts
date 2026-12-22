@@ -92,6 +92,7 @@ export class ScriptedPort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { chatId: row.chatId, title: row.title, agentId: row.agentId, updatedAt: row.updatedAt } };
   }
+  chatProvider(chatId: string) { return this.chats.get(chatId)?.agentId ?? null; }
   async startTurn(input: { chatId: string; turnId: string; authorize: () => boolean }) {
     this.starts += 1;
     if (this.holdStart) await this.holdStart;

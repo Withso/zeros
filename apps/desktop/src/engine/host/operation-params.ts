@@ -111,6 +111,7 @@ export const HOST_READ_PARAMS = {
   /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
   "agents.signIn": RemoteAgentSignInReadParamsSchema,
   "chats.list": EmptyParams,
+  "chats.queue": z.strictObject({ chatId: uuid }),
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),
   "chats.summariesForFolder": z.strictObject({ excludeChatId: uuid.optional() }),
   "messages.search": RemoteMessageSearchParamsSchema,

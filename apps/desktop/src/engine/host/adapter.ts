@@ -1,4 +1,4 @@
-import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
+import { REMOTE_AUTHORITY_REFUSALS, type RemoteQueueEventSchema, type RemoteMessageEventSchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
@@ -133,6 +133,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
+  chatProvider?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
   startTurn(input: { sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
@@ -248,7 +249,8 @@ export type HostAgentEvent =
 
 /** What a controller may see of agent activity: remote ids only. */
 export type RemoteHostEvent =
-  | { kind: "message"; workspaceId: string; chatId: string; turnId: string | null; operationId: string; sender: HostSender; text: string; state: "queued" | "running" | "dropped" }
+  | z.infer<typeof RemoteMessageEventSchema>
+  | (z.infer<typeof RemoteQueueEventSchema> & { turnId?: never })
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
   | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string }
   | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
@@ -350,6 +352,7 @@ export interface HostAdapterDeps {
 /** Fixed, path-free error text for stored outcomes. */
 const FAILURES = {
   "queue-full": REMOTE_AUTHORITY_REFUSALS["queue-full"],
+  "payer-unavailable": REMOTE_AUTHORITY_REFUSALS["payer-unavailable"],
   "chat-not-in-workspace": "That chat belongs to another workspace.",
   "chat-unavailable": "That chat id can't be used in this workspace.",
   "turn-not-owned": "That turn belongs to another controller or workspace.",
@@ -493,7 +496,10 @@ export class HostAdapter {
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
     if (deps.promptStore) this.prompts = new HostPromptQueue(deps.promptStore, {
-      newId: this.newId,
+      newId: this.newId, now: this.now,
+      pauseChanged: ({ workspaceId, chatId, target }, paused) => this.deps.publish?.({
+        hostId: deps.hostId, profileId: deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
+      }, { kind: "queue", workspaceId, chatId, paused }, { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: 0 }),
       allowed: message => this.promptAllowed(message),
       start: async message => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
@@ -542,7 +548,7 @@ export class HostAdapter {
     const { workspaceId, chatId, sender, target } = message;
     this.deps.publish?.({
       hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
-    }, { kind: "message", workspaceId, chatId, turnId, operationId: sender.operationId, sender, text: message.prompt, state },
+    }, { kind: "message", workspaceId, chatId, turnId, operationId: sender.operationId, sender: this.prompts!.named(sender), text: message.prompt, state },
     { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: message.grantEpoch });
   }
 
@@ -1527,6 +1533,16 @@ export class HostAdapter {
       if (!delivering.ok) return refuse(delivering.reason);
       return unchanged ? { ok: true, result } : refuse("invalid-request");
     }
+    if (operation === "chats.queue") {
+      if (!this.prompts) return refuse("not-available");
+      const { chatId } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
+      if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
+      const current = this.finalCheck(session, "read", target, binding.workspaceId);
+      if (!current.ok) return refuse(current.reason);
+      const queue = this.prompts.view({ chatId, workspaceId: binding.workspaceId, target });
+      const after = this.finalCheck(session, "read", target, binding.workspaceId);
+      return after.ok ? { ok: true, result: queue } : refuse(after.reason);
+    }
     if (operation === "messages.window") {
       const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
       if (!this.deps.transcript) return refuse("not-available");
@@ -1897,9 +1913,11 @@ export class HostAdapter {
       const turnId = admitted?.turnId ?? this.newId();
       // Durable before the provider starts: if the host stops before the
       // turn's last entry is recorded, the next start shows the gap.
+      const provider = this.deps.port.chatProvider?.(chatId);
+      if (this.prompts && (!provider || !this.deps.transcript)) throw new HostFailure("payer-unavailable");
       if (this.deps.transcript) {
         try {
-          this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId });
+          this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, provider ?? undefined);
         } catch {
           throw new HostFailure("host-operation-failed");
         }

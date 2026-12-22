@@ -1,3 +1,4 @@
+import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import type { HostSender } from "./prompt-queue";
 import type Database from "better-sqlite3";
 import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
@@ -20,7 +21,7 @@ import { openSqlite } from "../db/sqlite";
  */
 
 export type HostTranscriptEntry =
-  | { seq: number; turnId: string; kind: "user"; text: string; sender?: HostSender | null; recordedAt: number }
+  | { seq: number; turnId: string; kind: "user"; text: string; sender?: RemoteSender | null; recordedAt: number }
   | { seq: number; turnId: string; kind: "text"; text: string; recordedAt: number }
   | { seq: number; turnId: string; kind: "done"; stopReason: string; recordedAt: number }
   /** The agent asked for a capability its turn's owner isn't granted, so the host never offered it (schema 8). */
@@ -71,7 +72,7 @@ export type HostTranscriptTurn = { workspaceId: string; bindingGeneration: numbe
  * with a prompt from a different device. Writes join the append transaction. */
 export interface HostTranscriptSenders {
   set(turnId: string, seq: number, sender: HostSender): void;
-  get(turnId: string, seq: number): HostSender | null;
+  get(turnId: string, seq: number): RemoteSender | null;
 }
 
 export class HostTranscript {
@@ -83,8 +84,10 @@ export class HostTranscript {
    * the provider starts. It stays until the turn's `done` entry is recorded;
    * a host that starts and finds it writes a gap (see host-db's recovery).
    */
-  openTurn(turn: HostTranscriptTurn): void {
+  openTurn(turn: HostTranscriptTurn, provider?: string): void {
     withImmediate(this.db, () => {
+      if (provider) this.db.prepare("INSERT INTO host_turn_payers (turn_id, source, provider) VALUES (?, 'machine', ?)")
+        .run(turn.turnId, provider);
       this.db.prepare(`INSERT INTO host_transcript_turns (turn_id, workspace_id, binding_generation, chat_id, unrecorded, opened_at)
         VALUES (?, ?, ?, ?, 0, ?)`).run(turn.turnId, turn.workspaceId, turn.bindingGeneration, turn.chatId, this.now());
     });
@@ -181,7 +184,7 @@ export class HostTranscript {
     const limit = input.limit ?? REMOTE_SEARCH_DEFAULT_LIMIT;
     const query = messageSearchInput(input.query, limit + 1);
     const memory = openSqlite(":memory:");
-    type Hit = RemoteMessageSearchResult["hits"][number] & { sender?: HostSender | null };
+    type Hit = RemoteMessageSearchResult["hits"][number] & { sender?: RemoteSender | null };
     const index = new MessageSearchIndex<Hit>({
       exec: sql => memory.exec(sql),
       prepare: sql => memory.prepare<(string | number)[], Record<string, unknown>>(sql),

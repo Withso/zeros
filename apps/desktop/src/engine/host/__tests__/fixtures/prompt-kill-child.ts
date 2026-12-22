@@ -11,7 +11,7 @@ function boundary() {
   return 0;
 }
 db.function("boundary", boundary);
-for (const table of ["host_prompt_queue", "host_prompt_states", "host_prompt_pauses", "host_transcript", "host_transcript_senders"]) {
+for (const table of ["host_running", "host_turn_payers", "host_transcript_turns", "host_prompt_queue", "host_prompt_states", "host_prompt_pauses", "host_transcript", "host_transcript_senders"]) {
   for (const when of ["BEFORE", "AFTER"]) for (const action of ["INSERT", "UPDATE", "DELETE"]) {
     db.exec(`CREATE TEMP TRIGGER probe_${table}_${when}_${action} ${when} ${action} ON ${table} BEGIN SELECT boundary(); END`);
   }

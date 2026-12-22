@@ -1,4 +1,4 @@
-import type { RemoteSender } from "@zeros/protocol/remote-authority";
+import { REMOTE_QUEUE_TEXT_LENGTH, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
 import type { HostPromptChoice } from "./agent-sessions";
 
@@ -17,12 +17,14 @@ export type HostPrompt = PromptChat & {
 };
 export type RunningPrompt = HostPrompt & { turnId: string };
 export type PromptStatus = { sender: HostSender; state: "queued" | "running" | "dropped"; turnId: string | null };
-export type QueueState = PromptChat & { active?: RunningPrompt; waiting: HostPrompt[]; pausedBy?: HostSender };
+export type QueueState = PromptChat & { active?: RunningPrompt; waiting: HostPrompt[]; pause?: { reason: "stopped"; by: HostSender } | { reason: "away" } };
 
 /** One host owns the profile. Save the ordered backlog, pause and receipt states
  * atomically before any provider call or acknowledgement. Keep status after
  * removing the text, including when the last message leaves a chat. */
 export interface HostPromptStore {
+  observe?(now: number): boolean;
+  name?(accountId: string): string | null;
   load(): QueueState[];
   status(operationId: string): PromptStatus | undefined;
   save(key: string, state: QueueState | null, changes: PromptStatus[]): void;
@@ -40,6 +42,8 @@ type QueueHooks = {
   start(message: RunningPrompt): Promise<boolean>;
   interrupted(message: RunningPrompt): void;
   publish(change: Change): void;
+  now?(): number;
+  pauseChanged?(chat: PromptChat, paused: RemoteChatQueue["paused"]): void;
   newId(): string;
 };
 
@@ -52,7 +56,44 @@ export class HostPromptQueue {
 
   constructor(private readonly store: HostPromptStore, private readonly hooks: QueueHooks) {}
 
+  named(sender: HostSender): RemoteSender {
+    return { ...sender, name: sender.accountId ? this.store.name?.(sender.accountId) ?? null : null };
+  }
+
+  private paused(state: QueueState): RemoteChatQueue["paused"] {
+    if (!state.pause) return null;
+    if (state.pause.reason === "away") return { reason: "away" };
+    const { accountId, controllerId, name } = this.named(state.pause.by);
+    return { reason: "stopped", by: { accountId, controllerId, name } };
+  }
+
+  view(input: PromptChat): RemoteChatQueue {
+    this.observe();
+    const chat = this.chats.get(promptQueueKey(input));
+    const waiting = (chat?.waiting ?? []).map(({ sender, prompt }) => {
+      const text = prompt.slice(0, REMOTE_QUEUE_TEXT_LENGTH).replace(/[\uD800-\uDBFF]$/, "");
+      return { sender: this.named(sender), text, cut: text.length !== prompt.length };
+    });
+    return { chatId: input.chatId, waiting, paused: chat ? this.paused(chat) : null };
+  }
+
+  // A provider can report completion on wake before the first timer tick.
+  private observe() {
+    if (this.closed || !this.store.observe?.(this.hooks.now?.() ?? Date.now())) return;
+    for (const chat of this.chats.values()) {
+      if (chat.pause || !chat.waiting.length) continue;
+      chat.pause = { reason: "away" };
+      this.announcePause(chat);
+    }
+  }
+
+  private announcePause(chat: QueueState) {
+    try { this.hooks.pauseChanged?.(chat, this.paused(chat)); }
+    catch { /* The next chats.queue read returns the committed pause. */ }
+  }
+
   recover(): void {
+    this.observe();
     for (const chat of this.store.load()) {
       const key = promptQueueKey(chat);
       if (this.chats.has(key)) continue;
@@ -67,12 +108,13 @@ export class HostPromptQueue {
 
   send(message: HostPrompt) {
     if (this.closed) throw new Error("Host stopped");
+    this.observe();
     const { workspaceId, chatId, target, sender } = message;
     const chat = this.chats.get(promptQueueKey(message)) ?? { workspaceId, chatId, target, waiting: [] };
-    const first = chat.pausedBy && sameSender(chat.pausedBy, sender);
+    const first = chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
     if (chat.waiting.length >= 32 && chat.active) return null;
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
-    const result = this.advance({ ...chat, waiting, pausedBy: undefined }, [], message);
+    const result = this.advance({ ...chat, waiting, pause: undefined }, [], message);
     if (result.active?.sender.operationId === sender.operationId)
       return { state: "started" as const, turnId: result.active.turnId };
     return { state: "queued" as const, ahead: result.waiting.indexOf(message) };
@@ -88,14 +130,15 @@ export class HostPromptQueue {
   pause(message: HostPrompt, sender: HostSender): void {
     const chat = this.chats.get(promptQueueKey(message));
     if (chat?.active?.sender.operationId !== message.sender.operationId || this.stopped(chat.active.turnId)) return;
-    this.save({ ...chat, pausedBy: sender }, []);
+    this.save({ ...chat, pause: { reason: "stopped", by: sender } }, []);
     this.stopping.add(chat.active.turnId);
   }
 
   resume(input: PromptChat): boolean {
+    this.observe();
     const chat = this.chats.get(promptQueueKey(input));
-    if (!chat?.pausedBy) return false;
-    this.advance({ ...chat, pausedBy: undefined });
+    if (!chat?.pause) return false;
+    this.advance({ ...chat, pause: undefined });
     return true;
   }
 
@@ -110,6 +153,7 @@ export class HostPromptQueue {
   }
 
   recheck(): void {
+    this.observe();
     for (const chat of [...this.chats.values()]) {
       for (const item of chat.waiting)
         if (!this.hooks.allowed(item)) this.revoked.add(item.sender.operationId);
@@ -129,6 +173,12 @@ export class HostPromptQueue {
   }
 
   finish(message: HostPrompt, dropped = false): void {
+    try { this.observe(); }
+    catch {
+      const active = this.chats.get(promptQueueKey(message))?.active;
+      if (active?.sender.operationId === message.sender.operationId) this.finishing.set(active.turnId, dropped);
+      return;
+    }
     const chat = this.chats.get(promptQueueKey(message));
     if (chat?.active?.sender.operationId !== message.sender.operationId) return;
     const { turnId } = chat.active;
@@ -145,7 +195,7 @@ export class HostPromptQueue {
 
   private advance(chat: QueueState, changes: Change[] = [], incoming?: HostPrompt) {
     let started: RunningPrompt | undefined;
-    if (!this.closed && !chat.active && !chat.pausedBy) {
+    if (!this.closed && !chat.active && !chat.pause) {
       const waiting = [...chat.waiting];
       while (waiting.length) {
         const message = waiting.shift()!;
@@ -172,9 +222,12 @@ export class HostPromptQueue {
   private save(chat: QueueState, changes: Change[]) {
     const key = promptQueueKey(chat);
     const keep = chat.active || chat.waiting.length;
+    if (!keep) chat.pause = undefined;
+    const changed = this.chats.get(key)?.pause !== chat.pause;
     this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })));
     if (keep) this.chats.set(key, chat);
     else this.chats.delete(key);
+    if (changed) this.announcePause(chat);
     for (const change of changes) {
       this.revoked.delete(change.message.sender.operationId);
       try {

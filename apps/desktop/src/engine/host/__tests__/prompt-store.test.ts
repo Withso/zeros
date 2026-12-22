@@ -79,12 +79,13 @@ it("recovers the stopper's priority while an earlier turn is being cancelled", (
 
 it("rolls back the status, prompt and transcript on SQLITE_FULL without dispatching", () => {
   const { db } = fixture();
-  const before = snapshot(db);
   const queue = new HostPromptQueue(new SqlitePromptStore(db), {
     newId: () => id(41), allowed: () => true, publish() {}, interrupted() {},
     start: async () => { launches++; return true; },
   });
   let launches = 0;
+  queue.recover();
+  const before = snapshot(db);
   db.pragma("max_page_count = " + db.pragma("page_count", { simple: true }));
   const large = "x".repeat(99_999);
   expect(() => queue.send({ ...message(1), prompt: large })).toThrow(expect.objectContaining({ code: "SQLITE_FULL" }));
@@ -148,7 +149,7 @@ it.runIf(process.platform === "linux")("survives SIGKILL on both sides of every 
     if (row.snapshot) snapshots.push(row.snapshot);
     else kills.push(row);
   }
-  expect(snapshots).toHaveLength(10);
+  expect(snapshots).toHaveLength(12);
   expect(kills.length).toBeGreaterThanOrEqual(36);
   for (const { index, committed } of kills) {
     const { child, copy } = run(index);

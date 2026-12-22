@@ -8,15 +8,47 @@ type StatusRow = SenderRow & { state: PromptStatus["state"]; turn_id: string | n
 type QueueRow = StatusRow & {
   workspace_id: string; binding_generation: number; repository_id: string; native_workspace_id: string; chat_id: string;
   grant_epoch: number; mode_id: string | null; model_id: string | null; prompt: string; active_turn: string | null;
-  ended: number; paused_account: string | null; paused_controller: string; pause_id: string | null;
+  reason: "stopped" | "away" | null; ended: number; paused_account: string | null; paused_controller: string; pause_id: string | null;
 };
 const senderOf = (row: SenderRow): HostSender => ({
   accountId: row.sender_account, controllerId: row.sender_controller, operationId: row.operation_id,
 });
 const chatWhere = "workspace_id = ? AND binding_generation = ? AND chat_id = ?";
 
+const AWAY_MS = 24 * 60 * 60_000;
+const HEARTBEAT_MS = 5 * 60_000;
+
 export class SqlitePromptStore implements HostPromptStore {
   constructor(private readonly db: Database.Database) {}
+
+  private lastCheck?: number;
+  private lastWrite?: number;
+
+  observe(now: number): boolean {
+    if (this.lastWrite === undefined) {
+      const row = this.db.prepare<[], { at: number }>("SELECT at FROM host_running WHERE singleton = 1").get();
+      this.lastCheck = this.lastWrite = row?.at;
+    }
+    const away = this.lastCheck !== undefined && now - this.lastCheck >= AWAY_MS;
+    if (this.lastWrite === undefined || now - this.lastWrite >= HEARTBEAT_MS || now < this.lastWrite) {
+      withImmediate(this.db, () => {
+        // A crash must not advance the timestamp past an unrecorded pause.
+        if (away) this.db.exec(`
+          INSERT OR IGNORE INTO host_prompt_pauses (workspace_id, binding_generation, chat_id, reason)
+          SELECT DISTINCT workspace_id, binding_generation, chat_id, 'away' FROM host_prompt_queue WHERE turn_id IS NULL
+        `);
+        this.db.prepare(`INSERT INTO host_running (singleton, at) VALUES (1, ?)
+          ON CONFLICT(singleton) DO UPDATE SET at = excluded.at`).run(now);
+      });
+      this.lastWrite = now;
+    }
+    this.lastCheck = now;
+    return away;
+  }
+
+  name(accountId: string): string | null {
+    return this.db.prepare<[string], { name: string }>("SELECT name FROM host_people WHERE account_id = ?").get(accountId)?.name ?? null;
+  }
 
   status(operationId: string): PromptStatus | undefined {
     const row = this.db.prepare<[string], StatusRow>("SELECT * FROM host_prompt_states WHERE operation_id = ?").get(operationId);
@@ -27,7 +59,7 @@ export class SqlitePromptStore implements HostPromptStore {
     const chats = new Map<string, QueueState>();
     const rows = this.db.prepare<[], QueueRow>(`
       SELECT q.*, s.sender_account, s.sender_controller, s.state, s.turn_id AS active_turn,
-             p.paused_account, p.paused_controller, p.operation_id AS pause_id,
+             p.reason, p.paused_account, p.paused_controller, p.operation_id AS pause_id,
              q.turn_id IS NOT NULL AND EXISTS (
                SELECT 1 FROM host_transcript t WHERE t.workspace_id = q.workspace_id AND t.chat_id = q.chat_id
                  AND t.binding_generation = q.binding_generation AND t.turn_id = q.turn_id AND t.kind = 'done'
@@ -49,9 +81,10 @@ export class SqlitePromptStore implements HostPromptStore {
       let chat = chats.get(key);
       if (!chat) {
         chat = { ...identity, waiting: [] };
-        if (row.pause_id) chat.pausedBy = {
+        if (row.reason === "away") chat.pause = { reason: "away" };
+        else if (row.pause_id) chat.pause = { reason: "stopped", by: {
           accountId: row.paused_account, controllerId: row.paused_controller, operationId: row.pause_id,
-        };
+        } };
         chats.set(key, chat);
       }
       // A crash after recording done can leave the queue row. Keep the chat
@@ -114,12 +147,16 @@ export class SqlitePromptStore implements HostPromptStore {
         if (!positions.has(message.sender.operationId))
           insert(message, index === 0 ? Math.min(0, ...positions.values()) - 1 : ++tail, null);
       }
-      const pause = state?.pausedBy;
+      const pause = state?.pause;
       if (!pause) this.db.prepare("DELETE FROM host_prompt_pauses WHERE " + chatWhere).run(...chat);
       else this.db.prepare(`
-        INSERT INTO host_prompt_pauses (workspace_id, binding_generation, chat_id, paused_account, paused_controller, operation_id)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (workspace_id, binding_generation, chat_id) DO NOTHING
-      `).run(...chat, pause.accountId, pause.controllerId, pause.operationId);
+        INSERT INTO host_prompt_pauses (workspace_id, binding_generation, chat_id, reason, paused_account, paused_controller, operation_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workspace_id, binding_generation, chat_id) DO UPDATE SET
+          reason = excluded.reason, paused_account = excluded.paused_account,
+          paused_controller = excluded.paused_controller, operation_id = excluded.operation_id
+        WHERE reason <> excluded.reason OR operation_id IS NOT excluded.operation_id
+      `).run(...chat, pause.reason, ...(pause.reason === "stopped" ?
+        [pause.by.accountId, pause.by.controllerId, pause.by.operationId] : [null, null, null]));
     });
   }
 }
@@ -135,9 +172,10 @@ export class SqliteTranscriptSenders implements HostTranscriptSenders {
     `).run(turnId, seq, sender.operationId, sender.accountId, sender.controllerId);
   }
 
-  get(turnId: string, seq: number): HostSender | null {
-    const row = this.db.prepare<[string, number], SenderRow>(
-      "SELECT * FROM host_transcript_senders WHERE turn_id = ? AND seq = ?").get(turnId, seq);
-    return row ? senderOf(row) : null;
+  get(turnId: string, seq: number) {
+    const row = this.db.prepare<[string, number], SenderRow & { name: string | null }>(`
+      SELECT s.*, p.name FROM host_transcript_senders s LEFT JOIN host_people p ON p.account_id = s.sender_account
+      WHERE turn_id = ? AND seq = ?`).get(turnId, seq);
+    return row ? { ...senderOf(row), name: row.name } : null;
   }
 }

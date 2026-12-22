@@ -588,6 +588,10 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  chatProvider(chatId: string) {
+    return getChat(chatId)?.agentId ?? null;
+  }
+
   chatChoice(chatId: string) {
     return hostChatChoices.get(chatId);
   }

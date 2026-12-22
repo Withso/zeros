@@ -18,7 +18,7 @@ export function writeSequence(db: Database.Database) {
   const transcript = new HostTranscript(db, () => 10, new SqliteTranscriptSenders(db));
   let turn = 40;
   const queue = new HostPromptQueue(store, {
-    newId: () => id(++turn), allowed: () => true, start: async () => true, publish() {}, interrupted() {},
+    now: () => 10, newId: () => id(++turn), allowed: () => true, start: async () => true, publish() {}, interrupted() {},
   });
   const first = message(1), waiting = message(2), last = message(3);
   queue.send(first);
@@ -28,6 +28,7 @@ export function writeSequence(db: Database.Database) {
   queue.finish(first);
   queue.remove(last, last.sender.operationId, last.sender, false);
   queue.resume(waiting);
+  transcript.openTurn({ workspaceId: waiting.workspaceId, chatId: waiting.chatId, bindingGeneration: 2, turnId: id(42) }, "fixture");
   transcript.append({ workspaceId: waiting.workspaceId, chatId: waiting.chatId, bindingGeneration: 2,
     turnId: id(42), kind: "user", text: waiting.prompt, sender: waiting.sender });
   queue.finish(waiting);
@@ -40,6 +41,8 @@ export function snapshot(db: Database.Database) {
     queue: store.load(),
     states: [1, 2, 3].map(n => store.status(id(n))),
     entries: transcript.window({ workspaceId: id(30), chatId: id(31), bindingGeneration: 2 }).entries,
+    running: db.prepare("SELECT at FROM host_running").all(),
+    payers: db.prepare("SELECT * FROM host_turn_payers").all(),
     senders: db.prepare("SELECT count(*) AS n FROM host_transcript_senders").get(),
   };
 }

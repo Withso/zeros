@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemoteChatQueueSchema, RemoteMessageEventSchema, RemoteQueueEventSchema } from "@zeros/protocol/remote-authority";
 import {
   canonicalRemoteOperationInput,
   remoteHostOperationPermission,
@@ -178,6 +179,7 @@ class FakePort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { ...row, folder: `/Users/me/${native}` } as never };
   }
+  chatProvider(chatId: string) { return this.chats.get(chatId)?.agentId ?? null; }
   async startTurn(input: { chatId: string; turnId: string; prompt: string; authorize: () => boolean }) {
     this.calls.push("startTurn");
     await this.beforeStart?.();
@@ -269,7 +271,7 @@ describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
       "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_UNQUEUE", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "agents.list", "agents.signIn", "chats.list", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
+      "agents.list", "agents.signIn", "chats.list", "chats.queue", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
@@ -2592,11 +2594,109 @@ describe("shared host turns", () => {
     expect(host.port.provider.invocations).toBe(0);
   });
 
+  const queueOf = async (host: Awaited<ReturnType<typeof sharedChat>>, principal = me) => {
+    const reply = await host.adapter.read(principal, { principal, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId } });
+    if (!reply.ok) throw new Error(reply.reason);
+    return RemoteChatQueueSchema.parse(reply.result);
+  };
+
+  it("returns the named Stop and bounded queue in order and announces pause and resume", async () => {
+    const host = await sharedChat();
+    host.db.prepare("INSERT INTO host_people VALUES (?, ?)").run(senderId, "First");
+    host.db.prepare("INSERT INTO host_people VALUES (?, ?)").run(ownerId, "Second");
+    const text = "x".repeat(2047) + "😀";
+    const waiting = host.send(other, text);
+    await host.run(waiting);
+    await host.run(host.send(second, "short"));
+    await host.stop(me, host.turnId);
+    const stopped = { reason: "stopped", by: { name: "First", accountId: senderId, controllerId: ME } };
+    const queue = await queueOf(host, other);
+    expect(queue.paused).toEqual(stopped);
+    expect(queue.waiting).toMatchObject([
+      { text: "x".repeat(2047), cut: true, sender: { name: "Second", operationId: waiting.input.operationId } },
+      { text: "short", cut: false, sender: { name: "First", controllerId: second.controllerId } },
+    ]);
+    host.db.prepare("UPDATE host_people SET name = ? WHERE account_id = ?").run("Renamed", ownerId);
+    expect((await queueOf(host)).waiting[0]!.sender.name).toBe("Renamed");
+    await host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, other));
+    const changes = host.events.flatMap(({ event }) => event.kind === "queue" ? [RemoteQueueEventSchema.parse(event).paused] : []);
+    expect(changes).toEqual([stopped, null]);
+    for (const { event } of host.events) if (event.kind === "message") RemoteMessageEventSchema.parse(event);
+    const entry = host.transcript.window({ workspaceId: host.workspaceId, bindingGeneration: 1, chatId: host.chatId }).entries[0];
+    expect(entry).toMatchObject({ sender: { name: "First" } });
+  });
+
+  it("keeps prompts private on an unrelated chat and after loss of workspace access", async () => {
+    const host = await sharedChat();
+    const read = (chatId: string) => host.adapter.read(other, { principal: other, operation: "chats.queue", destination: host.destination, params: { chatId } });
+    expect(await read(randomUUID())).toMatchObject({ ok: false, reason: "invalid-request" });
+    host.accounts.delete(OTHER);
+    expect(await read(host.chatId)).toEqual({ ok: false, reason: "unknown-workspace" });
+  });
+
+  it("records one machine payer per started turn before launch, never for a waiting prompt or steer", async () => {
+    const host = await sharedChat();
+    const rows = () => host.db.prepare("SELECT * FROM host_turn_payers ORDER BY turn_id").all();
+    const payer = { source: "machine", payer_id: null, revision: null, provider: "fixture" };
+    expect(rows()).toEqual([{ turn_id: host.turnId, ...payer }]);
+    await host.steer(second, host.turnId);
+    const queued = host.send(other, "next");
+    await host.run(queued);
+    await host.run(queued);
+    expect(rows()).toHaveLength(1);
+    let countAtStart = 0;
+    host.port.beforeStart = () => { countAtStart = rows().length; };
+    host.finish();
+    await flush();
+    expect(countAtStart).toBe(2);
+    expect(rows()).toContainEqual({ turn_id: host.start.mock.calls[1]![0].turnId, ...payer });
+  });
+
+  it.each(["wake", "restart"])("pauses old messages on %s even if completion arrives before the timer", async mode => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "old"));
+    clock.now += 86_400_000;
+    if (mode === "restart") {
+      host.db.close();
+      const port = new FakePort(event => host.sink.adapter?.onAgentEvent(event));
+      port.workspaces = host.port.workspaces;
+      port.chats = host.port.chats;
+      Object.assign(host, setup(host.grants, { dir: host.dir, port, sink: host.sink }, undefined, host.directory, undefined, true));
+    } else {
+      host.finish();
+    }
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    expect(await queueOf(host)).toMatchObject({ paused: { reason: "away" }, waiting: [{ text: "old" }] });
+    expect(host.events.some(({ event }) => event.kind === "queue" && event.paused?.reason === "away")).toBe(true);
+    const resume = request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, other);
+    expect(await host.adapter.operate(other, resume.input, resume.params)).toMatchObject({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+  });
+
+  it("records activity at most every five minutes and preserves a person's Stop across sleep", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "next"));
+    await host.stop(me, host.turnId);
+    const last = () => host.db.prepare("SELECT at FROM host_running").get();
+    expect(last()).toEqual({ at: NOW });
+    clock.now += 299_999;
+    await host.adapter.expirePending();
+    expect(last()).toEqual({ at: NOW });
+    clock.now++;
+    await host.adapter.expirePending();
+    expect(last()).toEqual({ at: clock.now });
+    clock.now += 86_400_001;
+    await host.adapter.expirePending();
+    expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
+  });
+
   it("records and publishes the authenticated sender for a started prompt", async () => {
     const host = await sharedChat();
     const { workspaceId, chatId, turnId } = host;
     const operationId = host.first.input.operationId;
-    const sender = { accountId: senderId, controllerId: ME, operationId };
+    const sender = { accountId: senderId, controllerId: ME, operationId, name: null };
     expect.soft(host.result).toMatchObject({ result: { state: "started", turnId } });
     expect.soft(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
       kind: "message", workspaceId, chatId, turnId, operationId, sender, text: "first", state: "running",
