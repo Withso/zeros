@@ -9,13 +9,16 @@ import {
   type LocalLink,
   type LocalLinkScheme,
 } from "@zeros/protocol/local-orchestration";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isChannel, schemeForChannel } from "../../engine/runtime";
 import { CHANNEL } from "../config/release-channel";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 
 export type CloudWorkspaceNavigationLink = CloudWorkspaceLink & { chatId?: string };
 export type LocalNotificationLink = LocalLink & { kind: "chat"; source: "notification" };
-export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink | CreateLink;
+/** A paired computer's workspace key or chat id. Only this window makes one: an OS link naming a host stays refused. */
+export type RemoteNavigationLink = { kind: "remote"; destination: string };
+export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink | CreateLink | RemoteNavigationLink;
 
 let scheme: Promise<LocalLinkScheme> | null = null;
 let navigationSubscription: object | null = null;
@@ -57,7 +60,7 @@ export async function onLocalNavigation(
     if (!link) return;
     const ticket = ++revision;
     void resolveLocalLinkScheme().then((expected) => {
-      if (current() && ticket === revision && link.scheme === expected)
+      if (current() && ticket === revision && (link.kind === "remote" || link.scheme === expected))
         handler(link);
     });
   };
@@ -66,7 +69,8 @@ export async function onLocalNavigation(
   };
   const deliverInline = (value: string | NavigationLink) => {
     sawLiveEvent = true;
-    if (typeof value === "string") deliverUrl(value);
+    if (isRemoteDestinationValue(value)) deliver({ kind: "remote", destination: value });
+    else if (typeof value === "string") deliverUrl(value);
     else deliver(value);
   };
   inlineNavigation.add(deliverInline);
