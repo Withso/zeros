@@ -38,6 +38,14 @@ describe("installed Mac engine rehearsal", () => {
     expect(request).toHaveBeenCalledWith("http://127.0.0.1:31501/health", expect.objectContaining({ redirect: "error" }));
   });
 
+  it("asks the app window only for commands its preload permits", () => {
+    const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+    const permitted = /const ALLOWED_COMMANDS = new Set<string>\(\[([\s\S]*?)\]\);/.exec(read("../../apps/desktop/electron/preload.ts"))![1];
+    const asked = [...read("../smoke-installed-engine.mjs").matchAll(/\.invoke\("([a-z_]+)"/g)].map(([, command]) => command);
+    expect(asked).toContain("get_engine_port");
+    expect(asked.filter(command => !permitted.includes(`"${command}"`))).toEqual([]);
+  });
+
   it("rejects another channel, executable or additional URL claims before launch", () => {
     const plist = {
       CFBundleIdentifier: "com.zeros.dev",
