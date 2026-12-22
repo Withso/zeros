@@ -3,7 +3,7 @@ import { posix, win32 } from "node:path";
 export const checklist = [
   "installed", "openCode", "paired", "privateLists", "guessedIds", "secondDevice", "sharing", "ownerOnly",
   "concurrentSend", "stop", "takeover", "permission", "sender", "unshare", "approvedRepository", "offline",
-  "restart", "untrustedAgent", "noProvider", "terminal", "resumed", "removal",
+  "restart", "untrustedAgent", "noProvider", "terminal", "resumed", "removal", "waitingRemoval", "author", "payer", "history", "lateActions",
 ];
 
 export function resultFor(platform, observed, completed, cleaned) {

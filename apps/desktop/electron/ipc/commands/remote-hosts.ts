@@ -1,3 +1,4 @@
+import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
@@ -352,9 +353,20 @@ export const remoteHostsConnect: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.connect(callerOf(event), hostId);
 };
+function githubQuestion(caller: RemoteHostsCaller) {
+  const window = getMainWindow();
+  if (!caller.appWindow || !window || window.webContents.id !== caller.contents) return undefined;
+  const navigation = navigations.get(caller.contents);
+  return githubDialog(window, () => getMainWindow() === window && !window.webContents.isDestroyed() &&
+    !navigating.has(caller.contents) && navigations.get(caller.contents) === navigation &&
+    documents.get(caller.contents) === caller.document);
+}
+
 export const remoteHostsOperate: CommandHandler = (args, event) => {
   const { hostId, operation, destination, params } = parsed(OperateArgs, args);
-  return service.operate(callerOf(event), hostId, operation, destination, params);
+  const caller = callerOf(event);
+  return service.operate(caller, hostId, operation, destination, params,
+    operation === "git.push" || operation === "git.fetch" ? githubQuestion(caller) : undefined);
 };
 export const remoteHostsRead: CommandHandler = (args, event) => {
   const catalog = CatalogArgs.safeParse(args);
@@ -426,7 +438,8 @@ export const remoteHostsUncertainStatus: CommandHandler = (args, event) => {
 };
 export const remoteHostsUncertainRetry: CommandHandler = (args, event) => {
   const { hostId, operationId } = parsed(UncertainArgs, args);
-  return service.retry(callerOf(event), hostId, operationId);
+  const caller = callerOf(event);
+  return service.retry(caller, hostId, operationId, githubQuestion(caller));
 };
 export const remoteHostsUncertainDismiss: CommandHandler = (args, event) => {
   const { hostId, operationId } = parsed(UncertainArgs, args);

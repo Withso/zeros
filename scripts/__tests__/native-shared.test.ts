@@ -25,3 +25,10 @@ it("observes only provider descendants of this host, including a supervised Wind
   expect(providerInTree(rows, 4)).toBe(true);
   expect(providerInTree(rows, 3)).toBe(false);
 });
+
+it("fails the installed journey when only the running member removal was checked", () => {
+  const observed = Object.fromEntries(checklist.filter((key: string) => key !== "waitingRemoval").map((key: string) => [key, true]));
+  expect(resultFor("linux", observed, true, true)).toMatchObject({
+    ok: false, checks: { removal: true, waitingRemoval: false },
+  });
+});
