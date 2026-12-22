@@ -76,6 +76,9 @@ it('bounds search results on the wire and identifies each hit by chat and sequen
   const hit = { chatId: uuid(9), seq: 2, recordedAt: NOW, text: 'match' };
   const result = { workspaceId, bindingGeneration: 1, hits: [hit], incomplete: false, truncated: false };
   expect(RemoteMessageSearchResultSchema.parse(result)).toEqual(result);
+  const sender = { accountId: null, controllerId: uuid(8), operationId: uuid(9), name: null };
+  for (const who of [sender, null]) expect(RemoteMessageSearchResultSchema.safeParse({ ...result, hits: [{ ...hit, sender: who }] }).success).toBe(true);
+  expect(RemoteMessageSearchResultSchema.safeParse({ ...result, hits: [{ ...hit, sender: { ...sender, email: "a@b.c" } }] }).success).toBe(false);
   expect(answersRemoteSearch(result, workspaceId, 1)).toBe(true);
   expect(answersRemoteSearch(result, uuid(10), 1)).toBe(false);
   expect(answersRemoteSearch({ ...result, hits: [hit, hit] }, workspaceId)).toBe(false);
