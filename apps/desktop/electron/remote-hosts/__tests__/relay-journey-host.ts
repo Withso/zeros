@@ -314,12 +314,15 @@ setInterval(() => {}, 1000);
       waiting.throwIfAborted();
       return reply?.status === 401;
     }
+    // By clicks the first pairing decides everything after it: a Worker just deployed answers in one place before another.
+    const everywhere = options.clicks && origin.startsWith("https:");
     async function relayOpens() {
-      for (let answers = 0; answers < 2; ) {
-        answers = await serves() ? answers + 1 : 0;
+      for (let answers = 0; answers < (everywhere ? 3 : 2); ) {
+        const all = await Promise.all(Array.from({ length: everywhere && answers ? 6 : 1 }, serves));
+        answers = all.every(Boolean) ? answers + 1 : 0;
         if (answers === 1) opened = Date.now();
         // A disabled Worker counts every question against its account's day.
-        await pause(answers ? 300 : poll(), waiting);
+        await pause(answers ? (everywhere ? 1500 : 300) : poll(), waiting);
       }
       return opened + window;
     }
