@@ -150,6 +150,11 @@ it("takes a forgotten computer's workspaces out of the window, and every one whe
   deliver({ kind: "hosts", enabled: true, hosts: [] });
   gone();
   await show();
+  deliver({ kind: "access", hostId: HOST, changed: [WS], removed: [HOST] });
+  expect(remoteChats()).toHaveLength(2);
+  deliver({ kind: "access", hostId: HOST, changed: [], removed: [WS] });
+  gone();
+  await show();
   stop();
   gone();
 });

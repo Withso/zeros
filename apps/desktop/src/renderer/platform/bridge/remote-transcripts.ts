@@ -82,8 +82,9 @@ export class RemoteTranscripts {
   }
 
   /** What the window holds of this host may no longer be all of it. */
-  forget(hostId?: string): void {
-    for (const key of this.chats.keys()) if (hostId === undefined || key.startsWith(`remote:${hostId}:`)) this.chats.delete(key);
+  forget(hostId?: string, workspaceId?: string): void {
+    const prefix = hostId === undefined ? "" : `remote:${hostId}:${workspaceId === undefined ? "" : `${workspaceId}:`}`;
+    for (const key of this.chats.keys()) if (key.startsWith(prefix)) this.chats.delete(key);
   }
 
   private async catchUp(host: PanelHost, chatId: string, chat: Chat, drop: () => void): Promise<void> {

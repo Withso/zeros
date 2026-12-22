@@ -123,6 +123,85 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("what a chat's next message runs with", () => {
+  const announced = (revision: number) => async () => ({ ok: true, result: { operations: [["chats.queue", revision], ["AGENT_SET_MODE", 1], ["AGENT_SET_MODEL", 1]]
+    .map(([operation, revision]) => ({ operation, revision, state: "available" })) } });
+  const answers = (operation: string, params: Record<string, unknown> = {}) => operation === "chats.queue"
+    ? { chatId: CHAT, paused: null, waiting: [], ...(params.includeChoice ? { choice: { modeId: null, modelId: null } } : {}) } : hostRead(operation, 1, params);
+  const setup = (revision: number) => {
+    const read = vi.fn(async (_host: string, operation: string, _to?: unknown, params?: Record<string, unknown>) => ({ ok: true, result: answers(operation, params) }));
+    const operate = vi.fn(async (_host: string, _operation: string, _to: unknown, _params: Record<string, unknown>): Promise<Awaited<ReturnType<RemoteHostCommands["operate"]>>> => ({ ok: true }));
+    const prompts = async () => ({ ok: true, result: { prompts: [], failed: [], deviceId: CHAT } });
+    const { instance } = bridge({ commands: commands({ operations: announced(revision), read, operate, prompts }) });
+    return { instance, operate, reads: () => read.mock.calls.filter(([, operation]) => operation === "chats.queue").map(call => call[3]) };
+  };
+
+  it("is asked for only where the host announces it", async () => {
+    const before = setup(1), now = setup(2);
+    for (const { instance } of [before, now]) instance.queues.subscribe(chatKey, () => {});
+    await vi.waitFor(() => expect(now.instance.queues.view(chatKey)?.choice).toEqual({ modeId: null, modelId: null }));
+    await vi.waitFor(() => expect(before.reads()).toEqual([{ chatId: CHAT }]));
+    expect(now.reads()).toEqual([{ chatId: CHAT, includeChoice: true }]);
+    expect(before.instance.queues.view(chatKey)?.choice).toBeUndefined();
+  });
+
+  it("is changed in that workspace, and a refusal keeps its reason", async () => {
+    const { instance, operate } = setup(2);
+    instance.queues.subscribe(chatKey, () => {});
+    await vi.waitFor(() => expect(instance.queues.view(chatKey)?.choice).toBeDefined());
+    const sent = () => operate.mock.calls.map(([host, operation, , params]) => [host, operation, params]);
+    await instance.queues.choose(chatKey, { modeId: "plan" });
+    await instance.queues.choose(chatKey, { modelId: null });
+    expect(sent()).toEqual([[HOST_A, "AGENT_SET_MODE", { chatId: CHAT, modeId: "plan" }], [HOST_A, "AGENT_SET_MODEL", { chatId: CHAT, modelId: null }]]);
+    operate.mockResolvedValueOnce({ ok: false, reason: "failed", error: { code: "agent-choice-invalid", message: "No" }, operationId: CHAT });
+    await expect(instance.queues.choose(chatKey, { modeId: "default" })).rejects.toMatchObject({ reason: "agent-choice-invalid" });
+  });
+});
+
+describe("a workspace whose access changed on a connected computer", () => {
+  const chat = (n: number) => `4444444${n}-4444-4444-8444-444444444444`;
+  const workspace = (workspaceId: string, n: number) => ({
+    ...hostRead("workspace.get", 1) as object, workspaceId, chats: [{ chatId: chat(n), title: null, agentId: null, updatedAt: 1 }],
+  });
+  const snapshot = () => ({
+    order: { bootId: CHAT, sequence: 1 }, workspaces: [workspace(WS, 1), workspace(WS2, 2)], requests: [], transcriptsTruncated: false, workspacesTruncated: false,
+    transcripts: [[WS, 1], [WS2, 2]].map(([workspaceId, n]) => ({ workspaceId, chatId: chat(n as number), entries: WINDOW_ENTRIES, hasOlder: false })),
+  });
+  const prompt = (workspaceId: string, n: number) => ({
+    workspaceId, chatId: chat(n), turnId: CHAT, kind: "permission", requestId: `6666666${n}-6666-4666-8666-666666666666`, resolverEpoch: 1, expiresAt: 9_999, title: "Run",
+  });
+  function shown() {
+    const answers: (() => void)[] = [];
+    const held = commands();
+    const { instance } = bridge({ commands: { ...held, read: vi.fn(async (host: string, operation: string, _to?: unknown, params?: Record<string, unknown>) => {
+      if (operation === "git.diff") await new Promise<void>(resolve => { answers.push(resolve); });
+      return { ok: true, result: hostRead(operation, 1, params) };
+    }) } });
+    instance.apply({ kind: "sync", hostId: HOST_A, stream: CHAT, seq: 0, mode: "resynced", snapshot: snapshot(), requests: [prompt(WS, 1), prompt(WS2, 2)] });
+    return { instance, answers };
+  }
+  const key2 = remoteWorkspaceKey({ hostId: HOST_A, workspaceId: WS2 });
+
+  it.each(["removed", "changed"] as const)("drops what it held of that one and every late answer, and nothing of another (%s)", async how => {
+    const { instance, answers } = shown();
+    const late = instance.diff(remoteKey), other = instance.diff(key2);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    instance.apply({ kind: "access", hostId: HOST_A, changed: [], removed: [], [how]: [WS] });
+    for (const answer of answers) answer();
+    await expect(late).rejects.toMatchObject({ reason: "host-changed" });
+    expect((await other).key).toBe(key2);
+    const content = instance.content(HOST_A)!;
+    expect(Object.keys(content.transcripts)).toEqual([chat(2)]);
+    expect(Object.keys(content.workspaces).sort()).toEqual(how === "removed" ? [WS2] : [WS, WS2]);
+    expect(Object.values(content.prompts).map(ask => ask.workspaceId).sort()).toEqual(how === "removed" ? [WS2] : [WS, WS2]);
+    // The stream goes on, and what is still seen can be read again.
+    const again = instance.diff(remoteKey);
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    answers[2]!();
+    expect((await again).key).toBe(remoteKey);
+  });
+});
+
 describe("the one remote workspace a request names", () => {
   it("is the same in every identity, or the request is refused", () => {
     expect(remoteRequestTarget(getWorkspace)).toMatchObject({ hostId: HOST_A, workspaceId: WS });

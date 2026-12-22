@@ -127,6 +127,8 @@ export type RemoteHostsEvent =
   | { kind: "pairing"; pairingId: string; progress: RemotePairingProgress }
   /** What this device keeps for one chat, after every change of it. */
   | ({ kind: "prompts" } & DevicePromptChat & DevicePromptsView)
+  /** What the window holds of these workspaces is no longer valid. The removed ones can't be seen any more. */
+  | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[] }
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
@@ -868,7 +870,7 @@ export class RemoteHostsService {
             kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
           })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
         },
-        onRemoved: workspaceIds => { if (this.generation === generation) this.deps.notices?.lost(hostId, workspaceIds); },
+        onAccess: ({ changed, removed }) => { if (this.generation === generation) void this.accessMoved(hostId, changed.map(row => row.workspaceId), removed); },
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
         // and before each step of the admission itself: the challenge's answer and the catch-up requests.
         mayDispatch: valid,
@@ -918,6 +920,16 @@ export class RemoteHostsService {
     this.publish();
     void this.prompts.connected(hostId);
     return { ok: true };
+  }
+
+  private async accessMoved(hostId: string, changed: readonly string[], removed: readonly string[]): Promise<void> {
+    if (!changed.length && !removed.length) return;
+    for (const workspaceId of removed) this.opened.delete(`${hostId}/${workspaceId}`);
+    this.deps.notices?.lost(hostId, removed);
+    const { generation } = this;
+    // The window is told nothing while the owner's role is read again, and must still hear this.
+    while (this.suspension && this.generation === generation) await this.suspension.settled;
+    this.emitFrom(generation, { kind: "access", hostId, changed, removed });
   }
 
   /**

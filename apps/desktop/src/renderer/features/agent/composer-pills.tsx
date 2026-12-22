@@ -416,6 +416,7 @@ type NativePermissionToggleProps = {
   /** Receives the cycle action while the toggle is shown, so the composer's
    *  Shift+Tab does exactly what a click does. Returns false when hidden. */
   cycleRef?: MutableRefObject<(() => boolean) | null>;
+  disabled?: boolean;
 };
 
 export const PERMISSION_MODE_CYCLE_SHORTCUT = "⇧Tab";
@@ -437,6 +438,7 @@ function NativePermissionToggle({
   currentModeId,
   onSelectMode,
   cycleRef,
+  disabled,
 }: NativePermissionToggleProps) {
   // Same click-armed contract as EffortPill's labelAnimKey. One key drives the
   // icon and the transient name label, so rapid clicks replay both in lockstep;
@@ -482,7 +484,7 @@ function NativePermissionToggle({
     if (!cycleRef) return;
     const cycle = () => {
       const trigger = triggerRef.current;
-      if (!trigger) return false;
+      if (!trigger || trigger.disabled) return false;
       trigger.click();
       return true;
     };
@@ -576,6 +578,7 @@ function NativePermissionToggle({
         <button
           ref={triggerRef}
           type="button"
+          disabled={disabled}
           onPointerEnter={() => {
             pointerOverTriggerRef.current = true;
           }}
@@ -593,7 +596,7 @@ function NativePermissionToggle({
             onSelectMode(next.modeId);
           }}
           aria-label={`Permission mode: ${current.label}`}
-          className="text-fg2 hover:bg-selected-bg hover:text-fg1 inline-flex h-7 cursor-pointer items-center overflow-hidden rounded-md border-0 px-2 py-0 text-xs font-medium transition-[background-color,color] duration-base ease-out"
+          className="text-fg2 hover:bg-selected-bg hover:text-fg1 inline-flex h-7 cursor-pointer items-center overflow-hidden rounded-md border-0 px-2 py-0 text-xs font-medium transition-[background-color,color] duration-base ease-out disabled:pointer-events-none disabled:opacity-50"
         >
           {/* Icon — drops in gently from the top, but ONLY on a user toggle
               (keyed remount; key 0 = no animation class, same as EffortPill). */}

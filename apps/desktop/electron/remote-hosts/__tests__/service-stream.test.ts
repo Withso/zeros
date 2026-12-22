@@ -154,6 +154,28 @@ describe("alerts for work on another computer", () => {
   });
 });
 
+it("takes a workspace out of the window and refuses its late answers once the person may no longer see it", async () => {
+  const { service, emitted, sent, leave } = await connected({ shared: "enrolled" });
+  const { workspaceId, chatId } = await startTurn(service);
+  const window = workspaceDestination(workspaceId);
+  expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
+  expect(await service.devicePrompts(OWNER, { hostId: HOST, workspaceId, chatId }, { do: "list" })).toMatchObject({ ok: true });
+  const asked = sent.length;
+  const late = service.read(OWNER, HOST, "chats.list", window, {});
+  await until(() => sent.length > asked, "the question");
+  const token = service.suspend()!;
+  await settle(50);
+  await leave();
+  await settle(50);
+  expect(emitted.some(event => event.kind === "access")).toBe(false);
+  service.resume(token);
+  expect(await late).toEqual({ ok: false, reason: "binding-changed" });
+  await until(() => emitted.some(event => event.kind === "access"), "the news");
+  expect(emitted.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [workspaceId] }]);
+  expect(await service.read(OWNER, HOST, "workspace.get", window, {})).toMatchObject({ ok: false });
+  expect(await service.devicePrompts(OWNER, { hostId: HOST, workspaceId, chatId }, { do: "list" })).toMatchObject({ ok: false });
+});
+
 describe("the window's stream of a host's content", () => {
   it.each(["enrolled", "unenrolled"] as const)("applies every shared stream frame and reconnects with a permission open (%s)", async shared => {
     const { service, h, delivered, emitted } = await connected({ shared });

@@ -6,17 +6,26 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { Button, IconButton, Textarea, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { PromptInput, PromptInputSubmit, toast } from "@/renderer/shared/ui/primitives/elements";
-import type { RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+import type { RemoteChatChoice, RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { resolveComposerPlaceholder } from "../agent/composer-placeholder";
+import { PlanModeFrame } from "../agent/composer-pills";
+import type { ChatThread } from "../../state/store";
 import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../agent/composer-shell";
+import { permissionModeShowsFrame } from "../agent/model-catalog";
+import { canSwitchPristineChat } from "../agent/pristine-chat";
 import { QueuedMessagesCard, type QueuedRowAction } from "../agent/queued-messages-card";
 import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORTCUT } from "../agent/stop-turn-shortcut";
+import { useSessionsStore } from "../agent/sessions-store";
 import type { AgentTextMessage } from "../agent/use-agent-session";
 import { RemoteApprovals } from "./remote-approvals";
-import { pausedLabel, PLACEHOLDER, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
+import { currentRemoteMode, RemoteChatControls, useRemoteAgent } from "./remote-chat-controls";
+import { pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
+
+type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
 
 const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
 const NOTHING = () => {};
@@ -38,7 +47,8 @@ function actionsFor({ sender, state, held }: RemoteQueuedMessage): readonly Queu
  * Every message is saved on this device first, so one can be written, changed
  * or taken back without a connection.
  */
-export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surfaceActive: boolean }) {
+export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceActive: boolean }) {
+  const { id: chatId, agentId } = chat;
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
   const queues = bridge?.queues;
   const hostId = parseRemoteScopedId(chatId)?.hostId ?? "";
@@ -82,6 +92,12 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
     return message ? actionsFor(message) : [];
   };
 
+  // The host gives a chat nobody named no title.
+  const started = useSessionsStore(state => !canSwitchPristineChat({ ...chat, title: chat.title || "Untitled" }, state.sessions[chatId])) || messages.length > 0;
+  const agent = useRemoteAgent(surfaceActive && view.choice ? hostId : null, agentId);
+  const choose = useCallback((change: Partial<RemoteChatChoice>) => void queues?.choose(chatId, change)
+    .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
+
   const editable = !editing || messages.some(message => message.operationId === editing.id && message.state === "unsent");
   useEffect(() => {
     if (!editing || editable || busy) return;
@@ -107,7 +123,11 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
     if (!queues || busy || !text.trim()) return;
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     setBusy(true);
-    const saved = await attempt(() => queues.act(chatId, { do: "save", operationId: editing?.id ?? crypto.randomUUID(), text }));
+    const saved = await attempt(() => queues.act(chatId, {
+      do: "save", operationId: editing?.id ?? crypto.randomUUID(), text,
+      // An edited message keeps the mode and model it was written with.
+      ...(!editing && view.choice),
+    }));
     setBusy(false);
     if (!saved) return;
     setText(editing?.draft ?? "");
@@ -136,7 +156,7 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
   const sendAgain = (id: string) => void attempt(async () => {
     const message = failed.find(item => item.operationId === id);
     if (!queues || !message) return;
-    await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text });
+    await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text, ...view.choice });
     await queues.act(chatId, { do: "dismiss", operationId: id });
   });
   const editAgain = (id: string) => {
@@ -161,6 +181,7 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
     owner: () => dock.current?.closest("[data-zeros-root]") ?? null, canStop: () => running.current, stop: () => stopRef.current(),
   }) : undefined, [surfaceActive]);
 
+  const cycle = useRef<(() => boolean) | null>(null);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
     const at = rows.findIndex(message => message.id === selected);
@@ -179,6 +200,7 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
       if (event.key.length === 1) setSelected(null);
       return;
     }
+    if (event.key === "Tab" && event.shiftKey && cycle.current?.()) return take();
     if (event.key === "Escape" && editing) return take(stopEditing);
     if (event.key === "Enter" && plain) return take(() => void submit());
     const { selectionStart, selectionEnd, value } = event.currentTarget;
@@ -186,7 +208,15 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
       take(() => setSelected(rows.at(-1)!.id));
   };
 
+  /** Takes the paste or drop only when it carries files, and says why they stay out. */
+  const refuseFiles = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
+    if (!data?.types.includes("Files")) return;
+    event.preventDefault();
+    if (event.type !== "dragover") toast.info(REMOTE_UNSUPPORTED_MESSAGE);
+  };
+
   const empty = !text.trim();
+  const guarded = !!view.choice && !!agent && permissionModeShowsFrame(agentId, currentRemoteMode(agent, view.choice));
   const sendLabel = editing ? "Save queued message" : "Send message";
   return (
     <TooltipProvider>
@@ -212,7 +242,10 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
           actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected)}
         />
         <RemoteApprovals chatId={chatId} surfaceActive={surfaceActive} />
-        <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS)}>
+        <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, guarded && "border-transparent")}
+          onDragOver={event => refuseFiles(event.nativeEvent, event.dataTransfer)} onDrop={event => refuseFiles(event.nativeEvent, event.dataTransfer)}
+          onPaste={event => refuseFiles(event.nativeEvent, event.clipboardData)}>
+          {guarded && <PlanModeFrame />}
           <PromptInput onSubmit={event => { event.preventDefault(); void submit(); }}>
             {editing && (
               <div className="bg-bg1-raised-hover text-fg1 -mx-2 mb-1 flex min-h-8 items-center justify-between gap-2 rounded-lg pr-1 pl-2 text-xs leading-4.5">
@@ -221,20 +254,28 @@ export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surf
               </div>
             )}
             <Textarea
-              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={PLACEHOLDER} aria-label="Message"
+              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={resolveComposerPlaceholder(started)} aria-label="Message"
               readOnly={busy} onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
             />
-            <div className="flex items-center justify-end gap-1 pt-1">
-              {turnId !== null && (
-                <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
-                  <IconButton type="button" size="compact" label="Stop agent" aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS} disabled={!connected} onClick={stop}>
-                    <Square className="size-3" />
-                  </IconButton>
-                </Tooltip>
+            <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
+              {view.choice && agent && (
+                <RemoteChatControls
+                  agent={agent} choice={view.choice} disabled={!connected} cycleRef={cycle} onChoose={choose}
+                  onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
+                />
               )}
-              <Tooltip label={sendLabel} shortcut="↵">
-                <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" disabled={empty || busy} className={COMPOSER_SEND_CLS} />
-              </Tooltip>
+              <div data-composer-toolbar-actions="" className="ml-auto flex items-center gap-1">
+                {turnId !== null && (
+                  <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
+                    <IconButton type="button" size="compact" label="Stop agent" aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS} disabled={!connected} onClick={stop}>
+                      <Square className="size-3" />
+                    </IconButton>
+                  </Tooltip>
+                )}
+                <Tooltip label={sendLabel} shortcut="↵">
+                  <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" disabled={empty || busy} className={COMPOSER_SEND_CLS} />
+                </Tooltip>
+              </div>
             </div>
           </PromptInput>
         </div>
