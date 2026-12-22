@@ -238,6 +238,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const empty = !text.trim();
   const guarded = !!choice && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   const sendLabel = editing ? "Save queued message" : "Send message";
+  const noAgent = isNew && connected && !!agents && !agent ? noAgentReady(host) : undefined;
   return (
     <TooltipProvider>
       <div ref={dock} data-remote-chat-dock="" className="relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 px-7 pb-4">
@@ -274,7 +275,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
               </div>
             )}
             <Textarea
-              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={isNew && connected && agents && !agent ? noAgentReady(host) : resolveComposerPlaceholder(started)} aria-label="Message"
+              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={resolveComposerPlaceholder(started)} aria-label="Message"
               readOnly={busy} onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
             />
             <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
@@ -297,14 +298,14 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
               )}
               <div data-composer-toolbar-actions="" className="ml-auto flex items-center gap-1">
                 {turnId !== null && (
-                  <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
-                    <IconButton type="button" size="compact" label="Stop agent" aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS} disabled={!connected} onClick={stop}>
+                  <Tooltip label={connected ? "Stop" : NOT_CONNECTED} shortcut={connected ? STOP_TURN_SHORTCUT : undefined}>
+                    <IconButton type="button" size="compact" label="Stop agent" aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS} aria-disabled={!connected || undefined} onClick={connected ? stop : undefined}>
                       <Square className="size-3" />
                     </IconButton>
                   </Tooltip>
                 )}
-                <Tooltip label={sendLabel} shortcut="↵">
-                  <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" disabled={empty || busy || (isNew && connected && !agent)} className={COMPOSER_SEND_CLS} />
+                <Tooltip label={noAgent ?? sendLabel} shortcut={noAgent ? undefined : "↵"}>
+                  <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" aria-disabled={!!noAgent || undefined} disabled={!noAgent && (empty || busy || (isNew && connected && !agent))} className={COMPOSER_SEND_CLS} />
                 </Tooltip>
               </div>
             </div>

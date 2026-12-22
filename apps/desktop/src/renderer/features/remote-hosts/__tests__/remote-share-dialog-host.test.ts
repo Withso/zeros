@@ -10,6 +10,11 @@ import type { RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
 
 const zeros = vi.hoisted(() => ({ listMachines: vi.fn(), listMembers: vi.fn() }));
+const toasts = vi.hoisted(() => vi.fn());
+vi.mock("../../../shared/ui/primitives/elements", async load => {
+  const real = await load<typeof import("../../../shared/ui/primitives/elements")>();
+  return { ...real, toast: Object.assign(() => {}, real.toast, { error: toasts }) };
+});
 const account = vi.hoisted(() => ({ generation: 0 }));
 // Each test signs in anew, so none sees the lists another one read.
 vi.mock("../../team/team-store", async original => ({ ...await original<object>(), getOrganizationStoreGeneration: () => account.generation }));
@@ -35,6 +40,7 @@ const CHANGED = "Who can see this workspace changed. Check it, then try again.";
 type Member = RemoteDirectory["members"][number];
 
 beforeEach(() => {
+  toasts.mockReset();
   vi.resetAllMocks();
   account.generation += 1;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -119,6 +125,7 @@ type Device = Computer["laptop"];
 
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const dialog = () => document.querySelector<HTMLElement>("[role=dialog]")!;
+const said = () => toasts.mock.lastCall?.[0];
 const alert = () => dialog().querySelector("[role=alert]")?.textContent;
 const option = (value: string) => dialog().querySelector<HTMLElement>(`[role=radio][value=${value}]`)!;
 const person = (text: string) => [...dialog().querySelectorAll<HTMLInputElement>("input[type=checkbox]")].find(box => box.closest("label")!.textContent!.includes(text));
@@ -165,7 +172,7 @@ it("refuses what another device of the owner overtook, then saves against what i
   await click(option("shared"));
   await click(person("Priya Nair")!);
   result(await desktop.change("workspace.share", workspaceId, { visibility: "project", accounts: [], expectedRevision: 1 }));
-  await save(() => expect(alert()).toContain(CHANGED));
+  await save(() => expect(said()).toBe(CHANGED));
   expect(closed).not.toHaveBeenCalled();
   expect((await laptop.access(workspaceId)).sharing!.visibility).toBe("project");
   await save(() => expect(closed).toHaveBeenCalledOnce());
@@ -182,15 +189,14 @@ it("offers someone it is shared with no choice", async () => {
   expect(button("Save").hasAttribute("disabled")).toBe(true);
 });
 
-it("takes away the choices of someone who gave the workspace away while it was open", async () => {
+it("closes for someone who gave the workspace away while it was open", async () => {
   const { laptop, desktop, workspaceId, giveAway } = await computer();
   const closed = await open(laptop, workspaceId);
   await click(option("project"));
   result(await desktop.change("workspace.share", workspaceId, { visibility: "project", accounts: [], expectedRevision: 1 }));
   giveAway(workspaceId, PRIYA);
-  await save(() => expect(alert()).toContain("Only the owner of this workspace can change who sees it."));
-  expect(closed).not.toHaveBeenCalled();
-  expect(option("private")).toBeNull();
+  await save(() => expect(said()).toBe("Only the owner of this workspace can change who sees it."));
+  expect(closed).toHaveBeenCalledOnce();
 });
 
 it("shares with nobody who left while it was open", async () => {
@@ -199,7 +205,7 @@ it("shares with nobody who left while it was open", async () => {
   await click(option("shared"));
   await click(person("Priya Nair")!);
   await leave(PRIYA);
-  await save(() => expect(alert()).toContain(CHANGED));
+  await save(() => expect(said()).toBe(CHANGED));
   expect(person("Priya Nair")).toBeUndefined();
   expect(button("Save").hasAttribute("disabled")).toBe(true);
   expect(closed).not.toHaveBeenCalled();
@@ -211,7 +217,7 @@ it("says to connect first while the computer is offline, and changes nothing", a
   const closed = await open(laptop, workspaceId);
   await click(option("project"));
   await laptop.bridge.disconnect(HOST);
-  await save(() => expect(alert()).toContain("Connect to that computer first."));
+  await save(() => expect(said()).toBe("Connect to that computer first."));
   expect(closed).not.toHaveBeenCalled();
   expect((await desktop.access(workspaceId)).sharing!.visibility).toBe("private");
   close();
@@ -227,7 +233,7 @@ it("never says a change failed when only its answer was lost", async () => {
   await click(button("Save"));
   await vi.waitFor(async () => expect((await desktop.access(workspaceId)).sharing!.visibility).toBe("project"));
   await laptop.bridge.disconnect(HOST);
-  await vi.waitFor(async () => { await settle(); expect(alert()).toContain("No answer came back. The change may have been saved."); });
+  await vi.waitFor(async () => { await settle(); expect(said()).toBe("No answer came back. The change may have been saved."); });
   expect(closed).not.toHaveBeenCalled();
 });
 

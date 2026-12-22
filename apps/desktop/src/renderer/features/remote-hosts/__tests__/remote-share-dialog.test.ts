@@ -6,6 +6,11 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 const HOST = "33333333-3333-4333-8333-333333333333", KEY = `remote://${HOST}/44444444-4444-4444-8444-444444444444`;
 const bridge = vi.hoisted(() => ({ sharing: vi.fn(), share: vi.fn() }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => bridge }));
+const toasts = vi.hoisted(() => vi.fn());
+vi.mock("../../../shared/ui/primitives/elements", async load => {
+  const real = await load<typeof import("../../../shared/ui/primitives/elements")>();
+  return { ...real, toast: Object.assign(() => {}, real.toast, { error: toasts }) };
+});
 const members = vi.hoisted(() => ({ known: true }));
 vi.mock("../../settings/machine-people-store", () => ({
   useMachineOrganizations: () => new Map([[HOST, "org"]]),
@@ -80,7 +85,8 @@ it("keeps the owner's choice when sharing changed meanwhile, and saves it next a
   bridge.sharing.mockResolvedValue(access("project", [], 2));
   bridge.share.mockRejectedValueOnce(new RemoteRefusedError("access-changed"));
   await click(button("Save"));
-  expect(dialog().querySelector("[role=alert]")!.textContent).toContain(CHANGED);
+  expect(toasts).toHaveBeenCalledExactlyOnceWith(CHANGED);
+  expect(dialog().querySelector("[role=alert]")).toBeNull();
   expect(onClose).not.toHaveBeenCalled();
   expect(boxes()[0]!.checked).toBe(true);
   await click(button("Save"));
@@ -93,7 +99,7 @@ it("believes the computer, not a lost answer", async () => {
   bridge.share.mockRejectedValue(new RemoteRefusedError("uncertain"));
   await click(button("Save"));
   expect(onClose).not.toHaveBeenCalled();
-  expect(dialog().querySelector("[role=alert]")!.textContent).toContain("That didn’t work. Try again.");
+  expect(toasts).toHaveBeenCalledExactlyOnceWith("That didn’t work. Try again.");
   bridge.sharing.mockResolvedValue(access("project", [], 2));
   await click(button("Save"));
   expect(onClose).toHaveBeenCalledOnce();
