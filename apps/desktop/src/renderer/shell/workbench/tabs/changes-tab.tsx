@@ -1116,7 +1116,7 @@ export function useChangesModel({
           if (file.discardRemote && showPendingChange(e, workspaceId, "Discard")) return;
           const failure = plainGitFailure(e, "Refresh the changes, then try again.", { cloud: isCloudWorkspace(folder) });
           console.warn(`[changes] discard failed: ${failure.detail}`);
-          setError(failure.summary);
+          if (!file.discardRemote) setError(failure.summary);
           toast.error(`Couldn't discard ${pathBaseName(file.path)}`, {
             description: failure.summary,
             details: failure.detail,

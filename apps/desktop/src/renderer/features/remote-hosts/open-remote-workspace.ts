@@ -7,7 +7,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { openShellWorkspace } from "../../shell/shell-tabs-actions";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
-import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject } from "../../state/remote-workspace-catalog";
+import { forgetRemoteProject, openRemoteWorkspaceKeys, publishRemoteProject, setRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import { forgetRemoteWorkspaceRow, publishRemoteWorkspaceRow } from "../../state/use-projects";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
 import { useSessionsStore } from "../agent/sessions-store";
@@ -49,9 +49,10 @@ export async function openRemoteWorkspace(destination: string): Promise<boolean>
       if (!listed()) await bridge.rows.refreshSaved();
       if (moved(bridge, navigationVersion)) return false;
       const row = listed();
-      if (!row?.saved.length) return refuse("Connect to that computer first.");
+      if (!row || (chatId && !row.saved.length)) return refuse("Connect to that computer first.");
       if (chatId && !row.saved.some(chat => chat.key === chatId)) return refuse("That chat or workspace couldn't be found.");
       publish(row, row.saved);
+      setRemoteChatsKnown(key, row.saved.length > 0);
       unconfirmed.add(key);
     } else if (chatId && !useWorkspaceStore.getState().chats.some(chat => chat.id === chatId)) return refuse("That chat or workspace couldn't be found.");
     return show(key, chatId);
@@ -65,6 +66,7 @@ export async function openRemoteWorkspace(destination: string): Promise<boolean>
   if (moved(bridge, navigationVersion)) return false;
   if (chatId && !chats.some(chat => chat.key === chatId)) return refuse("That chat or workspace couldn't be found.");
   publish(row, chats);
+  setRemoteChatsKnown(key, true);
   unconfirmed.delete(key);
   return show(key, chatId);
 }
@@ -110,7 +112,10 @@ export async function confirmRemoteWorkspaces(bridge: RemoteHostBridge): Promise
     unconfirmed.delete(key);
     try {
       const [row, chats] = await Promise.all([bridge.workspace(key), bridge.chats(key)]);
-      if (activeRemoteHostBridge() === bridge && openRemoteWorkspaceKeys().includes(key)) publish(row, chats);
+      if (activeRemoteHostBridge() === bridge && openRemoteWorkspaceKeys().includes(key)) {
+        publish(row, chats);
+        setRemoteChatsKnown(key, true);
+      }
     } catch (error) {
       if (error instanceof RemoteRefusedError && error.reason === "unknown-workspace") forgetRemoteWorkspaces(target => remoteWorkspaceKey(target) !== key);
       else if (openRemoteWorkspaceKeys().includes(key)) unconfirmed.add(key);

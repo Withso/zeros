@@ -23,6 +23,7 @@ import {
   useChatSession,
 } from "../../features/agent/sessions-hooks";
 import { useSessionsStore } from "../../features/agent/sessions-store";
+import { adoptConfirmedModel } from "../../features/agent/session-config-options";
 import { paintTranscriptFromMemory } from "../../features/agent/local-transcript-presentation";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { AgentChat } from "../../features/agent/agent-chat";
@@ -341,9 +342,10 @@ function ChatBody({
   // user-facing change, not on every store update. Includes the extra dirs
   // (Claude /add-dir) so adding/removing one respawns the session (which
   // resumes, so the conversation survives) to apply additionalDirectories.
-  const envKey = chat
-    ? `${chat.model ?? ""}|${chat.effort}|${chat.speed ?? (chat.fast ? "fast" : "off")}|${JSON.stringify(chat.additionalDirectories ?? [])}`
+  const settingsKey = chat
+    ? `|${chat.effort}|${chat.speed ?? (chat.fast ? "fast" : "off")}|${JSON.stringify(chat.additionalDirectories ?? [])}`
     : "";
+  const envKey = chat ? `${chat.model ?? ""}${settingsKey}` : "";
   const envKeyRef = useRef(envKey);
   // Which agent this view has actually bound, and whether a pristine agent
   // switch has already been deferred (pristine-agent-switch.ts owns the rule).
@@ -644,7 +646,10 @@ function ChatBody({
     // Bail before stamping: a change that lands while `chat` is momentarily null
     // must not be recorded as applied and swallowed.
     if (!chat) return;
+    const previousKey = envKeyRef.current;
     envKeyRef.current = envKey;
+    if (previousKey.endsWith(settingsKey) &&
+        adoptConfirmedModel(useSessionsStore.getState, chat, previousKey.slice(0, -settingsKey.length) || null)) return;
     if (agentAppliesConfigLive(agentId)) return;
     void session.ensureSession(agentId, {
       agentName,

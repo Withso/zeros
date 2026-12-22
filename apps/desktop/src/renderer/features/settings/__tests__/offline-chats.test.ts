@@ -28,6 +28,7 @@ async function open(ok = true) {
   const kept = { on: false, count: 0, bytes: 0 }, actions: RemoteHistoryAction[] = [];
   const history = async (action: RemoteHistoryAction) => {
     if (action.do === "state") return { ok: true, result: { ...kept } };
+    if (action.do !== "keep" && action.do !== "clear") return { ok: true, result: {} };
     actions.push(action);
     if (!ok) return { ok: false, reason: "unavailable" };
     if (action.do === "keep") Object.assign(kept, action.on ? { on: true, count: 2, bytes: 4_100_000 } : { on: false, count: 0, bytes: 0 });
@@ -52,18 +53,32 @@ async function open(ok = true) {
   return { parent, control, press, actions, on: () => control().getAttribute("aria-checked") === "true" };
 }
 
-it("is off until pressed, then shows what is kept, and off again deletes it", async () => {
+const answer = (text: string) => [...document.querySelectorAll<HTMLElement>("[role=dialog] button")].find(button => button.textContent === text)!;
+
+it("saves until switched off, asks before that deletes chats, and doesn't ask when there are none", async () => {
   const { parent, control, press, actions, on } = await open();
   expect(on()).toBe(false);
   await press(control());
   await vi.waitFor(() => expect(parent.textContent).toContain("2 chats · 4.1 MB"));
   expect(on()).toBe(true);
+  await press(control());
+  await vi.waitFor(() => expect(document.querySelector("[role=dialog]")!.textContent).toContain("Stop saving chats?This deletes the 2 chats saved on this Mac. The chats on your machines stay."));
+  await press(answer("Cancel"));
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+  expect(on()).toBe(true);
+  await press(control());
+  await vi.waitFor(() => expect(answer("Delete")).toBeDefined());
+  await press(answer("Delete"));
+  await vi.waitFor(() => expect(on()).toBe(false));
+  await press(control());
+  await vi.waitFor(() => expect(parent.textContent).toContain("2 chats · 4.1 MB"));
   await press([...parent.querySelectorAll("button")].find(button => button.textContent === "Clear")!);
   await vi.waitFor(() => expect(parent.textContent).not.toContain("Saved chats"));
   expect(on()).toBe(true);
   await press(control());
   await vi.waitFor(() => expect(on()).toBe(false));
-  expect(actions).toEqual([{ do: "keep", on: true }, { do: "clear" }, { do: "keep", on: false }]);
+  expect(document.querySelector("[role=dialog]")).toBeNull();
+  expect(actions).toEqual([{ do: "keep", on: true }, { do: "keep", on: false }, { do: "keep", on: true }, { do: "clear" }, { do: "keep", on: false }]);
 });
 
 it("names a machine whose organization forbids it", async () => {

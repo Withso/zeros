@@ -2,7 +2,7 @@ import { PendingPanelChange } from "../../platform/bridge/remote-unavailable";
 import { toast } from "../../shared/ui/primitives/elements";
 import { triggerGitRefresh } from "../use-git-refresh-key";
 
-export function showPendingChange(error: unknown, workspaceId: string, action: "Push" | "Discard") {
+export function showPendingChange(error: unknown, workspaceId: string, action: "Push" | "Pull" | "Discard") {
   if (!(error instanceof PendingPanelChange)) return false;
   const show = (dismiss: boolean) => toast.warning(`${action} may have already happened.`, {
     description: dismiss ? "Check the changes before trying again." : "Check its status before trying again.",

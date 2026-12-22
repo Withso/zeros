@@ -10,7 +10,8 @@ import { panelFailure, remoteUnavailableError, remoteUnsupportedError } from "./
 export interface PanelActions extends PanelHost {
   access(): Promise<RemoteWorkspaceAccess>;
   change(operation: string, params: Record<string, unknown>): Promise<unknown>;
-  publication: { project?: string; sha?: string | null };
+  /** The branch's commit on GitHub as last told here. `newer`: GitHub refused a push because this branch lacks one of its commits. */
+  publication: { project?: string; sha?: string | null; newer?: boolean };
   logs: Map<string, ScriptOutput>;
   checkPending(operation: string): Promise<void>;
 }
@@ -58,21 +59,44 @@ async function transfer(host: PanelActions, op: string) {
       await host.checkPending("git.push");
       expectedRemote = (await fetch()).sha;
     }
-    const result = checkoutWriteResults["git.push"].parse(await host.change("git.push", { project, expectedHead, expectedRemote }));
-    if (result.project !== project || result.branch !== branch) throw panelFailure("invalid-response");
-    if (result.state !== "published") throw new Error("The branch wasn’t pushed. Fetch and review its changes first.");
+    const send = async () => {
+      const result = checkoutWriteResults["git.push"].parse(await host.change("git.push", { project, expectedHead, expectedRemote }));
+      if (result.project !== project || result.branch !== branch) throw panelFailure("invalid-response");
+      return result;
+    };
+    let result = await send();
+    // Another device or person pushed since. A conflict pushed nothing, and the host itself proves that this branch contains the commit it named.
+    if (result.state === "conflict" && result.sha !== expectedRemote) {
+      expectedRemote = result.sha;
+      Object.assign(publication, { project, sha: result.sha });
+      result = await send();
+    }
+    if (result.state === "conflict") {
+      Object.assign(publication, { project, sha: result.sha, newer: true });
+      throw new Error("GitHub has newer commits. Pull them first.");
+    }
+    if (result.state === "rejected") throw new Error("GitHub refused this push. Check the branch’s rules on GitHub.");
     if (result.sha !== expectedHead) throw panelFailure("invalid-response");
-    Object.assign(publication, { project, sha: result.sha });
+    Object.assign(publication, { project, sha: result.sha, newer: false });
     return { remoteRef: branch, ahead: 0, behind: 0 };
   }
+  if (pull) await host.checkPending("git.merge");
   const result = await fetch();
   if (!pull) return { summary: result.state === "missing" ? "This branch hasn’t been published." : "Fetched" };
-  if (!result.sha) throw new Error("This branch hasn’t been published.");
-  if (result.sha === expectedHead) return { applied: 0, conflicts: [] };
+  if (!result.sha) {
+    publication.newer = false;
+    throw new Error("This branch hasn’t been published.");
+  }
+  if (result.sha === expectedHead) {
+    publication.newer = false;
+    return { applied: 0, conflicts: [] };
+  }
   const merged = checkoutWriteResults["git.merge"].parse(await host.change("git.merge", {
-    mode: "ff-only", expectedHead, expectedTarget: result.sha,
+    mode: "merge", expectedHead, expectedTarget: result.sha,
   }));
-  if (merged.state !== "merged") throw new Error("Can’t fast-forward this branch. Review its changes first.");
+  if (merged.state !== "merged" && merged.state !== "conflicted") throw new Error("Commit or discard your changes, then pull again.");
+  publication.newer = false;
+  if (merged.state === "conflicted") return { applied: 1, conflicts: merged.conflicts };
   return { applied: merged.sha === expectedHead ? 0 : 1, conflicts: [] };
 }
 

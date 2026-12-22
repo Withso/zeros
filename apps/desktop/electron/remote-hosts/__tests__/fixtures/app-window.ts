@@ -28,9 +28,9 @@ export async function appWindow({ main, preview, lease }: { main: ReturnType<typ
     remote_hosts_open_workspace: args => service.openWorkspace(caller, args.hostId!, args.workspaceId!),
     remote_hosts_prompts: args => { const { action, ...chat } = args; return service.devicePrompts(caller, chat as never, action!); },
     remote_hosts_history: args => {
-      const { do: kind, ...chat } = args as unknown as { do: string; on: boolean; page: never; names: never };
+      const { do: kind, ...chat } = args as unknown as { do: string; on: boolean; hostId: string; workspaces: never; page: never; names: never };
       return kind === "keep" ? service.keepHistory(caller, chat.on) : kind === "clear" ? service.clearHistory(caller) : kind === "state" ? service.historyState(caller)
-        : kind === "list" ? service.savedChats(caller) : kind === "read" ? service.savedHistory(caller, chat as never) : service.saveHistory(caller, chat as never, chat as never, chat.page, chat.names);
+        : kind === "list" ? service.savedChats(caller) : kind === "workspaces" ? service.savedWorkspaces(caller) : kind === "names" ? service.saveWorkspaces(caller, chat.hostId, chat.workspaces) : kind === "read" ? service.savedHistory(caller, chat as never) : service.saveHistory(caller, chat as never, chat as never, chat.page, chat.names);
     },
     remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response),
     remote_hosts_pending: args => service.pending(caller, args.hostId!),

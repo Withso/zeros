@@ -633,12 +633,12 @@ describe("changes through a paired workspace", () => {
     expect(commands.operate).toHaveBeenCalledOnce();
   });
 
-  it("fetches the selected project and pulls only a fast forward of the original head", async () => {
+  it("fetches the selected project and merges its commit into the original head", async () => {
     const { commands } = setup(read, undefined, revisions);
-    commands.operate = vi.fn(async (_, op) => ok(op === "git.fetch" ? { project, branch, sha, state: "fetched" } : { state: "diverged", sha: head }));
-    await expect(bridgeGitPull(runtime, { workspaceId: key })).rejects.toThrow(/fast-forward/);
+    commands.operate = vi.fn(async (_, op) => ok(op === "git.fetch" ? { project, branch, sha, state: "fetched" } : { state: "dirty", sha: head }));
+    await expect(bridgeGitPull(runtime, { workspaceId: key })).rejects.toThrow(/Commit or discard/);
     expect(commands.operate).toHaveBeenLastCalledWith(HOST, "git.merge", { kind: "workspace", ...target },
-      { mode: "ff-only", expectedHead: head, expectedTarget: sha });
+      { mode: "merge", expectedHead: head, expectedTarget: sha });
   });
 
   it("retires a pending pull and its controls when access changes during the fetch", async () => {

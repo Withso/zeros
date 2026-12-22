@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import { cloudWorkspaceKey, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import { lookupChatSender } from "../../platform/chat-senders-lookup";
 import { chatKeyFor, useChatSender } from "../../platform/chat-senders";
@@ -6,6 +7,7 @@ import { useMyUserId } from "../../platform/team-sharing-state";
 import type { OrganizationMember } from "../../platform/team-sharing";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
 import { useOrganizationRoster } from "../../state/organization-roster";
+import { senderLabel } from "../remote-hosts/remote-chat-words";
 
 export interface PromptSender { name: string; avatarUrl: string | null }
 
@@ -20,7 +22,12 @@ export function promptSenderLabel(input: { shared: boolean; sender: string | nul
   return member ? { name: member.name, avatarUrl: member.avatarUrl } : { name: "Former member", avatarUrl: null };
 }
 
-export function usePromptSender(chatId: string | null | undefined, messageId: string | null | undefined, active: boolean): PromptSender | null {
+/** The same on another computer, which names the person itself. Without an account it is only a device, and nobody to name. */
+export function remotePromptSender(sender: RemoteSender | null | undefined, me: string | null): PromptSender | null {
+  return !me || !sender?.accountId || sender.accountId === me ? null : { name: senderLabel({ sender }), avatarUrl: null };
+}
+
+export function usePromptSender(chatId: string | null | undefined, messageId: string | null | undefined, active: boolean, remote?: RemoteSender): PromptSender | null {
   const target = chatId ? parseCloudScopedId(chatId) : null;
   const doc = useCloudFolderSharedDocument(target ? cloudWorkspaceKey(target) : null);
   const sender = useChatSender(doc && target ? chatKeyFor(target, target.id) : null, messageId);
@@ -31,5 +38,5 @@ export function usePromptSender(chatId: string | null | undefined, messageId: st
     [asks, chatId, messageId]);
   const me = useMyUserId();
   const roster = useOrganizationRoster(doc && sender ? target!.organizationId : null, active && !!doc && !!sender);
-  return promptSenderLabel({ shared: !!doc, sender, me, roster });
+  return remote ? remotePromptSender(remote, me) : promptSenderLabel({ shared: !!doc, sender, me, roster });
 }

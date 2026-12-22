@@ -1,4 +1,4 @@
-import { RemoteRunLog } from "../../terminal/remote-run";
+import { RemoteRunLog } from "../../terminal/remote-run-log";
 // Setup, configured Run actions and plain shells appear in the main terminal
 // sidebar; selecting a row opens or focuses that destination's tab, and each
 // tab can dock into the bottom panel. Stable portal hosts move between the two
@@ -1156,14 +1156,14 @@ export function TerminalPanel({
               className={runOverlayWrapperClass(isActive)}
               aria-hidden={!isActive}
             >
-              {runControl.remote?.blocked ? <EmptyState title={action.name} icon={resolveIcon(action.icon)}>{runControl.remote.blocked}</EmptyState> :
-                latest && isActive ? <RemoteRunLog key={latest.operationId} workspaceId={folderKey} actionId={action.id}
-                  operationId={latest.operationId} running={latest.state === "running"} /> : null}
-              {!runControl.remote?.blocked && latest?.state !== "running" && <RunActionOverlay
+              {!runControl.remote?.blocked && latest && isActive && <RemoteRunLog key={latest.operationId} workspaceId={folderKey} actionId={action.id}
+                  operationId={latest.operationId} running={latest.state === "running"} />}
+              {(runControl.remote?.blocked || latest?.state !== "running") && <RunActionOverlay
+                blocked={runControl.remote?.blocked}
                 folderKey={folderKey}
                 action={action}
                 session={session}
-                status={runStatuses[action.id] ?? null}
+                status={runControl.remote?.blocked ? null : runStatuses[action.id] ?? null}
                 runStatusesReady={!!runControl.remote || runStatusesReady}
                 runStatusesFailed={runStatusesFailed}
                 visible={isActive}
@@ -1394,6 +1394,7 @@ export function RunActionOverlay({
   runStatusesFailed,
   visible,
   onStart,
+  blocked,
 }: {
   folderKey: string;
   action: RunAction;
@@ -1403,6 +1404,7 @@ export function RunActionOverlay({
   runStatusesFailed: boolean;
   visible: boolean;
   onStart: () => void;
+  blocked?: string;
 }) {
   const state = status?.state ?? null;
   const running = state === "running";
@@ -1469,10 +1471,11 @@ export function RunActionOverlay({
             icon={resolveIcon(action.icon)}
             title={action.name}
             action={
-              <Tooltip label={action.command}>
+              <Tooltip label={blocked ?? action.command}>
                 <Button
                   variant="secondary"
-                  onClick={onStart}
+                  aria-disabled={blocked ? true : undefined}
+                  onClick={blocked ? undefined : onStart}
                   data-run-action-control
                 >
                   <span

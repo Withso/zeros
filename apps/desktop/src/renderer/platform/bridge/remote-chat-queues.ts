@@ -111,6 +111,12 @@ export class RemoteChatQueues {
     return this.chats.get(chatKey)?.view;
   }
 
+  /** The turn that runs there, also before this device's own messages were read. */
+  turn(chatKey: string): string | null {
+    const chat = this.chats.get(chatKey);
+    return chat ? chat.turnId : this.deps.turn(chatKey);
+  }
+
   async act(chatKey: string, action: RemotePromptAction): Promise<void> {
     this.device(chatKey, await this.deps.prompts(chatKey, action));
   }

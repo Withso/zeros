@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
-export type Sight = "the member's waiting message" | "the pause" | "who sent the running message";
+export type Sight = "the member's waiting message" | "the pause" | "who sent the running message" | "why the push stopped";
 export type Press = "Stop" | "Resume" | "Push";
 export interface Hands {
   /** Finds the workspace in the sidebar, in whichever organization lists it, and opens it. */
@@ -40,10 +40,15 @@ export function handsAt(page: Page, picture?: (name: string) => Promise<unknown>
       await page.locator("[data-remote-chat-dock]").waitFor({ timeout: 20_000 });
     },
     async sees(sight, { name, text }) {
+      await page.waitForTimeout(300);
       await picture?.(sight);
       if (sight === "who sent the running message") {
         await page.locator("[data-checkpoint-id]").getByText(text, { exact: true }).last().waitFor({ timeout: 20_000 });
         return await appears(page.locator("[data-prompt-sender]").filter({ hasText: name }), 3_000);
+      }
+      if (sight === "why the push stopped") {
+        await page.getByText(/Zeros could not check your GitHub access/).first().waitFor({ timeout: 30_000 });
+        return true;
       }
       await card().getByText(text).first().waitFor({ timeout: 20_000 });
       if (sight === "the pause") await card().getByText("Paused by you").waitFor({ timeout: 10_000 });
@@ -51,6 +56,10 @@ export function handsAt(page: Page, picture?: (name: string) => Promise<unknown>
       return true;
     },
     async press(button) {
+      if (button === "Push") {
+        await page.getByText("Changes", { exact: true }).first().click();
+        await picture?.("before Push");
+      }
       const found = page.getByRole("button", { name: BUTTONS[button], ...(typeof BUTTONS[button] === "string" && { exact: true }) }).first();
       if (!await appears(found, 5_000)) return false;
       await found.click();

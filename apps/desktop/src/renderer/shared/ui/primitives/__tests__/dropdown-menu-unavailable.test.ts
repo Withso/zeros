@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../dropdown-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../context-menu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,5 +84,22 @@ describe("unavailable menu rows", () => {
     const { menu } = render([createElement(DropdownMenuItem, { onClick, disabledReason: null }, "Open DevTools")]);
     click(row(menu, "Open DevTools"));
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("does the same in a right-click menu", () => {
+    const onSelect = vi.fn();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(createElement(ContextMenu, null, createElement(ContextMenuTrigger, null, "Workspace"),
+      createElement(ContextMenuContent, null,
+        createElement(ContextMenuItem, { onSelect, disabledReason: "Connect to that computer first." }, "Share…"), createElement(ContextMenuItem, { onSelect }, "Rename")))));
+    act(() => { host!.querySelector("span, [data-state]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!, share = row(menu, "Share…");
+    expect([share.getAttribute("aria-disabled"), menu.textContent]).toEqual(["true", "Share…Rename"]);
+    click(share);
+    expect(onSelect).not.toHaveBeenCalled();
+    click(row(menu, "Rename"));
+    expect(onSelect).toHaveBeenCalledOnce();
   });
 });

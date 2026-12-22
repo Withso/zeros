@@ -2,8 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import type { RemoteRuns } from "../../platform/bridge/remote-panel-scripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { workspaceRunInfo, workspaceRunLog } from "../../platform/git";
-import { runSessionId } from "../../platform/workspace-run-identity";
+import { workspaceRunInfo } from "../../platform/git";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 import { useInternalFeatureActive } from "../../features/settings/internal-features";
 
@@ -31,26 +30,4 @@ export function useRemoteRuns(key: string | null, selected?: string) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [key, enabled, connection, bridge, refresh, selected]);
   return enabled && key && snapshot?.key === key && connection === snapshot.connection ? snapshot : undefined;
-}
-
-export function RemoteRunLog({ workspaceId, actionId, operationId, running }: {
-  workspaceId: string; actionId: string; operationId: string; running: boolean;
-}) {
-  const [text, set] = useState("");
-  useEffect(() => {
-    let cancelled = false, timer: ReturnType<typeof setTimeout>;
-    async function read() {
-      try {
-        const reply = await workspaceRunLog({ workspaceId, sessionId: runSessionId(workspaceId, actionId), actionId, operationId });
-        if (cancelled) return;
-        set((reply.truncated ? "…\n" : "") + reply.log);
-        if (running) timer = setTimeout(read, 1500);
-      } catch (error) {
-        if (!cancelled) set(String(error));
-      }
-    }
-    void read();
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [workspaceId, actionId, operationId, running]);
-  return <pre className="pointer-events-auto absolute inset-0 overflow-auto p-3 font-mono text-xs whitespace-pre-wrap">{text}</pre>;
 }

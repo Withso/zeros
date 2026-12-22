@@ -31,6 +31,7 @@ import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
 import { ownerJourney, type Questions } from "./live-shared-desktop";
+import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
 
 /** The repository's own untyped scripts. */
 const script = <T>(name: string) => import(pathToFileURL(resolve("scripts", name)).href) as Promise<T>;
@@ -124,8 +125,12 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       // A new account has no workspaces yet, so there is no Home to open.
       await win!.getByText("My workspaces").first().waitFor({ timeout: 90_000 });
     },
+    /** By the staff switch in Settings. Main still checks the account's role. */
     async turnOnRemote() {
-      await showMachines(win!);
+      await turnOnRemote(win!);
+      await win!.reload({ waitUntil: "domcontentloaded" });
+      await win!.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
+      await listen();
       await expect.poll(async () => (await hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true);
     },
     attached: (hostId: string, timeout = 60_000) => expect.poll(async () => (await hosts()).hosts, { timeout, interval: 500 })
@@ -345,7 +350,8 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
             await app.launch(true);
           }
           await app.window.locator("[data-app-rail]").waitFor({ timeout: 15 * 60_000 });
-          await app.turnOnRemote();
+          await showMachines(app.window);
+          await expect.poll(async () => (await app.hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true);
           return;
         }
         await app.launch();
@@ -505,7 +511,11 @@ it.runIf(!ownMac && !!bundle && liveShared)("owns a computer two people share, i
   const { app } = fixture, folder = process.env.ZEROS_TEST_HANDOVER!, nothingLanded = await watched(fixture);
   const questions = macQuestions(app, folder);
   step("ready for the shared computer");
-  const { planted, ...result } = await ownerJourney({ events: app.events, invoke: app.invoke }, { handover: folder, waitMs: 60 * 60_000, questions, say: step });
+  const { planted, ...result } = await ownerJourney({ events: app.events, invoke: app.invoke }, {
+    handover: folder, waitMs: 60 * 60_000, questions, say: step,
+    // Beside the handover, not in it: what is handed over is removed, these stay for whoever looks.
+    hands: handsAt(app.window, picturesOf(app.window, `${folder}-pictures`)),
+  });
   console.log(`[live-shared] ${JSON.stringify({ ...result, pressed: questions.pressed })}`);
   await app.quit();
   if (planted) nothingLanded([planted]);

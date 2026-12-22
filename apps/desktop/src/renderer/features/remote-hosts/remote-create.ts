@@ -228,9 +228,11 @@ export class RemoteCreateFlow {
    * and the workspace is already there. A refused workspace is another
    * create, which the person starts anew.
    */
-  again(): Promise<RemoteCreateState> {
+  again(change: Partial<Pick<RemoteCreateInput, "agentId" | "title">> = {}): Promise<RemoteCreateState> {
     return this.exclusive(async () => {
       if (this.state.workspaceId === null || !this.live()) return this.snapshot();
+      // The refused chat never came to be, so the next one may be another agent's.
+      if (this.state.steps.chat.status === "failed") this.state = Object.freeze({ ...this.state, input: Object.freeze({ ...this.state.input, ...change }) });
       this.enter("running");
       for (const name of ["chat", "prompt"] as const) if (this.state.steps[name].status === "failed") this.set(name, { status: "todo" });
       return this.advance();

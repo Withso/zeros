@@ -1,10 +1,13 @@
 import type { AdvertisedModel, AgentSessionConfigOption } from "@zeros/protocol/agent-events";
 import type { AgentErrorMessage, AgentSessionUpdateMessage } from "@zeros/protocol/messages";
+import { accountPresentationGeneration } from "@/renderer/platform/account-presentation-cache";
 import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 import type { RuntimeClient } from "@/renderer/platform/bridge/runtime-client";
+import type { ChatThread } from "@/renderer/state/store";
+import { useWorkspaceStore } from "@/renderer/state/workspace-store";
 import type { SessionsStoreState } from "./sessions-store";
 import type { AgentSessionState } from "./use-agent-session";
-import type { ModelOption } from "./model-catalog";
+import { chatEnvDriftKey, envForChat, type ModelOption } from "./model-catalog";
 
 export type SelectSessionOption = Extract<AgentSessionConfigOption, { type: "select" }>;
 type SessionConfigSnapshot = Pick<AgentSessionState, "configOptions" | "configRevision">;
@@ -124,6 +127,36 @@ export function sessionOptionsBlockSend(slot?: Pick<AgentSessionState, "pendingC
   return Boolean(slot?.pendingConfigOption || slot?.rejectedConfigOption);
 }
 
+/** Whether the Local session already runs the chat's model because its provider
+ *  confirmed it, in this window or another. The session then counts as started
+ *  with that model, so neither the chat view nor the next send restarts it. */
+export function adoptConfirmedModel(
+  getStore: () => Pick<SessionsStoreState, "sessions" | "patchSession">,
+  chat: ChatThread,
+  previousModel: string | null,
+): boolean {
+  const slot = getStore().sessions[chat.id];
+  if (!slot || !chat.model || slot.agentId !== chat.agentId || isCloudWorkspace(slot.cwd) ||
+      sessionComposerOptions(slot.configOptions).modelOption?.currentValue !== chat.model) return false;
+  if (slot.appliedChatEnvKey === chatEnvDriftKey(envForChat({ ...chat, model: previousModel }, slot.initialize))) {
+    getStore().patchSession(chat.id, { appliedChatEnvKey: chatEnvDriftKey(envForChat(chat, slot.initialize)) });
+  }
+  return true;
+}
+
+function saveConfirmedModel(
+  getStore: () => Pick<SessionsStoreState, "sessions" | "patchSession">,
+  chatId: string,
+  agentId: string,
+  model: string,
+): void {
+  const { chats, dispatch } = useWorkspaceStore.getState();
+  const chat = chats.find(candidate => candidate.id === chatId);
+  if (!chat || chat.agentId !== agentId || chat.model === model) return;
+  dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { model } });
+  adoptConfirmedModel(getStore, { ...chat, model }, chat.model);
+}
+
 export async function changeSessionConfigOption(
   bridge: Pick<RuntimeClient, "request"> | null,
   getStore: () => Pick<SessionsStoreState, "sessions" | "patchSession" | "applyBridgeUpdate">,
@@ -153,6 +186,7 @@ export async function changeSessionConfigOption(
     return current?.cwd === slot.cwd && current?.agentId === slot.agentId &&
       (current.executionId ?? current.sessionId) === executionId && current.pendingConfigOption === configId;
   };
+  const account = accountPresentationGeneration();
   getStore().patchSession(chatId, { pendingConfigOption: configId });
   try {
     // The bridge resolves the RPC only by its generated requestId. An option
@@ -179,6 +213,10 @@ export async function changeSessionConfigOption(
     getStore().applyBridgeUpdate({ ...notification, ...{ chatId } });
     if (update.configOptions.find(item => item.id === configId)?.currentValue !== value) {
       throw new Error("The agent rejected the selected value.");
+    }
+    if (typeof value === "string" && account === accountPresentationGeneration() &&
+        sessionComposerOptions(update.configOptions).modelOption?.id === configId) {
+      saveConfirmedModel(getStore, chatId, slot.agentId, value);
     }
     if (getStore().sessions[chatId]?.rejectedConfigOption === configId) {
       getStore().patchSession(chatId, { rejectedConfigOption: undefined });

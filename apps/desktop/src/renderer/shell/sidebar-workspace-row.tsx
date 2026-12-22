@@ -102,6 +102,7 @@ import {
 } from "../shared/ui/primitives/context-menu";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { RemoteShareDialog } from "../features/remote-hosts/remote-share-dialog";
+import { NOT_CONNECTED } from "../features/remote-hosts/remote-chat-words";
 import { WorkspaceContextMenu } from "../shared/ui/workspace-context-menu";
 import { openWorkspaceInNewShellTab } from "./shell-tabs-store";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
@@ -762,7 +763,7 @@ export function SidebarMachineWorkspaceRow({ row, grouped, active, surfaceActive
       <ContextMenu>
         <ContextMenuTrigger asChild>{content}</ContextMenuTrigger>
         <ContextMenuContent className="w-52">
-          <ContextMenuItem disabled={!row.machine.connected} onSelect={() => window.setTimeout(() => setSharing(true), 0)}>
+          <ContextMenuItem disabledReason={row.machine.connected ? null : NOT_CONNECTED} onSelect={() => window.setTimeout(() => setSharing(true), 0)}>
             <Users />
             <span>Share…</span>
           </ContextMenuItem>

@@ -372,7 +372,7 @@ describe("what the window learns about hosts (review 19)", () => {
     const [host] = s.service.hosts(OWNER).hosts;
     const stored = s.c.store.list()[0]!;
     expect(Object.keys(host!).sort()).toEqual([
-      "connected", "grant", "hostId", "hostKeyFingerprint", "lastSeen", "name", "pairing", "reconnects", "repositoryLabels", "sshKeyFingerprint", "state",
+      "connected", "grant", "hostId", "hostKeyFingerprint", "lastSeen", "name", "pairing", "reconnects", "repositoryLabels", "savesHistory", "sshKeyFingerprint", "state",
     ]);
     expect(host).toMatchObject({
       name: SSH.host,

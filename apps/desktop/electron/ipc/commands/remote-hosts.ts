@@ -21,7 +21,7 @@ import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-r
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
-import { SavedNamesSchema, SavedPageSchema } from "../../remote-hosts/workspace-storage";
+import { SAVED_WORKSPACE_LIMIT, SavedNamesSchema, SavedPageSchema, SavedWorkspaceSchema } from "../../remote-hosts/workspace-storage";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
@@ -328,6 +328,8 @@ const HistoryArgs = z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("clear") }),
   z.strictObject({ do: z.literal("state") }),
   z.strictObject({ do: z.literal("list") }),
+  z.strictObject({ do: z.literal("workspaces") }),
+  z.strictObject({ do: z.literal("names"), hostId: uuid, workspaces: z.array(SavedWorkspaceSchema).max(SAVED_WORKSPACE_LIMIT) }),
   z.strictObject({ do: z.literal("read"), ...WorkspaceArgs.shape, chatId: uuid }),
   z.strictObject({
     do: z.literal("save"), ...WorkspaceArgs.shape, chatId: uuid,
@@ -500,6 +502,8 @@ export const remoteHostsHistory: CommandHandler = (args, event) => {
   if (action.do === "keep") return service.keepHistory(caller, action.on);
   if (action.do === "clear") return service.clearHistory(caller);
   if (action.do === "state") return service.historyState(caller);
+  if (action.do === "workspaces") return service.savedWorkspaces(caller);
+  if (action.do === "names") return service.saveWorkspaces(caller, action.hostId, action.workspaces);
   if (action.do === "list") return service.savedChats(caller);
   const { do: kind, hostId, workspaceId, chatId } = action, chat = { hostId, workspaceId, chatId };
   return kind === "read" ? service.savedHistory(caller, chat) : service.saveHistory(caller, chat, action, action.page, action.names);
