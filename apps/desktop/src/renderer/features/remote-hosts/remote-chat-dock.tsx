@@ -12,22 +12,27 @@ import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { resolveComposerPlaceholder } from "../agent/composer-placeholder";
 import { PlanModeFrame } from "../agent/composer-pills";
+import { isNewRemoteChat, useIsNewRemoteChat } from "../../state/remote-new-chats";
 import type { ChatThread } from "../../state/store";
+import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../agent/composer-shell";
 import { permissionModeShowsFrame } from "../agent/model-catalog";
 import { canSwitchPristineChat } from "../agent/pristine-chat";
 import { QueuedMessagesCard, type QueuedRowAction } from "../agent/queued-messages-card";
 import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORTCUT } from "../agent/stop-turn-shortcut";
+import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import { useSessionsStore } from "../agent/sessions-store";
 import type { AgentTextMessage } from "../agent/use-agent-session";
+import { agentForNewChat, createRemoteChat, readyAgents } from "./new-remote-chat";
 import { RemoteApprovals } from "./remote-approvals";
-import { currentRemoteMode, RemoteChatControls, useRemoteAgent } from "./remote-chat-controls";
-import { pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
+import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
+import { noAgentReady, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remotePromptFits } from "./remote-create";
 
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
 
 const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
+const DEFAULTS: RemoteChatChoice = { modeId: null, modelId: null };
 const NOTHING = () => {};
 
 const row = (operationId: string, text: string, state?: RemoteQueuedMessage["state"]): AgentTextMessage => ({
@@ -53,8 +58,9 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const queues = bridge?.queues;
   const hostId = parseRemoteScopedId(chatId)?.hostId ?? "";
   const connected = useSyncExternalStore(onRemoteRouterChange, () => bridge?.connected(chatId) ?? false, () => false);
+  const isNew = useIsNewRemoteChat(chatId);
   const live = useSyncExternalStore(
-    useCallback(listener => surfaceActive && queues ? queues.subscribe(chatId, listener) : NOTHING, [chatId, queues, surfaceActive]),
+    useCallback(listener => surfaceActive && queues && !isNew ? queues.subscribe(chatId, listener) : NOTHING, [chatId, isNew, queues, surfaceActive]),
     () => queues?.view(chatId), () => undefined,
   );
   // While this chat is hidden nothing is read. It comes back as it was left.
@@ -94,7 +100,12 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
 
   // The host gives a chat nobody named no title.
   const started = useSessionsStore(state => !canSwitchPristineChat({ ...chat, title: chat.title || "Untitled" }, state.sessions[chatId])) || messages.length > 0;
-  const agent = useRemoteAgent(surfaceActive && view.choice ? hostId : null, agentId);
+  const dispatch = useWorkspaceDispatch(), sessions = useOptionalAgentSessions();
+  const agents = useRemoteAgents(surfaceActive && (isNew || view.choice) ? hostId : null);
+  const ready = useMemo(() => readyAgents(agents), [agents]);
+  const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
+  const [firstChoice, setFirstChoice] = useState(DEFAULTS);
+  const choice = isNew ? firstChoice : view.choice;
   const choose = useCallback((change: Partial<RemoteChatChoice>) => void queues?.choose(chatId, change)
     .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
 
@@ -122,12 +133,21 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const submit = async () => {
     if (!queues || busy || !text.trim()) return;
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
+    if (isNew && !connected) return void toast.error(NOT_CONNECTED);
+    if (isNew && !agent) return;
     setBusy(true);
-    const saved = await attempt(() => queues.act(chatId, {
-      do: "save", operationId: editing?.id ?? crypto.randomUUID(), text,
-      // An edited message keeps the mode and model it was written with.
-      ...(!editing && view.choice),
-    }));
+    const saved = await attempt(async () => {
+      if (agent && isNewRemoteChat(chatId)) {
+        dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: agent.provider } });
+        await createRemoteChat(chatId, agent.provider, firstChoice);
+        void sessions?.hydrateChat(chatId).catch(NOTHING);
+      }
+      await queues.act(chatId, {
+        do: "save", operationId: editing?.id ?? crypto.randomUUID(), text,
+        // An edited message keeps the mode and model it was written with.
+        ...(!editing && choice),
+      });
+    });
     setBusy(false);
     if (!saved) return;
     setText(editing?.draft ?? "");
@@ -216,7 +236,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   };
 
   const empty = !text.trim();
-  const guarded = !!view.choice && !!agent && permissionModeShowsFrame(agentId, currentRemoteMode(agent, view.choice));
+  const guarded = !!choice && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   const sendLabel = editing ? "Save queued message" : "Send message";
   return (
     <TooltipProvider>
@@ -254,13 +274,24 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
               </div>
             )}
             <Textarea
-              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={resolveComposerPlaceholder(started)} aria-label="Message"
+              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={isNew && connected && agents && !agent ? noAgentReady(host) : resolveComposerPlaceholder(started)} aria-label="Message"
               readOnly={busy} onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
             />
             <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
-              {view.choice && agent && (
+              {isNew && agent && (
+                <RemoteAgentPill
+                  agents={ready} agent={agent} disabled={!connected || busy} onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
+                  onChoose={provider => {
+                    dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: provider } });
+                    // Another agent has other modes and models.
+                    if (provider !== agent.provider) setFirstChoice(DEFAULTS);
+                  }}
+                />
+              )}
+              {choice && agent && (
                 <RemoteChatControls
-                  agent={agent} choice={view.choice} disabled={!connected} cycleRef={cycle} onChoose={choose}
+                  agent={agent} choice={choice} disabled={!connected || (isNew && busy)} cycleRef={cycle}
+                  onChoose={isNew ? change => setFirstChoice(value => ({ ...value, ...change })) : choose}
                   onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
                 />
               )}
@@ -273,7 +304,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
                   </Tooltip>
                 )}
                 <Tooltip label={sendLabel} shortcut="↵">
-                  <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" disabled={empty || busy} className={COMPOSER_SEND_CLS} />
+                  <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" disabled={empty || busy || (isNew && connected && !agent)} className={COMPOSER_SEND_CLS} />
                 </Tooltip>
               </div>
             </div>

@@ -9,6 +9,8 @@ export function pausedLabel({ paused, pausedHere }: Pick<RemoteQueueView, "pause
   return `Paused by ${pausedHere ? "you" : paused.by.name ?? "another device"}`;
 }
 
+export const noAgentReady = (host: string) => `No agent is ready on ${host}`;
+
 export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => sender ? sender.name ?? "Another device" : "You";
 
 /** Why this device's messages are still here. */
@@ -36,5 +38,6 @@ const REFUSALS: Record<string, string> = {
   uncertain: "No answer came back. The message may have been sent.",
 };
 
+export const NOT_CONNECTED = "Connect to that computer first.";
 export const TOO_LONG = "That message is too long to send to another computer.";
 export const DEFAULT_MODEL = "Default model";
