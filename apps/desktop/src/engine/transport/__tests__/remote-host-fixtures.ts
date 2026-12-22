@@ -21,6 +21,7 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
+import { promptStore, transcriptSenders } from "../../host/__tests__/prompt-store";
 import { HostTranscript } from "../../host/transcript";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
@@ -301,6 +302,7 @@ export async function startHarness(
   dir: string,
   options: {
     access?: import("../../host/workspace-access").HostAccessDirectory;
+    sharedTurns?: boolean;
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
@@ -334,11 +336,13 @@ export async function startHarness(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
-    transcript: new HostTranscript(db, now),
+    transcript: new HostTranscript(db, now, options.sharedTurns ? transcriptSenders(db) : undefined),
+    promptStore: options.sharedTurns ? promptStore(db) : undefined,
     ...(options.access ? { access: options.access } : {}),
     ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);
+  adapter.recoverPrompts();
   const transport = sink.transport = new RemoteHostTransport({
     hostId, profileId: PROFILE, bootId, runtimeDir,
     authority: controllerAuthority(controllers), adapter,
