@@ -117,6 +117,52 @@ describe("workspace client compatibility", () => {
   });
 });
 
+describe("reads and changes by operation", () => {
+  const change = { operation: "git.commit", params: { message: "m" } };
+  const full: typeof session = { ...session, capabilities: ["operate", "status"] };
+  const operate = { ...frame, method: "operate", operationId, ...change };
+  const read = { ...frame, method: "read", operation: "git.log", params: {} };
+  const status = { ...frame, method: "status", operationId, change };
+
+  it("is never sent to or taken from a session that did not negotiate it", () => {
+    for (const request of [operate, read, status]) {
+      expect(checkWorkspaceRequest(full, request, 1).ok).toBe(true);
+      expect(checkWorkspaceRequest({ ...session, capabilities: ["prompt", "status"] }, request, 1)).toEqual(error("unsupported"));
+    }
+    const offer = { ...hello, capabilities: ["operate"] };
+    expect(negotiateWorkspaceSession(offer, remote, ["operate", "status"])).toMatchObject({ value: { capabilities: [] } });
+  });
+
+  it("refuses params that are not one plain JSON object, and keeps every key of one that is", () => {
+    for (const params of [null, [], "x", { at: new Date(0) }, { n: Number.NaN }, { x: undefined }, { text: "x".repeat(4 * 1024 * 1024) }])
+      expect(WorkspaceRequestSchema.safeParse({ ...operate, params }).success).toBe(false);
+    const params = JSON.parse('{"__proto__":{"a":1},"b":2}') as object;
+    const parsed = WorkspaceRequestSchema.parse({ ...operate, params });
+    expect(parsed.method === "operate" && JSON.stringify(parsed.params)).toBe(JSON.stringify(params));
+  });
+
+  it("ties an answer to its request, and reads an outcome only from a finished change", () => {
+    const answer = (result: object) => acceptWorkspaceReply(full, operate, { ...frame, result });
+    const done = { method: "operate", operationId, state: "succeeded", outcome: { result: { sha: "a" } } };
+    const failed = { ...done, state: "failed", outcome: { error: { code: "head-changed", message: "Moved." } } };
+    for (const result of [done, failed, { ...done, state: "unknown", outcome: undefined }]) expect(answer(result).ok).toBe(true);
+    for (const result of [{ ...done, state: "accepted" }, { ...failed, state: "succeeded" }, { method: "read", operation: "git.commit", value: 1 },
+      { ...done, local: true }]) expect(answer(result)).toEqual(error("invalid-frame"));
+    expect(answer({ ...done, operationId: uuid(77) })).toEqual(error("stale-request"));
+    expect(acceptWorkspaceReply(full, status, { ...frame, result: { ...done, method: "status" } }).ok).toBe(true);
+    expect(acceptWorkspaceReply(full, { ...frame, method: "status", operationId }, { ...frame, result: { ...done, method: "status" } })).toEqual(error("invalid-frame"));
+    expect(acceptWorkspaceReply(full, read, { ...frame, result: { method: "read", operation: "git.status", value: 1 } })).toEqual(error("invalid-frame"));
+  });
+
+  it("says why an operation is unsupported, only for the one that was asked", () => {
+    const unsupported = { operation: "git.commit", reason: "not-set-up", detail: "git-lfs" };
+    const reply = { ...frame, result: { method: "unsupported", ...unsupported } };
+    expect(acceptWorkspaceReply(full, operate, reply)).toEqual({ ...error("unsupported"), unsupported });
+    expect(acceptWorkspaceReply(full, read, reply)).toEqual(error("invalid-frame"));
+    expect(acceptWorkspaceReply(full, status, reply)).toEqual(error("invalid-frame"));
+  });
+});
+
 describe("bounded client operations", () => {
   it("checks history window size, method and correlation even on errors", () => {
     const req = { ...frame, method: "history", limit: 1 };

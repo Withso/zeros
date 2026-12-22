@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
 // Older controllers reject binary replies above 512 KiB. Larger reads require an explicit limit.
@@ -24,13 +25,7 @@ const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const utf8 = z.string().max(MAX_TEXT_BYTES).refine(value =>
   !value.includes("\0") && new TextEncoder().encode(value).byteLength <= MAX_TEXT_BYTES && !/[\uD800-\uDFFF]/u.test(value));
 
-// One spelling for an index path on every host. No alternate streams,
-// Windows device names, directory selectors, metadata or abbreviated aliases.
-export const checkoutPath = z.string().min(1).max(2048).refine(value =>
-  !/[\uD800-\uDFFF]/u.test(value) && !/[\\:]/.test(value) && !Array.from(value).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) &&
-  value.split("/").every(part => part && !/[. ]$/.test(part) &&
-    !/^(?:\.git|\.zeros|git~[0-9]+)$/i.test(part) &&
-    !/^(?:aux|nul|con|prn|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part)));
+export const checkoutPath = RemoteCheckoutPathSchema;
 const paths = z.array(checkoutPath).min(1).max(50).refine(list =>
   new Set(list).size === list.length && list.join("").length <= 8192);
 const indexPaths = z.strictObject({ paths });
