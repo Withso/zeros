@@ -363,6 +363,48 @@ describe("encrypted history", () => {
     expect(await open().cache.read({ ...remote, chatId: "chat33" })).toEqual(page);
   });
 
+  it("clears everything saved from one host, whatever access it was saved under, even with a locked keychain", async () => {
+    const { cache, queue, sealing, open, files } = fixture();
+    const others = [{ ...remote, hostId: randomUUID() }, { ...remote, accountId: "other" },
+      { ...identity, placement: "cloud", owner: "organization" } as const];
+    const saved = [remote, { ...remote, accessRevision: "v2" }, { ...remote, grantEpoch: 2, pairingId: randomUUID() },
+      { ...remote, workspaceId: randomUUID() }, { ...remote, chatId: "second" }];
+    for (const scope of [...saved, ...others]) await cache.store(scope, page);
+    await queue.putUnsent(remote, draft);
+    copyFileSync(files().find(name => name.includes("history"))!, join(files()[0]!, "..", "unrelated"));
+    sealing.setAvailable(false);
+    open().cache.clear({ accountId: remote.accountId, hostId: remote.hostId });
+    sealing.setAvailable(true);
+    for (const scope of saved) expect(await cache.read(scope)).toBeNull();
+    for (const scope of others) expect(await cache.read(scope)).toEqual(page);
+    expect(await queue.list(remote)).toHaveLength(1);
+    expect(files().filter(name => name.endsWith("unrelated"))).toHaveLength(1);
+  });
+
+  it("clears one workspace or one chat of a host and nothing beside it", async () => {
+    const { cache } = fixture();
+    const chat = { ...remote, chatId: "second" }, elsewhere = { ...remote, workspaceId: randomUUID() };
+    const { accountId, hostId, workspaceId, chatId } = remote;
+    for (const scope of [remote, chat, elsewhere]) await cache.store(scope, page);
+    cache.clear({ accountId, hostId, workspaceId, chatId });
+    expect(await cache.read(remote)).toBeNull();
+    expect(await cache.read(chat)).toEqual(page);
+    cache.clear({ accountId, hostId, workspaceId });
+    expect(await cache.read(chat)).toBeNull();
+    expect(await cache.read(elsewhere)).toEqual(page);
+  });
+
+  it("blocks a page still being sealed when its host is cleared", async () => {
+    const { cache, open, sealing, files } = fixture();
+    const wait = gate(), encrypt = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await wait.pause(); return encrypt(text); });
+    const saving = cache.store(remote, page);
+    await wait.ready;
+    try { open().cache.clear({ accountId: remote.accountId, hostId: remote.hostId }); } finally { wait.release(); }
+    await saving;
+    expect(files()).toEqual([]);
+  });
+
   it("discards a late decrypted page after purge and blocks a late first save", async () => {
     const { open, cache, sealing } = fixture();
     await cache.store(remote, page);

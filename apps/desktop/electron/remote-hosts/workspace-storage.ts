@@ -13,7 +13,7 @@ import {
 } from "./controller-identity";
 
 const HISTORY_LIMIT = 32;
-const historyName = /^workspace-history-[a-f0-9]{64}\.sealed$/;
+const historyName = /^workspace-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
 const STATE_ROOM = 256;
 /** Tells the person what to do without repeating what was being saved. */
@@ -120,6 +120,31 @@ async function serialize<T>(file: string, operation: () => Promise<T>) {
   }
 }
 
+/** What lost access takes away: everything of an account, or of one host, workspace or chat of it. */
+export type HistoryOwner = { accountId: string | null } & (
+  { hostId?: undefined } | { hostId: string; workspaceId?: undefined } | { hostId: string; workspaceId: string; chatId?: string });
+
+/** Leads a saved page's file name with its owners, so clearing them needs neither the keychain nor an index. */
+function historyPrefix(root: string, owner: HistoryOwner): string {
+  const { accountId, hostId, workspaceId, chatId } = { workspaceId: undefined, chatId: undefined, ...owner };
+  let prefix = "workspace-history-";
+  const parts = ["zeros.workspace.v1", root, "history"] as (string | null)[];
+  for (const part of [accountId, hostId, workspaceId, chatId]) {
+    if (part === undefined) break;
+    parts.push(part);
+    prefix += createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 12) + "-";
+  }
+  return prefix;
+}
+
+/** The place that keeps a scope's workspace: a computer, a Cloud owner or this app's profile. */
+const placeOf = (scope: WorkspaceScope) =>
+  scope.placement === "remote" ? scope.hostId : scope.placement === "cloud" ? scope.ownerId : scope.profileId;
+
+export interface StoredHistoryCache extends WorkspaceHistoryCache {
+  clear(owner: HistoryOwner): void;
+}
+
 type StoredPrompt = Omit<Row, "target"> & { held?: PromptHold };
 
 /** Host receipt knowledge survives a controller restart and can only advance. */
@@ -139,7 +164,7 @@ export interface StoredPromptQueue extends RemotePromptQueue {
 
 export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): {
   queue: StoredPromptQueue;
-  cache: WorkspaceHistoryCache;
+  cache: StoredHistoryCache;
 } {
   const root = realpathSync(ensurePrivateDirectory(dir));
   const initial = lstatSync(root, { bigint: true });
@@ -148,7 +173,10 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
     if (kind !== "history" && scope.placement !== "remote") throw unavailable();
     const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
     const key = createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", root, kind, owner])).digest("hex");
-    const file = path.join(root, `workspace-${kind}-${key}.sealed`);
+    const { accountId, workspaceId, chatId } = scope;
+    const name = kind === "history"
+      ? historyPrefix(root, { accountId, hostId: placeOf(scope), workspaceId, chatId }) + key.slice(0, 32) : `workspace-${kind}-${key}`;
+    const file = path.join(root, `${name}.sealed`);
     function verify() {
       const stat = lstatSync(root, { bigint: true });
       if (stat.dev !== initial.dev || stat.ino !== initial.ino || stat.uid !== initial.uid ||
@@ -319,7 +347,13 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing): 
 
   // Only explicitly stored history is cached. Purge needs no Keychain and
   // invalidates even a first write still waiting for encryption.
-  const cache: WorkspaceHistoryCache = {
+  const cache: StoredHistoryCache = {
+    clear: owner => {
+      const prefix = historyPrefix(root, owner);
+      changeHistory(() => {
+        for (const name of readdirSync(root)) if (name.startsWith(prefix)) remove(path.join(root, name));
+      });
+    },
     read: scope => protect(async () => {
       const entry = record(scope, "history");
       const value = readPrivateFile(entry.file);

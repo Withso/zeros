@@ -11,6 +11,7 @@ export function controllerResources(userData: string, account: string, sealing: 
   const profile = accountControllerProfile(userData, account);
   return {
     promptQueue: () => createWorkspaceStorage(profile.root, sealing).queue,
+    clearHistory: hostId => createWorkspaceStorage(profile.root, sealing).cache.clear({ accountId: account, hostId }),
     account, profile, store: new PairedHostStore(profile.hosts), keys: sealedPairingKeys(profile, sealing),
     notices: new UncertainSendStore(profile.uncertain, sealing),
     openLocal: openLocalHost,

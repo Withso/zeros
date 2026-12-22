@@ -5,7 +5,9 @@
 
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { acquireExclusiveLock } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { createWorkspaceStorage } from "../workspace-storage";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
@@ -825,6 +827,38 @@ describe("account-bound queued delivery", () => {
     expect(await queue.list(changed)).toEqual([]);
     const said = h.db.prepare("SELECT body FROM host_transcript WHERE chat_id = ? AND kind = 'user'").all(scope.chatId);
     expect(said.map(row => (row as { body: string }).body).sort()).toEqual([next.text, draft.text].sort());
+  });
+
+  it.each(["forgotten", "revoked"] as const)("clears a %s host's saved history and keeps its unsent prompts", async how => {
+    const { h, c, session, scope, draft, queue } = await queued();
+    const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    const other = { ...scope, hostId: randomUUID() };
+    const page = { method: "history" as const, messages: [{ id: "m1", role: "agent" as const, text: "answer" }], before: null };
+    for (const target of [scope, { ...scope, accessRevision: "r2" }, other]) await cache.store(target, page);
+    await queue.putUnsent(scope, draft);
+    if (how === "revoked") {
+      h.controllers.revoke(scope.deviceId);
+      await session.ended;
+    } else c.controller.forget(HOST);
+    await until(() => (c.controller.status(HOST).reading?.state ?? "") === (how === "revoked" ? "access-revoked" : "not-set-up"), "the lost access");
+    expect(await cache.read(scope)).toBeNull();
+    expect(await cache.read({ ...scope, accessRevision: "r2" })).toBeNull();
+    expect(await cache.read(other)).toEqual(page);
+    expect(await queue.list(scope)).toEqual([{ ...draft, state: "unsent" }]);
+  });
+
+  it("clears again on the next pairing change when saved history could not be cleared", async () => {
+    const { c, scope } = await queued();
+    const { cache } = createWorkspaceStorage(c.profile.root, c.sealing);
+    await cache.store(scope, { method: "history", messages: [], before: null });
+    const lock = acquireExclusiveLock({
+      file: join(c.profile.root, "workspace-history.lock"), record: { kind: "zeros.workspace.storage.v1" }, classify: () => "live",
+    });
+    c.controller.forget(HOST);
+    expect(await cache.read(scope)).not.toBeNull();
+    lock();
+    c.controller.abandonPairing("none");
+    expect(await cache.read(scope)).toBeNull();
   });
 
   it("delivers a full host prompt without cutting a multibyte character", async () => {

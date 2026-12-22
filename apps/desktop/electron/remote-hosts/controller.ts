@@ -143,6 +143,8 @@ export interface RemoteControllerDeps {
   /** Sealed notices of sends that may have run. */
   notices: UncertainSendStore;
   promptQueue?: () => StoredPromptQueue;
+  /** Removes this account's saved chat history from one host. */
+  clearHistory?: (hostId: string) => void;
   open: OpenCarrier;
   openLocal?: (profileId: string) => AdmittedChannel | null;
   discoverLocalProfile?: () => string | null;
@@ -701,6 +703,8 @@ export class RemoteHostController {
   private readonly settledNotices = new Set<string>();
   /** Ended pairings whose pin or key could not be removed yet: retried on the next pairing change. */
   private readonly leftovers = new Set<string>();
+  /** Hosts whose saved history could not be cleared yet: retried with {@link leftovers}. */
+  private readonly unclearedHistory = new Set<string>();
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.now = deps.now ?? Date.now;
@@ -986,6 +990,22 @@ export class RemoteHostController {
 
   private retryLeftovers(): void {
     for (const alias of [...this.leftovers]) this.removePairingFiles(alias);
+    for (const hostId of [...this.unclearedHistory]) this.clearHistory(hostId);
+  }
+
+  private clearHistory(hostId: string): void {
+    try {
+      this.deps.clearHistory?.(hostId);
+      this.unclearedHistory.delete(hostId);
+    } catch {
+      this.unclearedHistory.add(hostId);
+    }
+  }
+
+  /** Every way a host reports lost access ends here, so none leaves its saved history behind. */
+  private setReading(hostId: string, reading: RemoteHostStateReading): void {
+    this.readings.set(hostId, reading);
+    if (reading.state === "access-revoked") this.clearHistory(hostId);
   }
 
   /** Resolves with the owner's answer, "expired" at the pairing's deadline, or "aborted". */
@@ -1282,6 +1302,7 @@ export class RemoteHostController {
       removed = record;
     }
     if (removed) this.removePairingFiles(removed.pairingAlias);
+    this.clearHistory(hostId);
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
@@ -1346,7 +1367,7 @@ export class RemoteHostController {
   private settle(hostId: string, reading: RemoteHostStateReading, generation: number): ConnectOutcome {
     if (generation !== this.generationOf(hostId)) return { ok: false, reading: FORGOTTEN };
     const settled = this.held(hostId, reading);
-    this.readings.set(hostId, settled);
+    this.setReading(hostId, settled);
     return { ok: false, reading: settled };
   }
 
@@ -1505,7 +1526,7 @@ export class RemoteHostController {
         // A session that is no longer this host's current one never writes its state over a newer one's.
         if (this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
-        if (current()) this.readings.set(hostId, this.held(hostId, reading));
+        if (current()) this.setReading(hostId, this.held(hostId, reading));
       });
       try {
         session.goLive();
