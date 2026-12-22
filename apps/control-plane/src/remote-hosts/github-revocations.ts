@@ -19,14 +19,14 @@ export class GithubRevocations {
   constructor(private readonly pool: pg.Pool, private readonly keys: CloudAgentCredentialKeys,
     private readonly revoke: (token: string) => Promise<boolean>) {}
 
-  async keep(claim: Buffer, token: string, deadline: number) {
+  async keep(claim: Buffer, token: string, deadline: number, expiresAt: number) {
     const bytes = Buffer.from(token);
     const version = this.keys.currentKeyVersion;
     try {
       const sealed = withKey(this.keys, version, key => sealCredentialBytes(bytes, claim, key));
       await withSystemTx(this.pool, async tx => {
-        const saved = await tx.query(`INSERT INTO remote_github_revocations (claim,ciphertext,nonce,auth_tag,key_version,revoke_at)
-          VALUES ($1,$2,$3,$4,$5,$6)`, [claim, sealed.ciphertext, sealed.nonce, sealed.authTag, version, new Date(deadline)]);
+        const saved = await tx.query(`INSERT INTO remote_github_revocations (claim,ciphertext,nonce,auth_tag,key_version,revoke_at,expires_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`, [claim, sealed.ciphertext, sealed.nonce, sealed.authTag, version, new Date(deadline), new Date(expiresAt)]);
         if (saved.rowCount !== 1) throw new Error("Cannot schedule revocation");
       });
     } finally { bytes.fill(0); }
@@ -36,6 +36,7 @@ export class GithubRevocations {
     // Lease work across replicas without holding a transaction across HTTP. A
     // restart during DELETE retries the same token after the lease expires.
     const due = await withSystemTx(this.pool, async tx => {
+      await tx.query("DELETE FROM remote_github_revocations WHERE expires_at <= clock_timestamp()");
       await tx.query("DELETE FROM remote_github_claims WHERE expires_at <= clock_timestamp()");
       await tx.query("DELETE FROM remote_github_access WHERE created_at < clock_timestamp()-interval '30 days'");
       return (await tx.query<Held>(`WITH due AS (

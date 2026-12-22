@@ -24,6 +24,8 @@ type Config = Pick<GithubBackendConfig, "appId" | "apiBaseUrl" | "clientId" | "c
 type Connection = (userId: string, orgId: string | null) => Promise<{ accessToken: string; assertCurrent(): Promise<void> } | null>;
 type Refusal = Extract<RemoteGithubReply, { state: "refused" }>["reason"];
 const invalid = () => new HttpError(403, "invalid_proof", "Access was not signed for this computer");
+const SIGN_IN = new Set(["github_connection_required", "github_authorization_expired", "github_authorization_required", "github_reconnect_required"]);
+const signIn = () => new HttpError(401, "github_authorization_required", "Connect the GitHub App again.");
 const unavailable = () => new Error("GitHub unavailable");
 const route = "/v1/remote-hosts/github-access";
 const repository = z.object({ id: z.int().positive(), full_name: z.string() });
@@ -75,7 +77,8 @@ export class RemoteGithubAccess {
     }
     if (await githubRateLimit(response)) throw unavailable();
     await response.body?.cancel().catch(() => undefined);
-    if (response.status === 403 || response.status === 404) return null;
+    if (response.status === 401) throw signIn();
+    if (response.status === 301 || response.status === 403 || response.status === 404) return null;
     throw unavailable();
   }
 
@@ -103,6 +106,7 @@ export class RemoteGithubAccess {
       });
       if (response.status !== 200) {
         await response.body?.cancel();
+        if (response.status === 401) throw signIn();
         throw unavailable();
       }
       const data = z.object({ total_count: z.int().nonnegative(), installations: z.array(z.object({
@@ -147,55 +151,62 @@ export class RemoteGithubAccess {
     if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
     if (!person) return refused("not-a-member");
     if (!person.allowed) return refused("not-allowed");
-    const github = await this.connection(person.user_id,person.org_id);
-    if (!github) return refused("github-app-required");
-    const changed = async () => {
-      const current = await this.member(machine.id,intent.deviceKey);
-      return current?.user_id !== person.user_id ? "not-a-member" : !current.allowed ? "not-allowed" : null;
-    };
-    const inspect = async (token: string) => {
-      const response = await this.fetcher(this.config.apiBaseUrl + "/repos/" + asked.project, {
-        headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json" },
-        redirect: "error", signal: AbortSignal.timeout(8_000),
-      });
-      const body = await this.answer(response);
-      if (body === null) return null;
-      const repo = repository.parse(body);
-      return repo.full_name.toLowerCase() === asked.project.toLowerCase() ? repo.id : null;
-    };
-    const repo = await inspect(github.accessToken);
-    if (!repo) return refused("repository-refused");
-    if (push) await withSystemTx(this.pool, async tx => {
-      await tx.query("UPDATE remote_github_access SET repository_id=$2 WHERE claim=$1", [claim,repo]);
-    });
-    const [target, name] = asked.project.split("/");
-    const workflows = push && await this.workflows(github.accessToken, target!);
-    await github.assertCurrent();
-    const before = await changed();
-    if (before) return refused(before);
-    if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
-    const started = Date.now();
-    const answer = await this.answer(await this.application("POST", { access_token: github.accessToken, target, repositories: [name],
-      permissions: { metadata: "read", contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) } }));
-    if (answer === null) return refused("repository-refused");
-    const { token, expires_at } = credential.parse(answer);
-    if (token === github.accessToken) throw unavailable();
-    // Leave time for retries before the ten-minute limit. Never send a token until its cleanup survives a restart.
-    const deadline = started + REMOTE_GITHUB_TOKEN_MS - 90_000;
     try {
-      await this.revocations.keep(claim,token,deadline);
-    } catch {
-      await this.revoke(token).catch(() => false);
+      const github = await this.connection(person.user_id,person.org_id);
+      if (!github) return refused("github-app-required");
+      const changed = async () => {
+        const current = await this.member(machine.id,intent.deviceKey);
+        return current?.user_id !== person.user_id ? "not-a-member" : !current.allowed ? "not-allowed" : null;
+      };
+      const inspect = async (token: string) => {
+        const response = await this.fetcher(this.config.apiBaseUrl + "/repos/" + asked.project, {
+          headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json" },
+          redirect: "manual", signal: AbortSignal.timeout(8_000),
+        });
+        const body = await this.answer(response);
+        if (body === null) return null;
+        const repo = repository.parse(body);
+        return repo.full_name.toLowerCase() === asked.project.toLowerCase() ? repo.id : null;
+      };
+      const repo = await inspect(github.accessToken);
+      if (!repo) return refused("repository-refused");
+      if (push) await withSystemTx(this.pool, async tx => {
+        await tx.query("UPDATE remote_github_access SET repository_id=$2 WHERE claim=$1", [claim,repo]);
+      });
+      const [target, name] = asked.project.split("/");
+      const workflows = push && await this.workflows(github.accessToken, target!);
+      await github.assertCurrent();
+      const before = await changed();
+      if (before) return refused(before);
+      if (Math.abs(asked.at - Date.now()) > REMOTE_GITHUB_INTENT_AGE_MS) return refused("device-clock-wrong");
+      const started = Date.now();
+      const answer = await this.answer(await this.application("POST", { access_token: github.accessToken, target, repositories: [name],
+        permissions: { metadata: "read", contents: push ? "write" : "read", ...(workflows && { workflows: "write" }) } }));
+      if (answer === null) return refused("repository-refused");
+      const { token, expires_at } = credential.parse(answer);
+      if (token === github.accessToken) throw unavailable();
+      // Leave time for retries before the ten-minute limit. Never send a token until its cleanup survives a restart.
+      const deadline = started + REMOTE_GITHUB_TOKEN_MS - 90_000;
+      const naturalExpiry = expires_at ? Date.parse(expires_at) : NaN;
+      const expiresAt = Number.isFinite(naturalExpiry) ? naturalExpiry : Date.now() + 8 * 60 * 60_000;
+      try {
+        await this.revocations.keep(claim, token, deadline, expiresAt);
+      } catch {
+        await this.revoke(token).catch(() => false);
+        throw unavailable();
+      }
+      if (await inspect(token) !== repo) return refused("repository-refused");
+      await github.assertCurrent();
+      const after = await changed();
+      if (after) return refused(after);
+      const expiresInMs = Math.min(deadline, expiresAt) - Date.now();
+      if (!(expiresInMs > 0)) throw unavailable();
+      await record("issued");
+      return { state: "token", token, expiresInMs };
+    } catch (error) {
+      if (error instanceof HttpError && SIGN_IN.has(error.code)) return refused("github-app-required");
       throw unavailable();
     }
-    if (await inspect(token) !== repo) return refused("repository-refused");
-    await github.assertCurrent();
-    const after = await changed();
-    if (after) return refused(after);
-    const expiresInMs = Math.min(deadline, expires_at ? Date.parse(expires_at) : deadline) - Date.now();
-    if (!(expiresInMs > 0)) throw unavailable();
-    await record("issued");
-    return { state: "token", token, expiresInMs };
   }
 }
 

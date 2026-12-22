@@ -27,6 +27,7 @@ CREATE TABLE remote_github_access (
 CREATE TABLE remote_github_revocations (
   claim bytea PRIMARY KEY CHECK (octet_length(claim) = 32),
   revoke_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
   key_version integer NOT NULL CHECK (key_version > 0),
   nonce bytea NOT NULL CHECK (octet_length(nonce) = 12),
   ciphertext bytea NOT NULL CHECK (octet_length(ciphertext) BETWEEN 10 AND 2048),

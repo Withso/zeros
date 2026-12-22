@@ -1,6 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { HttpError } from "../authz.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { RemoteGithubAccess, githubRoute } from "./github-access.js";
 import { remoteGithubSigned } from "./github-contract.js";
@@ -42,12 +43,13 @@ function request(use = "push", change = {}, signer = device, outer = host) {
 function setup() {
   const scoped = randomBytes(32).toString("hex"), account = randomBytes(32).toString("hex");
   const calls: unknown[] = [];
-  const state = { revoked: false, fail: 0, pat: false, workflows: false };
+  const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, pat: false, workflows: false };
   const source = vi.fn(async () => state.pat ? null : { accessToken: account, assertCurrent: async () => {} });
   const fetcher: typeof fetch = async (url, init) => {
     if (init?.method === "DELETE") {
+      state.attempts++;
       if (JSON.parse(String(init.body)).access_token !== scoped) throw new Error("Wrong revocation");
-      return new Response(null, { status: state.revoked ? 204 : 503 });
+      return new Response(null, { status: state.revoked ? 204 : state.revokeFailure });
     }
     if (state.fail === 200) return Response.json(null);
     if (state.fail === 408) throw new Error(scoped);
@@ -153,4 +155,37 @@ test("a personal machine needs no projects, but only its owner may ask", async (
   await pool.query("INSERT INTO remote_machine_devices(machine_id,user_id,device_key) VALUES ($1,$2,$3)",[machine,user,device.key]);
   expect((await f.send(request("push"))).status).toBe(200);
   expect(f.calls).toHaveLength(1);
+});
+
+test("distinguishes a renamed repository, a removed App and a sign-in that needs renewal", async () => {
+  const f = setup();
+  for (const [status, reason] of [[301, "repository-refused"], [401, "github-app-required"]] as const) {
+    f.state.fail = status;
+    const reply = await f.send(request());
+    expect.soft(reply.status).toBe(200);
+    expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason });
+  }
+  f.state.fail = 0;
+  for (const code of ["github_reconnect_required", "github_connection_required", "github_authorization_expired"]) {
+    f.source.mockRejectedValueOnce(new HttpError(409, code, f.account));
+    const reply = await f.send(request());
+    expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason: "github-app-required" });
+  }
+  expect(f.calls).toHaveLength(0);
+});
+
+test("retries a 422 while the token is live and deletes the ciphertext without another request on natural expiry", async () => {
+  const f = setup();
+  f.state.revokeFailure = 422;
+  const operationId = id();
+  expect((await f.send(request("fetch", { operationId }))).status).toBe(200);
+  const claim = createHash("sha256").update(device.key + "/" + operationId).digest();
+  await pool.query("UPDATE remote_github_revocations SET revoke_at=now() WHERE claim=$1", [claim]);
+  await f.restart().revocations.sweep();
+  expect(f.state.attempts).toBe(1);
+  expect((await pool.query("SELECT 1 FROM remote_github_revocations WHERE claim=$1", [claim])).rowCount).toBe(1);
+  await pool.query("UPDATE remote_github_revocations SET revoke_at=now(), expires_at=now()-interval '1 second' WHERE claim=$1", [claim]);
+  await f.restart().revocations.sweep();
+  expect(f.state.attempts).toBe(1);
+  expect((await pool.query("SELECT 1 FROM remote_github_revocations WHERE claim=$1", [claim])).rowCount).toBe(0);
 });
