@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { inspectProfileOwner } from "../profile-owner";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
+import { MAC_REFUSALS, type MacRefusal } from "../../../shared/mac-access";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 
 const registration = z.strictObject({
@@ -77,7 +78,11 @@ export function runningDirectHosts(requested?: string) {
 
 // A separate extension keeps app profiles out of standalone host discovery.
 // This locator contains public ids only and expires with the app writer.
-const appRecord = registration.extend({ hostId: z.uuid() });
+const appRecord = registration.extend({
+  hostId: z.uuid(),
+  /** It isn't reachable, so nobody can be invited yet. */
+  refused: z.enum(Object.keys(MAC_REFUSALS) as MacRefusal[]).optional(),
+});
 const appFile = (root: string) => fileName(root) + ".app";
 
 // The installed profile can already exceed Darwin's 103-byte socket path.
@@ -101,21 +106,26 @@ export function prepareMacAdmin(profileRoot: string) {
   };
 }
 
-export function registerMacHost(data: string, id: { hostId: string; profileId: string }) {
+export function registerMacHost(data: string, id: { hostId: string; profileId: string }, refused?: MacRefusal) {
   const owner = inspectProfileOwner(data);
   if (owner?.mode !== "service" || owner.pid !== process.pid) throw new Error("Missing app writer.");
   const profileRoot = join(data, "remote");
   const dir = directory(true);
   if (!dir) throw new Error("App discovery unavailable.");
   const name = appFile(profileRoot);
-  const text = JSON.stringify(appRecord.parse({ version: 1, ...id, profileRoot, writerBootId: owner.bootId }));
+  const text = JSON.stringify(appRecord.parse({ version: 1, ...id, profileRoot, writerBootId: owner.bootId, ...(refused && { refused }) }));
   writePrivateFile(dir, name, text, { exclusive: false });
   return () => {
     if (directory(false) === dir && readPrivateFile(dir, name, MAX_BYTES) === text) removePrivateFile(dir, name);
   };
 }
 
-export function runningMacHosts() {
+/** The apps a device can be invited to. */
+export const runningMacHosts = () => macHosts().filter(app => !app.refused);
+/** Why the app on this Mac can't be reached, while it isn't. */
+export const refusedMacHost = () => macHosts().find(app => app.refused)?.refused;
+
+function macHosts() {
   const dir = process.platform !== "win32" && directory(false);
   if (!dir) return [];
   const apps: z.infer<typeof appRecord>[] = [];

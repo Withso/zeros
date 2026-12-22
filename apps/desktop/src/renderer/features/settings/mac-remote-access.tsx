@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
-import type { MacAccessAction, MacAccessView } from "../../../../shared/mac-access";
+import { MAC_REFUSALS, type MacAccessAction, type MacAccessView, type MacRefusal } from "../../../../shared/mac-access";
 import { nativeInvoke } from "../../platform/runtime";
 import { Button } from "../../shared/ui/primitives/button";
 import {
@@ -13,6 +13,12 @@ import { useInternalFeatureActive } from "./internal-features";
 import { SettingsRow } from "./settings-ui";
 
 const access = (action: MacAccessAction) => nativeInvoke<MacAccessView | null>("remote_hosts_mac_access", action);
+
+/** Settings may be closed by the time Relay answers. */
+async function sayWhyNotReachable() {
+  const refused = await nativeInvoke<MacRefusal | null>("remote_hosts_mac_access", { action: "outcome" }).catch(() => null);
+  if (refused) toast.error(MAC_REFUSALS[refused]);
+}
 
 export function MacRemoteAccess({ active }: { active: boolean }) {
   const enabled = useInternalFeatureActive("remoteWorkspaces") && active;
@@ -39,9 +45,10 @@ export function MacRemoteAccess({ active }: { active: boolean }) {
     setBusy(true);
     try {
       const next = await access(action);
+      if (action.action === "enable" && next?.enabled) void sayWhyNotReachable();
       if (latest.current === turn) setView(next);
     } catch {
-      if (latest.current === turn) toast.error("Couldn’t update remote access for this Mac.");
+      if (latest.current === turn) toast.error(MAC_REFUSALS.other);
     } finally { if (latest.current === turn) setBusy(false); }
   };
   const all = view.selection === "all";

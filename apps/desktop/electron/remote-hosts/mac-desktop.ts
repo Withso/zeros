@@ -20,7 +20,7 @@ export async function macDesktop(options: {
   if (!current()) throw new Error("Remote access unavailable");
   const root = app.getPath("userData");
   const send = attachMacControl(message => { void control.accept(message).catch(() => undefined); });
-  const control = new MacControl({ account, base, origin, send, request: options.request, current });
+  const control = new MacControl({ account, base, origin, send, request: options.request, current, outcome: refused => access.settled(refused) });
   const access = new DesktopMacAccess({
     login: openAtLogin => app.setLoginItemSettings({ openAtLogin }),
     apply: selection => control.apply(selection),

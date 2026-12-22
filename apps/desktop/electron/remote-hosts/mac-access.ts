@@ -1,5 +1,5 @@
 import type { BrowserWindow } from "electron";
-import type { MacProject, MacSelection, MacAccessView } from "../../shared/mac-access";
+import type { MacProject, MacRefusal, MacSelection, MacAccessView } from "../../shared/mac-access";
 import { onWindowClosed } from "../window-closed";
 
 export async function askForMac(window: BrowserWindow, current: () => boolean) {
@@ -22,6 +22,7 @@ export class DesktopMacAccess {
   private projects: MacProject[] = [];
   private generation = 0;
   private opening?: Promise<void>;
+  private first?: { outcome: Promise<MacRefusal | null>; settle(refused: MacRefusal | null): void };
 
   constructor(private readonly deps: {
     login(enabled: boolean): void;
@@ -33,6 +34,13 @@ export class DesktopMacAccess {
     return { enabled: this.selection !== null, selection: this.selection ?? "all", projects: this.projects };
   }
 
+  /** How the first try went since the switch was turned on: null once this Mac can be reached, or it is off again. */
+  outcome(): Promise<MacRefusal | null> {
+    return this.first?.outcome ?? Promise.resolve(null);
+  }
+
+  settled(refused: MacRefusal | null) { this.first?.settle(refused); }
+
   enable(ask: () => Promise<boolean>) {
     if (this.selection !== null) return Promise.resolve();
     return this.opening ??= this.open(ask).finally(() => { this.opening = undefined; });
@@ -41,6 +49,9 @@ export class DesktopMacAccess {
   private async open(ask: () => Promise<boolean>) {
     const generation = ++this.generation;
     if (!await ask() || generation !== this.generation) return;
+    let settle!: (refused: MacRefusal | null) => void;
+    const outcome = new Promise<MacRefusal | null>(resolve => { settle = resolve; });
+    this.first = { outcome, settle };
     try {
       const projects = await this.deps.apply("all");
       if (generation !== this.generation) return;
@@ -82,6 +93,7 @@ export class DesktopMacAccess {
     ++this.generation;
     this.selection = null;
     this.projects = [];
+    this.settled(null);
     try { await this.deps.apply(null); }
     finally {
       try { this.deps.remember(null); }

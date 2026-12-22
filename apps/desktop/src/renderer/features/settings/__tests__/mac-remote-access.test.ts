@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { MAC_REFUSALS, type MacRefusal } from "../../../../../shared/mac-access";
+import { toast } from "../../../shared/ui/primitives/elements";
 import { MacRemoteAccess } from "../mac-remote-access";
 
 const state = vi.hoisted(() => ({ gate: true, invoke: vi.fn() }));
@@ -46,5 +48,30 @@ it("waits for the system answer, keeps Cancel off and shows the approved project
   expect(document.body.textContent).toContain("All my projects");
   await act(async () => toggle().click());
   expect(state.invoke).toHaveBeenLastCalledWith("remote_hosts_mac_access", { action: "disable" });
+  await close();
+});
+
+it.each([...Object.keys(MAC_REFUSALS) as MacRefusal[], null])("leaves the switch on and says once why this Mac isn't reachable: %s", async refused => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  let answer!: (refused: MacRefusal | null) => void;
+  const first = new Promise<MacRefusal | null>(resolve => { answer = resolve; });
+  state.invoke.mockImplementation(async (_command: string, { action }: { action: string }) =>
+    action === "outcome" ? first : { ...off, enabled: action === "enable" });
+  const close = await mount();
+  const toggle = document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(error).not.toHaveBeenCalled();
+  // Settings is closed before Relay answers.
+  await close();
+  await act(async () => { answer(refused); await first; });
+  expect(error.mock.calls).toEqual(refused ? [[MAC_REFUSALS[refused]]] : []);
+  error.mockRestore();
+});
+
+it("says nothing about a Mac that was already on", async () => {
+  state.invoke.mockResolvedValue({ ...off, enabled: true });
+  const close = await mount();
+  expect(state.invoke.mock.calls).toEqual([["remote_hosts_mac_access", { action: "read" }]]);
   await close();
 });

@@ -11,8 +11,10 @@ import { enrollHost } from "./enrollment";
 import { openMacConnector } from "./mac-connector";
 import { composeMacHost } from "./mac-host";
 import { openMacLedger } from "./mac-ledger";
+import type { MacRefusal } from "../../../shared/mac-access";
 import type { ProjectSelection } from "./mac-workspaces";
 import { hostProfileLayout } from "./profile";
+import { issuerPost, signedRequest } from "./relay-room";
 import { HostRepositories } from "./repositories";
 
 type Options = {
@@ -23,6 +25,33 @@ type Options = {
 };
 
 const machines = "/v1/remote-hosts/machines";
+
+/**
+ * Gives this Mac's Relay room back, once it serves nothing any more. The
+ * room's id and key stay, so paired devices find it again under both.
+ */
+export async function releaseMacRoom({ data, profileKey, accountId, request, signal }: Pick<Options, "data" | "profileKey" | "accountId" | "request" | "signal">) {
+  const ledger = openMacLedger(data, accountId, profileKey);
+  try {
+    const room = ledger.room();
+    if (!room || room.expired) return;
+    const { roomId, slot, origin } = room;
+    // Only a recovery pass outlives the room: a device without one would have to be paired again.
+    const now = Date.now();
+    if (ledger.db.prepare(`SELECT 1 FROM host_controllers c WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+      AND NOT EXISTS (SELECT 1 FROM host_relay_routes r WHERE r.controller_id = c.controller_id AND r.room_id = ?
+        AND r.scope = 'recovery' AND r.revoked = 0 AND r.expires_at > ?)`).get(now, roomId, now)) return;
+    const reply = await request("/v1/remote-hosts/relay/remove", { roomId, slot });
+    if (reply.status !== 200) return;
+    const signed = signedRequest.parse(reply.data).request;
+    signal.throwIfAborted();
+    // Without an answer Relay may or may not hold it: switching on asks first, which costs nothing while it does.
+    ledger.saveRoom({ ...room, registered: false });
+    const { status, body } = await issuerPost(origin, "/issuer/remove", signed, signal);
+    await body?.cancel().catch(() => {});
+    ledger.saveRoom(status === 204 || status === 404 ? { ...room, registered: false, expired: true } : room);
+  } finally { ledger.close(); }
+}
 
 export async function startMacServing(options: Options, connect = openMacConnector) {
   const { data, signal, accountId, base, origin, ports } = options;
@@ -75,6 +104,8 @@ export async function startMacServing(options: Options, connect = openMacConnect
     if (saved) tripwire.add("room key", saved.key);
     let accept!: () => void, reject!: (reason: Error) => void;
     const ready = new Promise<void>((yes, no) => { accept = yes; reject = no; });
+    let settle!: (reason: MacRefusal | null) => void;
+    const outcome = new Promise<MacRefusal | null>(resolve => { settle = resolve; });
     const connector = connect({
       signal, origin, directoryOrigin: base, saved,
       ready: accept,
@@ -128,14 +159,24 @@ export async function startMacServing(options: Options, connect = openMacConnect
           status: () => { throw new Error("No desktop access"); },
         });
         await channel.start();
-        if (current()) unregister = registerMacHost(data, identity);
+        if (!current()) return;
+        unregister = registerMacHost(data, identity);
+        settle(null);
+      },
+      refused(reason) {
+        signal.throwIfAborted();
+        // A connection that worked once is only lost.
+        if (channel) return;
+        unregister = registerMacHost(data, identity, reason);
+        settle(reason);
       },
     });
     const ended = connector.ended.finally(async () => {
       reject(new Error("The connector stopped"));
+      settle(null);
       await close();
     });
-    return { ready, ended, refresh: () => host?.refresh() };
+    return { ready, ended, outcome, refresh: () => host?.refresh() };
   } catch (error) {
     await close();
     throw error;

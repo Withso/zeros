@@ -430,7 +430,7 @@ function forMac(owner: RemoteHostsIdentity) {
 }
 
 const macArgs = z.union([
-  z.strictObject({ action: z.enum(["read", "enable", "disable"]) }),
+  z.strictObject({ action: z.enum(["read", "enable", "disable", "outcome"]) }),
   z.strictObject({ action: z.literal("select"), selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]) }),
 ]);
 
@@ -447,6 +447,10 @@ export const remoteHostsMacAccess: CommandHandler = (args, event) => {
   if (!current()) return null;
   return forMac(owner).then(async mac => {
     if (!current()) return null;
+    if (request.action === "outcome") {
+      const refused = await mac.outcome();
+      return current() ? refused : null;
+    }
     if (request.action === "enable") {
       const { askForMac } = await import("../../remote-hosts/mac-access");
       await mac.enable(() => askForMac(window, current));

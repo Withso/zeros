@@ -8,8 +8,8 @@ import { askDirectoryAt } from "./directory-requests";
 import { serveDirectory } from "./mac-directory";
 import { deviceSigner } from "./device-keys";
 import { waitForMacRelay } from "./mac-relay-ready";
-import { RelayRetry, type RelayAttempt } from "./relay-retry";
-import { provisionRoom, room } from "./relay-room";
+import { persistentRefusal, RelayRetry, type RelayAttempt } from "./relay-retry";
+import { provisionRoom, Refused, room, type Room } from "./relay-room";
 
 const start = z.strictObject({
   channel: z.literal("mac-relay"), action: z.literal("start"), origin: z.string().max(256),
@@ -47,35 +47,57 @@ export async function runMacRelay() {
   await call("ready");
   await waitForMacRelay(origin, signal);
   const account = { origin };
-  const record = saved?.registered ? saved : await provisionRoom(
-    async (action, body) => issuerReply.parse(await call(action, body)),
-    { account }, saved, async record => { await call("save", record); }, signal);
-  const roomKey = deviceSigner(createPrivateKey({ key: Buffer.from(record.key, "base64url"), format: "der", type: "pkcs8" }));
-  const { roomId, slot } = record;
-  await call("attach", { roomId, roomKey: roomKey.publicKey });
-  const retry = new RelayRetry();
-  while (!signal.aborted) {
-    let connector: RelayConnector | undefined;
-    let attempt: RelayAttempt = { kind: "failed" };
-    try {
-      connector = await RelayConnector.connect({ enabled: true, account, token, link, roomId, roomKey, slot, signal, runtimeDir: "" });
-      await call("publish");
-      if (!record.registered) {
-        await call("save", { ...record, registered: true });
-        record.registered = true;
-      }
-      attempt = { kind: "connected" };
-      await connector.ended;
-    } catch (error) {
-      connector?.stop();
-      if (error instanceof RelayRefusedError) {
-        if (error.status === 410 && error.notice === "room-unknown") {
-          await call("save", { ...record, registered: false, ...(record.registered && { expired: true }) });
-          return;
-        }
-        attempt = { kind: "refused", status: error.status, notice: error.notice };
+  let known = saved, attached = false;
+  const reserve = async () => {
+    const refusals = new RelayRetry();
+    for (;;) {
+      try {
+        if (known?.registered) return known;
+        const save = async (room: Room) => { await call("save", room); known = room; };
+        const room = await provisionRoom(async (action, body) => issuerReply.parse(await call(action, body)), { account }, known, save, signal);
+        if (room.registered) await save(room);
+        return room;
+      } catch (error) {
+        const reason = error instanceof Refused && error.limit || "other";
+        await call("refused", reason);
+        // As a refused proof: every new reservation counts toward the account's hourly limit.
+        await sleep(refusals.next({ kind: "refused", status: 403, notice: reason }), undefined, { signal });
       }
     }
-    await sleep(retry.next(attempt), undefined, { signal });
+  };
+  // One schedule for all its rooms, so a room refused again and again is not reserved every second.
+  const retry = new RelayRetry();
+  while (!signal.aborted) {
+    const record = await reserve();
+    const roomKey = deviceSigner(createPrivateKey({ key: Buffer.from(record.key, "base64url"), format: "der", type: "pkcs8" }));
+    const { roomId, slot } = record;
+    // A room Relay no longer knows is reserved again under the same id and key.
+    if (!attached) await call("attach", { roomId, roomKey: roomKey.publicKey });
+    attached = true;
+    for (let gone = false; !gone && !signal.aborted;) {
+      let connector: RelayConnector | undefined;
+      let attempt: RelayAttempt = { kind: "failed" };
+      try {
+        connector = await RelayConnector.connect({ enabled: true, account, token, link, roomId, roomKey, slot, signal, runtimeDir: "" });
+        await call("publish");
+        if (!record.registered) {
+          await call("save", { ...record, registered: true });
+          record.registered = true;
+        }
+        attempt = { kind: "connected" };
+        await connector.ended;
+      } catch (error) {
+        connector?.stop();
+        if (error instanceof RelayRefusedError) {
+          attempt = { kind: "refused", status: error.status, notice: error.notice };
+          gone = error.status === 410 && error.notice === "room-unknown";
+          if (gone) {
+            known = { ...record, registered: false, ...(record.registered && { expired: true as const }) };
+            await call("save", known);
+          } else if (persistentRefusal(error.status)) await call("refused", "other");
+        }
+      }
+      await sleep(retry.next(attempt), undefined, { signal });
+    }
   }
 }

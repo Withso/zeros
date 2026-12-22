@@ -9,7 +9,8 @@ import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { askFullTerminal } from "./full-terminal";
 import { callHostAdmin } from "./admin-channel";
 import { normalizeCode } from "./cli";
-import { macAdminRoot, runningDirectHosts, runningMacHosts } from "./direct-registration";
+import { MAC_REFUSALS } from "../../../shared/mac-access";
+import { macAdminRoot, refusedMacHost, runningDirectHosts, runningMacHosts } from "./direct-registration";
 import { readPrivateFile, writePrivateFile } from "./private-file";
 import { canonicalHostPath } from "./profile";
 import { hostServiceLabel } from "./service-definition";
@@ -28,9 +29,11 @@ const choices = z.strictObject({
 
 type App = ReturnType<typeof runningMacHosts>[number];
 type Target = { root: string; profileId?: string; app?: App };
+class NotReachable extends Error {}
 
 function onlyHost(appOnly: boolean): Target {
-  const apps = runningMacHosts();
+  const apps = runningMacHosts(), refused = refusedMacHost();
+  if (appOnly && !apps.length && refused) throw new NotReachable(MAC_REFUSALS[refused]);
   if (apps.length > 1 || (appOnly && !apps.length)) throw Error();
   const app = apps[0];
   if (appOnly && app) return { root: macAdminRoot(app.profileRoot), app };
@@ -45,6 +48,7 @@ function onlyHost(appOnly: boolean): Target {
     add(service.label.slice(prefix.length), serviceCommand(service, ["host"], ["--profile"])?.selector[1]);
   if (process.platform !== "win32") for (const live of runningDirectHosts()) add(live.profileId, live.profileRoot);
   if (app && !profiles.size) return { root: macAdminRoot(app.profileRoot), app };
+  if (!profiles.size && refused) throw new NotReachable(MAC_REFUSALS[refused]);
   if (app || profiles.size !== 1) throw Error();
   const [profileId, root] = profiles.entries().next().value!;
   return { profileId, root };
@@ -100,7 +104,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
   const fail = (message: string) => { err(message); return 1; };
   let target: Target;
   try { target = requested ? { root: canonicalHostPath(requested) } : onlyHost(appOnly); }
-  catch { return fail(chooseProfile); }
+  catch (error) { return fail(error instanceof NotReachable ? error.message : chooseProfile); }
   const { root, app } = target;
   const stop = new AbortController();
   const cancel = () => stop.abort();

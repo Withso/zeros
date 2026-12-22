@@ -1460,7 +1460,7 @@ async function doSpawnEngine(
           }
           return;
         }
-        if (controlValue.type === "engine.macAccess" || controlValue.type === "engine.macRequest") {
+        if (controlValue.type === "engine.macAccess" || controlValue.type === "engine.macOutcome" || controlValue.type === "engine.macRequest") {
           if (attachedOwner?.child === child) macControl?.(controlValue);
           return;
         }

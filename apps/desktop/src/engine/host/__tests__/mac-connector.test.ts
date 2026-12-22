@@ -16,7 +16,7 @@ it("runs the connector with an empty environment over private IPC and reports a 
   try {
     const link = openMacConnector({
       origin: "https://zeros-relay-staging.example.workers.dev", directoryOrigin: "https://example.test", saved: null, signal: stop.signal,
-      issuer: vi.fn(), save: vi.fn(), ready, start: vi.fn(), publish: vi.fn(),
+      issuer: vi.fn(), save: vi.fn(), ready, start: vi.fn(), publish: vi.fn(), refused: vi.fn(),
     }, launch);
     await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
     expect(launch.mock.calls[0]).toEqual([process.execPath, ["mac-relay"], {

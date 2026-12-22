@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { RemoteMachineEnrollSchema } from "@zeros/protocol/remote-machines";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import { z } from "zod";
-import type { MacProject, MacSelection } from "../../shared/mac-access";
+import { MAC_REFUSALS, type MacProject, type MacRefusal, type MacSelection } from "../../shared/mac-access";
 import type { MachineRequest } from "./device-registration";
 
 const reply = z.strictObject({
   type: z.literal("engine.macAccess"), id: z.uuid(), ok: z.boolean(),
   projects: z.array(z.strictObject({ id: z.uuid(), name: z.string().max(1024) })).max(1000).optional(),
+});
+const outcome = z.strictObject({
+  type: z.literal("engine.macOutcome"), id: z.uuid(), refused: z.enum(Object.keys(MAC_REFUSALS) as MacRefusal[]).nullable(),
 });
 const id = z.uuid();
 const room = z.strictObject({ roomId: encoded(16), roomKey: encoded(32) });
@@ -18,16 +21,21 @@ const request = z.discriminatedUnion("path", [
   z.strictObject({ id, path: z.literal("/v1/remote-hosts/relay/remove"), body: z.strictObject({ roomId: encoded(16), slot: encoded(16) }) }),
 ]);
 
+const RELEASE_MS = 15_000;
+
 /** This channel starts at the attached engine's private pipe. Main chooses
  * every endpoint. No token or account request enters the renderer. */
 export class MacControl {
   private readonly pending = new Map<string, (projects?: MacProject[]) => void>();
   private active = false;
+  private latest?: string;
+  private releasable = 0;
   constructor(private readonly deps: {
     account: string; origin: string; base: string;
     request: MachineRequest;
     current(): boolean;
     send(message: Record<string, unknown>): boolean;
+    outcome(refused: MacRefusal | null): void;
   }) {}
 
   apply(selection: MacSelection | null) {
@@ -35,8 +43,10 @@ export class MacControl {
     const config = selection === null ? null : { account, origin, base, selection };
     if (config && !this.deps.current()) throw new Error("Remote access unavailable");
     this.active = !!config;
+    // The engine gives the room back after it stopped, and acknowledged that.
+    this.releasable = config ? 0 : Date.now() + RELEASE_MS;
     return new Promise<MacProject[]>((resolve, reject) => {
-      const id = randomUUID();
+      const id = this.latest = randomUUID();
       const finish = (projects?: MacProject[]) => {
         clearTimeout(timeout);
         this.pending.delete(id);
@@ -55,13 +65,20 @@ export class MacControl {
       this.pending.get(result.data.id)?.(result.data.ok ? result.data.projects : undefined);
       return;
     }
+    const first = outcome.safeParse(message);
+    if (first.success) {
+      if (first.data.id === this.latest && this.active && this.deps.current()) this.deps.outcome(first.data.refused);
+      return;
+    }
     if (!message || typeof message !== "object" || !("type" in message) || message.type !== "engine.macRequest") return;
     const { type: _, ...fields } = message;
     const parsed = request.safeParse(fields);
-    if (!parsed.success || !this.active || !this.deps.current()) return;
+    if (!parsed.success) return;
     const { path, id, body } = parsed.data;
+    const allowed = () => this.deps.current() && (this.active || (path === "/v1/remote-hosts/relay/remove" && Date.now() < this.releasable));
+    if (!allowed()) return;
     const answer = await this.deps.request("POST", path, body).catch(() => null);
-    if (!this.active || !this.deps.current()) return;
+    if (!allowed()) return;
     this.deps.send({ type: "host.macAnswer", id, result: { status: answer?.status ?? 503, data: answer?.data ?? null } });
   }
 }

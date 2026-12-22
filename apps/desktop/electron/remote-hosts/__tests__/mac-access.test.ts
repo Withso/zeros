@@ -58,7 +58,8 @@ it("accepts only personal enrollment and Relay room requests over the current pr
   const sent: Array<Record<string, unknown>> = [];
   const request = vi.fn(async () => ({ status: 200, data: {} }));
   let authorized = true;
-  const control = new MacControl({ request, current: () => authorized,
+  const outcome = vi.fn();
+  const control = new MacControl({ request, outcome, current: () => authorized,
     send: data => { sent.push(data); return true; },
     account: randomUUID(), origin: "https://zeros-relay-staging.example.workers.dev", base: "https://example.test" });
   const opening = control.apply("all");
@@ -77,4 +78,48 @@ it("accepts only personal enrollment and Relay room requests over the current pr
   authorized = false;
   await ask("/v1/remote-hosts/relay/reserve", room);
   expect(request).toHaveBeenCalledOnce();
+  authorized = true;
+  const first = (id: unknown) => control.accept({ type: "engine.macOutcome", id, refused: "ticket-limit" });
+  await first(randomUUID());
+  expect(outcome).not.toHaveBeenCalled();
+  await first(id);
+  expect(outcome.mock.calls).toEqual([["ticket-limit"]]);
+
+  // Once it is off, only the room may still be given back, by the person it belongs to.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    void control.apply(null).catch(() => undefined);
+    request.mockClear();
+    const remove = () => ask("/v1/remote-hosts/relay/remove", { roomId: room.roomId, slot: room.roomId });
+    await first(id);
+    expect(outcome).toHaveBeenCalledOnce();
+    await ask("/v1/remote-hosts/relay/reserve", room);
+    authorized = false;
+    await remove();
+    expect(request).not.toHaveBeenCalled();
+    authorized = true;
+    await remove();
+    expect(request).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(60_000);
+    await remove();
+    expect(request).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it("tells how the first try went to whoever pressed the switch, and nobody after a restart", async () => {
+  const mac = new DesktopMacAccess({ login: vi.fn(), apply: vi.fn(async () => []), remember: vi.fn() });
+  await mac.restore("all");
+  mac.settled("room-limit");
+  expect(await mac.outcome()).toBeNull();
+  await mac.disable();
+  await mac.enable(async () => true);
+  const first = mac.outcome();
+  mac.settled("ticket-limit");
+  mac.settled(null);
+  expect(await first).toBe("ticket-limit");
+  await mac.disable();
+  await mac.enable(async () => true);
+  const next = mac.outcome();
+  await mac.disable();
+  expect(await next).toBeNull();
 });

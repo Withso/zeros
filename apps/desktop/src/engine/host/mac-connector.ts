@@ -5,6 +5,7 @@ import { RelayChildLink } from "../transport/relay-child";
 import { askThroughConnector } from "./mac-directory";
 import type { AskDirectory } from "./directory-requests";
 import { room, type Room, type RoomIssuer } from "./relay-room";
+import { MAC_REFUSALS, type MacRefusal } from "../../../shared/mac-access";
 
 const header = { channel: z.literal("mac-relay"), id: z.int().positive() };
 const names = { roomId: encoded(16), roomKey: encoded(32) };
@@ -16,6 +17,7 @@ const request = z.discriminatedUnion("action", [
   z.strictObject({ ...header, action: z.literal("save"), value: room }),
   z.strictObject({ ...header, action: z.literal("attach"), value: z.strictObject(names) }),
   z.strictObject({ ...header, action: z.literal("publish") }),
+  z.strictObject({ ...header, action: z.literal("refused"), value: z.enum(Object.keys(MAC_REFUSALS) as MacRefusal[]) }),
 ]);
 type Launch = (file: string, args: string[], options: import("node:child_process").SpawnOptions) => ChildProcess;
 
@@ -26,6 +28,8 @@ export function openMacConnector(options: {
   ready(): void;
   start(room: { roomId: string; roomKey: string; link: RelayChildLink; token: string; askDirectory: AskDirectory }): Promise<void>;
   publish(): Promise<void>;
+  /** It stays on and is tried again. */
+  refused(reason: MacRefusal): void;
 }, launch: Launch = spawn) {
   options.signal.throwIfAborted();
   const child = launch(process.execPath, ["mac-relay"], {
@@ -53,6 +57,7 @@ export function openMacConnector(options: {
       }
       case "attach": return options.start({ ...msg.value, token, link, askDirectory });
       case "publish": return options.publish();
+      case "refused": return options.refused(msg.value);
       default: return options.issuer(msg.action, msg.value);
     }
   };

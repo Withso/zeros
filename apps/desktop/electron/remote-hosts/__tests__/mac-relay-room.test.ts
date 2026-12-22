@@ -1,0 +1,318 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { build } from "esbuild";
+import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { claimProfile } from "../../../src/engine/profile-owner";
+import { closeZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db";
+import { runningMacHosts } from "../../../src/engine/host/direct-registration";
+import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
+import { MacAccess } from "../../../src/engine/host/mac-access";
+import { openMacConnector } from "../../../src/engine/host/mac-connector";
+import { openMacLedger } from "../../../src/engine/host/mac-ledger";
+import { startMacServing } from "../../../src/engine/host/mac-serving";
+import { inviteMachine } from "../../../src/engine/host/machine-invite";
+import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
+import { MAC_REFUSALS, type MacRefusal } from "../../../shared/mac-access";
+import { DevControllerRelay } from "../controller-relay";
+import { RemoteHostController } from "../controller";
+import { controllerResources } from "../direct-controller";
+import { DesktopMacAccess } from "../mac-access";
+import { MacControl } from "../mac-control";
+import { RemoteHostsService } from "../service";
+import { fixtureSealing } from "./controller-fixtures";
+import { localRelay } from "./recovery-fixture";
+
+const STAGING = "https://zeros-relay-staging.example.workers.dev", BASE = "https://example.test";
+const caller = { contents: 1, document: 1, appWindow: true };
+let worker = "";
+
+// The connector as the app starts it: its own process, with no environment.
+// Only the wait for a deployed Relay is left out.
+beforeAll(async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "mac-worker-"));
+  worker = join(dir, "worker.cjs");
+  await build({
+    stdin: { contents: `import { runMacRelay } from "./mac-relay-worker"; void runMacRelay().catch(() => process.exit(1));`,
+      resolveDir: join(__dirname, "../../../src/engine/host"), loader: "ts" },
+    bundle: true, platform: "node", format: "cjs", outfile: worker, logLevel: "error", conditions: ["development"],
+    plugins: [{ name: "loopback", setup(plugin) {
+      plugin.onLoad({ filter: /mac-relay-ready\.ts$/ }, () => ({ contents: "export const waitForMacRelay = async () => {};", loader: "ts" }));
+    } }],
+  });
+  return () => rmSync(dir, { recursive: true, force: true });
+});
+
+function folder(prefix: string) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+type Relay = Awaited<ReturnType<typeof localRelay>>;
+type Room = { roomId: string; slot: string };
+
+/** One person's sign-in: Zeros signs for them and never sees what the Relay answers. */
+function person({ issuer, origin }: Relay) {
+  const id = randomUUID(), owner = issuer.owner(id);
+  const sign = (path: string, body: Record<string, never>) => {
+    if (path.endsWith("/reserve")) return { request: issuer.request("reserve", owner, body.roomId!, body.roomKey!) };
+    if (path.endsWith("/remove")) return { request: issuer.request("remove", owner, body.roomId!, body.slot!) };
+    return { ticket: issuer.ticket(owner, body as never), expiresAt: Number(body.issuedAt) + 600_000 };
+  };
+  const send = (action: "reserve" | "remove", body: object) => {
+    const { request } = sign("/" + action, body as never);
+    return fetch(`${origin}/issuer/${action}`, { method: "POST", body: request!.body,
+      headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": request!.proof } });
+  };
+  return {
+    id, sign,
+    /** Another of their computers takes a room. */
+    async reserve(): Promise<Room> {
+      const reply = await (await send("reserve", { roomId: randomBytes(16).toString("base64url"), roomKey: generateDeviceKey().signer.publicKey })).json() as { reservation: Room };
+      return reply.reservation;
+    },
+    async remove({ roomId, slot }: Room) { expect((await send("remove", { roomId, slot })).status).toBe(204); },
+  };
+}
+
+/** A Mac's app: Settings' switch in main, the engine behind its pipe, and the connector's own process. */
+function mac(relay: Relay, owner: ReturnType<typeof person>) {
+  const data = join(folder("mh-"), "data"), profileKey = randomBytes(32);
+  mkdirSync(data, { mode: 0o700 });
+  const writer = claimProfile(data, "service");
+  onTestFinished(() => writer.release());
+  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
+  const asked: string[] = [], outcomes: Array<MacRefusal | null> = [], workers = new Set<ChildProcess>();
+  const state = { signedIn: true, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
+  const request = async (path: string, body: Record<string, never>) => {
+    asked.push(path.split("/").at(-1)!);
+    if (path !== "/v1/remote-hosts/machines") return { status: 200, data: await state.answer(path, body) };
+    const machineId = randomUUID();
+    plane = await loopbackDirectory({ hostId: body.hostId!, profileId: body.profileId!, hostKey: body.hostKey! }, {
+      revision: 1, maxAgeMs: null, projects: [],
+      machine: { machineId, kind: "personal", ownerId: owner.id, trustedPeople: false, offlineHistory: "prohibited" },
+      members: [{ accountId: owner.id, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
+    });
+    onTestFinished(() => plane.close());
+    return { status: 200, data: { machineId, trust: plane.trust } };
+  };
+  const engine = () => new MacAccess({ data, profileKey, ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as never },
+    options => startMacServing({ ...options, origin: relay.origin }, connector => openMacConnector(
+      { ...connector, start: room => connector.start({ ...room, askDirectory: (...args) => askDirectoryAt(plane.origin)(...args) }) },
+      (file, args, launch) => {
+        const child = spawn(file, [worker, ...args], launch);
+        workers.add(child.once("exit", () => workers.delete(child)));
+        return child;
+      })));
+  let runtime = engine();
+  onTestFinished(() => runtime.stop());
+  const write = (line: string) => { void control.accept(JSON.parse(line)); };
+  const control = new MacControl({
+    account: owner.id, origin: STAGING, base: BASE, current: () => state.signedIn,
+    request: (_method, path, body) => request(path, body as never) as never,
+    send: message => { void runtime.accept(message, write); return true; },
+    outcome: refused => { outcomes.push(refused); access.settled(refused); },
+  });
+  const access = new DesktopMacAccess({ apply: selection => control.apply(selection), login: () => {}, remember: () => {} });
+  return {
+    asked, outcomes, workers, state,
+    off: () => access.disable(),
+    /** The switch and the answer to the question it asks, up to what the toast would say. */
+    async on() { await access.enable(async () => true); return access.outcome(); },
+    async quit() { await runtime.stop(); },
+    async start() { runtime = engine(); await access.restore("all"); },
+    room() {
+      const ledger = openMacLedger(data, owner.id, profileKey);
+      try { return ledger.room(); } finally { ledger.close(); }
+    },
+    /** What the control plane tells this Mac once the person's other computer has registered. */
+    list(...devices: string[]) { plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices })) }); },
+  };
+}
+
+/** The person's other computer: the app's own service over its own files. */
+function laptop(relay: Relay, account: string) {
+  const files = folder("ml-"), sealing = fixtureSealing();
+  const launch = () => {
+    const resources = controllerResources(files, account, sealing), created: string[] = [];
+    const keys = { ...resources.keys, create: async (alias: string) => {
+      const signer = await resources.keys.create(alias);
+      created.push(signer.publicKey);
+      return signer;
+    } };
+    const controller = new RemoteHostController({ ...resources, keys, localOwner: undefined, timeoutMs: 15_000,
+      relay: new DevControllerRelay({ account: { origin: relay.origin }, enabled: true, keys, store: resources.store, sealing }) });
+    const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }),
+      authorizer: { entitled: () => true }, emit: () => {} });
+    expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
+    const quit = () => controller.shutdown();
+    onTestFinished(quit);
+    return { controller, service, created, quit };
+  };
+  /** Whether it holds the pass that outlives the Relay's room. */
+  const recovers = () => readdirSync(files, { recursive: true }).some(name => /recovery-[^/]*\.sealed$/.test(String(name)));
+  return { launch, recovers };
+}
+beforeEach(() => {
+  const home = folder("mhome-");
+  vi.stubEnv("HOME", home);
+  setZerosDbPathForTesting(join(home, "zeros.db"));
+  onTestFinished(() => { closeZerosDb(); setZerosDbPathForTesting(null); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+});
+
+const connected = (device: { controller: RemoteHostController; service: RemoteHostsService }) => {
+  const [host] = device.service.hosts(caller).hosts;
+  return host?.connected === true;
+};
+
+/** Pairs as people do: `zeros host invite` on the Mac, its line and code on the other computer. */
+async function pair(m: ReturnType<typeof mac>, device: ReturnType<ReturnType<typeof laptop>["launch"]>) {
+  let code!: (value: string) => void, paired!: ReturnType<RemoteHostController["pairRelay"]>;
+  const typed = new Promise<string>(resolve => { code = resolve; });
+  const said: string[] = [];
+  const done = await inviteMachine(["--app"], { err: line => said.push(line), prompt: () => typed, out: line => {
+    paired = device.controller.pairRelay({ invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: "Laptop",
+      confirmCode: async view => { m.list(device.created[0]!); code(view.code); return true; } });
+  } });
+  expect([done, said.at(-1)]).toEqual([0, "Device approved."]);
+  const outcome = await paired;
+  if (!outcome.ok) throw new Error(outcome.reason);
+  return outcome.host.hostId;
+}
+
+it("comes online by itself once a room is free, with one word about it, also to zeros host invite", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), owner = person(relay), spent = person(relay), m = mac(relay, owner);
+  for (let n = 0; n < 10; n += 1) await spent.remove(await spent.reserve());
+  let turn = 0;
+  const { answer } = m.state;
+  // The first reservation meets an account that has used its hour, the next one this account's own.
+  m.state.answer = (path, body) => path.endsWith("/reserve") && !turn++ ? Promise.resolve(spent.sign(path, body)) : answer(path, body);
+  expect(await m.on()).toBe("ticket-limit");
+  const said: string[] = [];
+  expect(await inviteMachine(["--app"], { out: line => said.push(line), err: line => said.push(line), prompt: async () => "" })).toBe(1);
+  expect(said).toEqual([MAC_REFUSALS["ticket-limit"]]);
+  await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
+  expect([m.asked, m.outcomes]).toEqual([["machines", "reserve", "reserve", "ticket"], ["ticket-limit"]]);
+});
+
+it("lets a third computer in once another was switched off", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), owner = person(relay), first = mac(relay, owner), next = mac(relay, owner);
+  await owner.reserve();
+  await owner.reserve();
+  expect(await first.on()).toBeNull();
+  expect(await next.on()).toBe("room-limit");
+  await first.off();
+  await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
+  expect(next.asked.at(-1)).toBe("ticket");
+  expect(next.outcomes).toEqual(["room-limit"]);
+});
+
+/** A Mac that is on and another computer that is connected and holds the pass that outlives the room. */
+async function paired() {
+  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner), files = laptop(relay, owner.id), device = files.launch();
+  expect(await m.on()).toBeNull();
+  const hostId = await pair(m, device);
+  await vi.waitFor(async () => expect(await device.service.connect(caller, hostId)).toEqual({ ok: true }), { timeout: 10_000, interval: 500 });
+  await vi.waitFor(() => expect(files.recovers()).toBe(true), { timeout: 5_000 });
+  return { m, files, device, hostId };
+}
+
+it("brings a paired device back by itself, without a code, after off and on at once", { timeout: 60_000 }, async () => {
+  const { m, device } = await paired();
+  await m.off();
+  expect(m.workers.size).toBe(0);
+  expect(await m.on()).toBeNull();
+  await vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 30_000 });
+  expect(m.asked).toEqual(["machines", "reserve", "ticket", "remove", "reserve", "ticket"]);
+});
+
+it.each(["by itself", "with Connect"])("brings a device that tried while there was no room back %s", { timeout: 90_000 }, async how => {
+  const { m, files, device, hostId } = await paired();
+  await m.off();
+  await vi.waitFor(() => expect(m.room()).toMatchObject({ expired: true }), { timeout: 5_000 });
+  expect(await device.service.connect(caller, hostId)).toMatchObject({ ok: false });
+  expect(device.controller.status(hostId).reading).toMatchObject({ cause: "relay-room-expired" });
+  // Its tries end with the app.
+  if (how === "with Connect") await device.quit();
+  expect(await m.on()).toBeNull();
+  if (how === "by itself") return vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 60_000 });
+  const later = files.launch();
+  await vi.waitFor(async () => expect(await later.service.connect(caller, hostId)).toEqual({ ok: true }), { timeout: 30_000, interval: 10_000 });
+});
+
+it("gives a device that was removed in Zeros nothing for its old pass after off and on", { timeout: 60_000 }, async () => {
+  const { m, files, device, hostId } = await paired();
+  m.list();
+  await vi.waitFor(async () => expect(await device.service.read(caller, hostId, "workspace.list", undefined, {})).toMatchObject({ ok: false }), { timeout: 5_000 });
+  await device.quit();
+  await m.off();
+  expect(await m.on()).toBeNull();
+  expect(m.asked).toEqual(["machines", "reserve", "ticket", "remove", "reserve", "ticket"]);
+  const again = files.launch();
+  for (let n = 0; n < 3; n += 1) {
+    expect(await again.service.connect(caller, hostId)).toMatchObject({ ok: false });
+    await new Promise(resolve => setTimeout(resolve, 2_000));
+  }
+  expect(again.controller.status(hostId).reading).toMatchObject({ cause: "not-a-member" });
+});
+
+it("keeps the room while a paired device would need a new code without it, as one from an older app", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner), device = laptop(relay, owner.id).launch();
+  expect(await m.on()).toBeNull();
+  const hostId = await pair(m, device);
+  expect((await device.controller.connect(hostId, { announce: ["authority", "agent-sessions"] })).ok).toBe(true);
+  await m.off();
+  expect(await m.on()).toBeNull();
+  await vi.waitFor(async () => expect((await device.controller.connect(hostId, { announce: ["authority", "agent-sessions"] })).ok).toBe(true), { timeout: 20_000, interval: 3_000 });
+  expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
+});
+
+it.each(["reached Relay", "never got there"])("costs no reservation when the removal's answer is lost and it %s", { timeout: 60_000 }, async kind => {
+  const relay = await localRelay(), m = mac(relay, person(relay)), real = fetch;
+  expect(await m.on()).toBeNull();
+  const lost = vi.fn();
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    if (!String(input).endsWith("/issuer/remove")) return real(input, init);
+    if (kind === "reached Relay") await real(input, init);
+    lost();
+    throw new Error("Connection lost");
+  });
+  await m.off();
+  await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce());
+  m.asked.length = 0;
+  expect(await m.on()).toBeNull();
+  expect(m.asked).toEqual(kind === "reached Relay" ? ["reserve", "ticket"] : ["reserve"]);
+});
+
+it("is off at once while Zeros doesn't answer, and then goes on with the room it had", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), m = mac(relay, person(relay));
+  expect(await m.on()).toBeNull();
+  const { answer } = m.state;
+  m.state.answer = (path, body) => path.endsWith("/remove") ? new Promise(() => {}) : answer(path, body);
+  const from = Date.now();
+  await m.off();
+  expect(Date.now() - from).toBeLessThan(2_000);
+  expect([m.workers.size, runningMacHosts()]).toEqual([0, []]);
+  await vi.waitFor(() => expect(m.asked).toContain("remove"));
+  m.asked.length = 0;
+  expect(await m.on()).toBeNull();
+  expect(m.asked).toEqual([]);
+});
+
+it("keeps its room when the app quits or its person signs out", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), m = mac(relay, person(relay));
+  expect(await m.on()).toBeNull();
+  await m.quit();
+  expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
+  await m.start();
+  await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
+  m.state.signedIn = false;
+  await m.off();
+  await m.quit();
+  expect(m.room()).toMatchObject({ registered: true });
+  expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
+});

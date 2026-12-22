@@ -22,12 +22,12 @@ const ticketReply = z.strictObject({ ticket: z.string().max(1024), expiresAt: z.
 
 /** A refusal the owner reads, with the exit code a service manager acts on. */
 export class Refused extends Error {
-  constructor(message: string, readonly exit: number = SERVICE_EXIT.failed) { super(message); }
+  constructor(message: string, readonly exit: number = SERVICE_EXIT.failed, readonly limit?: "room-limit" | "ticket-limit") { super(message); }
 }
 
-export function issuerPost(origin: string, path: "/issuer/reserve" | "/issuer/remove", signed: { body: string; proof: string }) {
+export function issuerPost(origin: string, path: "/issuer/reserve" | "/issuer/remove", signed: { body: string; proof: string }, signal?: AbortSignal) {
   return fetch(origin + path, {
-    method: "POST", redirect: "error", body: signed.body, signal: AbortSignal.timeout(10_000),
+    method: "POST", redirect: "error", body: signed.body, signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]),
     headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": signed.proof },
   });
 }
@@ -88,8 +88,8 @@ export async function provisionRoom(ask: RoomIssuer, target: TestRelayTarget, sa
     if (removed.status !== 204) throw new Refused("Relay could not release this reservation. Retry later.", SERVICE_EXIT.retryLater);
     reserved = await reserve();
   }
-  if (reserved.status === "room-limit") throw new Refused("This account already has three Relay rooms.", SERVICE_EXIT.needsAttention);
-  if (reserved.status === "ticket-limit") throw new Refused("Too many Relay reservations this hour. Retry later.", SERVICE_EXIT.retryLater);
+  if (reserved.status === "room-limit") throw new Refused("This account already has three Relay rooms.", SERVICE_EXIT.needsAttention, "room-limit");
+  if (reserved.status === "ticket-limit") throw new Refused("Too many Relay reservations this hour. Retry later.", SERVICE_EXIT.retryLater, "ticket-limit");
   const { reservation: r } = reservation.parse(reserved);
   if (r.roomId !== roomId || r.roomKey !== signer.publicKey) throw new Refused("Relay reserved a different room.");
   const record: Room = {
