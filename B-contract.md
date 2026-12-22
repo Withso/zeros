@@ -235,6 +235,7 @@ Proposed periods. Nothing else about a self-hosted machine is kept, and no conte
 | Machine | Its id, host and profile id, public key, a name its owner gives, owner, who enrolled it, settings, last answered at (to five minutes) | Until it is released, then 30 days so the host can still be told, without the name |
 | People on it | Account, trusted, full terminal, projects, limits, when added | Until removed or they leave the organization. Deleted with the account and at release |
 | Devices | Account and public key, when added | Until removed. Deleted with the person, the account and at release |
+| Removed device keys | The public key and when it was removed, not whose it was. Without it, a stolen device that is still signed in could list itself again | Until the machine's own record goes, 30 days after it is released |
 | Directory | Only its number and a fingerprint of its content. The text is made from the rows above for each request | With the machine |
 | Changes by administrators | Who changed what for whom | As the organization's audit log |
 | Push permission | Person, machine, GitHub repository id, time, result | 30 days. The repository's name is used once and not kept. The branch is never sent |
@@ -278,6 +279,25 @@ Under `/v1/remote-hosts/machines`, signed in: list, enroll, read, change setting
 - **Releasing** ends everyone's access: for 30 days the host is still answered, with a directory that names no device.
 - **Revisions** follow the clock. A control plane restored from a backup never reuses one, and passes what a host already holds.
 
+### From the command line
+
+On the host itself: `zeros host enroll`, `release`, `enrollment`, `people list|set|remove|trust`, `projects create` and `repositories place`.
+
+- **A host is enrolled and released while it is stopped.** The rest work while it runs, and reach it in seconds.
+- **Enrolling is safe to repeat.** If the answer is lost, asking again names the same machine.
+- **Releasing** first ends every device's access, then forgets whose each workspace was, who it was shared with, its projects and the devices it listed. If Zeros can't be reached, `--this-computer-only` does the host's part.
+- **Removing someone who wasn't trusted, or trusting them,** prints which workspaces they could change files in until then.
+
+### What a device is told
+
+- **`accessRevision`** is made from what this person may read and since when: the workspace, how they see it (as owner, by share, by project) and their project's own revision, which moves only when Read or "other people's workspaces" changes. Allowing more, or changing someone else's access, never moves it.
+- **`changed` and `removed`** name only workspaces that connection was shown. While the host just can't tell who has access (`directory-expired`), both stay empty, so nothing is deleted.
+- **`not-a-member`** is only for a device that was listed here and no longer is. Any other device hears `device-not-listed`, and keeps what it saved.
+- **`expiresInMs`** is sent again each time the host proves its list, at least hourly.
+- **Someone who loses a project** loses what was shared with them in it, also when they get the project back.
+
 ### Not built
 
-Enrolling and placing from the command line, `workspace.access`, `workspace.share`, `workspace.reassign`, the `access` frame, `accessRevision`, the workspace limit, creating a project for machines, and real isolation for agents (milestone D).
+- **Registering a device from the app.** The route and the proof exist, but no app calls them. Until one does, no real device is let into an enrolled host.
+- The full terminal's question in the pairing step, waiting for the shell and its wording.
+- Real isolation for agents (milestone D).
