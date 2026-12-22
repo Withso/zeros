@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   cloudProjects: undefined as CloudProjects | undefined,
   unified: true,
   machines: false,
+  paired: true,
   sharedDesktopApp: true,
   cloudRead: "ready",
   organization: null as OrganizationSummary | null,
@@ -76,7 +77,7 @@ vi.mock("../internal-features", async (original) => ({
   useInternalFeatureActive: (feature: string) => feature === "remoteWorkspaces" && state.machines,
 }));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
-  useRemoteMachines: () => [
+  useRemoteMachines: () => !state.machines || !state.paired ? [] : [
     { name: "studio-linux", hostId: "a", pairing: "first", connected: true },
     { name: "build-pc", hostId: "b", pairing: "second", connected: false },
   ],
@@ -215,6 +216,7 @@ beforeEach(() => {
   document.body.append(container);
   state.unified = true;
   state.machines = false;
+  state.paired = true;
   state.organization = null;
   state.saved.clear();
   state.writes = [];
@@ -232,6 +234,13 @@ afterEach(() => {
 });
 
 describe("unified Settings rail", () => {
+  it("keeps the rail unchanged with no paired machine", () => {
+    state.machines = true;
+    state.paired = false;
+    render();
+    expect(container.querySelector('nav[aria-label="Settings sections"]')?.textContent).not.toContain("Machines");
+  });
+
   it("shows current machine states under the Remote gate and drops the page when disabled", () => {
     state.machines = true;
     render();

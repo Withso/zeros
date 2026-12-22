@@ -6,6 +6,7 @@ import {
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
 import { MachinesPanel } from "./machines-panel";
+import { useRemoteMachines } from "../remote-hosts/remote-workspaces-sync";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -122,7 +123,7 @@ import {
   setShowHiddenWorkspaces,
   useShowHiddenWorkspaces,
 } from "./dashboard-settings";
-import { useInternalFeature, useInternalFeatureActive, useIsInternalUser } from "./internal-features";
+import { useInternalFeature, useIsInternalUser } from "./internal-features";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
@@ -602,7 +603,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [active, dispatch, setActive]);
   const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
   const internalUser = useIsInternalUser();
-  const remoteWorkspaces = useInternalFeatureActive("remoteWorkspaces");
+  const remoteWorkspaces = useRemoteMachines().length > 0;
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
