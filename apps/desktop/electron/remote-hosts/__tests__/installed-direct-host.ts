@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node-pty";
@@ -51,6 +51,7 @@ export async function installedDirectHost({ localModel = false, terminals = fals
   }
   function cleanup() {
     for (const child of procs) child.kill();
+    if (!existsSync(staging)) return;
     // Managed agents are installed read-only.
     execFileSync("chmod", ["-R", "u+w", staging]);
     rmSync(staging, { recursive: true, force: true });

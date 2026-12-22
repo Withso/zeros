@@ -57,10 +57,10 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       .__ZEROS_NATIVE__.invoke(command, args), { command, args }) as Promise<T>;
   const listen = () => win!.evaluate(() => {
     const scope = globalThis as unknown as {
-      __ZEROS_NATIVE__: { listen(name: string, handler: (event: unknown) => void): unknown };
+      __ZEROS_NATIVE__: { on(name: string, handler: (event: unknown) => void): unknown };
       recordRemote(event: unknown): Promise<void>;
     };
-    scope.__ZEROS_NATIVE__.listen("remote-hosts", event => void scope.recordRemote(event));
+    scope.__ZEROS_NATIVE__.on("remote-hosts", event => void scope.recordRemote(event));
   });
   const hosts = () => invoke<ReturnType<RemoteHostsService["hosts"]>>("remote_hosts_list");
   const api = {
@@ -326,6 +326,11 @@ it.runIf(!!bundle)("opens a headless host's earlier work in the signed-in instal
       await app.launch();
       await app.turnOnRemote();
     }, list);
+  } catch (error) {
+    // Said before the cleanup, whose own failure would replace it.
+    const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
+    step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
+    throw error;
   } finally {
     if (app.application) await app.quit().catch(() => {});
     host.cleanup();
