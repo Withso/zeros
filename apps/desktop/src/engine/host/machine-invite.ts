@@ -17,6 +17,7 @@ import { installedServices, serviceCommand } from "./service-inventory";
 
 type Prompt = (question: string) => Promise<string>;
 type IO = { out(line: string): void; err(line: string): void; prompt?: Prompt };
+export const RELAY_INVITE_USAGE = "Expected host invite [--app | --profile <folder>] or host invite --reentry --profile <folder>";
 const chooseProfile = "Choose the Zeros app with zeros host invite --app or a separate host with zeros host invite --profile <absolute-folder>.";
 const lastChoice = "invite-choices.json";
 const choices = z.strictObject({
@@ -92,7 +93,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
   const appOnly = args.length === 1 && args[0] === "--app";
   const requested = args.length === 2 && args[0] === "--profile" && args[1] && isAbsolute(args[1]) ? args[1] : undefined;
   if ((args.length && !requested && !appOnly) || (!prompt && (!process.stdin.isTTY || !process.stdout.isTTY))) {
-    err("Expected zeros host invite [--app | --profile <absolute-folder>] in a terminal.");
+    err(RELAY_INVITE_USAGE);
     return 2;
   }
   const fail = (message: string) => { err(message); return 1; };
