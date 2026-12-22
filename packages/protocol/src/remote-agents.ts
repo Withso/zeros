@@ -422,7 +422,7 @@ const toolContent = z.discriminatedUnion('type', [
 ]);
 /** One item of a provider's plan or to-do list, as Local shows it on the tool call that set it. */
 const todo = z.object({ content: z.string().max(1024), status: z.enum(['pending', 'in_progress', 'completed']) }).strict();
-export { todo as RemoteTodoSchema };
+export { todo as RemoteTodoSchema, toolContent as RemoteToolContentSchema, location as RemoteToolLocationSchema };
 export const REMOTE_AGENT_TODOS_MAX = 64;
 const toolFields = {
   kind: RemoteToolKindSchema.optional(),

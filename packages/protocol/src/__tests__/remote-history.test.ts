@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { remoteOperationCapability } from "../remote-host";
 import { REMOTE_BASE_OPERATIONS, REMOTE_OPERATION_REVISIONS } from "../remote-operation-catalog";
 import {
-  REMOTE_HISTORY_MAX_BYTES, REMOTE_HISTORY_READS, RemoteHistoryEventSchema, RemoteHistoryResultSchema,
+  answersHistoryPage, REMOTE_HISTORY_MAX_BYTES, REMOTE_HISTORY_READS, RemoteHistoryEventSchema, RemoteHistoryResultSchema,
   RemoteHistoryChangesResultSchema, RemoteHistoryRowSchema,
 } from "../remote-history";
 
@@ -57,4 +57,37 @@ describe("Local history served to another computer", () => {
     expect(RemoteHistoryEventSchema.parse(event)).toEqual(event);
     expect(RemoteHistoryEventSchema.safeParse({ ...event, rev: 91 }).success).toBe(false);
   });
+});
+
+it("carries a relative file and edit, rejecting absolute, home and escaping locations", () => {
+  const edit = { ...tool.message, locations: [{ path: "src/app.ts", line: 2 }],
+    content: [{ type: "diff", path: "src/app.ts", oldText: "one", newText: "two" }] };
+  const accepts = (fields: object) => RemoteHistoryRowSchema.safeParse({ ...tool, message: { ...edit, ...fields } }).success;
+  expect(accepts({})).toBe(true);
+  for (const path of ["../hidden", "/Users/test/private", "~/private", "file:///private", "C:\\private"]) {
+    expect(accepts({ locations: [{ path }] })).toBe(false);
+    expect(accepts({ content: [{ type: "diff", path, newText: "x" }] })).toBe(false);
+  }
+});
+
+it("shows a screenshot by name and kind alone and accepts provider ids as opaque strings", () => {
+  const id = "op/1\\two\n" + "x".repeat(1015);
+  const attachment = { name: "screen.png", kind: "image" };
+  const input = { ...first, msgId: id, message: { ...first.message, turnId: id, text: "", attachments: [attachment] } };
+  expect(RemoteHistoryRowSchema.safeParse(input).success).toBe(true);
+  expect(RemoteHistoryRowSchema.safeParse({ ...input, msgId: id + "x" }).success).toBe(false);
+  for (const extra of [{ thumbnailUri: "file:///private" }, { content: "data" }, { diskPath: "x" }, { name: "/tmp/photo" }])
+    expect(RemoteHistoryRowSchema.safeParse({ ...input, message: { ...input.message, attachments: [{ ...attachment, ...extra }] } }).success).toBe(false);
+});
+
+it("does not advance a reader on an older page and resets a missing page anchor", () => {
+  const older = { chatId, rows: [first], hasOlder: false };
+  expect(RemoteHistoryResultSchema.parse(older)).toEqual(older);
+  const tail = { chatId, limit: 100 }, previous = { ...tail, beforeMsgId: "earlier" };
+  expect(answersHistoryPage(tail, older)).toBe(false);
+  expect(answersHistoryPage(previous, { ...older, cursor })).toBe(false);
+  expect(answersHistoryPage(previous, older)).toBe(true);
+  expect(answersHistoryPage(previous, { chatId, reset: true })).toBe(true);
+  expect(answersHistoryPage(tail, { chatId, reset: true })).toBe(false);
+  expect(RemoteHistoryResultSchema.parse({ chatId, reset: true })).toEqual({ chatId, reset: true });
 });

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
   REMOTE_AGENT_TODOS_MAX, REMOTE_HISTORY_REPLY_BYTES, REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES,
-  RemoteTodoSchema, RemoteToolKindSchema, RemoteToolStatusSchema, RemoteTranscriptTextSchema,
+  RemoteTodoSchema, RemoteToolContentSchema, RemoteToolLocationSchema, RemoteToolKindSchema, RemoteToolStatusSchema, RemoteTranscriptTextSchema,
 } from './remote-agents';
 import { RemoteSenderSchema } from './remote-people';
 
@@ -13,7 +13,7 @@ import { RemoteSenderSchema } from './remote-people';
 export const REMOTE_HISTORY_MAX_ROWS = 200;
 export const REMOTE_HISTORY_MAX_BYTES = REMOTE_HISTORY_REPLY_BYTES;
 const uuid = z.uuid().refine(id => id === id.toLowerCase());
-const id = z.string().min(1).max(256).regex(/^[^/\\\p{Cc}]+$/u);
+const id = z.string().min(1).max(1024);
 const time = z.int().nonnegative();
 const cursor = z.string().regex(/^[A-Za-z0-9_-]{32}$/);
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
@@ -31,11 +31,16 @@ const questionStamp = z.strictObject({
   outcome: z.enum(['answered', 'declined', 'skipped']), summary: label.optional(),
   answers: z.array(z.strictObject({ prompt: label, value: label })).max(64).optional(),
 });
-/** No provider blobs, file references or actionable prompts. Unsupported or oversized messages keep their place. */
+const projectRelative = (path: string) => !path.startsWith('~/') && !/^[a-z][a-z0-9+.-]*:/i.test(path);
+const attachment = z.strictObject({
+  name: z.string().min(1).max(1024).refine(name => !/[\\/:\p{Cc}]/u.test(name)),
+  kind: z.enum(['image', 'text', 'file']),
+});
+/** Only project-relative file references and attachment labels. Unsupported messages keep their place. */
 export const RemoteHistoryMessageSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...base, kind: z.literal('text'), role: z.enum(['user', 'agent', 'thought', 'system']), text: RemoteTranscriptTextSchema,
-    steeredTurnId: id.optional(), phase: z.enum(['commentary', 'partial_answer', 'final_answer']).optional(),
+    attachments: z.array(attachment).max(64).optional(), steeredTurnId: id.optional(), phase: z.enum(['commentary', 'partial_answer', 'final_answer']).optional(),
     updatedAt: time.optional(), durationMs: time.optional(), display: z.literal('quiet').optional(),
     redacted: z.boolean().optional(), retracted: z.literal(true).optional(), sender: RemoteSenderSchema.optional(),
   }),
@@ -45,7 +50,8 @@ export const RemoteHistoryMessageSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     ...base, kind: z.literal('tool'), toolCallId: id, title: label, toolKind: RemoteToolKindSchema.optional(),
     status: RemoteToolStatusSchema, updatedAt: time, settledAt: time.optional(), display: z.literal('quiet').optional(),
-    content: z.array(z.strictObject({ type: z.literal('text'), text: RemoteTranscriptTextSchema })).max(16).optional(),
+    content: z.array(RemoteToolContentSchema.refine(item => item.type === 'text' || projectRelative(item.path))).max(16).optional(),
+    locations: z.array(RemoteToolLocationSchema.refine(item => projectRelative(item.path))).max(32).optional(),
     todos: z.array(RemoteTodoSchema).max(REMOTE_AGENT_TODOS_MAX).optional(), questionStamp: questionStamp.optional(),
   }),
   z.strictObject({
@@ -75,12 +81,16 @@ function opening(message: RemoteHistoryMessage) {
     message.steeredTurnId === undefined;
 }
 const fits = (answer: unknown) => bytes(answer) <= REMOTE_HISTORY_MAX_BYTES;
-export const RemoteHistoryResultSchema = z.strictObject({
-  chatId: uuid, cursor, rows, turnOpening: RemoteHistoryRowSchema.optional(), hasOlder: z.boolean(),
+const reset = z.strictObject({ chatId: uuid, reset: z.literal(true) });
+/** A missing beforeMsgId resets the window. Older pages never move the live change cursor. */
+export const RemoteHistoryPageSchema = z.strictObject({
+  chatId: uuid, cursor: cursor.optional(), rows, turnOpening: RemoteHistoryRowSchema.optional(), hasOlder: z.boolean(),
 }).refine(page => page.rows.every((row, i) => !i || row.ord > page.rows[i - 1]!.ord) &&
   (!page.hasOlder || page.rows.length > 0) && (!page.turnOpening || (page.hasOlder && opening(page.turnOpening.message) &&
     page.turnOpening.ord < page.rows[0]!.ord && page.rows.every(row => row.msgId !== page.turnOpening!.msgId))))
   .refine(fits);
+export type RemoteHistoryPage = z.infer<typeof RemoteHistoryPageSchema>;
+export const RemoteHistoryResultSchema = z.union([RemoteHistoryPageSchema, reset]);
 export type RemoteChatHistory = z.infer<typeof RemoteHistoryResultSchema>;
 
 /**
@@ -90,10 +100,18 @@ export type RemoteChatHistory = z.infer<typeof RemoteHistoryResultSchema>;
 export const RemoteHistoryChangesResultSchema = z.union([
   z.strictObject({ chatId: uuid, cursor, rows, more: z.boolean() })
     .refine(change => !change.more || change.rows.length > 0).refine(fits),
-  z.strictObject({ chatId: uuid, reset: z.literal(true) }),
+  reset,
 ]);
 export type RemoteChatHistoryChanges = z.infer<typeof RemoteHistoryChangesResultSchema>;
 
 /** Only for connections that opened this chat with chats.history. Cursors only support equality. */
 export const RemoteHistoryEventSchema = z.strictObject({ kind: z.literal('history'), workspaceId: uuid, chatId: uuid, cursor });
 export type RemoteHistoryEvent = z.infer<typeof RemoteHistoryEventSchema>;
+
+export function answersHistoryPage(request: RemoteHistoryParams, answer: RemoteChatHistory): boolean {
+  if (request.chatId !== answer.chatId) return false;
+  if ('reset' in answer) return request.beforeMsgId !== undefined;
+  return answer.rows.length <= request.limit && (request.beforeMsgId === undefined
+    ? answer.cursor !== undefined
+    : answer.cursor === undefined && !answer.rows.some(row => row.msgId === request.beforeMsgId));
+}
