@@ -95,6 +95,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
       pending: id => app.pending(caller, id),
       uncertain: async id => app.uncertain(caller, id),
       dismiss: async (...args) => app.dismiss(caller, ...args),
+      prompts: async (...args) => app.devicePrompts(caller, ...args),
       answer: async () => { throw new Error("Unexpected permission request"); },
     },
   });
@@ -196,7 +197,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const found = await bridge.searchMessages(key, id);
       expect(found).toEqual({
         key, bindingGeneration: 1, incomplete: false, truncated: false,
-        hits: [{ key: chatKey, seq: before.entries[0]!.seq, recordedAt: before.entries[0]!.recordedAt, text: marker }],
+        hits: [{ key: chatKey, seq: before.entries[0]!.seq, recordedAt: before.entries[0]!.recordedAt, text: marker,
+          sender: { accountId: null, controllerId: expect.any(String), operationId: expect.any(String), name: null } }],
       });
       await expect(limited.bridge.searchMessages(key, "hello")).rejects.toMatchObject({ reason: "unknown-workspace" });
       expect(await limited.bridge.workspaces(hostId)).toMatchObject([{ workspaceId, key }]);

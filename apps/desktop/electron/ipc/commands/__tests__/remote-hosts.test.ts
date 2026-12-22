@@ -27,7 +27,7 @@ vi.mock("../auth-session", () => ({
 
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature,
-  remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
@@ -182,6 +182,12 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsRead, { hostId: HOST, operation: "workspace.list", destination, params: {} }],
       [remoteHostsRead, { hostId: HOST, operation: "messages.window", destination, params: { chatId: CHAT, limit: 1_000 } }],
       [remoteHostsRead, { hostId: HOST, operation: "messages.window", destination, params: {} }],
+      ...[
+        { do: "send" }, { do: "list", operationId: CHAT }, { do: "cancel" }, { do: "retry", operationId: "../x" },
+        { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" },
+        { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
+      ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
+      [remoteHostsPrompts, { hostId: HOST, workspaceId: "/etc", chatId: CHAT, action: { do: "list" } }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: null }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: { prompt: 5 } }],

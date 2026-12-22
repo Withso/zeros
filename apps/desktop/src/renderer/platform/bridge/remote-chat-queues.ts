@@ -1,0 +1,161 @@
+import { z } from "zod";
+import { RemoteResumeQueueResultSchema, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
+import { RemoteRefusedError } from "./remote-unavailable";
+
+const id = z.string().min(1), choice = z.string().nullable().optional();
+const DevicePromptsSchema = z.object({
+  prompts: z.array(z.object({
+    operationId: id, text: z.string(), modeId: choice, modelId: choice,
+    state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(),
+  }).strict()),
+  failed: z.array(z.object({ operationId: id, text: z.string() }).strict()),
+  problem: z.string().optional(),
+}).strict();
+type DevicePrompts = z.infer<typeof DevicePromptsSchema>;
+
+/** As main's `DevicePromptAction`. */
+export type RemotePromptAction =
+  | { do: "list" }
+  | { do: "save"; operationId: string; text: string; modeId?: string | null; modelId?: string | null }
+  | { do: "cancel" | "retry" | "dismiss"; operationId: string };
+
+export interface RemoteQueuedMessage {
+  operationId: string;
+  text: string;
+  /** The text is longer than what is shown. */
+  cut: boolean;
+  /** Null: this device's own. */
+  sender: RemoteSender | null;
+  /** `waiting` is on the other computer. The others are only on this device. */
+  state: "waiting" | "unsent" | "uncertain";
+  held?: "pairing-changed" | "workspace-changed";
+}
+
+export interface RemoteQueueView {
+  /** What goes first is first. */
+  messages: readonly RemoteQueuedMessage[];
+  /** This device's messages the other computer refused or let go. */
+  failed: DevicePrompts["failed"];
+  /** Why the rest has not been sent, when that was tried. */
+  problem?: string;
+  /** Null: it goes on by itself, or nobody can say now. */
+  paused: RemoteChatQueue["paused"];
+}
+
+interface Chat {
+  hostId: string;
+  listeners: Set<() => void>;
+  device?: DevicePrompts;
+  host?: RemoteChatQueue;
+  view?: RemoteQueueView;
+  reading?: Promise<void>;
+  again: boolean;
+}
+
+/**
+ * What waits in each chat someone is looking at: this device's own messages,
+ * wherever they are, and everyone's on the host. Events are only sent live, so
+ * each one, and each new connection, reads the host's list again.
+ */
+export class RemoteChatQueues {
+  private readonly chats = new Map<string, Chat>();
+
+  constructor(private readonly deps: {
+    hostOf(chatKey: string): string;
+    connected(hostId: string): boolean;
+    prompts(chatKey: string, action: RemotePromptAction): Promise<unknown>;
+    /** Null from a host that keeps no queue. */
+    waiting(chatKey: string): Promise<RemoteChatQueue | null>;
+    resume(chatKey: string): Promise<unknown>;
+  }) {}
+
+  subscribe(chatKey: string, listener: () => void): () => void {
+    let chat = this.chats.get(chatKey);
+    if (!chat) {
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false };
+      this.chats.set(chatKey, chat);
+      void this.act(chatKey, { do: "list" }).catch(() => {});
+      void this.read(chatKey, chat);
+    }
+    const { listeners } = chat;
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size && this.chats.get(chatKey) === chat) this.chats.delete(chatKey);
+    };
+  }
+
+  /** The same object until something in it changes. Undefined until this device's own messages were read. */
+  view(chatKey: string): RemoteQueueView | undefined {
+    return this.chats.get(chatKey)?.view;
+  }
+
+  async act(chatKey: string, action: RemotePromptAction): Promise<void> {
+    this.device(chatKey, await this.deps.prompts(chatKey, action));
+  }
+
+  async resume(chatKey: string): Promise<boolean> {
+    const result = RemoteResumeQueueResultSchema.safeParse(await this.deps.resume(chatKey));
+    if (!result.success) throw new RemoteRefusedError("invalid-response");
+    const chat = this.chats.get(chatKey);
+    if (chat) void this.read(chatKey, chat);
+    return result.data.resumed;
+  }
+
+  /** What main says this device keeps. */
+  device(chatKey: string, value: unknown): void {
+    const device = DevicePromptsSchema.safeParse(value);
+    const chat = this.chats.get(chatKey);
+    if (!device.success) throw new RemoteRefusedError("invalid-response");
+    if (chat) this.show(chat, { device: device.data });
+  }
+
+  event(chatKey: string, kind: string): void {
+    const chat = this.chats.get(chatKey);
+    if (chat && (kind === "message" || kind === "queue")) void this.read(chatKey, chat);
+  }
+
+  /** Its connection began or ended. */
+  changed(hostId: string): void {
+    for (const [chatKey, chat] of this.chats) {
+      if (chat.hostId !== hostId) continue;
+      if (!chat.device) void this.act(chatKey, { do: "list" }).catch(() => {});
+      void this.read(chatKey, chat);
+    }
+  }
+
+  private read(chatKey: string, chat: Chat): Promise<void> {
+    if (!this.deps.connected(chat.hostId)) {
+      this.show(chat, { host: undefined });
+      return Promise.resolve();
+    }
+    chat.again = true;
+    return chat.reading ??= (async () => {
+      while (chat.again) {
+        chat.again = false;
+        const host = await this.deps.waiting(chatKey).catch(() => null);
+        if (!chat.again && this.deps.connected(chat.hostId)) this.show(chat, { host: host ?? undefined });
+      }
+    })().finally(() => { chat.reading = undefined; });
+  }
+
+  private show(chat: Chat, change: Pick<Chat, "device"> | Pick<Chat, "host">): void {
+    Object.assign(chat, change);
+    if (!chat.device) return;
+    const view = merge(chat.device, chat.host);
+    if (JSON.stringify(view) === JSON.stringify(chat.view)) return;
+    chat.view = view;
+    for (const listener of [...chat.listeners]) listener();
+  }
+}
+
+function merge({ prompts, failed, problem }: DevicePrompts, host: RemoteChatQueue | undefined): RemoteQueueView {
+  const mine = new Map(prompts.map(({ operationId, text, state, held }) =>
+    [operationId, { operationId, text, cut: false, sender: null, state, ...(held && { held }) } satisfies RemoteQueuedMessage]));
+  const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
+    const own = mine.get(sender.operationId);
+    mine.delete(sender.operationId);
+    return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, sender, state: "waiting" };
+  });
+  return { messages: [...there, ...mine.values()], failed, ...(problem !== undefined && { problem }), paused: host?.paused ?? null };
+}
