@@ -20,6 +20,7 @@ import {
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteNotices, type RemoteNotice } from "../notices";
 import { SavedHistory } from "../saved-history";
+import type { Standing } from "../device-registration";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
@@ -499,11 +500,11 @@ describe("chats kept on this device", () => {
 
   describe("and the names of its workspaces", () => {
     const nameFiles = ({ c }: World) => readdirSync(c.profile.root).filter(name => /^workspace-names-.*\.sealed$/.test(name));
-    const zeros = (answer: { gone?: string[]; confirmed?: string[] } | null) => {
+    const zeros = (answer: Partial<Standing> | null) => {
       const says = { answer };
       return { says, standing: vi.fn(async () => {
         if (!says.answer) throw new Error("offline");
-        return { gone: [], confirmed: [], ...says.answer };
+        return { gone: [], confirmed: [], projects: {}, ...says.answer };
       }) };
     };
     const shown = async (service: RemoteHostsService) => (await service.savedWorkspaces(OWNER)).result as { hosts: { hostId: string; organizationId?: string | null; workspaces: { workspaceId: string }[] }[] };
@@ -632,6 +633,33 @@ describe("chats kept on this device", () => {
       expect(events.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [chat.workspaceId] }]);
       expect([...nameFiles(world), ...files(world)]).toEqual([]);
       expect(await shown(restarted)).toEqual({ hosts: [] });
+    });
+
+    it("go with the chats of a project Zeros says this person no longer has there, and stay when it doesn't say", async () => {
+      const { says, standing } = zeros({ confirmed: [HOST] }), world = await kept({ shared: "enrolled", registrations: { ...registrations(uuid(77)), standing } }), { service, chat } = world;
+      const second = ((await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {})).result as { workspaceId: string }).workspaceId;
+      await world.save();
+      await save(world, listed(chat.workspaceId), { ...listed(second), projectId: uuid(81) });
+      await disconnect(world);
+      const { restarted, events } = await restart(world, uuid(34), { ...registrations(uuid(77)), standing });
+      const ids = async () => (await shown(restarted)).hosts.flatMap(host => host.workspaces.map(row => row.workspaceId));
+      const ask = async () => {
+        const before = standing.mock.calls.length;
+        restarted.reconnect();
+        await until(() => standing.mock.calls.length > before, "the question");
+        await settle(20);
+      };
+      restarted.disconnect(OWNER, HOST);
+      await ask();
+      expect(await ids()).toEqual([chat.workspaceId, second]);
+      says.answer = { confirmed: [HOST], projects: { [HOST]: [uuid(81)] } };
+      await ask();
+      expect(await ids()).toEqual([second]);
+      expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+      expect(events.filter(event => event.kind === "access")).toEqual([{ kind: "access", hostId: HOST, changed: [], removed: [chat.workspaceId] }]);
+      says.answer = { confirmed: [HOST], projects: { [HOST]: [] } };
+      await ask();
+      expect(await ids()).toEqual([]);
     });
 
     it("learn their organization when it is known only later", async () => {

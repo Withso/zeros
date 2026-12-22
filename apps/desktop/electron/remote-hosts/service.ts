@@ -620,9 +620,15 @@ export class RemoteHostsService {
         // Connected meanwhile, it answers for itself.
         if (this.generation !== generation || this.sessions.has(hostId) || !controller.paired().some(host => host.pairingAlias === pairingAlias)) continue;
         if (standing.confirmed.includes(hostId)) void this.names.confirmed(hostId, at).catch(() => {});
-        if (!standing.gone.includes(hostId)) continue;
-        controller.clearHistory(hostId);
-        this.dropAll(hostId);
+        if (standing.gone.includes(hostId)) {
+          controller.clearHistory(hostId);
+          this.dropAll(hostId);
+        } else if (standing.projects[hostId]) {
+          const removed = await this.names.outside(hostId, standing.projects[hostId]);
+          if (this.generation !== generation || this.sessions.has(hostId)) continue;
+          this.history.lost(hostId, removed);
+          void this.accessMoved(hostId, { changed: [], removed });
+        }
       }
       this.watchExpiry();
     } catch { /* Asked again at the next wake or start. */ }

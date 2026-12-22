@@ -14,6 +14,9 @@ export type ProveDevice = (input: { accountId: string; machineId: string; at: nu
 /** One request as the session main holds now. It rejects when signed out or when Zeros can't be reached. */
 export type MachineRequest = (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<{ status: number; code?: string; data: unknown }>;
 
+/** By computer, as Zeros lists them for one person. */
+export interface Standing { gone: string[]; confirmed: string[]; projects: Record<string, string[]> }
+
 export interface DeviceRegistrationDeps {
   request: MachineRequest;
   identity: () => RemoteHostsIdentity | null;
@@ -85,13 +88,15 @@ export class DeviceRegistrations {
   /**
    * What Zeros lists for this person now. `confirmed`: with this pairing's own
    * key. An administrator is given every computer of the organization, also one
-   * that removed them, so the row alone proves nothing. Undefined: no answer.
+   * that removed them, so the row alone proves nothing. `projects`: theirs on an
+   * organization's computer, left out where Zeros didn't say. Undefined: no answer.
    */
-  async standing(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<{ gone: string[]; confirmed: string[] } | undefined> {
-    const machines = await this.machines(owner), rowOf = (host: RegisteredHost) => machines?.find(row => same(row, host));
+  async standing(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<Standing | undefined> {
+    const machines = await this.machines(owner, "?projects=1"), rowOf = (host: RegisteredHost) => machines?.find(row => same(row, host));
     return machines && {
       gone: hosts.filter(host => !rowOf(host)).map(host => host.hostId),
       confirmed: hosts.filter(host => rowOf(host)?.devices?.includes(host.controllerKey)).map(host => host.hostId),
+      projects: Object.fromEntries(hosts.flatMap(host => { const projects = rowOf(host)?.projects; return projects ? [[host.hostId, projects]] : []; })),
     };
   }
 
@@ -130,8 +135,8 @@ export class DeviceRegistrations {
     return (await this.machines(owner))?.find(row => same(row, host));
   }
 
-  private async machines(owner: RemoteHostsIdentity) {
-    const reply = await this.ask(owner, "GET", ROOT);
+  private async machines(owner: RemoteHostsIdentity, asking = "") {
+    const reply = await this.ask(owner, "GET", ROOT + asking);
     return reply.status === 200 ? RemoteMachineListSchema.parse(reply.data).machines : undefined;
   }
 

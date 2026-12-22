@@ -121,6 +121,12 @@ export class SavedHistory {
     if (this.opensFor(hostId) && before && before.openUntil !== openUntil) void this.renew(hostId);
   }
 
+  /** Someone other than the computer said this person no longer has these. */
+  lost(hostId: string, workspaceIds: readonly string[]): void {
+    const accountId = this.deps.account();
+    if (accountId !== undefined) for (const workspaceId of workspaceIds) this.drop({ accountId, hostId, workspaceId });
+  }
+
   async save(scope: RemoteScope, page: SavedPage, names?: SavedNames): Promise<boolean> {
     const cache = this.usable(scope.hostId);
     if (!cache || !this.savesFor(scope.hostId)) return false;

@@ -96,6 +96,12 @@ export class SavedWorkspaceLists {
     await this.keepLimit(hostId);
   }
 
+  /** Those of a project this person no longer has there, or whose project the computer never named. */
+  async outside(hostId: string, projects: readonly string[]): Promise<string[]> {
+    const accountId = this.deps.account(), list = accountId === undefined ? undefined : (await this.deps.store()?.list(accountId))?.find(entry => entry.hostId === hostId);
+    return list?.workspaces.filter(({ projectId }) => !projectId || !projects.includes(projectId)).map(row => row.workspaceId) ?? [];
+  }
+
   /** Its organization forbids what a name could say of a chat. */
   async withoutNames(hostId: string): Promise<void> {
     await this.edit(hostId, rows => rows.map(unnamed));
