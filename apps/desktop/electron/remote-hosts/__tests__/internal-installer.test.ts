@@ -172,6 +172,24 @@ async function interrupted() {
     const stage = process.env.INTERRUPT;
     const cut = where => { if (stage === where) process.kill(process.pid, "SIGKILL"); };
     const published = () => fs.existsSync("installation/build-2");
+    if (stage === "remounted") for (const method of ["lstatSync", "statSync", "fstatSync"]) {
+      const stat = fs[method];
+      fs[method] = (file, opts) => {
+        const info = stat(file, opts);
+        if (info && opts?.bigint) info.dev += 1n;
+        return info;
+      };
+    }
+    if (stage?.startsWith("full-")) {
+      const open = fs.openSync;
+      const failAt = Number(stage.split("-")[1]);
+      let saves = 0;
+      fs.openSync = (file, flags, mode) => {
+        if (typeof file === "string" && path.basename(file).startsWith(".pending-update.") && ++saves === failAt)
+          throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
+        return open(file, flags, mode);
+      };
+    }
     const move = fs.renameSync;
     fs.renameSync = (from, to) => {
       if (path.basename(to) === "build-2") cut("publishing");
@@ -187,9 +205,14 @@ async function interrupted() {
       const active = fs.existsSync(flag);
       if (verb === "status") console.log("Host service: enabled, " + (active ? "running (supervisor process 9)." : "not running."));
       if (verb === "stop" && stage === "busy" && args.includes("--if-idle")) process.exitCode = 1;
-      else if (verb === "stop") fs.rmSync(flag, {force:true});
+      else if (verb === "stop" || verb === "disable") fs.rmSync(flag, {force:true});
+      if (verb === "disable") {
+        const config = JSON.parse(fs.readFileSync(path.join(dir, "service.json")));
+        fs.unlinkSync(path.join(".config/systemd/user/build.zeros.host." + config.profileId + ".service"));
+        fs.unlinkSync(path.join(dir, "service.json"));
+      }
       if (verb === "start") {
-        if (published() && process.env.REJECT) process.exitCode = 1;
+        if (stage === "full-3-down" || (published() && process.env.REJECT)) process.exitCode = 1;
         else fs.writeFileSync(flag, "");
       }
       if (verb === "health" && !active) process.exitCode = 3;
@@ -495,4 +518,76 @@ it.runIf(process.platform === "linux")("refuses a staged directory that lost its
   expect((await f.tick()).status).toBe(1);
   expect(f.events()).toBe(events);
   expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+}, 30000);
+
+it.runIf(process.platform === "linux")("recovers both the installation and profiles on new device numbers", async () => {
+  const f = await interrupted();
+  expect(f.run("between").signal).toBe("SIGKILL");
+  expect(f.active()).toHaveLength(1);
+  const retry = f.run("remounted");
+  expect(retry.status, retry.output).toBe(0);
+  expect(f.active()).toEqual(["a", "b"]);
+  expect(fs.existsSync(f.pending)).toBe(false);
+}, 30000);
+
+it.runIf(process.platform === "linux").each(["damaged", "older"])(
+  "allows an owner stop when the recovery record is %s but refuses automatic recovery", async kind => {
+    const f = await interrupted();
+    expect(f.run("health").signal).toBe("SIGKILL");
+    const saved = JSON.parse(fs.readFileSync(f.pending, "utf8"));
+    saved.record.format = 1;
+    saved.checksum = createHash("sha256").update(JSON.stringify(saved.record)).digest("hex");
+    const record = kind === "damaged" ? "{" : JSON.stringify(saved);
+    fs.writeFileSync(f.pending, record);
+    expect(f.run("", ["host", "service", "stop", "--profile", join(f.home, "a")]).status).toBe(0);
+    expect(f.active()).toEqual(["b"]);
+    const retry = f.run();
+    expect(retry.status).toBe(8);
+    expect(retry.output).toMatch(kind === "older" ? /older.*build-version/i : /build-version.*pending-update/i);
+    expect(fs.readFileSync(f.pending, "utf8")).toBe(record);
+    expect(f.active()).toEqual(["b"]);
+  }, 30000);
+
+it.runIf(process.platform === "linux").each(["retry", "uninstall"])(
+  "honors a service disabled during interruption before %s", async action => {
+    const f = await interrupted();
+    expect(f.run("between").signal).toBe("SIGKILL");
+    const stopped = f.active().includes("a") ? "b" : "a";
+    expect(f.run("", ["host", "service", "disable", "--profile", join(f.home, stopped)]).status).toBe(0);
+    if (action === "retry") {
+      const retry = f.run();
+      expect(retry.status, retry.output).toBe(0);
+      expect(f.events()).not.toContain(stopped + " start");
+    }
+    for (const name of f.active())
+      expect(f.run("", ["host", "service", "disable", "--profile", join(f.home, name)]).status).toBe(0);
+    expect(f.run("", ["uninstall"]).status).toBe(0);
+    expect(fs.existsSync(f.pending)).toBe(false);
+  }, 30000);
+
+it.runIf(process.platform === "linux").each([1, 2, 3])(
+  "restores previously stopped services if recovery write %i runs out of space", async number => {
+    const f = await interrupted();
+    const result = f.run("full-" + number);
+    expect(result.status).not.toBe(0);
+    expect(f.active()).toEqual(["a", "b"]);
+    expect(result.output).toMatch(/space.*nothing was updated/i);
+    expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+    expect(fs.existsSync(f.pending)).toBe(false);
+    expect(fs.existsSync(join(f.root, "pending-update-id"))).toBe(false);
+    expect(f.events().match(/ start/g) ?? []).toHaveLength(number - 1);
+    expect(f.events()).not.toContain("off start");
+  }, 30000);
+
+it.runIf(process.platform === "linux")("retains recovery and lists each restart command if the disk stays full", async () => {
+  const f = await interrupted();
+  const result = f.run("full-3-down");
+  expect(result.status).toBe(8);
+  expect(result.output).toMatch(/space.*nothing was updated/i);
+  for (const name of ["a", "b"]) expect(result.output).toContain("zeros host service start --profile " + join(f.home, name));
+  expect(f.active()).toEqual([]);
+  expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+  expect(fs.existsSync(f.pending)).toBe(true);
+  expect(f.run().status).toBe(0);
+  expect(f.active()).toEqual(["a", "b"]);
 }, 30000);
