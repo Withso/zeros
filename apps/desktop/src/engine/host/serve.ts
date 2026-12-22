@@ -321,7 +321,13 @@ export function composeHostServices(
     inUse: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0 || sink.adapter?.hasTurnFor(controllerId) === true,
   }) : null;
   // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
-  repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
+  repositories.onChange = named => {
+    for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId);
+    // `workspace.access` answers with it, so who has one of its workspaces open asks again.
+    if (named) try {
+      for (const { repositoryId, workspaceId } of bindings.list(options.hostId, options.profileId)) if (repositoryId === named) transport.workspaceChanged(workspaceId);
+    } catch { /* A failed notification cannot undo the owner's choice. */ }
+  };
   directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers, clock: options.directory?.clock,
     isolatedTerminal: () => port.terminalIsolation ?? "none" }) : null;
   // Its grants alone would say more than its people may do.

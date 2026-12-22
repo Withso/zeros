@@ -113,8 +113,10 @@ export function machineClicks(page: Page) {
       await clicks.approve();
       await button("Push").waitFor({ timeout: 40_000 });
     },
-    async push() {
+    /** `asked`: the system's question, which comes before anything reaches GitHub. */
+    async push(asked: () => Promise<void>) {
       await button("Push").click();
+      await asked();
       const answer = page.getByText(GITHUB_ANSWER).first();
       await answer.waitFor({ timeout: 40_000 });
       return async () => { await page.locator("[data-sonner-toast]").filter({ has: answer }).getByRole("button", { name: "Dismiss" }).first().click(); await answer.waitFor({ state: "hidden" }); };

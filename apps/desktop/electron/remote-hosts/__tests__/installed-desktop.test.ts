@@ -30,6 +30,7 @@ import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } 
 import { installOpenCode } from "./installed-opencode";
 import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
+import { clickJourney } from "./relay-clicks-desktop";
 import { handover, pause } from "./relay-journey-handover";
 import { ownerJourney, type Questions } from "./live-shared-desktop";
 import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
@@ -508,7 +509,7 @@ async function watched({ root, data, project, workspaces, owned, open }: Paramet
   };
 }
 
-it.runIf(!ownMac && !!bundle && relayHosts.length > 0)("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async fixture => {
+it.runIf(!ownMac && !!bundle && relayHosts.length > 0 && process.env.ZEROS_TEST_RELAY_CLICKS !== "1")("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async fixture => {
   const { app } = fixture, nothingLanded = await watched(fixture);
   step(`ready for ${relayHosts.join(" and ")}`);
   const { hosts, secrets } = await relayJourney({
@@ -534,7 +535,11 @@ function macQuestions(app: InstalledApp, shots: string): Questions & { refresh()
     answer(choice) {
       const from = asked.length;
       void (async () => {
-        while (asked.length === from) { await new Promise(resolve => setTimeout(resolve, 200)); await refresh(); }
+        // A question that never came is not answered with the next one.
+        for (const until = Date.now() + 60_000; asked.length === from; await refresh()) {
+          if (Date.now() > until) return;
+          await new Promise(resolve => setTimeout(resolve, 200));
+        }
         await new Promise(resolve => setTimeout(resolve, 700));
         try { execFileSync("/usr/sbin/screencapture", ["-x", join(shots, `question-${from + 1}.png`)], { timeout: 10_000, stdio: "ignore" }); } catch { /* not allowed to look */ }
         try {
@@ -562,5 +567,20 @@ it.runIf(!ownMac && !!bundle && liveShared)("owns a computer two people share, i
   await app.quit();
   if (planted) nothingLanded([planted]);
   expect(result).toMatchObject({ ok: true, step: "done" });
+  step("PASS");
+}), 120 * 60_000);
+
+it.runIf(!!bundle && process.env.ZEROS_TEST_RELAY_CLICKS === "1" && relayHosts.length > 0)("uses other machines by clicks, in the signed-in installed app", () => installedApp(async fixture => {
+  const { app } = fixture, folder = process.env.ZEROS_TEST_HANDOVER!, nothingLanded = await watched(fixture);
+  const questions = macQuestions(app, folder);
+  // Beside the handover, not in it: what is handed over is removed, these stay for whoever looks.
+  const { hosts, secrets } = await clickJourney(app.window, relayHosts, { handover: folder, waitMs: 40 * 60_000, windows: 2, say: step,
+    picture: picturesOf(app.window, `${folder}-pictures`), 
+    questions: { asked: async () => { await questions.refresh(); return questions.asked().map(({ message }) => message); }, allow: () => questions.answer("Allow") } });
+  for (const host of hosts) console.log(`[relay-clicks] ${JSON.stringify(host)}`);
+  console.log(`[relay-clicks] ${JSON.stringify({ pressed: questions.pressed })}`);
+  await app.quit();
+  nothingLanded(secrets);
+  expect(hosts.map(({ name, ok, step, reason }) => ({ name, ok, step, reason }))).toEqual(relayHosts.map(name => ({ name, ok: true, step: "done", reason: undefined })));
   step("PASS");
 }), 120 * 60_000);

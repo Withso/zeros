@@ -3,6 +3,7 @@
 // costs only itself. relay-journey-host.ts --clicks is each machine's half.
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
+import { githubQuestionText } from "../../../shared/remote-github-confirmation";
 import { machineClicks, TITLE, escaped } from "./machine-clicks";
 import { before, handover, printOf, TYPED, type Confirmed, type Pasted } from "./relay-journey-handover";
 import { promptFor } from "./scripted-opencode-model";
@@ -14,13 +15,15 @@ export interface ClickOutcome {
   /** Prints of what was typed and saved there, to compare with the machine's own summary. */
   note: string; saved: string;
 }
-const CLOSING = 30_000;
+const CLOSING = 30_000, ASKING = 15_000;
+/** A person looks before they click. A menu opened while the window still changes workspaces closes again. */
+const SETTLING = 1_000;
 
 export async function clickJourney(page: Page, names: readonly string[], options: {
   handover: string; waitMs: number; windows: 1 | 2; windowSeconds?: number;
   say(line: string): void; picture(name: string): Promise<unknown>;
-  /** The person at this Mac allows the system's GitHub question, if it shows one. */
-  allow?(): void;
+  /** The system's GitHub questions so far, and the person at this Mac allowing the next one. */
+  questions: { asked(): Promise<readonly string[]>; allow(): void };
 }): Promise<{ hosts: ClickOutcome[]; secrets: string[] }> {
   const files = handover(options.handover), clicks = machineClicks(page), { say } = options, secrets: string[] = [];
   const hosts = names.map((name): ClickOutcome => ({ name, machine: name, ok: true, step: "wait for the invitation", seconds: {}, note: "", saved: "" }));
@@ -61,6 +64,8 @@ export async function clickJourney(page: Page, names: readonly string[], options
         setTimeout(() => waiting.abort(new Error("No invitation arrived within the window.")), Math.max(0, ends - Date.now())).unref();
         host.machine = (JSON.parse(invited.text) as { name: string }).name;
         platforms.set(host.name, invited.platform);
+        // One that failed before this may have left Settings.
+        await clicks.openMachines();
         files.write(`code-${host.name}.json`, { code: await clicks.startAdding(invited.text) } satisfies Confirmed);
         say(`code-${host.name}.json is ready`);
         await clicks.added(10 * 60_000);
@@ -74,7 +79,7 @@ export async function clickJourney(page: Page, names: readonly string[], options
   if (options.windows === 2 && well().length) {
     say(`paired: ${well().map(host => host.name).join(", ")}. Close this window, then open the second`);
     ends = Date.now() + options.waitMs;
-    await step(well()[0]!, "wait for the first window to close", () => clicks.reads(well()[0]!.machine, "Offline", options.waitMs));
+    await step(well()[0]!, "wait for the first window to close", async () => { await clicks.openMachines(); await clicks.reads(well()[0]!.machine, "Offline", options.waitMs); });
     if (well().length) await Promise.race(well().map(host => clicks.reads(host.machine, "Online", options.waitMs))).catch(() => {});
     began = Date.now();
     ends = began + (options.windowSeconds ?? 315) * 1000 - CLOSING;
@@ -85,7 +90,7 @@ export async function clickJourney(page: Page, names: readonly string[], options
     });
   }
 
-  const open = async ({ machine }: ClickOutcome) => { await clicks.leave(); await clicks.row(machine, TITLE).click(); await clicks.chat(promptFor("allow")).waitFor({ timeout: 15_000 }); };
+  const open = async ({ machine }: ClickOutcome) => { await clicks.leave(); await clicks.row(machine, TITLE).click(); await clicks.chat(promptFor("allow")).waitFor({ timeout: 15_000 }); await page.waitForTimeout(SETTLING); };
   const typeThere = async (host: ClickOutcome, line: string) => { await open(host); const terminal = await clicks.terminal(); await terminal.type(line); };
   for (const host of hosts) {
     await step(host, "create a workspace with its first message", async () => { await clicks.createOn(host.machine); await clicks.create(promptFor("allow")); });
@@ -100,7 +105,19 @@ export async function clickJourney(page: Page, names: readonly string[], options
       await terminal.shows(new RegExp(escaped(secrets.at(-2)!)));
     });
     await step(host, "commit", () => clicks.commit());
-    await step(host, "push up to GitHub's answer", async () => { options.allow?.(); await (await clicks.push())(); });
+    await step(host, "push up to GitHub's answer", async () => {
+      const { questions } = options, before = (await questions.asked()).length, asked = async () => (await questions.asked()).slice(before);
+      questions.allow();
+      const close = await clicks.push(async () => {
+        for (const until = Date.now() + ASKING; !(await asked()).length;) {
+          if (Date.now() > until) throw new Error("The first press of Push showed no GitHub question.");
+          await page.waitForTimeout(200);
+        }
+      });
+      const all = await asked();
+      if (all.length !== 1 || all[0] !== githubQuestionText(host.machine, "", "").message) throw new Error(`Push asked: ${all.join(" | ")}`);
+      await close();
+    });
     await step(host, "save a file, then discard it", async () => {
       const text = token(`saved-on-${host.name}`);
       host.saved = printOf(text);
