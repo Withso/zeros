@@ -70,7 +70,7 @@ export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots
     }
   }
   const parsed = RemoteHistoryRowSchema.safeParse({ msgId, ord, createdAt, message });
-  if (parsed.success && !matched(parsed.data.message, wire)) return parsed.data;
+  if (parsed.success && parsed.data.message.kind !== "omitted" && !matched(parsed.data.message, wire)) return parsed.data;
   const user = m.kind === "text" && m.role === "user" ? m : m.kind === "unknown" ? m.userTurn : undefined;
   const omitted = { kind: "omitted" as const, ...(user && { userTurn: true as const }) };
   const fallback = RemoteHistoryRowSchema.safeParse({ msgId, ord, createdAt,

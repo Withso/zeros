@@ -65,6 +65,15 @@ it("opens an existing Local chat, flushes the growing reply, keeps the opening a
   expect(history.page(scope, { ...ask, chatId: randomUUID() }, allowed)).toBeNull();
 });
 
+it("preserves an unreadable user prompt as the opening of a paged turn", () => {
+  const { history } = connect();
+  write(row("prompt", { role: "user", text: 7 }), row("answer", { turnId: "prompt" }));
+  expect(history.page(scope, { chatId, limit: 1 }, allowed)).toMatchObject({
+    turnOpening: { msgId: "prompt", message: { kind: "omitted", userTurn: true } },
+    rows: [{ msgId: "answer" }], hasOlder: true,
+  });
+});
+
 it("keeps changes scoped to one reader, coalesces streaming rows, and stops on loss of access", () => {
   vi.useFakeTimers();
   const { history, events } = connect(), other = connect();
