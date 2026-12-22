@@ -18,7 +18,7 @@ export const promptFor = (step: ModelStep) => `Run local check ${step}`;
 export const EDITED = "README.md";
 
 /** Serves the model and gives the OpenCode of this home its configuration and synthetic credential. */
-export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string }) {
+export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string }, commands?: { command: string; lines: number }[]) {
   const windows = process.platform === "win32";
   const marker = randomUUID();
   const seen = {
@@ -32,6 +32,7 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
     ? `cmd.exe /d /c ">${EDITED} echo ${marker}-${n}"`
     : `printf %s ${marker}-${n} > ${EDITED}`;
   const resultOf = (n: number) => `${marker}-${n}${windows ? "\r\n" : ""}`;
+  let lines = 0;
   const model = createServer(async (req, res) => {
     if (!req.url?.endsWith("/chat/completions")) return void res.writeHead(404).end();
     const chunks: Buffer[] = [];
@@ -46,11 +47,20 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
     if (body.tools?.length && body.messages.at(-1)?.role !== "tool") {
       const messages = JSON.stringify(body.messages.filter(message => message.role === "user"));
       seen.context.push(MODEL_STEPS.filter(step => messages.includes(promptFor(step))));
-      const command = commandFor(seen.context.length);
+      const scripted = commands?.shift();
+      const command = commands ? scripted?.command : commandFor(seen.context.length);
+      lines = scripted?.lines ?? 0;
+      if (!command) return void res.end('data: [DONE]\n\n');
       send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${seen.context.length}`, type: "function",
         function: { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
       send({}, "tool_calls");
     } else {
+      if (lines && body.tools?.length) {
+        for (let n = 0; n < lines; n++) {
+          send({ role: "assistant", content: "line-" + n + " " + ".".repeat(128) + "\n" });
+          if (n % 8 === 7) await new Promise(resolve => setTimeout(resolve, 30));
+        }
+      }
       send({ role: "assistant", content: body.tools?.length ? "Finished" : "Title" });
       send({}, "stop");
     }

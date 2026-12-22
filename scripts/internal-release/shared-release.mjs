@@ -25,7 +25,7 @@ const execute = (file, args, options = {}) => execFileSync(file, args, {
 });
 
 // Never inspect command lines or environments. A provider can be a grandchild of the host's supervisor.
-function providerRunning(pid) {
+export function processRows() {
   const output = windows
     ? execute(powershell, ["-NoProfile", "-NonInteractive", "-Command",
       "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$_.Name }"])
@@ -34,11 +34,16 @@ function providerRunning(pid) {
     const hit = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
     return hit ? [{ pid: Number(hit[1]), parent: Number(hit[2]), name: hit[3] }] : [];
   });
+  return rows;
+}
+
+function providerRunning(pid) {
+  const rows = processRows();
   if (!rows.some(row => row.pid === pid)) throw Error("Missing host process");
   return providerInTree(rows, pid);
 }
 
-export async function install(root, mark) {
+export async function install(root, mark, commands) {
   const folder = join(root, "home"), repo = join(folder, "repo"), release = join(root, "release");
   const profile = join(folder, "p");
   if (windows) {
@@ -73,10 +78,10 @@ export async function install(root, mark) {
   git("remote", "add", "origin", "https://github.com/example/web.git");
   const archive = process.env.ZEROS_TEST_OPENCODE_ARCHIVE;
   let model;
-  if (archive) model = await installOpenCode({ folder, profile, repo }, { archive });
+  if (archive) model = await installOpenCode({ folder, profile, repo }, { archive }, commands);
   else {
     cli("agents", "install", "opencode");
-    model = await scriptedOpenCodeModel({ folder, profile, executable: managedOpenCode(folder).executable });
+    model = await scriptedOpenCodeModel({ folder, profile, executable: managedOpenCode(folder).executable }, commands);
   }
   return { folder, repo, profile, node, script, cli, git, env, model };
 }
@@ -99,7 +104,7 @@ export async function localRelay(host, cleanup) {
   const bubblewrap = binary && { executable: binary, sha256: createHash("sha256").update(readFileSync(binary)).digest("hex") };
   const isolated = linux && await linuxTerminalReadiness(() => binary ?? "/usr/bin/bwrap") === null;
   let running;
-  async function start(mode) {
+  async function start(mode, publishing) {
     if (running) throw Error("Already started");
     const token = randomToken(32), abort = new AbortController();
     const child = fork(host.script, ["host", "relay"], {
@@ -109,12 +114,17 @@ export async function localRelay(host, cleanup) {
     const exit = new Promise(resolve => child.once("exit", resolve));
     const link = new RelayChildLink(child);
     let connector;
-    running = async () => {
+    running = async (crash = false) => {
       abort.abort();
       const kill = setTimeout(() => child.kill("SIGKILL"), 20_000);
       try {
-        if (child.connected) child.disconnect();
-        expect(await exit).toBe(0);
+        if (crash) {
+          expect(child.kill("SIGKILL")).toBe(true);
+          expect(await exit).not.toBe(0);
+        } else {
+          if (child.connected) child.disconnect();
+          expect(await exit).toBe(0);
+        }
         await connector?.ended;
       } finally { clearTimeout(kill); link.close(); }
     };
@@ -130,19 +140,19 @@ export async function localRelay(host, cleanup) {
       return reply;
     }
     const { identity } = await admin("start", { mode, unlock, token, root: host.profile, terminal: !linux || isolated,
-      bubblewrap, environment: "staging", roomId: slot.roomId, roomKey: roomKey.publicKey });
+      bubblewrap, publishing, environment: "staging", roomId: slot.roomId, roomKey: roomKey.publicKey });
     const options = { enabled: true, roomId: slot.roomId, token, slot: slot.slot, runtimeDir: "", roomKey, link,
       staging: { origin, signer }, signal: abort.signal };
     if (mode === "provision") await registerDevRoom(options, slot.ticket);
     connector = await RelayConnector.connect(options);
     await admin("publish");
-    return { identity, admin, provider: () => providerRunning(child.pid) };
+    return { identity, admin, pid: child.pid, provider: () => providerRunning(child.pid) };
   }
-  async function stop() {
+  async function stop(crash = false) {
     if (!running) return;
     const close = running;
     running = undefined;
-    await close();
+    await close(crash);
   }
   cleanup.push(stop);
   return { start, stop, isolated, staging: { signer: peer, origin } };
