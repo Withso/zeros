@@ -285,6 +285,8 @@ interface UncertainSend {
 type Frame = Record<string, unknown> & { type?: unknown };
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+// Access checks, scoped-token propagation and Git can consume separate waits on the host.
+const GIT_TRANSFER_TIMEOUT_MS = 100_000;
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
 /** Events held while a session catches up; a host that sends more is not following the protocol. */
@@ -2312,10 +2314,10 @@ export class RemoteHostSession {
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
-  private async call(type: string, body: Record<string, unknown>): Promise<RemoteCallResult | null> {
+  private async call(type: string, body: Record<string, unknown>, timeoutMs = this.options.timeoutMs): Promise<RemoteCallResult | null> {
     const id = `c${++this.ids}`;
     if (!this.link.send({ type, id, ...body })) return null;
-    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, this.options.timeoutMs);
+    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
     if (!frame) return null;
     const outer = ResultFrameSchema.safeParse(frame);
     const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
@@ -2540,7 +2542,8 @@ export class RemoteHostSession {
         project: project.data, use: operation === "git.push" ? "push" : "fetch" } satisfies RemoteGithubIntent);
       delivery = { ...params as object, intent: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) } };
     }
-    const result = await this.call("operate", { request, params: delivery });
+    const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);
