@@ -90,7 +90,19 @@ export const SavedPageSchema = z.looseObject({ shown: shownRows }).transform(({ 
   context.addIssue({ code: "custom", message: "Not a page of messages" });
   return z.NEVER;
 });
-const saved = z.strictObject({ scope: WorkspaceScopeSchema, page, shown: shownRows, savedAt: time, openUntil: time.optional() });
+const name = z.string().max(4096);
+/** What the sidebar and the tabs show of a saved chat before its computer answers. Deleted with its page. */
+export const SavedNamesSchema = z.strictObject({
+  workspace: z.strictObject({ title: name.nullable(), branch: name, repository: z.strictObject({ repositoryId: name.min(1), name }) }),
+  chat: z.strictObject({ title: name.nullable(), agentId: name.nullable(), updatedAt: z.number().nonnegative() }),
+  /** `owner/name`, where the computer's owner named it. */
+  github: name.nullable(),
+});
+export type SavedNames = z.infer<typeof SavedNamesSchema> & { organizationId?: string | null };
+const saved = z.strictObject({
+  scope: WorkspaceScopeSchema, page, shown: shownRows, savedAt: time, openUntil: time.optional(),
+  names: SavedNamesSchema.extend({ organizationId: name.nullable().optional() }).optional(),
+});
 
 async function protect<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
@@ -167,12 +179,16 @@ export interface StoredHistoryCache extends DeviceHistoryCache {
   keep(on: boolean): void;
   /** Removes what is too old, or what turning it off left behind. */
   tidy(): void;
+  /** The files kept for an owner. Needs no keychain. */
+  usage(owner: HistoryOwner): { count: number; bytes: number };
   read(scope: WorkspaceScope): Promise<SavedPage | null>;
-  store(scope: WorkspaceScope, page: SavedPage, options?: { openUntil?: number }): Promise<void>;
+  store(scope: WorkspaceScope, page: SavedPage, options?: { openUntil?: number; names?: SavedNames }): Promise<void>;
   /** The host still allows a page already saved. */
   renew(scope: WorkspaceScope, openUntil: number | undefined): Promise<void>;
   /** What is saved for an owner, also what no longer opens. One that can't be read is left out. */
   saved(owner: HistoryOwner): Promise<readonly WorkspaceScope[]>;
+  /** Those that open now and have names. */
+  named(owner: HistoryOwner): Promise<readonly { scope: WorkspaceScope; names: SavedNames; savedAt: number; openUntil?: number }[]>;
 }
 
 type StoredPrompt = DevicePrompt & { receiptHeld?: true };
@@ -428,6 +444,24 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
   const removeAll = (prefix: string) => {
     for (const name of readdirSync(root)) if (name.startsWith(prefix)) remove(path.join(root, name));
   };
+  async function held(owner: HistoryOwner) {
+    if (!kept()) return [];
+    changeHistory(() => trim());
+    const prefix = historyPrefix(root, owner);
+    const rows: z.infer<typeof saved>[] = [];
+    for (const name of readdirSync(root)) {
+      if (!name.startsWith(prefix) || !historyName.test(name)) continue;
+      try {
+        const value = readPrivateFile(path.join(root, name));
+        if (value === null) continue;
+        const row = saved.parse((await decode(null, value)).data);
+        if (record(row.scope, "history").file === path.join(root, name)) rows.push(row);
+      } catch (error) {
+        if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
+      }
+    }
+    return rows;
+  }
   const cache: StoredHistoryCache = {
     kept,
     keep: on => changeHistory(() => {
@@ -437,24 +471,14 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     }),
     tidy: () => changeHistory(() => kept() ? trim() : removeAll(HISTORY)),
     clear: owner => changeHistory(() => removeAll(historyPrefix(root, owner))),
-    saved: owner => protect(async () => {
-      if (!kept()) return [];
-      changeHistory(() => trim());
+    usage: owner => {
       const prefix = historyPrefix(root, owner);
-      const scopes: WorkspaceScope[] = [];
-      for (const name of readdirSync(root)) {
-        if (!name.startsWith(prefix) || !historyName.test(name)) continue;
-        try {
-          const value = readPrivateFile(path.join(root, name));
-          if (value === null) continue;
-          const { scope } = saved.parse((await decode(null, value)).data);
-          if (record(scope, "history").file === path.join(root, name)) scopes.push(scope);
-        } catch (error) {
-          if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
-        }
-      }
-      return scopes;
-    }),
+      const sizes = readdirSync(root).filter(name => name.startsWith(prefix) && historyName.test(name)).map(name => lstatSync(path.join(root, name)).size);
+      return { count: sizes.length, bytes: sizes.reduce((sum, size) => sum + size, 0) };
+    },
+    saved: owner => protect(async () => (await held(owner)).map(row => row.scope)),
+    named: owner => protect(async () => (await held(owner)).flatMap(row => row.names && opens(row)
+      ? [{ scope: row.scope, names: row.names, savedAt: row.savedAt, ...(row.openUntil !== undefined && { openUntil: row.openUntil }) }] : [])),
     read: scope => protect(async () => {
       const entry = record(scope, "history");
       const value = kept() ? readPrivateFile(entry.file) : null;
@@ -482,10 +506,10 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       entry.verify();
       changeHistory(() => { if (readPrivateFile(entry.file) === value) save(entry.file, renewed, held.savedAt); });
     }),
-    store: (scope, { shown, ...input }, { openUntil } = {}) => protect(async () => {
+    store: (scope, { shown, ...input }, { openUntil, names } = {}) => protect(async () => {
       if (!kept()) return;
       const savedAt = now();
-      const data = saved.parse({ scope, page: input, shown, savedAt, openUntil });
+      const data = saved.parse({ scope, page: input, shown, savedAt, openUntil, names });
       const entry = record(scope, "history");
       const ticket = entry.file + ".pending";
       const nonce = randomUUID();

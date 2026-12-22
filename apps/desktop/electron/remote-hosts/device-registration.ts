@@ -77,6 +77,11 @@ export class DeviceRegistrations {
     }).catch(() => undefined);
   }
 
+  /** The organization an enrolled computer belongs to, as Zeros lists it for this person. */
+  async organizationOf(host: RegisteredHost, owner: RemoteHostsIdentity): Promise<string | undefined> {
+    return (await this.machineOf(host, owner))?.organizationId ?? undefined;
+  }
+
   /** Signed out, another account, or the feature is off. */
   stop(): void {
     for (const run of this.runs.values()) run.stop.abort();

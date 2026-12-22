@@ -18,8 +18,10 @@ export function OrganizationOfflineChats({ enabled, onChange, busy }: OfflineRul
   );
 }
 
-export function OfflineChatsGroup({ enabled, onChange, busy, saved }: OfflineRule & {
+export function OfflineChatsGroup({ enabled, onChange, busy, saved, prohibited = [] }: OfflineRule & {
   saved?: { count: number; bytes: number; onClear(): void };
+  /** Machines whose organization doesn't let their chats be saved. */
+  prohibited?: readonly { pairing: string; name: string }[];
 }) {
   const id = useId();
   return (
@@ -32,6 +34,9 @@ export function OfflineChatsGroup({ enabled, onChange, busy, saved }: OfflineRul
           <Button variant="ghost" disabled={busy} onClick={() => saved.onClear()}>Clear</Button>
         </SettingsRow>
       )}
+      {prohibited.map(machine => (
+        <SettingsRow key={machine.pairing} label={<bdi>{machine.name}</bdi>} hint="Its organization doesn't allow saving chats." />
+      ))}
     </SettingsGroup>
   );
 }

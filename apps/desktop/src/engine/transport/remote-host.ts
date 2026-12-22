@@ -1,3 +1,4 @@
+import type { StoredChatHistory } from "../host/stored-history";
 // ──────────────────────────────────────────────────────────
 // Remote host controller transport: a private Unix socket
 // ──────────────────────────────────────────────────────────
@@ -257,7 +258,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -346,6 +347,7 @@ export interface ControllerListener {
 }
 
 type Session = {
+  history?: StoredChatHistory;
   socket: Endpoint;
   principal: RemotePrincipal;
   /** The version this connection negotiated: the fixture hello's, or the signed device-key challenge's. */
@@ -841,6 +843,8 @@ export class RemoteHostTransport {
   }
 
   private unregister(session: Session): void {
+    session.history?.close();
+    session.history = undefined;
     if (session.expiryTimer) clearTimeout(session.expiryTimer);
     session.expiryTimer = null;
     const set = this.sessions.get(session.principal.controllerId);
@@ -954,7 +958,17 @@ export class RemoteHostTransport {
         const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         if (request.includeTranscriptBinding && !session.transcriptBinding)
           return Promise.resolve({ ok: false, reason: "not-available" });
-        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding)
+        const name = (request.request as { operation?: unknown } | null)?.operation;
+        if (!refused && session.live && (name === "chats.history" || name === "chats.historyChanges")) {
+          session.history ??= this.deps.adapter.openHistory?.(event => {
+            if (session.ended || !session.live || !this.standing(session)) return;
+            // The cursor belongs only to this connection. A reconnect opens a fresh history window.
+            const principal = session.principal;
+            const stream = this.stream(principal.controllerId, principal.grantEpoch);
+            this.send(session, { type: "event", cursor: this.cursor(principal, stream.next++), event });
+          });
+        }
+        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding, session.history)
           .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority));
       }
       case "answer":
@@ -1209,6 +1223,7 @@ export class RemoteHostTransport {
    * what it kept then, and must not throw it away.
    */
   private sendAccess(session: Session): void {
+    session.history?.prune();
     const { directory, adapter } = this.deps, { controllerId } = session.principal;
     if (!session.authority) return;
     if (!directory) return void this.send(session, { type: "access", machine: null, account: null, expiresInMs: null, changed: [], removed: [] } satisfies RemoteAccessFrame);

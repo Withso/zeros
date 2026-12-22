@@ -1,7 +1,7 @@
 import { workspaceScopeKey, type HistoryOwner } from "@zeros/protocol/workspace-client";
 import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
 import type { RemoteCallResult, RemoteScope } from "./controller";
-import type { SavedPage, StoredHistoryCache } from "./workspace-storage";
+import type { SavedNames, SavedPage, StoredHistoryCache } from "./workspace-storage";
 
 export interface SavedHistoryDeps {
   account(): string | undefined;
@@ -63,13 +63,34 @@ export class SavedHistory {
     return this.settled();
   }
 
+  state(): { on: boolean; count: number; bytes: number } {
+    const accountId = this.deps.account();
+    const usage = accountId === undefined ? undefined : this.deps.cache()?.usage({ accountId });
+    return { on: this.on, count: 0, bytes: 0, ...usage };
+  }
+
+  /** As its organization last said. */
+  prohibits(hostId: string): boolean {
+    return !!this.hosts.get(hostId)?.prohibited;
+  }
+
+  /** When what this device holds of the computer may no longer be shown. Undefined: no limit. */
+  openUntil(hostId: string): number | undefined {
+    return this.hosts.get(hostId)?.openUntil;
+  }
+
   savesFor(hostId: string): boolean {
-    return this.on && !this.hosts.get(hostId)?.prohibited;
+    return this.on && !this.prohibits(hostId);
   }
 
   /** Before the host says anything on a new connection. */
   connecting(hostId: string): void {
     this.confirmed.set(hostId, new Set());
+  }
+
+  /** It answered as a computer nobody enrolled: what an organization said before no longer counts. */
+  unenrolled(hostId: string): void {
+    this.hosts.delete(hostId);
   }
 
   access(hostId: string, { machine, expiresInMs, changed, removed }: RemoteAccessFrame): void {
@@ -85,11 +106,11 @@ export class SavedHistory {
     if (this.savesFor(hostId) && before && before.openUntil !== openUntil) void this.renew(hostId);
   }
 
-  async save(scope: RemoteScope, page: SavedPage): Promise<boolean> {
+  async save(scope: RemoteScope, page: SavedPage, names?: SavedNames): Promise<boolean> {
     const cache = this.usable(scope.hostId);
     if (!cache) return false;
     const { openUntil } = this.hosts.get(scope.hostId) ?? {};
-    await cache.store(scope, page, { openUntil });
+    await cache.store(scope, page, { openUntil, names });
     this.confirmed.get(scope.hostId)?.add(workspaceScopeKey(scope));
     return true;
   }
@@ -119,6 +140,20 @@ export class SavedHistory {
     }
     if ("scope" in answer || LOST.has(answer.reason ?? "")) await cache.purge(scope).catch(() => this.owed.push(scope));
     return false;
+  }
+
+  /** The saved chats that open without a connection. */
+  async list(fits: (scope: RemoteScope) => boolean): Promise<{ scope: RemoteScope; names: SavedNames; savedAt: number }[]> {
+    const accountId = this.deps.account(), cache = this.on && this.settled() ? this.deps.cache() : undefined;
+    if (accountId === undefined || !cache) return [];
+    const chats: { scope: RemoteScope; names: SavedNames; savedAt: number }[] = [];
+    for (const { scope, names, savedAt, openUntil } of await cache.named({ accountId })) {
+      if (scope.placement !== "remote" || !this.savesFor(scope.hostId) || !fits(scope)) continue;
+      // After a restart the computer's own word on this is only in what was saved.
+      if (openUntil !== undefined && !this.hosts.has(scope.hostId)) this.hosts.set(scope.hostId, { prohibited: false, openUntil });
+      chats.push({ scope, names, savedAt });
+    }
+    return chats;
   }
 
   /** While connected, only a page the host still confirms. `fits`: saved by this pairing, under a grant that still covers it. */

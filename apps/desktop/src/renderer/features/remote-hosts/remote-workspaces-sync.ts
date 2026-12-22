@@ -17,7 +17,7 @@ import {
 } from "../../platform/bridge/remote-host-bridge";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { forgetRemoteWorkspaces } from "./open-remote-workspace";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces } from "./open-remote-workspace";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -81,7 +81,7 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
-export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects">;
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "historyProhibited">;
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
 const machineListeners = new Set<() => void>();
@@ -121,7 +121,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     hostsChanged(hosts) {
       if (activeRemoteHostBridge() !== bridge) return;
       machines = [...hosts].filter(host => host.carrier !== "local")
-        .map(({ hostId, pairing, name, connected, reconnects }) => ({ hostId, pairing, name, connected, ...(reconnects && { reconnects }) }));
+        .map(({ hostId, pairing, name, connected, reconnects, historyProhibited }) =>
+          ({ hostId, pairing, name, connected, ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }) }));
       for (const listener of machineListeners) listener();
     },
   });
@@ -133,7 +134,11 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     if (!live) return;
     bridge.apply(message);
     // Forgetting a computer, or losing one workspace on it, takes what it sent out of the window.
-    if (message.kind === "hosts") forgetRemoteWorkspaces(({ hostId }) => bridge.host(hostId) !== undefined);
+    if (message.kind === "hosts") {
+      forgetRemoteWorkspaces(({ hostId }) => bridge.host(hostId) !== undefined);
+      hideExpiredRemoteWorkspaces(bridge);
+      void confirmRemoteWorkspaces(bridge);
+    }
     if (message.kind === "access") forgetRemoteWorkspaces(({ hostId, workspaceId }) => hostId !== message.hostId || !message.removed.includes(workspaceId));
     pairing.apply(message);
   }).then(stop => {

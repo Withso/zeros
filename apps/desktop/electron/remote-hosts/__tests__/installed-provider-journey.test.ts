@@ -7,6 +7,7 @@ import { openCodeRuntime } from "../../../src/engine/agents/adapters/opencode/ru
 import { trustedExecutable } from "../../../src/engine/host/trusted-executable";
 import { RemoteHostBridge } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../../src/renderer/platform/bridge/remote-router";
+import type { DevicePromptAction, DevicePromptsView } from "../device-prompts";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { fixtureSealing, socketCarrier, SSH, SSH_PIN, testController } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
@@ -101,7 +102,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
         dismiss: async (...args) => app.dismiss(caller, ...args),
         prompts: async (...args) => app.devicePrompts(caller, ...args),
         history: async action => action.do === "keep" ? app.keepHistory(caller, action.on) : action.do === "clear" ? app.clearHistory(caller)
-          : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page),
+          : action.do === "state" ? app.historyState(caller) : action.do === "list" ? app.savedChats(caller) : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page, action.names),
         answer: async () => { throw new Error("Unexpected permission request"); },
       },
     });
@@ -319,61 +320,25 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(await bridge.terminal(key, { terminalId })).toMatchObject({ output: expect.stringContaining("Waiting in test terminal") });
       expect(await bridge.operate(target, "PTY_KILL", { terminalId })).toMatchObject({ ok: true });
 
-      const attachment = {
-        hostId, workspaceId, chatId, accountId: "Owner", owner: "personal" as const, ownerId: "Owner",
-        projectId: "project", repositoryId: "web", accessRevision: "v1",
-      };
-      const current = () => attachment;
-      const reader = await app.openChatReader(caller, current);
-      if (!reader) throw new Error("Could not open the portable host reader");
-      expect(reader.capabilities).toEqual(["transcript", "pending", "runtime"]);
-      const page = await reader.read({ method: "transcript", limit: 200 });
-      if (!page.ok || page.value.method !== "transcript") throw new Error("Missing portable history");
-      expect(page.value.window.messages.map(row => JSON.parse(row.payload))).toEqual(before.entries);
-      const cursor = page.value.window.messages[1]!.msgId;
-      expect(await reader.read({ method: "transcript", beforeMsgId: cursor, limit: 2 })).toEqual({
-        ok: true, value: { method: "transcript", window: { messages: page.value.window.messages.slice(0, 1) } },
-      });
-      expect(await reader.read({ method: "transcript", beforeMsgId: cursor.replace(chatId, chat.chatId), limit: 2 }))
-        .toEqual({ ok: false, code: "invalid-frame" });
       const viewer = await paired(host, cleanup, "Viewer", "read");
-      const viewing = () => ({ ...attachment, accountId: "Viewer" });
-      const readOnly = await viewer.app.openChatReader(caller, viewing);
-      if (!readOnly) throw new Error("Missing read-only history");
       expect(await viewer.bridge.searchMessages(key, id)).toEqual(found);
       expect(await readOnInstalledHost(viewer.bridge, key, chatKey)).toEqual(metadata);
-      expect(readOnly.capabilities).toEqual(["transcript"]);
-      expect(await readOnly.read({ method: "transcript", limit: 200 })).toEqual(page);
-      expect(await readOnly.read({ method: "pending" })).toEqual({ ok: false, code: "unsupported" });
-      expect(await readOnly.read({ method: "runtime" })).toEqual({ ok: false, code: "unsupported" });
-      expect(await viewer.app.openPromptQueue(caller, viewing)).toBeNull();
-      readOnly.close();
-      expect(await reader.read({ method: "pending" })).toEqual({ ok: true, value: { method: "pending", permissions: [] } });
-      const inventory = await reader.read({ method: "runtime" });
-      if (!inventory.ok || inventory.value.method !== "runtime") throw new Error("Expected the host runtime inventory");
-      expect(inventory.value.providers.find(row => row.agent.provider === "opencode")).toMatchObject({
-        agent: { provider: "opencode", allowed: true, unavailable: [] }, setup: [], logins: [],
-      });
-      const limitedReader = await limited.app.openChatReader(caller, () => ({ ...attachment, accountId: "Limited" }));
-      if (!limitedReader) throw new Error("Could not open the limited host reader");
-      expect(limitedReader.capabilities).toEqual(["transcript", "pending"]);
-      expect(await limitedReader.read({ method: "runtime" })).toEqual({ ok: false, code: "unsupported" });
-      limitedReader.close();
-      expect(await app.openPromptQueue({ ...caller, document: 2 }, current)).toBeNull();
-      expect(await app.openPromptQueue(caller, () => ({ ...attachment, accountId: "Other" }))).toBeNull();
-      expect(await app.openPromptQueue(caller, () => ({ ...attachment, repositoryId: "other" }))).toBeNull();
-      expect(await app.openPromptQueue(caller, () => ({ ...attachment, chatId: randomUUID() }))).toBeNull();
-      const queue = await app.openPromptQueue(caller, current);
-      if (!queue) throw new Error("Could not open the attached queue");
+      // What the message box of this chat does on a device.
+      const queued = { hostId, workspaceId, chatId };
+      const messages = async (device: { app: RemoteHostsService }, action: DevicePromptAction = { do: "list" }) =>
+        (await device.app.devicePrompts(caller, queued, action)).result as DevicePromptsView | undefined;
+      const owner = { app }, refused = { operationId: randomUUID(), text: randomUUID() };
+      expect(await messages(viewer, { do: "save", ...refused })).toMatchObject({ prompts: [{ ...refused, state: "unsent" }] });
+      await expect.poll(async () => (await messages(viewer))?.problem).toBeTruthy();
+      expect(await messages(viewer, { do: "cancel", operationId: refused.operationId })).toMatchObject({ prompts: [] });
+      expect(await app.devicePrompts({ ...caller, document: 2 }, queued, { do: "list" })).toMatchObject({ ok: false });
       host.cli("host", "stop");
       expect(await host.host.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
       const draft = { operationId: randomUUID(), text: randomUUID() };
-      expect(await queue.putUnsent(draft)).toEqual({ ok: true });
-      expect(await queue.deliver()).toMatchObject({ ok: false });
-      expect(await queue.list()).toEqual([{ ...draft, state: "unsent" }]);
+      expect(await messages(owner, { do: "save", ...draft })).toMatchObject({ prompts: [{ ...draft, state: "unsent" }] });
       // Left here, it would go out on connect.
-      expect(await queue.cancelUnsent(draft.operationId)).toBe(true);
+      expect(await messages(owner, { do: "cancel", operationId: draft.operationId })).toMatchObject({ prompts: [] });
       const restarted = await host.start();
       expect(await bridge.connect(hostId)).toMatchObject({ ok: true });
       expect(await bridge.searchMessages(key, id)).toEqual(found);
@@ -385,29 +350,15 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       const restored = scoped.bridge.content(hostId)?.transcripts;
       expect(Object.keys(restored ?? {})).toEqual([chat.chatId]);
       expect(restored?.[chat.chatId]?.entries).toEqual(transcript.entries);
-      expect(await reader.read({ method: "runtime" })).toMatchObject({ ok: false });
       expect(bridge.content(hostId)?.transcripts[chatId]?.entries).toEqual(before.entries);
       // Host shutdown may append session/close. Reconnecting must not deliver another prompt.
       expect(await prompts()).toEqual(sent);
       expect(await limited.bridge.connect(hostId)).toMatchObject({ ok: true });
-      const second = await limited.app.openPromptQueue(caller, () => ({ ...attachment, accountId: "Limited" }));
-      if (!second) throw new Error("Could not open the second device's queue");
-      expect(await second.list()).toEqual([]);
-      expect(await second.deliver()).toMatchObject({ ok: false, reason: "unknown-operation" });
-      expect(await prompts()).toEqual(sent);
-      const reopened = await app.openPromptQueue(caller, current);
-      if (!reopened) throw new Error("Could not reconnect to the attached queue");
-      attachment.accessRevision = "v2";
-      expect(await queue.list()).toBeNull();
-      expect(await reopened.deliver()).toMatchObject({ ok: false });
-      attachment.accessRevision = "v1";
-      expect(await reopened.putUnsent(draft)).toEqual({ ok: true });
-      expect(await reopened.list()).toEqual([{ ...draft, state: "unsent" }]);
-      expect(await reopened.deliver()).toMatchObject({ ok: true });
+      expect(await messages(limited)).toMatchObject({ prompts: [], failed: [] });
+      expect(await messages(owner, { do: "save", ...draft })).toMatchObject({ prompts: [{ operationId: draft.operationId }] });
       await expect.poll(async () => (await prompts()).length, { timeout: 20_000 }).toBe(2);
       expect((await prompts())[1].wirePrompt).toContainEqual({ type: "text", text: draft.text });
-      expect(await reopened.list()).toEqual([]);
-      expect(await reopened.deliver()).toMatchObject({ ok: false, reason: "unknown-operation" });
+      await expect.poll(() => messages(owner)).toMatchObject({ prompts: [], failed: [] });
       expect(await prompts()).toHaveLength(2);
       await expect.poll(async () => (await history()).entries.at(-1)?.kind, { timeout: 20_000 }).toBe("done");
       expect(await limited.bridge.operate(target, "AGENT_PROMPT", { chatId, prompt: "denied again" }))
@@ -431,12 +382,16 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       await expect.poll(() => chosen(peer.bridge)).toEqual({ modeId: null, modelId: "large" });
       await peer.bridge.queues.choose(chatKey, { modelId: null });
       await expect.poll(() => chosen(bridge)).toEqual({ modeId: null, modelId: null });
+      expect(await bridge.offlineChats()).toEqual({ on: false, count: 0, bytes: 0 });
+      expect(await bridge.keepChats(true)).toBe(true);
+      const window = await panel("messages.window", { chatId: chatKey, limit: 50 }) as { messages: { msgId: string; kind: string }[] };
+      await expect.poll(async () => (await bridge.offlineChats())?.count, { timeout: 10_000 }).toBe(1);
       host.cli("host", "stop");
       expect(await restarted.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
-      // Keeping chats has no switch yet, so an installed app saves none.
-      expect(await bridge.savedMessages(chatKey)).toBeNull();
-      const offline = { operationId: randomUUID(), text: randomUUID(), modeId: null, modelId: "large" }, queued = { hostId, workspaceId, chatId };
+      const readable = window.messages.filter(message => message.kind === "text").map(message => message.msgId);
+      expect((await bridge.savedMessages(chatKey))?.map(message => message.id)).toEqual(readable);
+      const offline = { operationId: randomUUID(), text: randomUUID(), modeId: null, modelId: "large" };
       expect(await app.devicePrompts(caller, queued, { do: "save", ...offline })).toMatchObject({ ok: true, result: { prompts: [{ ...offline, state: "unsent" }] } });
       app.contentsEnded(caller.contents);
       const again = await host.start();
@@ -454,11 +409,19 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(opened.app.hosts(caller).hosts).toMatchObject([{ hostId, connected: false }]);
       opened.app.contentsEnded(caller.contents);
       const stopped = await start();
+      await stopped.bridge.refresh();
+      cleanup.push(stopped.bridge.rows.subscribe(() => {}));
+      await expect.poll(() => stopped.bridge.rows.view(), { timeout: 10_000 }).toMatchObject([
+        { key, repository: { repositoryId: "web" }, organizationId: null, saved: [{ key: chatKey, title: "Synthetic turn", agentId: "opencode" }] },
+      ]);
+      expect((await stopped.bridge.savedMessages(chatKey))?.map(message => message.id)).toEqual(readable);
+      expect(await stopped.bridge.keepChats(false)).toBe(true);
+      expect(await stopped.bridge.savedMessages(chatKey)).toBeNull();
+      await expect.poll(() => stopped.bridge.rows.view()).toEqual([]);
+      expect(await stopped.bridge.offlineChats()).toEqual({ on: false, count: 0, bytes: 0 });
       await expect(stopped.bridge.workspaces(hostId)).rejects.toThrow();
       expect(stopped.app.hosts(caller).hosts).toMatchObject([{ hostId, connected: false, state: null }]);
       expect(stopped.app.hosts(caller).hosts[0]).not.toHaveProperty("reconnects");
-      expect(await reopened.list()).toBeNull();
-      expect(await reopened.putUnsent({ ...draft, operationId: randomUUID() })).toMatchObject({ ok: false });
       host.cli("host", "stop");
       expect(await again.exit).toBe(0);
     } finally {
