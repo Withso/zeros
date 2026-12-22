@@ -177,11 +177,13 @@ async function readBack(host: PanelHost, chatId: string, newest: Window, enough:
   return entries;
 }
 
-/** Begins with a prompt, so a row keeps its id and its whole content on every page. */
+/** Begins with the prompt that opened a turn, so a row keeps its id, its turn and its whole content on every page. */
 async function entriesFromPrompt(host: PanelHost, chatId: string, newest: Window) {
-  const promptIn = (entries: RemoteTranscriptEntry[]) => entries.findIndex(entry => entry.kind === "user");
-  const entries = await readBack(host, chatId, newest, list => promptIn(list) >= 0);
-  return entries.slice(Math.max(0, promptIn(entries)));
+  const opening = (entries: RemoteTranscriptEntry[]) => entries.findIndex(({ kind, seq, turnId }, index) =>
+    kind === "user" && (seq === 1 || (index > 0 && entries[index - 1]!.turnId !== turnId)));
+  const entries = await readBack(host, chatId, newest, list => opening(list) >= 0);
+  const first = opening(entries);
+  return entries.slice(Math.max(0, first < 0 ? entries.findIndex(entry => entry.kind === "user") : first));
 }
 
 async function entriesAfter(host: PanelHost, chatId: string, newest: Window, last: number) {
@@ -199,18 +201,26 @@ export async function olderMessages(host: PanelHost, chatId: string, beforeMsgId
   return entries.reduce<AgentMessage[]>((messages, entry) => foldEntry(messages, entry, prefix), []);
 }
 
-/** By the same code as a Local chat's updates. */
+/** By the same code as a Local chat's updates. There, a turn has the id of the message that opened it. */
 function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefix: string): AgentMessage[] {
   const at = entry.recordedAt;
-  const row = { id: prefix + entry.seq, turnId: entry.turnId, createdAt: at };
-  if (entry.kind === "user") return [...messages, { ...row, kind: "text", role: "user", text: entry.text }];
+  const id = prefix + entry.seq;
+  const opened = openedBy(messages, entry.turnId);
+  if (entry.kind === "user") return [...messages, { id, turnId: entry.turnId, createdAt: at, kind: "text", role: "user", text: entry.text, ...(opened && { steeredTurnId: opened }) }];
+  const turnId = opened ?? entry.turnId;
+  const row = { id, turnId, createdAt: at };
   if (entry.kind === "gap") return [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
   if (entry.kind !== "text" && entry.kind !== "update") return messages;
   const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
-  return applyUpdate(messages, { turnId: entry.turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
+  return applyUpdate(messages, { turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
     if (message === messages[index]) return message;
     return index < messages.length ? { ...message, updatedAt: at } : { ...message, ...row };
   });
+}
+
+function openedBy(messages: AgentMessage[], turnId: string): string | undefined {
+  const prompt = messages.findLast(message => message.kind === "text" && message.role === "user" && message.turnId === turnId);
+  return prompt?.kind === "text" ? prompt.steeredTurnId ?? prompt.id : undefined;
 }
 
 function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
