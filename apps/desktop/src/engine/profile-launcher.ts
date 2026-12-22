@@ -9,6 +9,7 @@ import { zerosDataDir, zerosStateRoot } from "./db/paths";
 import { claimProfile, inspectProfileOwner } from "./profile-owner";
 import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
 import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
+import { holdPower } from "./power-assertion";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
 
 declare const __ZEROS_INSTALLED_DEV_ENGINE__: Record<string, string> | undefined;
@@ -36,17 +37,6 @@ function takeDesktopAccess(): DesktopAccess {
   };
 }
 
-function holdPower() {
-  if (process.platform !== "darwin") return;
-  // -s applies only on external power. -w also retires the assertion after
-  // an ungraceful owner exit, without requiring a desktop or display.
-  const child = spawn("/usr/bin/caffeinate", ["-s", "-w", String(process.pid)], {
-    env: { PATH: "/usr/bin:/bin" }, stdio: "ignore",
-  });
-  child.on("error", () => console.warn("Engine power assertion unavailable."));
-  return child;
-}
-
 async function serve(options: Launch) {
   const data = zerosDataDir();
   const owner = claimProfile(data, "service");
@@ -70,7 +60,7 @@ async function serve(options: Launch) {
       owner.verify();
       sealZerosDbForRuntimeHandoff();
       clearInterval(guard);
-      if (power && power.exitCode === null && power.signalCode === null) power.kill();
+      power.release();
       owner.release();
     },
     finished: clean => process.exit(clean ? 0 : 1),
