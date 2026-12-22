@@ -102,9 +102,12 @@ it("knows the running turn from its first event to its last, and stops that one"
   w.stop.mockRejectedValueOnce(new Error("no answer"));
   await expect(w.queues.stop(CHAT)).rejects.toThrow("no answer");
   expect(w.queues.view(CHAT)!.turnId).toBe("turn-2");
-  w.at.connected = false;
-  w.queues.changed(HOST);
-  expect(w.queues.view(CHAT)!.turnId).toBeNull();
+  // As the stream has it: kept while the app connects again, gone once the computer is left.
+  for (const turn of ["turn-2", null]) {
+    Object.assign(w.at, { connected: false, turn });
+    w.queues.changed(HOST);
+    expect(w.queues.view(CHAT)!.turnId).toBe(turn);
+  }
 });
 
 const DEFAULTS: RemoteChatChoice = { modeId: null, modelId: null };

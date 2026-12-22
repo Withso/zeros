@@ -500,7 +500,7 @@ export class RemoteHostBridge implements RemoteRouter {
         if (message.mode === "resynced") {
           this.transcripts.forget(hostId);
           this.forgetNames(hostId);
-        }
+        } else this.transcripts.replayed(hostId);
         this.queues.changed(hostId);
         this.reread(hostId);
         void this.rows.refresh(hostId);

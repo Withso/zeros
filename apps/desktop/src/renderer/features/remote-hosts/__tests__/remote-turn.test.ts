@@ -29,6 +29,7 @@ function open() {
   bridge.apply({ kind: "hosts", enabled: true, hosts: [host] });
   let sequence = 0, seq = 0;
   const frame = (body: object) => act(async () => bridge.apply({ hostId: target.hostId, stream: "66666666-6666-4666-8666-666666666666", seq: seq++, ...body } as RemoteHostsMessage));
+  const connection = (change: Partial<RemoteHostView>) => act(async () => bridge.apply({ kind: "hosts", enabled: true, hosts: [{ ...host, ...change }] }));
   const order = () => ({ bootId: "99999999-9999-4999-8999-999999999999", sequence: sequence++ });
   const event = (event: object) => frame({ kind: "event", order: order(), event: { workspaceId: target.workspaceId, chatId: CHAT, turnId: TURN, ...event } });
   const sync = () => frame({ kind: "sync", mode: "resynced", snapshot: { order: order(), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false }, requests: [] });
@@ -39,7 +40,7 @@ function open() {
     return `${running ? "running" : "over"}${asking ? ", asking" : ""}`;
   }
   const show = (chatId: string, ...messages: AgentMessage[]) => act(async () => root.render(createElement(Turn, { chatId, messages })));
-  return { asks, sync, event, show, text: () => parent.textContent };
+  return { asks, sync, event, show, connection, text: () => parent.textContent };
 }
 
 it("runs from its prompt until the computer ends it, also while it waits for an approval", async () => {
@@ -54,7 +55,21 @@ it("runs from its prompt until the computer ends it, also while it waits for an 
   expect(t.text()).toBe("running");
   await t.event({ kind: "permission", requestId: REQUEST, resolverEpoch: 1, expiresAt: Date.now() + 60_000, title: "Bash: ls" });
   expect(t.text()).toBe("running, asking");
+  // As last seen, while the app connects again.
+  await t.connection({ connected: false, reconnects: true });
+  expect(t.text()).toBe("running, asking");
+  await t.connection({ reconnects: true });
   await t.event({ kind: "done", stopReason: "end_turn" });
+  expect(t.text()).toBe("over");
+});
+
+it("runs no more once its computer is left", async () => {
+  const t = open();
+  await t.sync();
+  await t.show(remoteScopedId(target, CHAT), said(TURN));
+  await t.event({ kind: "text", text: "On it" });
+  expect(t.text()).toBe("running");
+  await t.connection({ connected: false });
   expect(t.text()).toBe("over");
 });
 

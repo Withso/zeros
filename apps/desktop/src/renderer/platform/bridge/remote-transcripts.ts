@@ -34,6 +34,8 @@ interface Chat {
   /** Events `messages` doesn't hold: they began, or may have begun, with a prompt only the history has. */
   waiting: TurnEvent[];
   unread: boolean;
+  /** Its next event can be older than this moment, and only the history says when it was. */
+  replayed?: true;
   reading?: Promise<void>;
 }
 
@@ -84,10 +86,16 @@ export class RemoteTranscripts {
     const chat = this.chats.get(key);
     const event = recordedEvent(received);
     if (!chat || !event) return;
+    if (chat.replayed) return void this.chats.delete(key);
     if (!chat.unread && continues(chat, event)) return this.append(chat, event);
     chat.unread = true;
     chat.waiting.push(event);
     if (chat.waiting.length > MAX_WAITING) this.chats.delete(key);
+  }
+
+  /** The host sends again what this window missed. */
+  replayed(hostId: string): void {
+    for (const [key, chat] of this.chats) if (key.startsWith(`remote:${hostId}:`)) chat.replayed = true;
   }
 
   /** What the window holds of this host may no longer be all of it. */
