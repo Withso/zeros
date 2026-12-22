@@ -1,7 +1,10 @@
+import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
+import { latestHostSchemaVersion } from "../host-db";
 import type Database from "better-sqlite3";
 import type { HostPromptStore, HostSender, PromptStatus, QueueState } from "../prompt-queue";
 
 export function promptStore(db: Database.Database): HostPromptStore {
+  if (latestHostSchemaVersion() >= 21) return new SqlitePromptStore(db);
   db.exec("CREATE TABLE IF NOT EXISTS test_prompt_state (id TEXT PRIMARY KEY, value TEXT)");
   const write = db.prepare("INSERT OR REPLACE INTO test_prompt_state VALUES (?, ?)");
   const get = db.prepare<[string], { value: string }>("SELECT value FROM test_prompt_state WHERE id = ?");
@@ -21,6 +24,7 @@ export function promptStore(db: Database.Database): HostPromptStore {
 }
 
 export function transcriptSenders(db: Database.Database) {
+  if (latestHostSchemaVersion() >= 21) return new SqliteTranscriptSenders(db);
   db.exec("CREATE TABLE IF NOT EXISTS test_senders (turn_id TEXT, seq INTEGER, sender TEXT, PRIMARY KEY(turn_id, seq))");
   return {
     set(turnId: string, seq: number, sender: HostSender) {

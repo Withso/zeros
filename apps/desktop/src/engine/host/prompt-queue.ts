@@ -31,7 +31,7 @@ export function sameSender(a: Actor, b: Actor): boolean {
   return a.accountId === null ? b.accountId === null && a.controllerId === b.controllerId : a.accountId === b.accountId;
 }
 
-const keyOf = ({ workspaceId, chatId, target }: PromptChat) =>
+export const promptQueueKey = ({ workspaceId, chatId, target }: PromptChat) =>
   JSON.stringify([workspaceId, target.bindingGeneration, target.repositoryId, target.nativeWorkspaceId, chatId]);
 type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
 type QueueHooks = {
@@ -51,7 +51,7 @@ export class HostPromptQueue {
 
   recover(): void {
     for (const chat of this.store.load()) {
-      const key = keyOf(chat);
+      const key = promptQueueKey(chat);
       if (this.chats.has(key)) continue;
       if (chat.active) this.hooks.interrupted(chat.active);
       const lost = chat.waiting.filter(message => !this.hooks.allowed(message));
@@ -65,7 +65,7 @@ export class HostPromptQueue {
   send(message: HostPrompt) {
     if (this.closed) throw new Error("Host stopped");
     const { workspaceId, chatId, target, sender } = message;
-    const chat = this.chats.get(keyOf(message)) ?? { workspaceId, chatId, target, waiting: [] };
+    const chat = this.chats.get(promptQueueKey(message)) ?? { workspaceId, chatId, target, waiting: [] };
     const first = chat.pausedBy && sameSender(chat.pausedBy, sender);
     if (chat.waiting.length >= 32 && chat.active) return null;
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
@@ -76,27 +76,27 @@ export class HostPromptQueue {
   }
 
   active(input: PromptChat) {
-    return this.chats.get(keyOf(input))?.active;
+    return this.chats.get(promptQueueKey(input))?.active;
   }
 
   stopped(turnId: string) { return this.stopping.has(turnId); }
 
   pause(message: HostPrompt, sender: HostSender): void {
-    const chat = this.chats.get(keyOf(message));
+    const chat = this.chats.get(promptQueueKey(message));
     if (chat?.active?.sender.operationId !== message.sender.operationId || this.stopped(chat.active.turnId)) return;
     this.save({ ...chat, pausedBy: sender }, []);
     this.stopping.add(chat.active.turnId);
   }
 
   resume(input: PromptChat): boolean {
-    const chat = this.chats.get(keyOf(input));
+    const chat = this.chats.get(promptQueueKey(input));
     if (!chat?.pausedBy) return false;
     this.advance({ ...chat, pausedBy: undefined });
     return true;
   }
 
   remove(input: PromptChat, id: string, actor: Actor, owner: boolean): boolean {
-    const chat = this.chats.get(keyOf(input));
+    const chat = this.chats.get(promptQueueKey(input));
     const message = chat?.waiting.find(item => item.sender.operationId === id);
     if (!chat || !message || (!owner && !sameSender(message.sender, actor))) return false;
     this.save({ ...chat, waiting: chat.waiting.filter(item => item !== message) },
@@ -113,7 +113,7 @@ export class HostPromptQueue {
   }
 
   finish(message: HostPrompt, dropped = false): void {
-    const chat = this.chats.get(keyOf(message));
+    const chat = this.chats.get(promptQueueKey(message));
     if (chat?.active?.sender.operationId !== message.sender.operationId) return;
     this.stopping.delete(chat.active.turnId);
     this.advance({ ...chat, active: undefined }, dropped ? [{ message, state: "dropped", turnId: null }] : []);
@@ -146,7 +146,7 @@ export class HostPromptQueue {
   }
 
   private save(chat: QueueState, changes: Change[]) {
-    const key = keyOf(chat);
+    const key = promptQueueKey(chat);
     const keep = chat.active || chat.waiting.length;
     this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })));
     if (keep) this.chats.set(key, chat);

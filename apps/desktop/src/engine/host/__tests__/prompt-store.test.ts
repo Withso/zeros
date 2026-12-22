@@ -1,0 +1,134 @@
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { expect, it, onTestFinished } from "vitest";
+import { openHostStateDb } from "../host-db";
+import { HostReceiptLedger } from "../receipt-ledger";
+import { HostPromptQueue } from "../prompt-queue";
+import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
+import { HostTranscript } from "../transcript";
+import { id, message, snapshot, writeSequence } from "./fixtures/prompt-writes";
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), "host-prompt-"));
+  const file = join(dir, "host.db");
+  const db = openHostStateDb(file, { bootId: id(50) });
+  onTestFinished(() => {
+    if (db.open) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const ledger = new HostReceiptLedger(db, id(50));
+  for (const n of [1, 2, 3, 4]) {
+    const { sender, target } = message(n);
+    ledger.claim({ hostId: id(51), profileId: id(52), operationId: sender.operationId, controllerId: sender.controllerId,
+      payloadDigest: "a".repeat(64), target, state: "accepted", recordedAt: 1 });
+  }
+  return { db, file, dir };
+}
+
+it("removes ended text but retains each sender and the outcome under the original receipt", () => {
+  const { db } = fixture();
+  writeSequence(db);
+  const saved = snapshot(db);
+  expect(saved.queue).toEqual([]);
+  expect(saved.states.map(row => row?.state)).toEqual(["running", "running", "dropped"]);
+  expect(saved.entries).toMatchObject([{ sender: message(2).sender, turnId: id(42), text: message(2).prompt }]);
+  expect(saved.senders).toEqual({ n: 1 });
+});
+
+it("never reports a finished turn as interrupted after a crash between its transcript and queue writes", () => {
+  const { db } = fixture();
+  const store = new SqlitePromptStore(db);
+  const first = message(1);
+  const hooks = {
+    newId: () => id(41), allowed: () => true, publish() {}, interrupted() {}, start: async () => true,
+  };
+  const queue = new HostPromptQueue(store, hooks);
+  queue.send(first);
+  new HostTranscript(db).append({ workspaceId: first.workspaceId, chatId: first.chatId, bindingGeneration: 2,
+    turnId: id(41), kind: "done", stopReason: "end_turn" });
+  let interrupted = 0;
+  new HostPromptQueue(store, { ...hooks, interrupted: () => interrupted++ }).recover();
+  expect(interrupted).toBe(0);
+  expect(store.load()).toEqual([]);
+  expect(store.status(id(1))?.state).toBe("running");
+});
+
+it("recovers the stopper's priority while an earlier turn is being cancelled", () => {
+  const { db } = fixture();
+  const store = new SqlitePromptStore(db);
+  const starts: string[] = [];
+  let turn = 40;
+  const hooks = {
+    newId: () => id(++turn), allowed: () => true, publish() {}, interrupted() {},
+    start: async (item: ReturnType<typeof message>) => { starts.push(item.prompt); return true; },
+  };
+  const queue = new HostPromptQueue(store, hooks);
+  const first = message(1), takeover = message(3);
+  queue.send(first);
+  queue.send(message(2));
+  queue.pause(first, { ...takeover.sender, operationId: id(4) });
+  queue.send(takeover);
+  const again = new HostPromptQueue(store, hooks);
+  again.recover();
+  again.finish(takeover);
+  expect(starts).toEqual(["message 1", "message 3", "message 2"]);
+});
+
+it("rolls back the status, prompt and transcript on SQLITE_FULL without dispatching", () => {
+  const { db } = fixture();
+  const before = snapshot(db);
+  const queue = new HostPromptQueue(new SqlitePromptStore(db), {
+    newId: () => id(41), allowed: () => true, publish() {}, interrupted() {},
+    start: async () => { launches++; return true; },
+  });
+  let launches = 0;
+  db.pragma("max_page_count = " + db.pragma("page_count", { simple: true }));
+  const large = "x".repeat(99_999);
+  expect(() => queue.send({ ...message(1), prompt: large })).toThrow(expect.objectContaining({ code: "SQLITE_FULL" }));
+  expect(launches).toBe(0);
+  expect(snapshot(db)).toEqual(before);
+  const transcript = new HostTranscript(db, () => 10, new SqliteTranscriptSenders(db));
+  expect(() => transcript.append({ workspaceId: id(30), chatId: id(31), bindingGeneration: 2,
+    turnId: id(41), kind: "user", text: large, sender: message(1).sender })).toThrow(expect.objectContaining({ code: "SQLITE_FULL" }));
+  expect(snapshot(db)).toEqual(before);
+  db.pragma("max_page_count = 100000");
+  expect(queue.send(message(1))).toMatchObject({ state: "started" });
+  expect(launches).toBe(1);
+});
+
+it.runIf(process.platform === "linux")("survives SIGKILL on both sides of every row write and commit", () => {
+  const { db, dir, file } = fixture();
+  const snapshots = [snapshot(db)];
+  db.close();
+  function run(index: number) {
+    const copy = join(dir, index + ".db");
+    copyFileSync(file, copy);
+    const child = spawnSync(process.execPath, ["--import", "tsx", join(__dirname, "fixtures/prompt-kill-child.ts"), copy, String(index)],
+      { encoding: "utf8", timeout: 10_000 });
+    if (child.error) throw child.error;
+    return { child, copy };
+  }
+  const trace = run(0).child;
+  expect(trace.status).toBe(0);
+  const kills: { index: number; committed: number }[] = [];
+  for (const line of trace.stdout.trim().split("\n")) {
+    const row = JSON.parse(line);
+    if (row.snapshot) snapshots.push(row.snapshot);
+    else kills.push(row);
+  }
+  expect(snapshots).toHaveLength(10);
+  expect(kills.length).toBeGreaterThanOrEqual(36);
+  for (const { index, committed } of kills) {
+    const { child, copy } = run(index);
+    expect(child.signal, "write boundary " + index).toBe("SIGKILL");
+    const reopened = new Database(copy);
+    try {
+      expect(reopened.pragma("integrity_check", { simple: true })).toBe("ok");
+      expect(reopened.pragma("foreign_key_check")).toEqual([]);
+      expect(JSON.stringify(snapshot(reopened)), "write boundary " + index).toBe(JSON.stringify(snapshots[committed]));
+    } finally { reopened.close(); }
+  }
+}, 120_000);
