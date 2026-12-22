@@ -246,7 +246,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "eventAllowed" | "promptRecipient" | "mayPrepareRepositories">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -1031,7 +1031,7 @@ export class RemoteHostTransport {
     const { admission } = this.deps;
     const recovers = admission?.kind === "device" && !!admission.relay?.recoveryPass;
     const offered = this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES;
-    const implemented = (this.deps.directory ? [...offered, "authority" as const] : offered)
+    const implemented = (this.deps.adapter.supportsAuthority && this.deps.sessionCapabilities === undefined ? [...offered, "authority" as const] : offered)
       .filter(name => name !== "relay-recovery" || recovers)
       .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
@@ -1168,7 +1168,9 @@ export class RemoteHostTransport {
   }
 
   private sendGrant(session: Session): void {
-    if (session.authority && this.deps.directory) this.send(session, this.deps.directory.frame(session.principal.controllerId), true);
+    if (session.authority) this.send(session, this.deps.directory?.frame(session.principal.controllerId) ?? {
+      type: "access", machine: null, account: null, expiresInMs: null, changed: [], removed: [],
+    }, true);
     const grant = session.grantUpdates && this.deps.authority.grant(session.principal.controllerId);
     if (grant) this.send(session, { type: "grant", grant: grantSummary(grant), prepares: this.prepares(session) } satisfies RemoteGrantUpdate);
   }

@@ -1,6 +1,6 @@
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
-  RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
+  RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptStatusSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
   RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
 } from "@zeros/protocol/remote-authority";
 import type { StoredPromptQueue } from "./workspace-storage";
@@ -501,13 +501,16 @@ export const RemoteAnswerResponseSchema = z.union([
 ]);
 
 /** A status answer for one operation; `unconfirmed` must name the operation asked about. */
-const statusSchema = (operation: RemoteOperationName) => z.discriminatedUnion("state", [
+const receiptStatus = (operation: RemoteOperationName) => z.discriminatedUnion("state", [
   z.object({ state: z.literal("unconfirmed"), operationId: uuid }).strict(),
   z.object({ state: z.literal("accepted") }).strict(),
   z.object({ state: z.literal("unknown") }).strict(),
   z.object({ state: z.literal("succeeded"), result: OPERATION_RESULTS[operation] }).strict(),
   z.object({ state: z.literal("failed"), error: ErrorSchema }).strict(),
 ]);
+
+const statusSchema = (operation: RemoteOperationName) => operation === "AGENT_PROMPT" || operation === "AGENT_STEER"
+  ? z.union([receiptStatus(operation), RemotePromptStatusSchema]) : receiptStatus(operation);
 
 /**
  * Refusals the host gives only before it claims a receipt, so the operation
@@ -2392,8 +2395,8 @@ export class RemoteHostSession {
           return this.malformed() ?? refuse("invalid-response");
         if (status.data.state !== "unconfirmed") {
           await queue.noteReceipt(scope, operationId);
-          if (status.data.state === "failed") await queue.retainFailedDraft(scope, operationId);
-          if (status.data.state === "succeeded") await queue.settle(scope, operationId);
+          if (status.data.state === "failed" || status.data.state === "dropped") await queue.retainFailedDraft(scope, operationId);
+          if (status.data.state === "succeeded" || status.data.state === "queued" || status.data.state === "running") await queue.settle(scope, operationId);
           return check() ?? reply;
         }
         if (!await queue.canRetry(scope, operationId)) return refuse("not-unconfirmed");
@@ -2572,7 +2575,7 @@ export class RemoteHostSession {
     // A retry since this lookup was asked makes its answer stale; a held receipt never reads as unconfirmed again.
     if (this.controller.uncertain.get(operationId) !== send || lookup < send.applied) return refuse("superseded");
     send.applied = lookup;
-    if (status.state === "succeeded" || status.state === "failed") {
+    if (status.state === "succeeded" || status.state === "failed" || status.state === "queued" || status.state === "running" || status.state === "dropped") {
       this.controller.settleSend(operationId);
       if (status.state === "succeeded" && this.options.alive()) this.learnPrepared(request, status.result);
       if (status.state === "succeeded" && operation === "workspace.create" && this.options.alive())

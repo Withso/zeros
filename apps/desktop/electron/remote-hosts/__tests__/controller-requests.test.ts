@@ -145,7 +145,7 @@ describe("a request leaves only in a shape the host admits", () => {
       [session.operate("workspace.create", repo, { agentId: "cursor" }), "invalid-params", "agent the host does not run"],
       [session.operate("chats.upsert", ws, { chat: { chatId: chatId.toUpperCase() } }), "invalid-params", "uppercase chat id"],
       [session.read("messages.window", ws, { chatId, limit: 500 }), "invalid-params", "window too large"],
-      [session.read("git.diff", ws, { path: "README.md" }), "invalid-params", "diff params"],
+      [session.read("git.diff", ws, { path: "../README.md" }), "invalid-params", "diff params"],
       [session.read("workspace.list", undefined, { all: true }), "invalid-params", "list params"],
     ];
     for (const [work, reason, what] of cases) expect(await work, what).toEqual({ ok: false, reason });
@@ -650,6 +650,18 @@ describe("a delivery failure right after a resync", () => {
 });
 
 describe("account-bound queued delivery", () => {
+  it.each(["queued", "running", "dropped"])("settles a saved host prompt as %s after a lost reply", async state => {
+    const { s, session, scope, draft, queue } = await queued();
+    await queue.putUnsent(scope, draft);
+    s.replaceNext("operate", () => ({ ok: false, reason: "outcome-unknown" }));
+    await session.deliverQueuedPrompt(queue, scope, () => scope);
+    const result = { state, turnId: state === "running" ? randomUUID() : null };
+    s.replaceNext("status", () => ({ ok: true, result }));
+    expect(await session.deliverQueuedPrompt(queue, scope, () => scope)).toEqual({ ok: true, result });
+    expect(await queue.list(scope)).toEqual([]);
+    expect(await queue.failedDrafts(scope)).toEqual(state === "dropped" ? [draft] : []);
+  });
+
   async function queued() {
     const h = await deviceHarness();
     const s = scripted();
