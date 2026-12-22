@@ -1,0 +1,145 @@
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { chromium, type Browser, type Page } from "@playwright/test";
+import { createServer, type ViteDevServer } from "vite";
+import { afterAll, beforeAll, expect, it } from "vitest";
+
+const ORGANIZATION = "11111111-1111-4111-8111-111111111111", ME = "22222222-2222-4222-8222-222222222222", HOST = "33333333-3333-4333-8333-333333333333";
+const id = (n: number) => `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
+const src = "/apps/desktop/src/renderer";
+let browser: Browser, server: ViteDevServer, cache: string, origin: string;
+const listener = createHttpServer();
+
+beforeAll(async () => {
+  const directory = path.resolve("node_modules/.cache");
+  await mkdir(directory, { recursive: true });
+  cache = await mkdtemp(path.join(directory, "machine-sidebar-"));
+  server = await createServer({ mode: "ui-smoke", cacheDir: cache, logLevel: "error",
+    define: { "import.meta.env.VITE_CONTROL_PLANE_URL": JSON.stringify("https://api.example.test") },
+    server: { middlewareMode: true, watch: null, hmr: { server: listener } } });
+  listener.on("request", server.middlewares);
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  origin = process.env.DEBUG_ORIGIN ?? `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+  browser = await chromium.launch();
+}, 120_000);
+afterAll(async () => {
+  await browser?.close();
+  await server?.close();
+  if (listener.listening) await new Promise<void>(resolve => listener.close(() => resolve()));
+  if (cache) await rm(cache, { recursive: true, force: true });
+});
+
+type Options = { paired?: boolean; feature?: boolean };
+/** The whole app over a synthetic main process and control plane: one Local and one Cloud workspace, and one paired computer. */
+async function app({ paired = true, feature = true }: Options = {}): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
+  await page.route(`${origin}/app.html`, route => route.fulfill({ contentType: "text/html", body: html }));
+  await page.route("https://api.example.test/**", route => {
+    const { pathname } = new URL(route.request().url());
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify(body) });
+    if (pathname === "/v1/me") return json({ user: { id: ME, email: "me@example.test", displayName: "Me", staffRole: "developer" }, organizations: [], teams: [] });
+    return json({ error: { code: "not_found", message: "Not found" } }, 404);
+  });
+  await page.addInitScript(({ HOST, ME, ids, paired, feature }) => {
+    localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: feature }));
+    const calls: { op: string; params?: Record<string, unknown> }[] = [];
+    const workspace = (n: number, repositoryId: string, title: string) => ({ workspaceId: ids[n]!, branch: `zeros/${title}`, title, status: "active", repository: { repositoryId, name: repositoryId } });
+    const hosts = paired ? [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "aa", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {}, connected: true, state: null,
+      grant: { repositories: { web: ["read", "edit"], tools: ["read"] } }, pairing: "first" }] : [];
+    const github: Record<string, string | null> = { web: "acme/web", tools: null };
+    const rows = [workspace(1, "web", "boston"), workspace(2, "tools", "lisbon")];
+    const read = (operation: string, destination: { workspaceId?: string } | undefined) => {
+      const row = rows.find(entry => entry.workspaceId === destination?.workspaceId);
+      if (operation === "workspace.list") return { workspaces: rows };
+      if (operation === "workspace.get" && row) return row;
+      if (operation === "chats.list") return { chats: [{ chatId: ids[9], title: "Fix the menu", agentId: "opencode", updatedAt: 5 }] };
+      if (operation === "workspace.access" && row) return { workspaceId: row.workspaceId, accessRevision: "r1", github: github[row.repository.repositoryId] ?? null, sharing: null,
+        may: { capabilities: ["read"], share: false, agents: true, terminal: "none", untrackedFiles: false } };
+      return undefined;
+    };
+    const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
+      app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
+      auth_get_access_token: () => ({ access_token: "fixture-only" }),
+      auth_get_session_user: () => ({ sub: "fixture", accountId: ME, sessionId: "s", email: "me@example.test", name: "Me", provider: "workos" }),
+      remote_hosts_feature: () => ({ enabled: true }),
+      remote_hosts_list: () => ({ enabled: true, hosts }),
+      remote_hosts_open_workspace: params => ({ ok: true, result: { scope: { placement: "remote", pairingId: "first", hostId: HOST, profileId: ids[7], deviceId: ids[6], grantEpoch: 1,
+        workspaceId: params.workspaceId, bindingGeneration: 1, accessRevision: "r1", chatId: ids[9],
+        accountId: ME, owner: "personal", ownerId: ME, projectId: "web", repositoryId: "web" } } }),
+      remote_hosts_read: params => {
+        const result = read(String(params.operation), params.destination as never);
+        return result === undefined ? { ok: false, reason: "not-available" } : { ok: true, result };
+      },
+    };
+    Object.assign(window, { calls, __ZEROS_NATIVE__: {
+      on: () => () => {},
+      invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return answers[op](params); throw new Error(`${op} is unavailable`); },
+    } });
+  }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired, feature });
+  await page.goto(`${origin}/app.html`);
+  await page.getByText("My workspaces").first().waitFor({ timeout: 30_000 }).catch(async error => { throw new Error(`${String(error).split("\n")[0]} | ${(await page.locator("body").innerText()).slice(0, 400)}`); });
+  await page.evaluate(`(async () => {
+    const { upsertProject } = await import("${src}/state/projects-store.ts");
+    const project = upsertProject({ repoRoot: "/fixture/web", originUrl: "https://github.com/acme/web.git", isGitRepository: true });
+    const { setWorkspaceRowsForTesting, notifyProjectsChanged } = await import("${src}/state/use-projects.ts");
+    setWorkspaceRowsForTesting(project.repoSlug, [{ id: "local-1", path: "/fixture/worktrees/atlanta", repoRoot: "/fixture/web", repoSlug: project.repoSlug, branch: "zeros/atlanta", title: "atlanta",
+      baseBranch: "main", status: "in-progress", createdAt: 1, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: 1 },
+      { id: "cloud-1", path: "cloud://${ORGANIZATION}/${id(8)}", repoRoot: "/fixture/web", repoSlug: project.repoSlug, branch: "zeros/denver", title: "denver", baseBranch: "main",
+        status: "in-progress", createdAt: 1, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: 1 }]);
+    notifyProjectsChanged();
+    const { activeRemoteHostBridge } = await import("${src}/platform/bridge/remote-host-bridge.ts");
+    const bridge = activeRemoteHostBridge();
+    if (bridge && !bridge.rows) {
+      const row = (n, repositoryId, title, github) => ({ key: "remote://${HOST}/" + n, hostId: "${HOST}", workspaceId: n, pairing: "first", title, branch: title, github,
+        repository: { repositoryId, name: repositoryId }, organizationId: null, updatedAt: Date.now() - 60000, seenAt: 1, saved: [], mayShare: false });
+      const rows = [row("${id(1)}", "web", "boston", "acme/web"), row("${id(2)}", "tools", "lisbon", null)];
+      bridge.rows = { subscribe: () => () => {}, view: () => rows };
+      await bridge.refresh();
+    }
+  })()`);
+  return page;
+}
+
+const list = (page: Page) => page.getByRole("region", { name: "Workspaces grouped by repository" });
+/** The rows as a person reads them. */
+const lines = async (page: Page) => (await list(page).innerText()).split("\n").map(line => line.trim()).filter(Boolean);
+const remoteCalls = (page: Page) => page.evaluate(() => (window as unknown as { calls: { op: string; params: { operation?: string } }[] }).calls
+  .filter(call => call.op.startsWith("remote_hosts_")).map(call => call.params.operation ?? call.op));
+
+it("lists a paired computer's workspaces under their repositories, and leaves every other row as it was", async () => {
+  const [without, page] = await Promise.all([app({ paired: false }), app()]);
+  try {
+    await page.getByText("boston", { exact: true }).waitFor({ timeout: 10_000 });
+    const before = await lines(without), after = await lines(page);
+    expect(before.slice(0, 2)).toEqual(["My workspaces", "2"]);
+    expect(before.join(" ")).toMatch(/atlanta.*denver/);
+    // Its project's own rows come first; one no project here stands for has the computer's name for its repository.
+    const added = ["boston", "studio-linux", "·", "1m", "tools", "1", "lisbon", "studio-linux", "·", "1m"];
+    expect(after.slice(-added.length)).toEqual(added);
+    const counts = (rows: string[]) => rows.map(row => /^\d+$/.test(row) ? "n" : row);
+    expect(counts(after.slice(0, -added.length))).toEqual(counts(before));
+  } finally { await Promise.all([page.close(), without.close()]); }
+}, 60_000);
+
+it("opens one in the ordinary panels", async () => {
+  const page = await app();
+  try {
+    await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click();
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 }).catch(async () => { throw new Error((await page.locator("body").innerText()).slice(-600) + JSON.stringify((await remoteCalls(page)))); });
+    expect(await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).getAttribute("aria-current")).toBe("page");
+    expect(await remoteCalls(page)).toEqual(expect.arrayContaining(["workspace.get", "chats.list"]));
+  } finally { await page.close(); }
+}, 60_000);
+
+it("asks no computer anything while the feature is off", async () => {
+  const page = await app({ feature: false });
+  try {
+    expect((await lines(page)).join(" ")).not.toContain("studio-linux");
+    expect((await remoteCalls(page)).filter(call => call !== "remote_hosts_feature")).toEqual([]);
+  } finally { await page.close(); }
+}, 60_000);

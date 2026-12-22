@@ -195,7 +195,7 @@ import {
 } from "../state/sidebar-list-preferences";
 import { useSidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { remoteMachines, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
-import { machineRows, type MachineWorkspaceList, type MachineWorkspace } from "./sidebar-machine-workspace";
+import { machineGroups, machineRows, type MachineGroup, type MachineWorkspaceList, type MachineWorkspace } from "./sidebar-machine-workspace";
 import {
   SidebarMachineWorkspaceRow,
   PendingSidebarWorkspaceRow,
@@ -664,9 +664,8 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   const machines = useRemoteMachines();
   const remoteRows = useMemo(() => {
     if (!remote || !machines.length || sidebarViewFilters(view)) return [];
-    const allowed = new Set(projects.map(project => project.id));
-    const rows = machineRows(remote, machines, userId, ownerOrganizationId);
-    return rows.filter(row => allowed.has(row.projectId) && (!repositoryIds.length || repositoryIds.includes(row.projectId)));
+    const rows = machineRows(remote, machines, userId, ownerOrganizationId, projects);
+    return rows.filter(row => !repositoryIds.length || (row.projectId !== null && repositoryIds.includes(row.projectId)));
   }, [remote, machines, userId, ownerOrganizationId, projects, repositoryIds, view]);
   const entries = useMemo(() => sections.flatMap(section => section.entries), [sections]);
   const listedItems = useMemo(() => sidebarWorkspaceItems(entries), [entries]);
@@ -1073,6 +1072,19 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       }} />
   );
 
+  const renderMachineGroup = ({ key, label, rows }: MachineGroup) => {
+    const collapsed = view.collapsedGroups.includes(key), groupId = `sidebar-${key.replace(/[^a-z0-9-]/gi, "-")}`;
+    return (
+      <React.Fragment key={key}>
+        <SidebarGroupHeader level="group" label={label} count={rows.length} expanded={!collapsed} controls={groupId}
+          onToggle={() => setSidebarGroupCollapsed(key, !collapsed)} data-sidebar-group={key} />
+        <div id={groupId} role="group" aria-label={`${label} workspaces`} className="flex flex-col gap-0.5 empty:hidden">
+          {rows.filter(row => !collapsed || row.key === remote?.activeKey).map(row => renderMachine(row, true))}
+        </div>
+      </React.Fragment>
+    );
+  };
+
   const renderEntry = (entry: SidebarWorkspaceEntry, section: string | null) => {
     if (entry.kind === "row") {
       return renderItem(entry.item, false);
@@ -1365,8 +1377,10 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
               const collapsed = preferences.view.collapsedSections.includes(id);
               const items = sidebarWorkspaceItems(section.entries);
               const sectionId = `sidebar-section-${id}`;
-              const paired = id === "mine" ? remoteRows.filter(row => groupingId !== "repository" ||
-                section.entries.some(entry => entry.kind === "repository" && !entry.concealed && entry.project.id === row.projectId)) : [];
+              const paired = id === "mine" ? remoteRows : [];
+              // A project with no workspace of its own here has no header to go under.
+              const apart = groupingId === "repository" ? machineGroups(paired.filter(row =>
+                !section.entries.some(entry => entry.kind === "repository" && !entry.concealed && entry.project.id === row.projectId))) : [];
               return (
                 <React.Fragment key={id}>
                   <SidebarGroupHeader
@@ -1386,6 +1400,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
                       : section.entries.map((entry) => renderEntry(entry, section.id))}
                     {(collapsed || groupingId !== "repository") && paired
                       .filter(row => !collapsed || row.key === remote?.activeKey).map(row => renderMachine(row, false))}
+                    {!collapsed && apart.map(renderMachineGroup)}
                     {/* Group › Status ends My workspaces with an Archived
                         group, shown until the Group menu hides it. */}
                     {id === "mine" && !collapsed && !hidden && archivedStatusGroup && (

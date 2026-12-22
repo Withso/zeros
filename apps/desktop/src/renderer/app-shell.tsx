@@ -97,6 +97,8 @@ import { BrowserSessionNoticeController } from "./features/browser/browser-sessi
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
+import { useMachineWorkspaceList } from "./features/remote-hosts/machine-workspaces";
+import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspace";
 import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
@@ -1034,7 +1036,7 @@ function MainShellBody({
           hides it. */}
       <ShellFrame
         sidebar={<>
-          <AppSidebar hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />
+          <SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />
           <BotsSidebarSlot active={botsActive} />
         </>}
         sidebarNavActive={settingsActive}
@@ -1204,6 +1206,12 @@ function MainShellBody({
       </ShellFrame>
     </div>
   );
+}
+
+const openFromSidebar = (key: string) => { void openRemoteWorkspace(key); };
+/** Its own component, so a computer's list never renders the shell again. */
+function SidebarWithMachines({ hidden, activeFolder }: { hidden: boolean; activeFolder: string | null | undefined }) {
+  return <AppSidebar hidden={hidden} remote={useMachineWorkspaceList(activeFolder ?? undefined, openFromSidebar)} />;
 }
 
 /** Everything below the auth/appearance gate: the native bridge and the app.

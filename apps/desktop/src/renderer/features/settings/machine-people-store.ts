@@ -28,10 +28,10 @@ export function useAdministeredMachines(surfaceActive: boolean): ReadonlyMap<str
   return useMemo(() => new Map((active && data || []).filter(row => row.administer && row.kind === "organization").map(row => [row.hostId, row])), [active, data]);
 }
 
-/** The organization of a computer this account may use. Null while Zeros hasn't said. */
-export function useMachineOrganization(hostId: string, active: boolean): string | null {
+/** The organization of each enrolled computer this account may use. Null while Zeros hasn't said. */
+export function useMachineOrganizations(active: boolean): ReadonlyMap<string, string | null> | null {
   const { data } = useRecoveringRead(machines, active && CONTROL_PLANE_URL ? keyed() : null, listMachines, { enabled: active, maxAgeMs: 30_000 });
-  return data?.find(row => row.hostId === hostId)?.organizationId ?? null;
+  return useMemo(() => data ? new Map(data.map(row => [row.hostId, row.organizationId])) : null, [data]);
 }
 
 export function useMachineDetail(machineId: string, surfaceActive: boolean) {

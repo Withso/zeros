@@ -10,7 +10,7 @@ import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { RadioGroup, RadioGroupItem } from "../../shared/ui/primitives/radio-group";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { personName, sameNames } from "../settings/machine-people-model";
-import { useMachineOrganization, useOrganizationMembers } from "../settings/machine-people-store";
+import { useMachineOrganizations, useOrganizationMembers } from "../settings/machine-people-store";
 import { refusalText } from "./remote-chat-words";
 
 type Visibility = NonNullable<RemoteWorkspaceAccess["sharing"]>["visibility"];
@@ -42,7 +42,7 @@ export function RemoteShareDialog({ workspaceKey, name, machine, onClose }: { wo
   useEffect(() => { void load().catch(error => { if (current.current) setMessage(failure(error)); }); }, [load]);
 
   const hostId = parseRemoteWorkspaceKey(workspaceKey)?.hostId ?? "";
-  const members = useOrganizationMembers(useMachineOrganization(hostId, true), true);
+  const members = useOrganizationMembers(useMachineOrganizations(true)?.get(hostId) ?? null, true);
   const people = access?.candidates?.people ?? [], twins = sameNames(people);
 
   const save = async () => {
@@ -82,7 +82,7 @@ export function RemoteShareDialog({ workspaceKey, name, machine, onClose }: { wo
               <RadioGroupItem value="private" label="Only me" />
               <RadioGroupItem value="shared" label="Chosen people" disabled={saving || !people.length}>
                 {choice.visibility === "shared" && (
-                  <div className="ml-6 flex max-h-60 flex-col gap-2 overflow-y-auto">
+                  <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
                     {people.map(({ accountId, name: person }) => {
                       const email = members?.get(accountId)?.email, chosen = choice.accounts.includes(accountId);
                       return (
