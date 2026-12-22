@@ -1,7 +1,7 @@
 // What the machines of the Relay journey hand each other: private files in one
 // folder, written whole and removed as they are read.
 import { randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
 import type { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
@@ -42,15 +42,18 @@ export function handover(folder: string) {
       let said = false;
       for (;; await pause(250, signal)) {
         signal.throwIfAborted();
-        const stat = lstatSync(file, { throwIfNoEntry: false });
-        if (!stat) continue;
-        if (!stat.isFile() || !isOwn(stat, 0o077)) {
-          if (!said) say(`${name} must be a private file of this account (0600); waiting until it is.`);
-          said = true;
-          continue;
-        }
+        let fd: number;
+        try { fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); } catch { continue; }
         let value: T;
-        try { value = JSON.parse(readFileSync(file, "utf8")) as T; } catch { continue; }
+        try {
+          const stat = fstatSync(fd);
+          if (!stat.isFile() || !isOwn(stat, 0o077)) {
+            if (!said) say(`${name} must be a private file of this account (0600); waiting until it is.`);
+            said = true;
+            continue;
+          }
+          value = JSON.parse(readFileSync(fd, "utf8")) as T;
+        } catch { continue; } finally { closeSync(fd); }
         unlinkSync(file);
         return value;
       }

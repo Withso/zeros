@@ -36,7 +36,8 @@ const tooOld = 'touch "$0.ran"; echo "bwrap: Unknown option --disable-userns" >&
 
 function folder() {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "zbs-"));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  // A check that a test only started can still be writing beside its stand-in.
+  onTestFinished(() => vi.waitFor(() => rmSync(dir, { recursive: true, force: true }), { timeout: 5_000 }));
   return dir;
 }
 

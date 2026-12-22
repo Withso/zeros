@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { claimProfile, inspectProfileOwner, ProfileOwnerError } from "../profile-owner";
@@ -124,9 +124,9 @@ describe("one writer per physical data directory", () => {
     utimesSync(manifest, earlier, earlier);
     expect(inspectProfileOwner(data)).toBeNull();
     const owner = claimProfile(data, "service");
-    expect(existsSync(manifest)).toBe(false);
     owner.release();
-    writeFileSync(manifest, JSON.stringify({ pid: process.ppid }));
+    // Fails if the earlier one was kept.
+    writeFileSync(manifest, JSON.stringify({ pid: process.ppid }), { flag: "wx" });
     expect(() => claimProfile(data, "service")).toThrow(ProfileOwnerError);
   });
 

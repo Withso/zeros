@@ -6,7 +6,7 @@
 // for OpenCode's own download.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -118,9 +118,11 @@ async function world(names: string[], options: { delay?: number; relayAfter?: nu
         seen.add(name);
         void sleep((options.delay ?? 0) * 1000).then(() => {
           const file = join(from, name);
-          if (!existsSync(file)) return;
-          expect(statSync(file).mode & 0o777).toBe(0o600);
-          const value: unknown = JSON.parse(readFileSync(file, "utf8"));
+          let fd: number;
+          try { fd = openSync(file, "r"); } catch { return; }
+          expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+          const value: unknown = JSON.parse(readFileSync(fd, "utf8"));
+          closeSync(fd);
           handed.push(...JSON.stringify(value).match(/"(?:secret|code|url)":"([^"]+)"/g) ?? []);
           rmSync(file);
           handover(to).write(name, value);
