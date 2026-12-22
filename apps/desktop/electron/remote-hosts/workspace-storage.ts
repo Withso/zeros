@@ -177,6 +177,7 @@ export interface StoredHistoryCache extends DeviceHistoryCache {
   kept(): boolean;
   /** Off also removes everything saved. */
   keep(on: boolean): void;
+  clear(owner: HistoryOwner, except?: readonly WorkspaceScope[]): void;
   /** Removes what is too old, or what turning it off left behind. */
   tidy(): void;
   /** The files kept for an owner. Needs no keychain. */
@@ -441,8 +442,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
   // invalidates even a first write still waiting for encryption.
   const marker = path.join(root, HISTORY_KEPT);
   const kept = () => readPrivateFile(marker) !== null;
-  const removeAll = (prefix: string) => {
-    for (const name of readdirSync(root)) if (name.startsWith(prefix)) remove(path.join(root, name));
+  const removeAll = (prefix: string, except: readonly string[] = []) => {
+    for (const name of readdirSync(root)) if (name.startsWith(prefix) && !except.includes(path.join(root, name))) remove(path.join(root, name));
   };
   async function held(owner: HistoryOwner) {
     if (!kept()) return [];
@@ -470,7 +471,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       removeAll(HISTORY);
     }),
     tidy: () => changeHistory(() => kept() ? trim() : removeAll(HISTORY)),
-    clear: owner => changeHistory(() => removeAll(historyPrefix(root, owner))),
+    clear: (owner, except = []) => changeHistory(() => removeAll(historyPrefix(root, owner), except.map(scope => record(scope, "history").file))),
     usage: owner => {
       const prefix = historyPrefix(root, owner);
       const sizes = readdirSync(root).filter(name => name.startsWith(prefix) && historyName.test(name)).map(name => lstatSync(path.join(root, name)).size);

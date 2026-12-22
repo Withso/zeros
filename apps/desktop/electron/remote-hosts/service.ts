@@ -140,7 +140,8 @@ export type RemoteHostsEvent =
   /** What this device keeps for one chat, after every change of it. */
   | ({ kind: "prompts" } & DevicePromptChat & DevicePromptsView)
   /** What the window holds of these workspaces is no longer valid. The removed ones can't be seen any more. */
-  | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[] }
+  /** `listed`: named again under the access it had. Only what a list says of it may differ. */
+  | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
@@ -389,6 +390,12 @@ export class RemoteHostsService {
   private toldExpired: ReadonlySet<string> = new Set();
   /** Counts what a host said of each workspace's access, so an answer from before it isn't kept. */
   private readonly moves = new Map<string, number>();
+  /**
+   * The access each workspace was first shown under, then what the host's own
+   * notices say. A later answer never changes it: it can arrive before the
+   * notice that what came earlier is no longer valid.
+   */
+  private readonly shown = new Map<string, string>();
   private readonly history = new SavedHistory({
     account: () => this.owner?.account, cache: () => this.current()?.openHistoryCache(), now: () => this.now(),
   });
@@ -522,9 +529,16 @@ export class RemoteHostsService {
   }
 
   private expired(hostId: string): boolean {
-    const until = this.history.openUntil(hostId), session = this.sessions.get(hostId);
+    const until = this.history.openUntil(hostId), controller = this.current();
     if (until !== undefined && until <= this.now()) return true;
-    return (!session || session.closed) && this.current()?.status(hostId).reading?.cause === "directory-expired";
+    const host = controller?.paired().find(entry => entry.hostId === hostId);
+    return !!controller && !!host && controller.overdue.has(host.pairingAlias);
+  }
+
+  private setOverdue(hostId: string, on: boolean): void {
+    const controller = this.current(), paired = controller?.paired() ?? [], host = paired.find(entry => entry.hostId === hostId);
+    if (!controller || !host) return;
+    try { controller.overdue.set(host.pairingAlias, on, paired.map(entry => entry.pairingAlias)); } catch { /* It holds until a restart. */ }
   }
 
   /** Publishes a limit once it passed. Looks at least every minute: a computer that slept has no other clock to go by. */
@@ -932,6 +946,7 @@ export class RemoteHostsService {
     this.sessions.clear();
     this.draftStreams.clear();
     this.organizations.clear();
+    this.shown.clear();
     clearTimeout(this.expiry);
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
     const pairings = [...this.pairings.values()];
@@ -1170,6 +1185,7 @@ export class RemoteHostsService {
           // A revalidation that started and already ended while the snapshot was held still invalidates it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
           delivered = 0;
+          for (const row of sync.snapshot?.workspaces ?? []) if (row.access) this.shown.set(`${hostId}/${row.workspaceId}`, row.access.accessRevision);
           if (this.emitFrom(generation, {
             kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
           })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
@@ -1212,6 +1228,7 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
+      this.setOverdue(hostId, false);
       if (!session.enrolled) {
         this.organizations.set(hostId, null);
         this.history.unenrolled(hostId);
@@ -1243,9 +1260,15 @@ export class RemoteHostsService {
   private accessEnded(hostId: string, reading: RemoteHostStateReading): void {
     if (remoteHostRefused(reading)) this.setReconnects(hostId, false);
     const { state, cause } = reading;
+    if (cause === "directory-expired") this.setOverdue(hostId, true);
     if (state !== "access-revoked" && cause !== "not-a-member") return;
     const removed = [...this.opened.keys()].filter(key => key.startsWith(`${hostId}/`)).map(key => key.slice(hostId.length + 1));
     void this.accessMoved(hostId, { changed: [], removed });
+  }
+
+  private noteShown(hostId: string, workspaceId: string, accessRevision: string): void {
+    const key = `${hostId}/${workspaceId}`;
+    if (!this.shown.has(key)) this.shown.set(key, accessRevision);
   }
 
   private async accessMoved(hostId: string, access: Pick<RemoteAccessFrame, "changed" | "removed"> | RemoteAccessFrame): Promise<void> {
@@ -1257,8 +1280,13 @@ export class RemoteHostsService {
       if (this.history.prohibits(hostId) !== before[0] || this.organizations.get(hostId) !== before[1]) this.publish();
       else this.watchExpiry();
     }
-    const { removed } = access, changed = access.changed.map(row => row.workspaceId);
-    if (!changed.length && !removed.length) return;
+    const { removed } = access, changed: string[] = [], listed: string[] = [];
+    for (const { workspaceId, accessRevision } of access.changed) {
+      const key = `${hostId}/${workspaceId}`;
+      (this.shown.get(key) === accessRevision ? listed : changed).push(workspaceId);
+      this.shown.set(key, accessRevision);
+    }
+    if (!access.changed.length && !removed.length) return;
     for (const workspaceId of [...changed, ...removed]) {
       const key = `${hostId}/${workspaceId}`;
       this.moves.set(key, (this.moves.get(key) ?? 0) + 1);
@@ -1267,12 +1295,15 @@ export class RemoteHostsService {
       const known = this.opened.get(`${hostId}/${workspaceId}`);
       if (known) known.accessRevision = accessRevision;
     }
-    for (const workspaceId of removed) this.opened.delete(`${hostId}/${workspaceId}`);
+    for (const workspaceId of removed) {
+      this.opened.delete(`${hostId}/${workspaceId}`);
+      this.shown.delete(`${hostId}/${workspaceId}`);
+    }
     this.deps.notices?.lost(hostId, removed);
     const { generation } = this;
     // The window is told nothing while the owner's role is read again, and must still hear this.
     while (this.suspension && this.generation === generation) await this.suspension.settled;
-    this.emitFrom(generation, { kind: "access", hostId, changed, removed });
+    this.emitFrom(generation, { kind: "access", hostId, changed, removed, ...(listed.length && { listed }) });
   }
 
   /**
@@ -1402,6 +1433,7 @@ export class RemoteHostsService {
       workspaceId, workspaceId, known);
     if (!scope) return refuse("not-available");
     this.opened.set(key, { account, ...known });
+    if (known.accessRevision !== undefined) this.noteShown(hostId, workspaceId, known.accessRevision);
     const { promptTarget: _, ...view } = workspace;
     return { ok: true, result: { scope, workspace: view } };
   }
@@ -1499,9 +1531,12 @@ export class RemoteHostsService {
   async read(
     caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>,
   ): Promise<RemoteCallResult> {
-    return this.on(caller, hostId, destination, operation === "workspace.list" ? "list" : "read", session => operation === "messages.window"
+    const result = await this.on(caller, hostId, destination, operation === "workspace.list" ? "list" : "read", session => operation === "messages.window"
       ? session.read(operation, destination, params, "confirm-transcript")
       : session.read(operation, destination, params));
+    if (result.ok && operation === "workspace.list")
+      for (const { workspaceId, access } of (result.result as RemoteWorkspaceList).workspaces) if (access) this.noteShown(hostId, workspaceId, access.accessRevision);
+    return result;
   }
 
   async answer(caller: RemoteHostsCaller, hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<RemoteCallResult> {

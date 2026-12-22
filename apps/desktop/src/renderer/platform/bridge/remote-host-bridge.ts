@@ -77,7 +77,7 @@ export type RemoteHostsMessage =
   | { kind: "event"; hostId: string; stream: string; seq: number; order: unknown; event: unknown }
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
-  | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[] }
+  | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
   | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string; deviceId: string }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
@@ -570,7 +570,7 @@ export class RemoteHostBridge implements RemoteRouter {
     notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [remoteWorkspaceKey(target)] });
   }
 
-  private accessMoved({ hostId, changed, removed }: Extract<RemoteHostsMessage, { kind: "access" }>): void {
+  private accessMoved({ hostId, changed, removed, listed = [] }: Extract<RemoteHostsMessage, { kind: "access" }>): void {
     if (!this.live() || !this.hosts.has(hostId)) return;
     const content = this.streams.get(hostId);
     if (content) this.streams.set(hostId, withoutWorkspaces(content, changed, removed));
@@ -585,6 +585,11 @@ export class RemoteHostBridge implements RemoteRouter {
         this.connections.delete(key);
         this.terminals.accessChanged(hostId, false, workspaceId);
       } else if (this.connections.has(key)) this.rereadWorkspace(key);
+    }
+    for (const workspaceId of listed) {
+      this.forgetNames(hostId, workspaceId);
+      const key = remoteWorkspaceKey({ hostId, workspaceId });
+      if (this.connections.has(key)) notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [key] });
     }
     this.rows.access(hostId, removed);
     promptsMoved();

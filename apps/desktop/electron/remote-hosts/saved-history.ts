@@ -23,9 +23,9 @@ export class SavedHistory {
   private on = false;
   private readonly hosts = new Map<string, { prohibited: boolean; openUntil?: number }>();
   /** What had to go but couldn't be removed. Nothing is read or saved before it is. */
-  private owed: HistoryOwner[] = [];
-  /** Pages the host has confirmed since it connected. */
-  private readonly confirmed = new Map<string, Set<string>>();
+  private owed: { owner: HistoryOwner; except?: readonly RemoteScope[] }[] = [];
+  /** Pages the host has confirmed since it connected, by their scope's key. */
+  private readonly confirmed = new Map<string, Map<string, RemoteScope>>();
 
   constructor(private readonly deps: SavedHistoryDeps) {}
 
@@ -85,7 +85,7 @@ export class SavedHistory {
 
   /** Before the host says anything on a new connection. */
   connecting(hostId: string): void {
-    this.confirmed.set(hostId, new Set());
+    this.confirmed.set(hostId, new Map());
   }
 
   /** It answered as a computer nobody enrolled: what an organization said before no longer counts. */
@@ -102,7 +102,12 @@ export class SavedHistory {
     const accountId = this.deps.account();
     if (accountId === undefined) return;
     if (prohibited) this.drop({ accountId, hostId });
-    else for (const workspaceId of [...removed, ...changed.map(row => row.workspaceId)]) this.drop({ accountId, hostId, workspaceId });
+    else {
+      for (const workspaceId of removed) this.drop({ accountId, hostId, workspaceId });
+      // Also named when only its title moved.
+      for (const { workspaceId, accessRevision } of changed) this.drop({ accountId, hostId, workspaceId }, [...this.confirmed.get(hostId)?.values() ?? []]
+        .filter(scope => scope.workspaceId === workspaceId && scope.accessRevision === accessRevision));
+    }
     if (this.savesFor(hostId) && before && before.openUntil !== openUntil) void this.renew(hostId);
   }
 
@@ -111,7 +116,7 @@ export class SavedHistory {
     if (!cache) return false;
     const { openUntil } = this.hosts.get(scope.hostId) ?? {};
     await cache.store(scope, page, { openUntil, names });
-    this.confirmed.get(scope.hostId)?.add(workspaceScopeKey(scope));
+    this.confirmed.get(scope.hostId)?.set(workspaceScopeKey(scope), scope);
     return true;
   }
 
@@ -135,10 +140,10 @@ export class SavedHistory {
     if (this.confirmed.get(scope.hostId) !== confirmed) return false;
     if ("scope" in answer && workspaceScopeKey(answer.scope) === key) {
       await cache.renew(scope, this.hosts.get(scope.hostId)?.openUntil);
-      confirmed.add(key);
+      confirmed.set(key, scope);
       return true;
     }
-    if ("scope" in answer || LOST.has(answer.reason ?? "")) await cache.purge(scope).catch(() => this.owed.push(scope));
+    if ("scope" in answer || LOST.has(answer.reason ?? "")) await cache.purge(scope).catch(() => this.owed.push({ owner: scope }));
     return false;
   }
 
@@ -189,8 +194,8 @@ export class SavedHistory {
     return this.savesFor(hostId) && this.settled() ? this.deps.cache() : undefined;
   }
 
-  private drop(owner: HistoryOwner): void {
-    this.owed.push(owner);
+  private drop(owner: HistoryOwner, except?: readonly RemoteScope[]): void {
+    this.owed.push({ owner, except });
     this.settled();
   }
 
@@ -198,7 +203,7 @@ export class SavedHistory {
     try {
       const cache = this.deps.cache();
       while (cache && this.owed.length) {
-        cache.clear(this.owed[0]!);
+        cache.clear(this.owed[0]!.owner, this.owed[0]!.except);
         this.owed.shift();
       }
     } catch { /* Tried again before the next read or save. */ }

@@ -1,5 +1,5 @@
 import type { PairedHost } from "../paired-hosts";
-import type { ReconnectList } from "../reconnect-list";
+import type { OverdueList, ReconnectList } from "../reconnect-list";
 import { testHostKey } from "./ssh-keys";
 
 /** What {@link RemoteHostController.reconnects} keeps, in memory. */
@@ -7,6 +7,8 @@ export function fakeReconnects(...listed: string[]): Pick<ReconnectList, "aliase
   const kept = new Set(listed);
   return { aliases: () => [...kept], set: (alias, on) => { if (on) kept.add(alias); else kept.delete(alias); } };
 }
+
+export const fakeOverdue = (): Pick<OverdueList, "has" | "set"> => ({ has: () => false, set: () => {} });
 
 /**
  * A paired host record for tests whose controller is a stand-in: the fields
