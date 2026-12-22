@@ -151,3 +151,21 @@ it("distinguishes an allowed command with a wrong effect from a refused answer a
   }] });
   expect(JSON.stringify(summary)).not.toContain("private");
 });
+
+it("keeps only fixed shell and SSH outcomes, including tool and client exits", () => {
+  const trace = journeyTrace();
+  trace.step("rebase");
+  trace.tool([{ type: "text", text: "bash: C:/private/check.cmd: command not found\n<metadata>exit_code: 127</metadata>" }]);
+  expect(trace.failure()).toEqual({ step: "rebase", tool: "not-found", toolExit: 127 });
+  trace.tool("The user rejected permission to execute C:/private/name");
+  expect(trace.failure()).toEqual({ step: "rebase", tool: "refused" });
+  trace.tool("fixture-started\nCommand exited with code 1");
+  expect(trace.failure()).toEqual({ step: "rebase", tool: "entered", toolExit: 1 });
+  trace.step("ssh-unknown");
+  trace.sshProbe("255", "No ED25519 host key is known for [private] and you have requested strict checking.");
+  expect(trace.failure()).toEqual({ step: "ssh-unknown", sshProbe: "unknown-host" });
+  trace.sshProbe(255, "Bad permissions. Try removing permissions for user: private");
+  expect(trace.failure()).toEqual({ step: "ssh-unknown", sshProbe: "permissions", sshExit: 255 });
+  const untrusted = { step: "agentBranch", tool: "secret", toolExit: "private", sshExit: -1, sshProbe: "private" };
+  expect(report("win32", { failures: [untrusted] }, false, true).failure).toEqual({ step: "agentBranch" });
+});

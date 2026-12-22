@@ -35,6 +35,22 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'Full
   await inspectWindowsStorage(dir, [file]);
 }
 
+async function diagnoseClient(host, dir, port, trace) {
+  const ssh = windows ? join(bin, "ssh.exe") : "/usr/bin/ssh";
+  const path = name => join(dir, name).replaceAll("\\", "/");
+  const args = ["-F", "none", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes",
+    "-oUpdateHostKeys=no", "-oPreferredAuthentications=publickey", "-oForwardAgent=no", "-oClearAllForwardings=yes",
+    '-oUserKnownHostsFile="' + path("known_hosts") + '"', '-oIdentityFile="' + path("client") + '"',
+    "-p", String(port), userInfo().username + "@127.0.0.1", "git-upload-pack '/org/web.git'"];
+  try {
+    const probe = promisify(execFile)(ssh, args, { cwd: dir, env: host.env, timeout: 10_000, windowsHide: true });
+    probe.child.stdin?.on("error", () => {});
+    probe.child.stdin?.end();
+    await probe;
+    trace.sshProbe(0, "");
+  } catch (error) { trace.sshProbe(error.code, error.stderr ?? error.code ?? ""); }
+}
+
 async function portNumber() {
   const probe = createServer();
   probe.listen(0, "127.0.0.1");
@@ -44,7 +60,7 @@ async function portNumber() {
   return port;
 }
 
-export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, folder) {
+export async function cloneOverSsh({ host, first, mark, step, cleanup, trace }, bare, folder) {
   if (!existsSync(sshd)) return mark("ssh", "not available");
   step("ssh-keygen");
   const dir = join(host.folder, ".ssh");
@@ -93,10 +109,13 @@ export async function cloneOverSsh({ host, first, mark, step, cleanup }, bare, f
   step("ssh-session");
   expect((await first.read("workspace.list")).ok).toBe(true);
   step("ssh-unknown");
-  expect(await clone()).toMatchObject({ ok: false, error: { code: "repository-ssh-host-unknown" } });
+  const unknown = await clone();
+  if (unknown.error?.code !== "repository-ssh-host-unknown") await diagnoseClient(host, dir, port, trace);
+  expect(unknown).toMatchObject({ ok: false, error: { code: "repository-ssh-host-unknown" } });
   step("ssh-clone");
   writeFileSync(file("known_hosts"), "[127.0.0.1]:" + port + " " + readFileSync(file("server.pub"), "utf8"), { flag: "wx", mode: 0o600 });
   const reply = await clone();
+  if (!reply.ok) await diagnoseClient(host, dir, port, trace);
   expect(reply).toMatchObject({ ok: true, result: { origin: "cloned" } });
   expect(readFileSync(join(folder, reply.result.repositoryId, "shared.txt"), "utf8")).toBe("base\n");
   step("ssh-clear");
