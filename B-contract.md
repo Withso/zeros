@@ -143,7 +143,7 @@ No reason names a person, project or workspace the caller could not already see.
 | On an organization machine | Trusted person | Everyone else |
 |---|---|---|
 | Files, Git status, diff, commit in their own workspaces | Yes | Yes |
-| Terminal | Yes | Only where the platform's isolated shell passes its escape tests on that machine. Linux first. Mac and Windows stay off until their native runs pass |
+| Terminal | Yes | Off in B, on every system. The isolated shell has no limit on processes, memory or disk yet. D adds them, then runs the escape tests |
 | Agents | Yes, as today | Off in B, `isolation-unavailable` |
 
 **Why agents stay off:** they run as the machine's own user. The provider sandbox hides Zeros data and logins, but a person can approve a command outside it, and that command can read every other checkout. A whole-session container is a separate piece of work (question 3).
@@ -265,7 +265,7 @@ On `conductor/b-authority`. The commands and the app are there, but the control 
 | Host nobody enrolled, or a personal machine | Yes | Yes | Full if its owner accepted that for the device, else separated | Only with a full terminal |
 | Organization, trusted | Yes | Yes | Full if an administrator allowed it **and** the host accepted it for the device, else separated | Only with a full terminal |
 | The same, where someone not trusted can edit | Yes | No | Separated | No |
-| Organization, not trusted | No | No | Separated, on Linux only | No |
+| Organization, not trusted | No | No | No, until D limits its processes, memory and disk | No |
 
 - **Why a trusted person's agent stays allowed beside someone not trusted:** it loads no settings, hooks or MCP servers from the checkout, and asks before it runs a command. What the other person wrote can still mislead it, as any repository can.
 - **A full terminal needs both sides.** The directory alone would let the control plane give more than the host's owner did.
