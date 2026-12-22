@@ -15,6 +15,7 @@ import { ClientCompatibility, createClientCompatibilityMiddleware } from "./clie
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
 import { relayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
+import { githubRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
 import type { RemoteMachines } from "./remote-hosts/machines.js";
 import { createAuthMiddleware } from "./auth.js";
@@ -95,6 +96,7 @@ export type CreateAppDependencies = {
   migrationStatus?: MigrationStatus;
   /** REMOTE_MACHINES_ENABLED: absent, none of its routes exist. */
   remoteMachines?: RemoteMachines;
+  remoteGithub?: RemoteGithubAccess;
 };
 
 export type ControlPlaneApp = Hono & {
@@ -417,7 +419,10 @@ export function createApp(
   const mcp = createMcpServices(pool, config, cloudGithub?.authorizeRepositoryConfiguration.bind(cloudGithub));
   if (mcp) app.route("/", createMcpPublicRoutes(mcp.oauth));
 
-  if (dependencies.remoteMachines) app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines));
+  if (dependencies.remoteMachines) {
+    app.route("/", createRemoteDirectoryRoute(dependencies.remoteMachines));
+    if (dependencies.remoteGithub) app.route("/", githubRoute(dependencies.remoteGithub));
+  }
 
   // Bound anonymous work by Railway's X-Real-IP before body buffering or JWT
   // verification. Invalid/missing IPs share one bucket rather than arbitrary keys.

@@ -20,6 +20,7 @@ import { cloudGithubCredentialRetirement } from "./cloud/github-connections.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-events.js";
 import { directorySigner } from "./remote-hosts/directory-signer.js";
 import { RemoteMachineSignals } from "./remote-hosts/machine-signals.js";
+import { remoteGithub } from "./remote-hosts/github-access.js";
 import { RemoteMachines } from "./remote-hosts/machines.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
 import { startSessionVerdicts } from "./session-verdicts.js";
@@ -122,7 +123,11 @@ const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
 const remoteMachineSignals = runtimeReady && servesHttpApi && config.remoteMachines ? new RemoteMachineSignals(listenerPool) : null;
 // Without it a host still hears of a change when its question ends, within 25 seconds.
 void remoteMachineSignals?.start().catch(() => console.error("[remote-machines] notifications_unavailable"));
+const githubAccess = remoteMachineSignals && githubCredentialKeys && config.github
+  ? remoteGithub(pool, githubCredentialKeys, config.github) : null;
+const stopRevocations = githubAccess?.revocations.start();
 const app = createApp(config, pool, emailConfig, {
+  ...(githubAccess ? { remoteGithub: githubAccess } : {}),
   ...(remoteMachineSignals ? { remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), remoteMachineSignals) } : {}),
   ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
   securityEventBroker,
@@ -190,6 +195,7 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     cloudV2?.localCommandSignals.close() ?? Promise.resolve(),
     cloudV2?.teamSharing.signals.close() ?? Promise.resolve(),
     remoteMachineSignals?.stop() ?? Promise.resolve(),
+    stopRevocations?.() ?? Promise.resolve(),
     stopLocalCommands(),
     stopAuthority(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
