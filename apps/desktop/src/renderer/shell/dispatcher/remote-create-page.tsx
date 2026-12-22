@@ -161,7 +161,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
               onDragOver={event => refuseFiles(event, event.dataTransfer)} onDrop={event => refuseFiles(event, event.dataTransfer)} onPaste={event => refuseFiles(event, event.clipboardData)}>
               {guarded && <PlanModeFrame />}
               <PromptInput onSubmit={event => { event.preventDefault(); submit(false); }}>
-                <Textarea ref={input} appearance="bare" className="max-h-60 min-h-16" rows={2} value={text} aria-label="Prompt" placeholder="What do you want to work on?"
+                <Textarea ref={input} appearance="bare" className="max-h-60 min-h-12" rows={2} value={text} aria-label="Prompt" placeholder="What do you want to work on?"
                   readOnly={busy || holding} onKeyDown={onKeyDown} onChange={event => createDrafts.set(scope, { text: event.target.value })} />
                 <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
                   <Tooltip label={REMOTE_UNSUPPORTED_MESSAGE}><IconButton type="button" size="standard" label="Add attachment" aria-disabled onClick={NOTHING}><Plus /></IconButton></Tooltip>

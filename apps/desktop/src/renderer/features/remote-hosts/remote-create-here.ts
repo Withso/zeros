@@ -110,7 +110,8 @@ const toastOf = (flow: RemoteCreateFlow) => `remote-create:${flow.snapshot().inp
 /** Said once when it happens, and again when Create is pressed meanwhile. */
 export function tell(flow: RemoteCreateFlow): void {
   const trouble = createTrouble(flow);
-  if (trouble) toast.error(trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
+  // Nothing has failed while the answer may still come.
+  if (trouble) toast[flow.snapshot().phase === "failed" ? "error" : "info"](trouble.message, { id: toastOf(flow), ...(trouble.action && { action: trouble.action }) });
   changed();
 }
 onRemoteRouterChange(() => {

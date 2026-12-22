@@ -28,6 +28,7 @@ import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
 import { ownerJourney, type Questions } from "./live-shared-desktop";
+import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
 
 /** The repository's own untyped scripts. */
 const script = <T>(name: string) => import(pathToFileURL(resolve("scripts", name)).href) as Promise<T>;
@@ -112,19 +113,9 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       // A new account has no workspaces yet, so there is no Home to open.
       await win!.getByText("My workspaces").first().waitFor({ timeout: 90_000 });
     },
-    /**
-     * Remote is an internal feature with no switch in Settings yet. The edit
-     * is queued as Settings queues one, so the account's stored copy takes it
-     * instead of undoing it. Main still checks the account's role.
-     */
+    /** By the staff switch in Settings. Main still checks the account's role. */
     async turnOnRemote() {
-      await win!.evaluate(() => {
-        const { localStorage: stored } = globalThis as unknown as { localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } };
-        const read = (key: string) => JSON.parse(stored.getItem(key) ?? "{}") as Record<string, unknown>;
-        const internal = { ...read("zeros.internalFeatures"), remoteWorkspaces: true };
-        stored.setItem("zeros.internalFeatures", JSON.stringify(internal));
-        stored.setItem("zeros-personal-preferences-pending", JSON.stringify({ ...read("zeros-personal-preferences-pending"), internal }));
-      });
+      await turnOnRemote(win!);
       await win!.reload({ waitUntil: "domcontentloaded" });
       await win!.waitForSelector("#root > *", { state: "attached", timeout: 60_000 });
       await listen();
@@ -450,7 +441,11 @@ it.runIf(!!bundle && liveShared)("owns a computer two people share, in the signe
   const { app } = fixture, folder = process.env.ZEROS_TEST_HANDOVER!, nothingLanded = await watched(fixture);
   const questions = macQuestions(app, folder);
   step("ready for the shared computer");
-  const { planted, ...result } = await ownerJourney({ events: app.events, invoke: app.invoke }, { handover: folder, waitMs: 60 * 60_000, questions, say: step });
+  const { planted, ...result } = await ownerJourney({ events: app.events, invoke: app.invoke }, {
+    handover: folder, waitMs: 60 * 60_000, questions, say: step,
+    // Beside the handover, not in it: what is handed over is removed, these stay for whoever looks.
+    hands: handsAt(app.window, picturesOf(app.window, `${folder}-pictures`)),
+  });
   console.log(`[live-shared] ${JSON.stringify({ ...result, pressed: questions.pressed })}`);
   await app.quit();
   if (planted) nothingLanded([planted]);

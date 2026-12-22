@@ -73,8 +73,10 @@ const menu = async (label: string) => {
   return [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
 };
 /** The page itself never grows a line: everything is said by a toast, or a tooltip. */
-const said = () => { expect(document.querySelector("[role=status], [role=alert], [data-composer-tray]")).toBeNull(); return String(h.toast.error.mock.calls.at(-1)?.[0] ?? ""); };
-const offered = () => (h.toast.error.mock.calls.at(-1)?.[1] as { action?: { label: string; onClick(): void } } | undefined)?.action;
+const said = () => { expect(document.querySelector("[role=status], [role=alert], [data-composer-tray]")).toBeNull(); return String(last()?.[0] ?? ""); };
+const last = () => [...h.toast.error.mock.calls.map((call, n) => ({ call, at: h.toast.error.mock.invocationCallOrder[n]! })), ...h.toast.info.mock.calls.map((call, n) => ({ call, at: h.toast.info.mock.invocationCallOrder[n]! }))]
+  .sort((a, b) => a.at - b.at).at(-1)?.call as unknown[] | undefined;
+const offered = () => (last()?.[1] as { action?: { label: string; onClick(): void } } | undefined)?.action;
 const take = async (label: string) => { const action = offered(); expect(action?.label).toBe(label); await act(async () => action!.onClick()); await settle(); };
 const off = () => button("Create")!.getAttribute("aria-disabled") === "true";
 const chatKey = () => `remote:${HOST}:${WORKSPACE}:${(c.calls[1]!.params.chat as { chatId: string }).chatId}`;
@@ -114,6 +116,7 @@ it("follows a lost answer up by its own id, never makes a second workspace, and 
   expect([off(), offered()?.label]).toEqual([true, "Check again"]);
   // Pressed again, it says so again and sends nothing.
   h.toast.error.mockClear();
+  h.toast.info.mockClear();
   await click("Create");
   expect(said()).toContain("No answer came back.");
   expect(c.sent()).toEqual(["workspace.create"]);
@@ -127,8 +130,9 @@ it("follows a lost answer up by its own id, never makes a second workspace, and 
   await c.connect(true);
   // It goes on by itself now: nothing here may throw away the workspace that exists.
   h.toast.error.mockClear();
+  h.toast.info.mockClear();
   await click("Create");
-  expect(h.toast.error).not.toHaveBeenCalled();
+  expect(last()).toBeUndefined();
   expect(prompt().readOnly).toBe(true);
   answer();
   await settle();

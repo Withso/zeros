@@ -460,13 +460,10 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
     await machine("Connect", "Online");
     // Done before Create is back on screen, the app offers to open it. Done after, it opens it. Until then Create keeps the text.
     const open = page.getByRole("button", { name: "Open", exact: true }), sent = page.locator("[data-checkpoint-id]").getByText(TEXT, { exact: true });
+    const elsewhere = page.locator("main[aria-labelledby=create-workspace-title]:not([data-remote-create])");
     for (const end = Date.now() + 20_000; !await sent.isVisible() && !await open.isVisible(); await page.waitForTimeout(50)) {
-      const kept = await create.isVisible() && await prompt.inputValue() === TEXT;
-      // It may have been delivered between these looks.
-      if (!kept && !await sent.isVisible() && !await open.isVisible()) {
-        await page.waitForTimeout(500);
-        if (!await sent.isVisible() && !await open.isVisible()) throw new Error(await create.isVisible() ? "Create lost the text" : "Create is set to another place, without the text");
-      }
+      if (await elsewhere.isVisible()) throw new Error("Create is set to another place, without the text");
+      if (await create.isVisible() && !await prompt.inputValue().catch(() => TEXT) && !await open.isVisible() && await create.isVisible()) throw new Error("Create lost the text");
       if (Date.now() > end) throw new Error("It never went on");
     }
     if (!await sent.isVisible()) await open.click();
