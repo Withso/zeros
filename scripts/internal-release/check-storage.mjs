@@ -64,6 +64,18 @@ try {
     assert.equal(existsSync(join(dest, "zeros")), false);
     assert.equal(existsSync(join(dest, "build-1")), false);
   }
+  const home = join(work, "bootstrap");
+  mkdirSync(home, { mode: 0o700 });
+  for (const space of [false, true]) {
+    limited(space, home, () => {
+      const result = spawnSync("/bin/sh", ["scripts/internal-release/bootstrap.sh", first, join(first, "issuer.pub")], {
+        env: { HOME: home, PATH: "/usr/bin:/bin" }, timeout: 60000, encoding: "utf8",
+      });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /^Zeros install failed\.[^\n]*space[^\n]*\n$/);
+      assert.deepEqual(readdirSync(home), []);
+    });
+  }
   run(install, [root]);
   for (const space of [false, true]) {
     limited(space, root, () => {
@@ -77,7 +89,7 @@ try {
   run(zeros, ["update", next]);
   assert.match(run(zeros, ["build-version"]), /version 2/);
   run(zeros, ["uninstall"]);
-  console.log("Verified Linux EACCES and ENOSPC on standalone install and update, version 1 reuse and version 2 retry.");
+  console.log("Verified Linux EACCES and ENOSPC on bootstrap, standalone install and update, version 1 reuse and version 2 retry.");
 } finally {
   rmSync(work, { recursive: true, force: true });
   rmSync(scratch, { recursive: true, force: true });

@@ -6,6 +6,30 @@ These packages are for internal verification. Production admission stays disable
 
 Use a trusted build machine with the complete official Node 24 distribution, including its license, and frozen repository dependencies. Supply the signing key on standard input as described below. Add `--standalone` after the new package directory when running `scripts/build-internal-release.mjs`. The build prints the SHA-256 of the platform installer. Deliver that digest independently through a trusted channel. Verify the installer against it before running any file from the package.
 
+### One-command setup from a trusted script
+
+Obtain the bootstrap script and the issuer’s one-line Ed25519 public key file independently through trusted channels. The standalone builder writes `issuer.pub` for the distributor. Never take the trust key from the download being verified. The target needs Git and OpenSSH 8.2 or later with `ssh-keygen -Y verify`. Git for Windows includes a current verifier. The Unix HTTP path also uses curl.
+
+Supply an absolute package directory or an IPv4 loopback HTTP origin. For example, on macOS or Ubuntu run
+
+```sh
+sh ./bootstrap.sh http://127.0.0.1:41000 ./issuer.pub
+```
+
+In Windows PowerShell, under the machine's existing script execution policy, run
+
+```powershell
+& .\bootstrap.ps1 http://127.0.0.1:41000 .\issuer.pub
+```
+
+The scripts check the OpenSSH signature over `index`, match the OS and architecture, then check each file size and SHA-256 digest in a private folder before running bundled Node. They reserve `.local-zeros` in the account home and place the verified installation in its `install` directory. Follow the printed command to initialize the separate `profile` directory and choose an unlock phrase. No service is enabled, shell files are untouched and no device is granted access. A repeat run verifies and reuses the same issuer's installation and leaves the profile intact. Use the update command to switch versions.
+
+A distribution server would have to provide one consistent platform and architecture build per location, with `index`, `index.sig` and every asset named by the signed index at the same root. Only local files and loopback are supported here. A public channel would require an approved endpoint, authenticated transport and independent delivery of the bootstrap and trusted issuer key.
+
+Run `node scripts/internal-release/check-bootstrap.mjs` from a trusted checkout to exercise the consumer with Node absent from its search path. The test uses a disposable home, local feed and test issuer.
+
+### Manual standalone setup
+
 The target needs no separately installed Node, Bun, source checkout or build tools. On macOS or Linux use a new absolute path on local storage.
 
 ```sh
