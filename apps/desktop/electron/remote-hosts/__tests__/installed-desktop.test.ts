@@ -28,6 +28,7 @@ import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, 
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
+import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
 import { ownerJourney, type Questions } from "./live-shared-desktop";
@@ -44,6 +45,8 @@ interface Installed {
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
 const ownMac = process.env.ZEROS_TEST_OWN_MAC === "1";
+/** With two Macs of one person: "serve" on the one whose work is opened, "open" on the other. */
+const twoMacs = ownMac ? process.env.ZEROS_TEST_TWO_MACS : undefined;
 /** The names the hosts were started with, such as `linux,windows`. */
 const relayHosts = process.env.ZEROS_TEST_RELAY_HOSTS?.split(",") ?? [];
 const liveShared = process.env.ZEROS_TEST_LIVE_SHARED === "1";
@@ -394,7 +397,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   }
 }
 
-it.runIf(ownMac)("sends once through the installed Mac window and keeps Local after the connector exits", async context => {
+it.runIf(ownMac && !twoMacs)("sends once through the installed Mac window and keeps Local after the connector exits", async context => {
   if (!bundle || process.platform !== "darwin" || !ownMacSignIn())
     return context.skip("not available without the packaged Dev app on macOS and a Dev account or fixture assignment");
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
@@ -421,6 +424,34 @@ it.runIf(ownMac)("sends once through the installed Mac window and keeps Local af
   } finally { await model.close(); }
   stage("complete");
 }, 40 * 60_000);
+
+it.runIf(twoMacs === "serve")("serves this Mac's own work to another Mac", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  const model = await localModel();
+  try {
+    await installedApp(async ({ app, root, data, open }) => {
+      stage("sign-in");
+      await open();
+      const owner = packagedWriter(data, bundle!), page = app.window;
+      await chooseModel(page, model.openCode);
+      const chatId = await createPersonalChat(page, root, stage, model.openCode);
+      await expect.poll(() => Object.values(Object.assign(model.storedChat, localChatConditions(data, root, chatId))).every(Boolean), { timeout: 60_000 }).toBe(true);
+      await serveThisMac({ page, data, app: bundle!, owner, chatId, model, stage, localWorkspace: await storedWorkspace(data, chatId),
+        files: handover(process.env.ZEROS_TEST_HANDOVER!), login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin) });
+    }, model);
+  } finally { await model.close(); }
+  stage("complete");
+}, 60 * 60_000);
+
+it.runIf(twoMacs === "open")("opens another Mac's own work", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, open }) => {
+    stage("sign-in");
+    await open();
+    await useOtherMac({ page: app.window, files: handover(process.env.ZEROS_TEST_HANDOVER!), stage });
+  });
+  stage("complete");
+}, 60 * 60_000);
 
 it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });

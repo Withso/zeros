@@ -1,0 +1,123 @@
+// H1 between two Macs of one person: one serves its own work, the other opens it.
+// Each runs this at the same time. Only the invitation and its code are carried between them.
+import { hostname } from "node:os";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "@playwright/test";
+import { runningMacHosts } from "../../../src/engine/host/direct-registration";
+import { packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
+import { back, connector, exact, pasteInvitation, sameWriter, terminalInvite, until, visibleOnce, type Model } from "./own-mac-proof";
+import { pause, type Handover } from "./relay-journey-handover";
+
+const timeout = 20_000, minutes = 60_000;
+/** Written by the Mac that serves: its line, and what its scripted model answers to. */
+export interface Shared { line: string; computer: string; asks: Pick<Model, "prompt" | "reply" | "sent" | "typed"> }
+
+export async function serveThisMac({ page, data, app, owner, localWorkspace, chatId, model, files, login, stage }: {
+  page: Page; data: string; app: string; owner: ReturnType<typeof packagedWriter>; localWorkspace: string; chatId: string;
+  model: Model; files: Handover; login(): Promise<boolean>; stage(step: string): void;
+}) {
+  const engine = realpathSync(join(app, "Contents", "Resources", "zeros-engine"));
+  const toggle = page.getByRole("switch", exact("Remote access"));
+  const local = page.locator(`[data-workspace-tab][data-workspace-id="${localWorkspace}"]`);
+  const editor = page.locator('[data-composer-ask] [contenteditable="true"]:visible');
+  const type = async (text: string) => {
+    await editor.click({ timeout });
+    await page.keyboard.insertText(text);
+    await page.keyboard.press("Enter");
+  };
+  await showMachines(page);
+  if (await toggle.isChecked() || connector(owner.pid, engine)) throw new Error("Expected a fresh profile");
+  const off = async () => {
+    await showMachines(page);
+    if (await toggle.isChecked()) await toggle.click({ timeout });
+    await until(async () => !await toggle.isChecked() && !await login());
+  };
+  try {
+    stage("confirm");
+    await toggle.click({ timeout });
+    await until(() => toggle.isChecked(), 150_000);
+    stage("waiting");
+    await until(() => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId), 15 * minutes);
+    stage("invite");
+    const term = terminalInvite(engine);
+    try {
+      const { prompt, reply, sent, typed } = model;
+      files.write("shared.json", { line: await term.line(), computer: hostname().slice(0, 64), asks: { prompt, reply, sent, typed } } satisfies Shared);
+      const { code } = await files.take<{ code: string }>("code.json", AbortSignal.timeout(4 * minutes));
+      await term.type(code);
+      await term.ended();
+    } finally { term.close(); }
+    stage("paired");
+    await back(page);
+    await local.click({ timeout });
+    if (await visibleLocalChat(page) !== chatId) throw new Error("Different Local chat selected");
+    await page.getByText(model.sent.done, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 3 * minutes });
+    stage("received");
+    for (const text of [model.prompt, model.reply, model.sent.done]) await visibleOnce(page, text);
+    if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Unexpected delivery");
+    await type(model.slow);
+    await until(() => model.talk.ended, 2 * minutes);
+    stage("stopped");
+    await type(model.typed.ask);
+    await page.getByText(model.typed.done, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 2 * minutes });
+    stage("answered");
+    // Time for the other Mac to see the answer before this one goes.
+    await pause(10_000, AbortSignal.timeout(minutes));
+  } catch (error) {
+    await off().catch(() => {});
+    throw error;
+  }
+  await off();
+  stage("off");
+  await back(page);
+  await local.click({ timeout });
+  await type(model.local);
+  await visibleOnce(page, model.again);
+  if (model.count() !== 1 || !sameWriter(data, app, owner)) throw new Error("Writer changed");
+}
+
+export async function useOtherMac({ page, files, stage }: { page: Page; files: Handover; stage(step: string): void }) {
+  await showMachines(page);
+  stage("ready");
+  const { line, computer, asks } = await files.take<Shared>("shared.json", AbortSignal.timeout(20 * minutes));
+  stage("paste");
+  const { code, approved } = await pasteInvitation(page, Promise.resolve(line));
+  files.write("code.json", { code });
+  stage("code");
+  await approved(4 * minutes);
+  await page.getByText("Online", { exact: true }).waitFor({ timeout: 90_000 });
+  await back(page);
+  stage("open");
+  const row = page.locator(`[aria-label^="Open workspace "][aria-label$=${JSON.stringify(", " + computer)}]`).first();
+  await row.click({ timeout: 40_000 });
+  const dock = page.locator("[data-remote-chat-dock]:visible"), card = page.locator("[data-permission-card]:visible");
+  await dock.waitFor({ timeout });
+  const send = async (text: string) => {
+    await dock.getByRole("textbox", exact("Message")).fill(text, { timeout });
+    await dock.getByRole("button", exact("Send message")).click({ timeout });
+  };
+  const approve = async (done: string, wait = 40_000) => {
+    await card.getByRole("button", { name: /Approve once/ }).click({ timeout: wait });
+    await visibleOnce(page, done);
+  };
+  stage("remote");
+  await send(asks.prompt);
+  await visibleOnce(page, asks.reply);
+  await visibleOnce(page, asks.prompt);
+  stage("approve");
+  await send(asks.sent.ask);
+  await approve(asks.sent.done);
+  stage("changes");
+  await page.getByText("Changes", { exact: true }).first().click({ timeout });
+  await page.getByText(asks.sent.write).filter({ visible: true }).last().waitFor({ timeout });
+  stage("stop");
+  await page.getByText(/word\d/).filter({ visible: true }).first().waitFor({ timeout: 90_000 });
+  await page.getByRole("button", exact("Stop agent")).first().click({ timeout });
+  stage("answer");
+  await approve(asks.typed.done, 90_000);
+  stage("offline");
+  await row.getByText("Offline").waitFor({ timeout: 90_000 });
+  // What was read stays.
+  await visibleOnce(page, asks.reply);
+}

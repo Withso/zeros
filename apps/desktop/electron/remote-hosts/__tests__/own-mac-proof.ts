@@ -23,7 +23,7 @@ export function connectorPid(listing: string, parent: number, engine: string) {
   return found.length === 1 ? found[0]! : null;
 }
 
-function connector(parent: number, engine: string) {
+export function connector(parent: number, engine: string) {
   let ids: string;
   try { ids = execFileSync("/usr/bin/pgrep", ["-P", String(parent)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); }
   catch { return null; }
@@ -124,10 +124,10 @@ export async function localModel() {
 }
 
 export type Model = Awaited<ReturnType<typeof localModel>>;
-const exact = (name: string) => ({ name, exact: true });
+export const exact = (name: string) => ({ name, exact: true });
 const timeout = 20_000;
-const back = (page: Page) => page.getByRole("button", exact("Back")).click({ timeout });
-async function until(available: () => boolean | Promise<boolean>, ms = timeout) {
+export const back = (page: Page) => page.getByRole("button", exact("Back")).click({ timeout });
+export async function until(available: () => boolean | Promise<boolean>, ms = timeout) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await available()) return;
@@ -186,7 +186,8 @@ export async function storedWorkspace(data: string, chatId: string) {
   return readLocal(data, chatId)!.workspace;
 }
 
-async function invite(page: Page, engine: string) {
+/** `zeros host invite` in a terminal of its own: its line, and the code typed back once it asks. */
+export function terminalInvite(engine: string) {
   // script supplies the real terminal required by host invite. /dev/null
   // discards its transcript. The invitation is never a command argument.
   // Node's pipes are sockets, which macOS's script refuses. cat hands it a real pipe.
@@ -196,49 +197,69 @@ async function invite(page: Page, engine: string) {
   });
   term.stdin.on("error", () => {});
   const done = once(term, "close").then(([code]) => code === 0, () => false);
-  try {
-    let said = "";
-    term.stdout.on("data", (chunk: Buffer) => { said = (said + chunk.toString("utf8")).slice(-4096); });
-    const received = waitForInvitation(term.stdout).catch(() => null);
-    await page.getByRole("button", exact("Add machine")).click({ timeout });
-    const dialog = page.getByRole("dialog");
-    const field = dialog.getByRole("textbox", exact("Invitation"));
-    const fill = async () => {
+  let said = "", asking = false, printed = false, tail = "";
+  term.stdout.on("data", (chunk: Buffer) => {
+    said = (said + chunk.toString("utf8")).slice(-4096);
+    if (!printed || asking) return;
+    tail = (tail + chunk.toString()).slice(-256);
+    asking = tail.includes("Type the code");
+  });
+  const received = waitForInvitation(term.stdout).catch(() => null);
+  return {
+    async line() {
       const line = await received;
       if (!line) throw new Error("Invitation unavailable: " + (INVITE_WORDS.find(words => said.includes(words)) ?? "it said nothing known"));
-      await field.fill(line, { timeout });
-    };
-    await fill();
-    let asking = false, tail = "";
-    term.stdout.on("data", (chunk: Buffer) => {
-      if (asking) return;
-      tail = (tail + chunk.toString()).slice(-256);
-      asking = tail.includes("Type the code");
-    });
-    await dialog.getByRole("button", exact("Continue")).click({ timeout });
-    await dialog.getByText("It asks for the code before this Mac gets access.", { exact: true }).waitFor({ timeout });
-    const code = (await dialog.locator(".font-mono").innerText({ timeout })).replace(/\s/g, "");
-    if (!/^[A-Z0-9]{6}$/.test(code)) throw new Error("Missing confirmation");
-    await until(() => asking);
-    term.stdin.write(code + "\n");
-    await dialog.waitFor({ state: "hidden", timeout });
-    // The command has its answer. cat would keep the shell open until its input ends.
-    term.stdin.end();
-    await until(() => term.exitCode !== null);
-    if (!await done) throw new Error("Pairing refused");
-  } finally {
-    term.stdin.end();
-    if (term.exitCode === null && term.pid) try { process.kill(-term.pid, "SIGTERM"); } catch { /* It ended meanwhile. */ }
-    term.stdout.destroy();
-  }
+      printed = true;
+      return line;
+    },
+    async type(code: string) {
+      await until(() => asking);
+      term.stdin.write(code + "\n");
+    },
+    async ended() {
+      // The command has its answer. cat would keep the shell open until its input ends.
+      await until(() => said.includes("Device approved") || term.exitCode !== null);
+      term.stdin.end();
+      await until(() => term.exitCode !== null);
+      if (!await done) throw new Error("Pairing refused");
+    },
+    close() {
+      term.stdin.end();
+      if (term.exitCode === null && term.pid) try { process.kill(-term.pid, "SIGTERM"); } catch { /* It ended meanwhile. */ }
+      term.stdout.destroy();
+    },
+  };
 }
 
-const sameWriter = (data: string, app: string, expected: ReturnType<typeof packagedWriter>) => {
+/** Pastes the line in Add machine, and gives the code the window shows for the other computer. */
+export async function pasteInvitation(page: Page, line: Promise<string>) {
+  await page.getByRole("button", exact("Add machine")).click({ timeout });
+  const dialog = page.getByRole("dialog");
+  // A failed fill can say what was filled: only the control's name leaves the diagnostics.
+  await dialog.getByRole("textbox", exact("Invitation")).fill(await line, { timeout });
+  await dialog.getByRole("button", exact("Continue")).click({ timeout });
+  await dialog.getByText("It asks for the code before this Mac gets access.", { exact: true }).waitFor({ timeout });
+  const code = (await dialog.locator(".font-mono").innerText({ timeout })).replace(/\s/g, "");
+  if (!/^[A-Z0-9]{6}$/.test(code)) throw new Error("Missing confirmation");
+  return { code, approved: (ms = timeout) => dialog.waitFor({ state: "hidden", timeout: ms }) };
+}
+
+async function invite(page: Page, engine: string) {
+  const term = terminalInvite(engine);
+  try {
+    const { code, approved } = await pasteInvitation(page, term.line());
+    await term.type(code);
+    await approved();
+    await term.ended();
+  } finally { term.close(); }
+}
+
+export const sameWriter = (data: string, app: string, expected: ReturnType<typeof packagedWriter>) => {
   const owner = packagedWriter(data, app);
   return owner.pid === expected.pid && owner.bootId === expected.bootId;
 };
 
-async function visibleOnce(page: Page, text: string) {
+export async function visibleOnce(page: Page, text: string) {
   const match = page.getByText(text, { exact: true }).filter({ visible: true });
   await match.first().waitFor({ timeout: 40_000 });
   if (await match.count() !== 1) throw new Error("Duplicate message");
