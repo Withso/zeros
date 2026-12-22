@@ -1,3 +1,5 @@
+import { githubDeclined } from "../../shared/remote-github-confirmation";
+import type { GithubDialog } from "./github-dialog";
 import { GithubAgreements, type GithubConfirmation } from "./github-agreements";
 import { remoteGithubSigned, RemoteGithubProjectSchema, type RemoteGithubIntent } from "@zeros/protocol/remote-github";
 import {
@@ -283,6 +285,8 @@ interface UncertainSend {
 type Frame = Record<string, unknown> & { type?: unknown };
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+// Access checks, scoped-token propagation and Git can consume separate waits on the host.
+const GIT_TRANSFER_TIMEOUT_MS = 100_000;
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
 /** Events held while a session catches up; a host that sends more is not following the protocol. */
@@ -2310,10 +2314,10 @@ export class RemoteHostSession {
   }
 
   /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
-  private async call(type: string, body: Record<string, unknown>): Promise<RemoteCallResult | null> {
+  private async call(type: string, body: Record<string, unknown>, timeoutMs = this.options.timeoutMs): Promise<RemoteCallResult | null> {
     const id = `c${++this.ids}`;
     if (!this.link.send({ type, id, ...body })) return null;
-    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, this.options.timeoutMs);
+    const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
     if (!frame) return null;
     const outer = ResultFrameSchema.safeParse(frame);
     const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
@@ -2454,7 +2458,7 @@ export class RemoteHostSession {
    * send stays visible as uncertain. Only its status is asked for afterwards
    * (see {@link statusOf}); it is never sent again implicitly.
    */
-  async operate(operation: string, destination: RemoteDestination, params: unknown = {}): Promise<RemoteCallResult & { operationId?: string }> {
+  async operate(operation: string, destination: RemoteDestination, params: unknown = {}, ask?: GithubDialog): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
     if (!isOperationName(operation)) return refuse("not-available");
@@ -2491,10 +2495,10 @@ export class RemoteHostSession {
       hostId: this.host.hostId, alias: this.host.pairingAlias, controllerId: this.principal.controllerId,
       operationId: request.operationId, operation, sentAt, status: "sent", request, params: frozen, issued: 0, applied: 0,
     });
-    return this.deliver(request, operation, frozen);
+    return this.deliver(request, operation, frozen, ask);
   }
 
-  private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown): Promise<RemoteCallResult & { operationId: string }> {
+  private async deliver(request: Readonly<RemoteOperationRequest>, operation: RemoteOperationName, params: unknown, ask?: GithubDialog): Promise<RemoteCallResult & { operationId: string }> {
     const operationId = request.operationId;
     const uncertain = { ok: false as const, reason: "uncertain", operationId };
     const listed = this.controller.listRevision(this.host.hostId);
@@ -2520,7 +2524,16 @@ export class RemoteHostSession {
       const agreement = { hostId, profileId, pairingAlias: this.host.pairingAlias, repositoryId };
       const refusal = operation === "git.push" ? "publish-refused" : "fetch-refused";
       if (github !== project.data) return denied(github ? refusal : "github-not-set");
-      if (!await this.controller.github.allows({ ...agreement, project: github })) return denied(refusal);
+      const confirm: GithubConfirmation | undefined = ask && (async ({ project }) => {
+        if (this.refusal()) return false;
+        const name = this.controller.repositoryLabels(hostId)[repositoryId] ?? repositoryId;
+        return await ask(this.host.label, name, project) && !this.refusal();
+      });
+      if (!await this.controller.github.allows({ ...agreement, project: github }, confirm)) {
+        const ended = this.refusal();
+        if (ended) return denied(ended.reason ?? "not-connected");
+        return { ...denied(githubDeclined.code), error: githubDeclined };
+      }
       const latest = await this.read("workspace.access", destination);
       if (!latest.ok || RemoteWorkspaceAccessSchema.parse(latest.result).github !== github || !this.access?.account ||
           !this.access.machine || this.controller.repositoryOf(hostId, destination.workspaceId) !== repositoryId ||
@@ -2529,7 +2542,8 @@ export class RemoteHostSession {
         project: project.data, use: operation === "git.push" ? "push" : "fetch" } satisfies RemoteGithubIntent);
       delivery = { ...params as object, intent: { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) } };
     }
-    const result = await this.call("operate", { request, params: delivery });
+    const timeout = operation === "git.push" || operation === "git.fetch" ? GIT_TRANSFER_TIMEOUT_MS : undefined;
+    const result = await this.call("operate", { request, params: delivery }, timeout);
     if (!result) return uncertain;
     if (result.ok) {
       const parsed = OPERATION_RESULTS[operation].safeParse(result.result);
@@ -2637,7 +2651,7 @@ export class RemoteHostSession {
    * the host reported it `unconfirmed` (no receipt): a send that is
    * `accepted`, `unknown`, `outcome-unknown` or may have run is never resent.
    */
-  async retry(operationId: string): Promise<RemoteCallResult> {
+  async retry(operationId: string, ask?: GithubDialog): Promise<RemoteCallResult> {
     const send = this.controller.uncertain.get(operationId);
     if (!send || send.hostId !== this.host.hostId) return refuse("unknown-operation");
     if (send.status !== "unconfirmed" || !send.request) return refuse("not-unconfirmed");
@@ -2648,7 +2662,7 @@ export class RemoteHostSession {
     send.status = "sent";
     // Any lookup still in flight was asked before this send: its answer no longer applies.
     send.applied = ++send.issued;
-    return this.deliver(send.request, operation, send.params);
+    return this.deliver(send.request, operation, send.params, ask);
   }
 
   /**

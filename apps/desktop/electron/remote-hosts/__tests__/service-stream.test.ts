@@ -4,7 +4,14 @@
 // The window can ask for a resync from a snapshot, and can follow up, retry
 // or dismiss an uncertain send by id; it never sees a send's parameters.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
+import { HostDirectory } from "../../../src/engine/host/host-directory";
+import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
+import { HostRepositories } from "../../../src/engine/host/repositories";
+import { enroll, permissions } from "./shared-host-cases";
 import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
@@ -38,8 +45,32 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-async function connected(options: { timeoutMs?: number; expiresIn?: number } = {}) {
-  const h = await startHarness(tempDir(), { device: {} });
+async function connected(options: { timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled" } = {}) {
+  const dir = tempDir();
+  const enrolled = options.shared === "enrolled";
+  const identity = enrolled ? { ...A, account: uuid(34) } : A;
+  let register: ((controllerKey: string) => Promise<void>) | undefined;
+  const h = await startHarness(dir, { device: {}, sharedTurns: !!options.shared,
+    directory: !enrolled ? undefined : async deps => {
+      const repo = tempDir();
+      onTestFinished(() => rmSync(repo, { recursive: true, force: true }));
+      execFileSync("git", ["init", "-q", repo]);
+      new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
+      const plane = await enroll(deps.db, { ...deps.identity, hostKey: deps.signer.publicKey }, []);
+      const directory = HostDirectory.open(deps)!;
+      register = async controllerKey => {
+        plane.publish({ members: [{
+          accountId: identity.account, name: "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
+          projects: [{ projectId: plane.facts.projects[0]!.projectId, revision: 1, capabilities: permissions, otherWorkspaces: true, workspaceLimit: null }],
+          devices: [controllerKey],
+        }] });
+        const question = directory.question();
+        const reply = await askDirectoryAt(plane.origin)(question.signed, AbortSignal.timeout(5_000));
+        expect(directory.take(reply, question)).toMatchObject({ ok: true, fresh: true });
+      };
+      return directory;
+    },
+  });
   harnesses.push(h);
   const sent: Frame[] = [];
   const hold = { type: null as string | null, ids: new Set<string>(), held: false };
@@ -58,13 +89,14 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number } = {
   };
   const gate: DropGate = { dropNext: false };
   const carrier = socketCarrier(() => h.socketPath, gate, script);
-  const c = await testController(carrier, { now: () => h.clock.now, account: A.account, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
-  await pairWithHarness(h, c, { web: FULL }, options.expiresIn === undefined ? undefined : h.clock.now + options.expiresIn);
+  const c = await testController(carrier, { now: () => h.clock.now, account: identity.account, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
+  const paired = await pairWithHarness(h, c, { web: options.shared ? permissions : FULL }, options.expiresIn === undefined ? undefined : h.clock.now + options.expiresIn);
+  await register?.(paired.controllerKey);
   const emitted: RemoteHostsEvent[] = [];
   const service = new RemoteHostsService({
-    controller: account => (account === A.account ? c.controller : null),
+    controller: account => (account === identity.account ? c.controller : null),
     authorizer: { entitled: () => true },
-    identity: () => A,
+    identity: () => identity,
     emit: (_owner, event) => emitted.push(event),
     now: () => h.clock.now,
   });
@@ -84,6 +116,47 @@ async function startTurn(service: RemoteHostsService) {
 }
 
 describe("the window's stream of a host's content", () => {
+  it.each(["enrolled", "unenrolled"] as const)("applies every shared stream frame and reconnects with a permission open (%s)", async shared => {
+    const { service, h, delivered, emitted } = await connected({ shared });
+    const { workspaceId, chatId, turnId } = await startTurn(service);
+    await until(() => h.port.turns.has(turnId), "the provider start");
+    h.port.permission(turnId);
+    const dest = workspaceDestination(workspaceId);
+    expect(await service.operate(OWNER, HOST, "AGENT_PROMPT", dest, { chatId, prompt: "later" }))
+      .toMatchObject({ result: { state: "queued" } });
+    await until(() => delivered().some(e => e.kind === "event" && e.event.kind === "permission"), "the permission");
+    expect(await service.resync(OWNER, HOST)).toEqual({ ok: true });
+    expect(await service.operate(OWNER, HOST, "AGENT_CANCEL", dest, { chatId, turnId })).toMatchObject({ result: { cancelled: true } });
+    await until(() => delivered().some(e => e.kind === "event" && e.event.kind === "queue"), "the pause");
+    const unused = async () => { throw new Error("Unexpected window command"); };
+    const view = new RemoteHostBridge({ active: () => true, commands: {
+      list: async () => service.hosts(OWNER), connect: unused, operate: unused, answer: unused, pending: unused,
+      read: (...args) => service.read(OWNER, ...args), resync: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+    } });
+    let content: RemoteHostContent | null = null;
+    let snapshots = 0;
+    for (const frame of delivered()) {
+      const next = applyRemoteStream(content, frame);
+      expect(next.outcome, frame.kind === "sync" ? "sync" : frame.event.kind).toEqual({ kind: "applied" });
+      content = next.content!;
+      if (frame.kind === "sync" && ++snapshots === 2) {
+        expect(Object.values(content.prompts)).toMatchObject([{ turnId, kind: "permission" }]);
+        expect(content.workspaces[workspaceId]?.access !== undefined).toBe(shared === "enrolled");
+        expect(content.transcripts[chatId]?.entries[0]).toMatchObject({ kind: "user", sender: { accountId: shared === "enrolled" ? uuid(34) : null } });
+      }
+    }
+    expect(snapshots).toBe(2);
+    expect(delivered().some(e => e.kind === "event" && e.event.kind === "message")).toBe(true);
+    for (const event of emitted) view.apply(event as RemoteHostsMessage);
+    const [workspace] = await view.workspaces(HOST);
+    expect(await view.workspace(workspace!.key)).toEqual(workspace);
+    const [chat] = await view.chats(workspace!.key);
+    const history = await view.messages(chat!.key);
+    const search = await view.searchMessages(workspace!.key, "fix");
+    expect(search.hits[0]).toMatchObject({ sender: expect.objectContaining({ accountId: shared === "enrolled" ? uuid(34) : null }) });
+    expect(history.entries[0]).toMatchObject({ sender: search.hits[0]!.sender, text: "fix it" });
+  });
+
   it("numbers what main delivered on each connection, the sync first, with the host's order but none of its cursor ids", async () => {
     const { h, c, service, delivered } = await connected();
     const [sync] = delivered();
@@ -345,4 +418,97 @@ describe("following up an uncertain send from the window", () => {
     expect(operations).toEqual([lost.operationId, lost.operationId]);
     expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [] } });
   });
+});
+
+it("asks once for simultaneous window pushes, remembers only Allow and never delivers a declined transfer", async () => {
+  const { service, h, sent, c } = await connected({ shared: "enrolled" });
+  const { workspaceId } = await startTurn(service);
+  const dest = workspaceDestination(workspaceId);
+  const project = "owner/web", push = { project, expectedHead: "a".repeat(40), expectedRemote: null };
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  let answer!: (allowed: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { answer = resolve; });
+  const ask = vi.fn(() => pending);
+  const transfers = () => sent.filter(frame => frame.type === "operate" &&
+    ["git.push", "git.fetch"].includes((frame.request as { operation: string }).operation));
+  const send = () => service.operate(OWNER, HOST, "git.push", dest, push, ask);
+  expect((await service.operate(SECOND, HOST, "git.push", dest, push, ask)).ok).toBe(false);
+  expect(ask).not.toHaveBeenCalled();
+  const both = Promise.all([send(), send()]);
+  await until(() => ask.mock.calls.length > 0, "the GitHub question");
+  expect(ask).toHaveBeenCalledWith(c.controller.paired()[0]!.label, c.controller.repositoryLabels(HOST).web ?? "web", project);
+  await settle(50);
+  expect(ask).toHaveBeenCalledOnce();
+  answer(false);
+  for (const reply of await both) expect(reply).toMatchObject({ ok: false, reason: "github-declined",
+    error: { message: "You chose not to use this GitHub repository. Nothing was pushed or fetched." } });
+  expect(transfers()).toHaveLength(0);
+  expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  ask.mockResolvedValue(true);
+  await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask);
+  await send();
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(transfers()).toHaveLength(2);
+  h.db.prepare("UPDATE host_repository_github SET project='other/web'").run();
+  ask.mockResolvedValue(false);
+  expect(await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask)).toMatchObject({ reason: "github-declined" });
+  expect(ask).toHaveBeenCalledTimes(3);
+  expect(transfers()).toHaveLength(2);
+});
+
+it("reports a connection ending during GitHub consent without blaming the person or sending a push", async () => {
+  const { service, h, c, sent } = await connected({ shared: "enrolled" });
+  const { workspaceId } = await startTurn(service);
+  const project = "owner/web";
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  const session = sessionOf(service);
+  const result = await service.operate(OWNER, HOST, "git.push", workspaceDestination(workspaceId),
+    { project, expectedHead: "a".repeat(40), expectedRemote: null }, async () => {
+      session.close();
+      await session.ended;
+      return true;
+    });
+  expect(result).toMatchObject({ ok: false, reason: "not-connected" });
+  expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  expect(sent.some(frame => frame.type === "operate" && (frame.request as { operation: string }).operation === "git.push")).toBe(false);
+});
+
+it.each(["git.push", "git.fetch", "chats.upsert"] as const)("waits 100 seconds only for Git transfers through the service (%s)", async operation => {
+  const { service, h, hold, carrier } = await connected({ shared: "unenrolled", timeoutMs: 20_000 });
+  const { workspaceId, chatId } = await startTurn(service);
+  const dest = workspaceDestination(workspaceId);
+  const sha = "a".repeat(40), project = "owner/web";
+  const changeCheckout = vi.fn(async () => ({
+    state: operation === "git.push" ? "published" : "fetched", project, sha, branch: "zeros/" + workspaceId,
+  }));
+  Object.assign(h.port, { publishingEnabled: true, changeCheckout });
+  const params = operation === "git.push" ? { project, expectedHead: sha, expectedRemote: null }
+    : operation === "git.fetch" ? {} : { chat: { chatId, title: "changed" } };
+  hold.type = "operate";
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    let settled = false;
+    const delayed = service.operate(OWNER, HOST, operation, dest, params).finally(() => { settled = true; });
+    await vi.waitFor(() => expect(hold.held).toBe(true));
+    await vi.advanceTimersByTimeAsync(21_000);
+    if (operation === "chats.upsert") {
+      expect(await delayed).toMatchObject({ ok: false, reason: "uncertain" });
+      return;
+    }
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(78_000);
+    expect(settled).toBe(false);
+    carrier.release();
+    expect(await delayed).toMatchObject({ ok: true, result: { sha } });
+    expect(changeCheckout).toHaveBeenCalledOnce();
+    expect(service.uncertain(OWNER, HOST)).toMatchObject({ result: { sends: [] } });
+    hold.held = false;
+    const unanswered = service.operate(OWNER, HOST, operation, dest, params);
+    await vi.waitFor(() => expect(hold.held).toBe(true));
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await unanswered).toMatchObject({ ok: false, reason: "uncertain" });
+  } finally {
+    vi.useRealTimers();
+    carrier.release();
+  }
 });

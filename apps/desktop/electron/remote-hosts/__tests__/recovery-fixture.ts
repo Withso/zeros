@@ -355,7 +355,7 @@ export async function recoveryWorld(route: Route, shared?: { controllerDir: stri
       } finally { db.close(); }
     },
     admin: (op: Parameters<typeof callHostAdmin>[1]) => callHostAdmin(root, op),
-    checkStatus: (id: string) => service.checkStatus(caller, hostId, id) as Promise<Reply & { result?: { state: string } }>,
+    checkStatus: (id: string) => service.checkStatus(caller, hostId, id) as Promise<Reply & { result?: { state: string; turnId?: string } }>,
     retry: (id: string) => service.retry(caller, hostId, id) as Promise<Reply>,
     /** As if the app had wrongly taken it for a send that never arrived: the same request goes out again, whole. */
     resend: (id: string) => {

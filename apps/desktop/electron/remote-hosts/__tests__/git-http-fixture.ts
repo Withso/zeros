@@ -13,11 +13,18 @@ export async function startGitFixture(parent: string) {
   git("--git-dir", bare, "config", "http.receivepack", "true");
   const calls: string[] = [];
   let drop = false;
+  const reads: number[] = [];
+  let refuseFor = 0;
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://127.0.0.1");
     if (!/^\/published\.git\/(info\/refs|git-receive-pack|git-upload-pack)$/.test(url.pathname) ||
         req.headers.authorization) return void res.writeHead(403).end();
     calls.push(url.pathname);
+    if (url.searchParams.get("service") === "git-upload-pack") {
+      reads.push(performance.now());
+      if (reads.at(-1)! - reads[0]! < refuseFor)
+        return void res.writeHead(401, { "WWW-Authenticate": "Basic" }).end();
+    }
     const child = spawn("git", ["http-backend"], {
       cwd: parent,
       env: { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
@@ -51,7 +58,7 @@ export async function startGitFixture(parent: string) {
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing listener");
-  return { dropPushReply: () => { drop = true; }, calls, port: address.port, bare, git, close: () => new Promise<void>(resolve => {
+  return { reads, refuseReadsFor(ms: number) { refuseFor = ms; }, dropPushReply: () => { drop = true; }, calls, port: address.port, bare, git, close: () => new Promise<void>(resolve => {
     server.close(() => resolve());
     server.closeAllConnections();
   }) };

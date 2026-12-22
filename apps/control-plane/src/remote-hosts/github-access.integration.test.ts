@@ -44,13 +44,18 @@ function setup(named = "owner/web") {
   const scoped = randomBytes(32).toString("hex"), account = randomBytes(32).toString("hex");
   const owner = named.split("/")[0]!;
   const calls: unknown[] = [];
-  const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, pat: false, workflows: false };
+  const state = { revoked: false, revokeFailure: 503, attempts: 0, fail: 0, scopedStatus: 0, pat: false, workflows: false };
+  const fresh = { refuseFor: 0, reads: [] as number[] };
   const source = vi.fn(async () => state.pat ? null : { accessToken: account, assertCurrent: async () => {} });
   const fetcher: typeof fetch = async (url, init) => {
     if (init?.method === "DELETE") {
       state.attempts++;
       if (JSON.parse(String(init.body)).access_token !== scoped) throw new Error("Wrong revocation");
       return new Response(null, { status: state.revoked ? 204 : state.revokeFailure });
+    }
+    if (new Headers(init?.headers).get("authorization") === "Bearer " + scoped) {
+      fresh.reads.push(performance.now());
+      if (fresh.reads.at(-1)! - fresh.reads[0]! < fresh.refuseFor) return new Response(null, { status: 401 });
     }
     if (state.fail === 200) return Response.json(null);
     if (state.fail === 408) throw new Error(scoped);
@@ -64,11 +69,12 @@ function setup(named = "owner/web") {
     const { access_token, ...body } = JSON.parse(String(init?.body));
     if (access_token !== account) throw new Error("Wrong connection");
     calls.push(body);
+    if (state.scopedStatus) return new Response(null, { status: state.scopedStatus });
     return Response.json({ token: scoped, expires_at: new Date(Date.now()+3_600_000).toISOString() });
   };
   const restart = () => new RemoteGithubAccess(pool, keys, config, source, fetcher);
   const send = (body: string) => githubRoute(restart()).request("/v1/remote-hosts/github-access", { method: "POST", body });
-  return { send, restart, calls, state, source, scoped, account };
+  return { send, restart, calls, state, source, scoped, account, fresh };
 }
 
 test("checks both proofs, clock and membership before using the person's selected connection", async () => {
@@ -167,7 +173,8 @@ test("distinguishes a renamed repository, a removed App and a sign-in that needs
     expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason });
   }
   f.state.fail = 0;
-  for (const code of ["github_reconnect_required", "github_connection_required", "github_authorization_expired"]) {
+  for (const code of ["github_reconnect_required", "github_connection_required", "github_authorization_expired",
+    "github_refresh_uncertain", "github_installation_required"]) {
     f.source.mockRejectedValueOnce(new HttpError(409, code, f.account));
     const reply = await f.send(request());
     expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason: "github-app-required" });
@@ -189,6 +196,43 @@ test("retries a 422 while the token is live and deletes the ciphertext without a
   await f.restart().revocations.sweep();
   expect(f.state.attempts).toBe(1);
   expect((await pool.query("SELECT 1 FROM remote_github_revocations WHERE claim=$1", [claim])).rowCount).toBe(0);
+});
+
+test("reports installation suspension, denied access and required SSO as repository refusals", async () => {
+  const f = setup();
+  for (const code of ["github_installation_suspended", "github_cloud_access_denied", "github_sso_required"]) {
+    f.source.mockRejectedValueOnce(new HttpError(403, code, f.account));
+    const reply = await f.send(request());
+    expect.soft(await reply.json().catch(() => null)).toEqual({ state: "refused", reason: "repository-refused" });
+  }
+  expect(f.calls).toHaveLength(0);
+});
+
+test("gives a newly issued token time to become readable without minting twice", async () => {
+  await Promise.all([3_000, Infinity].map(async refusedFor => {
+    const f = setup();
+    f.fresh.refuseFor = refusedFor;
+    const reply = await f.send(request());
+    const reads = f.fresh.reads;
+    expect(reads.at(-1)! - reads[0]!).toBeGreaterThanOrEqual(Math.min(refusedFor, 9_000));
+    expect(reads.length).toBeLessThanOrEqual(11);
+    expect(f.calls).toHaveLength(1);
+    if (refusedFor === Infinity) {
+      expect(reply.status).toBe(503);
+      expect((await reply.text()).includes(f.scoped)).toBe(false);
+    } else {
+      expect(reply.status).toBe(200);
+      expect((await reply.json() as { token: string }).token === f.scoped).toBe(true);
+    }
+  }));
+}, 30_000);
+
+test("a 401 from the scoped-token endpoint is a service failure", async () => {
+  const f = setup();
+  f.state.scopedStatus = 401;
+  const reply = await f.send(request());
+  expect(reply.status).toBeGreaterThanOrEqual(500);
+  expect(f.calls).toHaveLength(1);
 });
 
 test("keeps a repository's name in no table and no log, whatever became of the request", async () => {

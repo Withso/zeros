@@ -19,8 +19,6 @@ const idsOf = (sent: Sent) => {
   expect(new Set(ids).size).toBe(kinds.length);
   return ids;
 };
-/** A message's own status says it was given to an agent, and stays so however that turn ended. */
-const given = (kind: Kind | undefined, otherwise: string) => kind === "prompt" ? "running" : otherwise;
 const unanswered = (sent: Sent) => expect(sent).toEqual(kinds.map(() => ({ ok: false, reason: "uncertain", operationId: expect.any(String) })));
 const shown = (w: World, ids: string[]) => { const cards = w.cards(); return Object.fromEntries(ids.map((id, at) => [kinds[at], cards[id]?.state])); };
 /** Neither the app's Retry nor asking again runs anything whose receipt the host holds. */
@@ -47,7 +45,12 @@ describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)
     w.lift();
     await w.connect();
     await neverAgain(w, ids);
-    for (const [at, id] of ids.entries()) await expect.poll(() => w.checkStatus(id)).toMatchObject({ ok: true, result: { state: given(kinds[at], "succeeded") } });
+    for (const [index, id] of ids.entries()) {
+      if (kinds[index] === "prompt") {
+        expect(await w.checkStatus(id)).toMatchObject({ ok: true, result: { state: "running", turnId: expect.any(String) } });
+        expect(w.cards()[id]).toBeUndefined();
+      } else await expect.poll(() => w.checkStatus(id)).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    }
     expect(w.cards()).toEqual({});
     expect(w.receipts(ids)).toEqual(ids.map(() => "succeeded"));
     for (const id of ids) expect(await w.resend(id)).toMatchObject({ ok: true, replayed: true });
@@ -62,7 +65,7 @@ describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)
     w.expectControllerUntouched(work.text, work.chatId);
   });
 
-  it.each([["claimed", 0], ["ran", 1]] as const)("shows every kind as unknown after the host is killed once it %s, and never runs it again", async (point, ran) => {
+  it.each([["claimed", 0], ["ran", 1]] as const)("keeps dispatched prompts delivered and other writes unknown after the host is killed once it %s", async (point, ran) => {
     const w = await world(route);
     const work = await w.prepared();
     const flying = await w.inFlight(work, point);
@@ -75,14 +78,28 @@ describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)
 
     await w.startHost();
     await w.connect();
-    const settled = ids.filter((_, at) => ran && given(kinds[at], "unknown") === "running"), open = ids.filter(id => !settled.includes(id));
-    for (const id of ids) expect(await w.checkStatus(id)).toMatchObject({ ok: true, result: { state: settled.includes(id) ? "running" : "unknown" } });
+    const unknown = ids.filter((_, index) => !ran || kinds[index] !== "prompt");
+    for (const id of unknown) expect(await w.checkStatus(id)).toMatchObject({ ok: true, result: { state: "unknown" } });
+    if (ran) {
+      const id = ids[kinds.indexOf("prompt")]!;
+      const reply = await w.checkStatus(id);
+      expect(reply).toMatchObject({ ok: true, result: { state: "running", turnId: expect.any(String) } });
+      expect(w.cards()[id]).toBeUndefined();
+      expect(await w.retry(id)).toMatchObject({ ok: false, reason: "unknown-operation" });
+      const turnId = reply.result!.turnId;
+      expect(await w.read("messages.window", work.dest, { chatId: work.chatId })).toMatchObject({
+        ok: true, result: { entries: expect.arrayContaining([
+          expect.objectContaining({ kind: "user", turnId, text: work.text }),
+          expect.objectContaining({ kind: "done", turnId, stopReason: "interrupted" }),
+        ]) },
+      });
+    }
     const cards = w.cards();
-    for (const id of open) expect(cards[id]).toMatchObject({ state: "outcome-unknown", duplicateWarning: true });
-    for (const id of settled) expect(cards[id]).toBeUndefined();
-    await neverAgain(w, open);
-    for (const id of settled) expect(await w.retry(id)).toMatchObject({ ok: false, reason: "unknown-operation" });
+    for (const id of unknown) expect(cards[id]).toMatchObject({ state: "outcome-unknown", duplicateWarning: true });
+    await neverAgain(w, unknown);
     for (const id of ids) expect(await w.resend(id)).toMatchObject({ ok: false, reason: "outcome-unknown" });
+    // The forced resend above planted a second card even for the already settled prompt.
+    if (ran) expect(await w.checkStatus(ids[kinds.indexOf("prompt")]!)).toMatchObject({ ok: true, result: { state: "running" } });
     expect(work.effects()).toEqual(each(ran));
     expect(w.receipts(ids)).toEqual(ids.map(() => "unknown"));
     // A create that finished is one workspace the app can open; one that never started left none.
@@ -90,7 +107,7 @@ describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)
     expect(listed.workspaces).toHaveLength(w.worktrees().length);
     // The host still works, and the owner can put the unknown ones away.
     expect(await w.operate("checkout.create", work.dest, { path: "later.txt", text: "later\n" })).toMatchObject({ ok: true });
-    for (const id of ids) expect(w.dismiss(id)).toEqual({ ok: true });
+    for (const id of unknown) expect(w.dismiss(id)).toEqual({ ok: true });
     expect(w.cards()).toEqual({});
     w.expectControllerUntouched(work.text, work.chatId, "later\n");
   });
@@ -221,7 +238,9 @@ describe.skipIf(process.platform !== "linux")("a request or a Relay lost partway
     await w.restartRelay();
     await w.connect();
     await neverAgain(w, ids);
-    for (const id of ids) expect(await w.checkStatus(id)).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    for (const [index, id] of ids.entries()) expect(await w.checkStatus(id)).toMatchObject({
+      ok: true, result: kinds[index] === "prompt" ? { state: "running", turnId: expect.any(String) } : { state: "succeeded" },
+    });
     expect(w.cards()).toEqual({});
     expect(work.effects()).toEqual(each(1));
     w.expectControllerUntouched(work.text, work.chatId);

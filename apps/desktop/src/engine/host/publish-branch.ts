@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { RemotePrincipalSchema } from "@zeros/protocol/remote-host";
@@ -44,11 +45,10 @@ export function approvedScope(binding: PublishBinding, current: PublishBinding["
   return scope.keyof().options.every(key => binding.scope[key] === current[key]);
 }
 
-// Only the host-side launch channel supplies this target. Run transport Git in
-// a fresh bare repository so checkout config, hooks and URL rewrites cannot
-// select a different peer or a helper. Ordinary host Git remains offline.
+// Transport runs in a fresh bare repository so checkout config, hooks and URL
+// rewrites cannot select a different peer or helper. Ordinary host Git stays offline.
 export async function exchangeBranch(
-  binding: PublishBinding, current: PublishBinding["scope"], root: string, checkout: string,
+  binding: PublishBinding, current: PublishBinding["scope"] & { enrolled?: boolean }, root: string, checkout: string,
   change: Transfer, authorized: () => boolean, beforeMutation: () => void,
 ) {
   if (!approvedScope(binding, current)) return null;
@@ -103,10 +103,25 @@ export async function exchangeBranch(
     check();
     return stdout.trim();
   }
+  async function remoteHead() {
+    const deadline = performance.now() + 10_000;
+    for (;;) {
+      try {
+        return await git(["ls-remote", "--refs", "--", url, ref], true);
+      } catch (error) {
+        const stderr = (error as { stderr?: string }).stderr ?? "";
+        const denied = /Authentication failed|terminal prompts disabled|requested URL returned error: (401|403|404)|repository .*not found/i.test(stderr);
+        const remaining = deadline - performance.now();
+        if (!current.enrolled || !denied || remaining <= 0) throw refused();
+        check();
+        await delay(Math.min(1_000, Math.ceil(remaining)));
+      }
+    }
+  }
   try {
     await git(["init", "--bare", "--quiet", "--template=", "--object-format=sha1", "."]);
     env.GIT_OBJECT_DIRECTORY = objects;
-    const remote = await git(["ls-remote", "--refs", "--", url, ref], true);
+    const remote = await remoteHead();
     const sha = remote ? remote.split("\t")[0]! : null;
     if (remote && (!sha || !oid.test(sha) || remote !== sha + "\t" + ref)) throw refused();
     const report = { project, branch, sha };
