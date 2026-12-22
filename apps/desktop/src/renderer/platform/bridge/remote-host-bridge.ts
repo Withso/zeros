@@ -18,7 +18,7 @@ import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteWorkspaceConnection } from "./remote-workspace-connection";
-import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
+import { notifyRemoteRouter, remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
 /**
  * The remote router claims every request naming a remote host. What the
@@ -60,6 +60,9 @@ export type RemoteHostsMessage =
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
+
+/** What the stream has already checked of each event. */
+type RemoteTurnEvent = { workspaceId: string; chatId: string; kind: string };
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
 
@@ -105,6 +108,9 @@ export interface RemoteHostBridgeDeps {
   active: () => boolean;
   now?: () => number;
 }
+
+/** While a turn runs, its chat is read again at most this often. */
+const TURN_REREAD_MS = 1_000;
 
 /**
  * The one remote workspace a request is for. Every identity in the envelope
@@ -273,6 +279,7 @@ export class RemoteHostBridge implements RemoteRouter {
   /** Each host's connection and grant revision, moved on whenever main reports either changed, or the host gone. */
   private readonly revisions = new Map<string, number>();
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
+  private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
@@ -295,7 +302,36 @@ export class RemoteHostBridge implements RemoteRouter {
         if (this.recovering.get(hostId) === pending) this.recovering.delete(hostId);
       });
       this.recovering.set(hostId, pending);
-    } else if (content) this.streams.set(hostId, content);
+    } else if (content) {
+      this.streams.set(hostId, content);
+      if (outcome.kind !== "applied") return;
+      // The host sends a snapshot instead of what this window missed.
+      if (message.kind === "sync") this.reread(hostId);
+      else this.changed(hostId, message.event as RemoteTurnEvent);
+    }
+  }
+
+  private changed(hostId: string, { workspaceId, chatId, kind }: RemoteTurnEvent): void {
+    const target = { hostId, workspaceId };
+    const chat = remoteScopedId(target, chatId);
+    const messages = () => {
+      this.rereads.delete(chat);
+      notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["messages"], workspaceId: remoteWorkspaceKey(target), chatIds: [chat] });
+    };
+    const waiting = this.rereads.get(chat);
+    if (kind !== "done") {
+      if (waiting === undefined) this.rereads.set(chat, setTimeout(messages, TURN_REREAD_MS));
+      return;
+    }
+    clearTimeout(waiting);
+    messages();
+    notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [remoteWorkspaceKey(target)] });
+  }
+
+  /** Everything the window has opened on this host may have changed. */
+  private reread(hostId: string): void {
+    for (const [key, held] of this.connections)
+      if (held.hostId === hostId) notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces", "messages"], workspaceId: key, workspaceIds: [key] });
   }
 
   apply(message: RemoteHostsMessage): void {
@@ -303,12 +339,14 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) this.epoch += 1;
+    const back: string[] = [];
     const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
     for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {
       const before = this.hosts.get(hostId);
       const after = next.get(hostId);
       if (sameAccess(before, after)) continue;
       this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+      if (after?.connected) back.push(hostId);
       for (const held of this.connections.values()) if (held.hostId === hostId) held.connection.close();
       // Main delivers the initial sync before announcing the connected session.
       if (before && !before.connected && after?.connected && before.pairing === after.pairing && before.carrier === after.carrier) continue;
@@ -317,6 +355,8 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     this.enabled = message.enabled;
     this.hosts = next;
+    notifyRemoteRouter();
+    for (const hostId of back) this.reread(hostId);
   }
 
   /** This gate-on period ended: nothing more is sent or handed back. */
@@ -329,6 +369,9 @@ export class RemoteHostBridge implements RemoteRouter {
     this.recovering.clear();
     for (const held of this.connections.values()) held.connection.close();
     this.connections.clear();
+    for (const waiting of this.rereads.values()) clearTimeout(waiting);
+    this.rereads.clear();
+    notifyRemoteRouter();
   }
 
   private live(): boolean {
@@ -370,6 +413,23 @@ export class RemoteHostBridge implements RemoteRouter {
 
   claims(message: RemoteWireRecord): boolean {
     return remoteIdentityValues(message).some(namesRemote);
+  }
+
+  connected(value: unknown): boolean {
+    try {
+      const target = remoteTargetForValue(value);
+      return target !== null && !!this.dispatchable(target.hostId);
+    } catch {
+      return false;
+    }
+  }
+
+  accessKey(value: unknown): string {
+    let hostId: string | undefined;
+    try {
+      hostId = remoteTargetForValue(value)?.hostId;
+    } catch { /* Malformed: no host. */ }
+    return JSON.stringify([this.epoch, hostId, hostId && this.revisions.get(hostId), hostId && this.connected(value)]);
   }
 
   /** Paired, connected and granted, with the gate active; otherwise the request fails closed. */

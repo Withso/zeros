@@ -93,3 +93,14 @@ it("scopes Local fallback and intersects exact chat IDs with the cloud owner", (
     ),
   ).toEqual([]);
 });
+
+it("a paired host's nudge only re-reads that workspace's open transcripts, and no other nudge reads them", () => {
+  const host = "44444444-4444-4444-8444-444444444444";
+  const remote = (workspaceId: string) => `remote:${host}:${workspaceId}:55555555-5555-4555-8555-555555555555`;
+  const open = [...ids, remote(a.workspaceId), remote(b.workspaceId)];
+  const nudge = { kinds: ["messages"], workspaceId: `remote://${host}/${a.workspaceId}` };
+  expect(chatChangeTargets(nudge, open)).toEqual([remote(a.workspaceId)]);
+  expect(chatChangeTargets({ ...nudge, chatIds: [remote(b.workspaceId), "local", remote(a.workspaceId)] }, open)).toEqual([remote(a.workspaceId)]);
+  expect(chatChangeTargets({ kinds: ["messages"] }, open)).toEqual(["local"]);
+  expect(chatChangeTargets({ kinds: ["messages"], workspaceId: "remote://broken" }, open)).toEqual([]);
+});

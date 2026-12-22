@@ -10,6 +10,9 @@ import {
   bridgeIgnoredEntries, bridgeMessageSearch, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot, bridgeTurnsList, bridgeWorkspaceFileListing, bridgeWorkspaceGet,
 } from "../workspace-bridge";
 import { bridgePtyTerminals } from "../pty-bridge";
+import { setActiveBridge } from "../active-bridge";
+import { readWorkspaceFile, readWorkspaceImageThumbnail, writeWorkspaceFile } from "../../files";
+import { listIgnoredEntries, listWorkspaceFiles } from "../../git";
 import { setRemoteRouter } from "../remote-router";
 import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
 import type { gitDiff, StatusResult, Workspace } from "../../git";
@@ -66,8 +69,10 @@ beforeEach(() => { elsewhere = () => []; });
 afterEach(() => {
   // Whatever a panel asked, this computer and the cloud were never asked instead.
   for (const call of elsewhere()) expect(call).not.toHaveBeenCalled();
+  setActiveBridge(null);
   setRemoteRouter(null);
   runtime?.dispose();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -294,5 +299,85 @@ describe("one connection to one workspace", () => {
     await expect(pending).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
     await expect(bridgeGitChangeCounts(runtime, key)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
     expect(open).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the app's own file calls", () => {
+  it("read a remote folder from its host, and still refuse to write there or to leave the workspace", async () => {
+    setup((operation, { path }) => operation === "checkout.list" ? ok({ paths: ["a.ts"], truncated: false })
+      : ok({ path, digest, encoding: "base64", base64: Buffer.from("hi").toString("base64") }));
+    setActiveBridge(runtime);
+    expect(await readWorkspaceFile(key, "a.ts")).toMatchObject({ kind: "text", content: "hi" });
+    expect(await readWorkspaceImageThumbnail(key, "a.png")).toMatchObject({ kind: "image" });
+    expect(await listWorkspaceFiles(key)).toEqual(["a.ts"]);
+    expect(await listIgnoredEntries(key)).toEqual([]);
+    await expect(writeWorkspaceFile(key, "a.ts", "x")).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    await expect(readWorkspaceFile(key, chatKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    await expect(readWorkspaceFile("/Users/me/web", key)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+  });
+
+  it("refuse a client that can't reach a paired host", async () => {
+    setup(() => ok({}));
+    const request = vi.fn();
+    await expect(bridgeGitStatus({ request, supportsEngineCapability: () => false } as unknown as RuntimeClient, key)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe("what the window is told", () => {
+  const BOOT = "77777777-7777-4777-8777-777777777777", STREAM = "88888888-8888-4888-8888-888888888888";
+  const order = (sequence: number) => ({ bootId: BOOT, sequence });
+  const sync = { kind: "sync" as const, hostId: HOST, stream: STREAM, seq: 0, mode: "resynced" as const, requests: [], snapshot: {
+    order: order(1), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+  } };
+  const event = (seq: number, body: object) => ({
+    kind: "event" as const, hostId: HOST, stream: STREAM, seq, order: order(seq + 1), event: { workspaceId: WS, chatId: CHAT, turnId: TURN(1), ...body },
+  });
+
+  it("follows the host's connection, not the Local engine's, and gives each access its own key", () => {
+    const { bridge } = setup(() => ok({}));
+    const heard = vi.fn();
+    const stop = runtime.onWorkspaceStatusChange(key, heard);
+    expect(runtime.statusForWorkspace(key)).toBe("connected");
+    const first = runtime.workspaceAccessKey(key);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(runtime.statusForWorkspace(key)).toBe("disconnected");
+    expect(heard).toHaveBeenCalledOnce();
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    expect(runtime.statusForWorkspace(key)).toBe("connected");
+    expect(new Set([first, runtime.workspaceAccessKey(key), runtime.workspaceAccessKey(remoteWorkspaceKey({ hostId: WS, workspaceId: WS }))]).size).toBe(3);
+    stop();
+    setRemoteRouter(null);
+    expect(runtime.statusForWorkspace(key)).toBe("disconnected");
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it("rereads a chat at most once a second while its turn runs, and everything once it ends", () => {
+    vi.useFakeTimers();
+    const { bridge } = setup(() => ok({}));
+    const told: unknown[] = [];
+    runtime.on("DB_CHANGED", message => told.push(message));
+    bridge.apply(sync);
+    for (let n = 1; n <= 20; n += 1) bridge.apply(event(n, { kind: "text", text: "a" }));
+    expect(told).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    const messages = { type: "DB_CHANGED", kinds: ["messages"], workspaceId: key, chatIds: [chatKey] };
+    expect(told).toEqual([messages]);
+    bridge.apply(event(21, { kind: "text", text: "b" }));
+    bridge.apply(event(22, { kind: "done", stopReason: "end_turn" }));
+    expect(told.slice(1)).toEqual([messages, { type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [key] }]);
+    vi.runAllTimers();
+    expect(told).toHaveLength(3);
+  });
+
+  it("rereads what is open once the host is back", async () => {
+    const { bridge } = setup(() => ok({ all: 0, uncommitted: 0, staged: 0, unstaged: 0 }));
+    await bridgeGitChangeCounts(runtime, key);
+    const told: unknown[] = [];
+    runtime.on("DB_CHANGED", message => told.push(message));
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(told).toEqual([]);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    expect(told).toEqual([{ type: "DB_CHANGED", kinds: ["workspaces", "messages"], workspaceId: key, workspaceIds: [key] }]);
   });
 });

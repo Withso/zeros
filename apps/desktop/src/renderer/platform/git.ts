@@ -9,7 +9,7 @@ import type {
 import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
-import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
+import { refuseRemoteValues, routesToRemote } from "./bridge/cloud-runtime-wire";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
 import { readCloudPr, readCloudPrCheckAnnotations, readCloudPrCheckLog } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
@@ -1575,8 +1575,7 @@ async function readWorkspaceFileListing(
   } = {},
 ): Promise<WorkspaceFileListing> {
   if (!cwd) return { files: [] };
-  // A remote checkout is not on this machine: no native listing, no Local engine.
-  refuseRemoteValues(cwd);
+  const remote = routesToRemote(cwd);
   const listViaBridge = async (): Promise<WorkspaceFileListing> => {
     const bridge = requireBridge("list repository files");
     let workspaceId = cwd;
@@ -1590,7 +1589,7 @@ async function readWorkspaceFileListing(
       : { files: await bridgeFileTree(bridge, workspaceId, limit, options) };
   };
   // Registered primary checkouts use engine authorization instead of Electron's worktree allowlist.
-  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd) || !isNativeRuntime()) return listViaBridge();
+  if (remote || isCloudWorkspace(cwd) || isKnownProjectRoot(cwd) || !isNativeRuntime()) return listViaBridge();
   try {
     const res = await nativeInvoke<WorkspaceFileListing>("git_list_files", {
       cwd,
@@ -1613,8 +1612,9 @@ export async function listIgnoredEntries(
   dir?: string,
 ): Promise<string[]> {
   if (!cwd || !isNativeRuntime()) return [];
-  refuseRemoteFile(cwd, dir);
+  const remote = routesToRemote(cwd, dir);
   const bridge = requireBridge("list ignored files");
+  if (remote) return bridgeIgnoredEntries(bridge, cwd, dir);
   if (isCloudWorkspace(cwd)) return bridgeIgnoredEntries(bridge, cwd, dir, true);
   let workspaceId = cwd;
   try {
