@@ -1,8 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { canonicalRemoteJson, REMOTE_PROTOCOL, type RemoteDestination } from "@zeros/protocol/remote-host";
+import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectorySchema, RemoteSignedTextSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { REMOTE_DEVICE_KEY_VERSIONS, signRemoteAdmission, verifyRemoteWelcome, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
 import { answerRequest, Client, FULL, HOST, operation, PROFILE, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
@@ -132,17 +133,21 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
         authorizer: { entitled: () => true }, emit: (_, event) => events.push(event) });
       onTestFinished(() => { app.contentsEnded(caller.contents); controller.shutdown(); });
       expect(app.setEnabled(caller, true)).toEqual({ enabled: true });
-      let code = "";
-      const pairing = controller.pair({ carrier: "local", profileId, controllerName: "Desktop",
-        confirmCode: async view => { code = view.code; return true; } });
+      const pairing = app.startPairing(caller, { carrier: "local", profileId, controllerName: "Desktop" });
+      if (!pairing.ok || !pairing.pairingId) throw new Error("The app did not start pairing");
+      const progress = () => events.flatMap(event => event.kind === "pairing" && event.pairingId === pairing.pairingId ? [event.progress] : []);
+      await expect.poll(() => progress().some(step => step.step === "confirm-code"), { timeout: 15_000 }).toBe(true);
+      const shown = progress().find(step => step.step === "confirm-code")!;
+      expect(app.answerPairing(caller, pairing.pairingId, true).ok).toBe(true);
       const offer = async () => (await callHostAdmin(host.profile, { op: "pairing.pending" }) as {
         pairings: { pairingId: string; state: string; comparisonCode: string }[];
       }).pairings[0];
       await expect.poll(async () => (await offer())?.state, { timeout: 15_000 }).toBe("confirmed");
       const pending = (await offer())!;
-      expect(!!code && pending.comparisonCode === code).toBe(true);
+      expect(pending.comparisonCode === shown.code.code).toBe(true);
       const approved = await callHostAdmin(host.profile, { op: "pairing.approve", pairingId: pending.pairingId, repositories: { web: GRANT } });
-      expect(approved.ok && (await pairing).ok).toBe(true);
+      expect(approved.ok).toBe(true);
+      await expect.poll(() => progress().some(step => step.step === "approved"), { timeout: 15_000 }).toBe(true);
       result(await app.connect(caller, hostId));
       return {
         accountId,
@@ -166,12 +171,13 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_SHARED_HOST === 
         onTestFinished(model.close);
       },
       async share(workspaceId, shared) {
-      const destination = { kind: "workspace" as const, hostId, workspaceId };
-      const { sharing } = result<{ sharing: { revision: number } }>(await first.read("workspace.access", destination));
-      result(await first.operate("workspace.share", destination, {
-        expectedRevision: sharing.revision, visibility: shared ? "shared" : "private", accounts: shared ? [other.accountId] : [],
-      }));
-    } });
+        const destination = { kind: "workspace" as const, hostId, workspaceId };
+        const { sharing } = result<{ sharing: { revision: number } }>(await first.read("workspace.access", destination));
+        result(await first.operate("workspace.share", destination, {
+          expectedRevision: sharing.revision, visibility: shared ? "shared" : "private", accounts: shared ? [other.accountId] : [],
+        }));
+      },
+    });
   }, 180_000);
 
 it("runs the shared turns over authenticated sockets with a signed test directory", async () => {
@@ -182,14 +188,16 @@ it("runs the shared turns over authenticated sockets with a signed test director
   const creators = new Map<string, string>();
   const firstId = randomUUID(), otherId = randomUUID();
   const devices = [firstId, firstId, otherId].map(accountId => ({ accountId, key: generateDeviceKey().signer }));
-  const accounts = new Map<string, string>();
+  const accounts = new Map<string, RemoteDirectory["members"][number]>();
   const access: HostAccessDirectory = {
     machine: { kind: "organization", id: randomUUID() },
     member(controllerId, repositoryId) {
       const key = h.controllers.deviceKey(controllerId);
-      const accountId = key && accounts.get(key);
-      if (repositoryId !== "web" || !accountId) return;
-      return { accountId, projectId, epoch: 1, otherWorkspaces: true, trustedMachine: true, capabilities: FULL };
+      const member = key ? accounts.get(key) : undefined;
+      const project = member?.projects.find(entry => entry.projectId === projectId);
+      if (repositoryId !== "web" || !member || !project) return;
+      return { accountId: member.accountId, projectId, epoch: 1, otherWorkspaces: project.otherWorkspaces,
+        trustedMachine: member.trusted, capabilities: project.capabilities };
     },
     creatorAccount: controllerId => creators.get(controllerId),
     sharing(binding) {
@@ -214,11 +222,16 @@ it("runs the shared turns over authenticated sockets with a signed test director
     members: [firstId, otherId].map(accountId => ({ accountId, name: "Participant", role: "member", trusted: true, fullTerminal: false,
       git: null, projects: [{ projectId, revision: 1, capabilities: FULL, otherWorkspaces: true, workspaceLimit: null }],
       devices: devices.filter(d => d.accountId === accountId).map(d => d.key.publicKey) })) };
-  const bytes = (document: typeof directory) => Buffer.from("zeros.remote.directory.v1/document\0" + canonicalRemoteJson(document));
-  const signature = issuer.sign(bytes(directory));
-  expect(nodeRemoteCrypto.verify(issuer.publicKey, bytes({ ...directory, revision: 2 }), signature)).toBe(false);
-  if (!nodeRemoteCrypto.verify(issuer.publicKey, bytes(directory), signature)) throw new Error("Directory signature refused");
-  for (const member of directory.members) for (const key of member.devices) accounts.set(key, member.accountId);
+  const bytes = (payload: string) => Buffer.from(REMOTE_DIRECTORY_CONTEXTS.directory + "\0" + payload);
+  const payload = canonicalRemoteJson(directory);
+  const signed = RemoteSignedTextSchema.parse({
+    payload, keyId: randomBytes(12).toString("base64url"), signature: issuer.sign(bytes(payload)),
+  });
+  expect(nodeRemoteCrypto.verify(issuer.publicKey, bytes(payload + " "), signed.signature)).toBe(false);
+  if (!nodeRemoteCrypto.verify(issuer.publicKey, bytes(signed.payload), signed.signature)) throw new Error("Directory signature refused");
+  const verifiedDirectory = RemoteDirectorySchema.parse(JSON.parse(signed.payload));
+  expect(verifiedDirectory.audience).toEqual(audience);
+  for (const member of verifiedDirectory.members) for (const key of member.devices) accounts.set(key, member);
 
   const start = h.port.startTurn.bind(h.port);
   h.port.startTurn = async input => {
@@ -236,7 +249,7 @@ it("runs the shared turns over authenticated sockets with a signed test director
 
   const connected = await Promise.all(devices.map(async ({ accountId, key }): Promise<Device> => {
     const { controllerId } = h.controllers.register({ deviceKey: key.publicKey, displayName: "Desktop", repositories: { web: FULL } });
-    creators.set(controllerId, accounts.get(key.publicKey)!);
+    creators.set(controllerId, accounts.get(key.publicKey)!.accountId);
     const client = await Client.connect(h.socketPath);
     clients.push(client);
     const intro: RemoteIntroduction = { type: "introduce", protocol: REMOTE_PROTOCOL, mode: "admit", versions: [...REMOTE_DEVICE_KEY_VERSIONS], nonce: newRemoteNonce() };
