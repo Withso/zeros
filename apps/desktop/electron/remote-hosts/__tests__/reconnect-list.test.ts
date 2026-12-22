@@ -4,9 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RemoteHostController } from "../controller";
 import { remoteHostRefused } from "../connection-state";
-import { ReconnectList } from "../reconnect-list";
+import { OverdueList, ReconnectList } from "../reconnect-list";
 import { RemoteHostsService, type RemoteHostsCaller } from "../service";
-import { fakePairedHost, fakeReconnects } from "./fake-host";
+import { fakePairedHost, fakeOverdue, fakeReconnects } from "./fake-host";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const alias = (n: number) => `zeros-${id(n)}`;
@@ -38,6 +38,36 @@ describe("the list on disk", () => {
   });
 });
 
+describe("the computers that have to answer first", () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), "zeros-overdue-")); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("are remembered until each answers", () => {
+    const list = new OverdueList(root), paired = [alias(1), alias(2)];
+    expect(list.has(alias(1))).toBe(false);
+    list.set(alias(1), true, paired);
+    const again = new OverdueList(root);
+    expect([again.has(alias(1)), again.has(alias(2))]).toEqual([true, false]);
+    again.set(alias(1), false, paired);
+    expect(new OverdueList(root).has(alias(1))).toBe(false);
+  });
+
+  it("are all of them when the list can't be read, each until it answers", () => {
+    writeFileSync(path.join(root, "overdue.json"), "[", { mode: 0o600 });
+    const list = new OverdueList(root), paired = [alias(1), alias(2)];
+    expect([list.has(alias(1)), list.has(alias(2))]).toEqual([true, true]);
+    list.set(alias(1), false, paired);
+    for (const each of [list, new OverdueList(root)]) expect([each.has(alias(1)), each.has(alias(2))]).toEqual([false, true]);
+  });
+
+  it("stay closed in this window also when the list can't be written", () => {
+    const list = new OverdueList(path.join(root, "gone"));
+    expect(() => list.set(alias(1), true, [alias(1)])).toThrow();
+    expect(list.has(alias(1))).toBe(true);
+  });
+});
+
 it("tells a refusal from a computer that can't answer yet", () => {
   for (const state of ["access-revoked", "access-expired", "device-key-changed", "ssh-key-changed", "verify-ssh-key", "ssh-access-denied"] as const)
     expect(remoteHostRefused({ state }), state).toBe(true);
@@ -57,7 +87,7 @@ describe("several computers", () => {
     const hosts = Array.from({ length: count }, (_, n) => ({ ...fakePairedHost(id(n + 1), { web: ["read"] }), pairingAlias: alias(n + 1) }));
     const controller = {
       paired: () => hosts, repositoryLabels: () => ({}), status: () => ({ paired: true, connected: false, reading: null }),
-      reconnects: fakeReconnects(...hosts.map(host => host.pairingAlias)),
+      reconnects: fakeReconnects(...hosts.map(host => host.pairingAlias)), overdue: fakeOverdue(),
       connect: (hostId: string) => new Promise(resolve => {
         tries.push({ hostId, fail: () => resolve({ ok: false, reading: { state: "unreachable" } }) });
       }),
