@@ -228,7 +228,8 @@ export async function testController(
     ...(options.account ? { account: options.account } : {}),
     promptQueue: () => createWorkspaceStorage(profile.root, sealing).queue,
     historyCache: () => createWorkspaceStorage(profile.root, sealing, options.now).cache,
-    clearHistory: hostId => createWorkspaceStorage(profile.root, sealing).cache.clear({ accountId: options.account ?? "", hostId }),
+    workspaceNames: () => createWorkspaceStorage(profile.root, sealing, options.now).names,
+    clearHistory: hostId => createWorkspaceStorage(profile.root, sealing).forgetHost({ accountId: options.account ?? "", hostId }),
     profile, store, keys, notices, open, timeoutMs: options.timeoutMs ?? 5_000, ...(options.now ? { now: options.now } : {}),
   });
   await controller.restoreUncertain();

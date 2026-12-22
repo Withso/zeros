@@ -24,8 +24,7 @@ function fixture(sealing = fixtureSealing()) {
   dirs.push(dir);
   const clock = { now: Date.now() };
   const open = () => createWorkspaceStorage(dir, sealing, () => clock.now);
-  const files = () => readdirSync(dir).filter(name => name !== "workspace-saved-history").map(name => join(dir, name));
-  open().cache.keep(true);
+  const files = () => readdirSync(dir).filter(name => name !== "workspace-history-off").map(name => join(dir, name));
   return { dir, files, open, sealing, clock, ...open() };
 }
 afterEach(() => {
@@ -61,6 +60,56 @@ it("retains a failed draft only after a receipt and never loses it when sealing 
   expect(readFileSync(files()[0]!, "utf8")).not.toContain(draft.text);
   expect(await queue.dismissFailedDraft(remote, id)).toBe(true);
   expect(files()).toEqual([]);
+});
+
+describe("workspace names", () => {
+  const host = { accountId: "account-one", hostId: remote.hostId };
+  const row = (n: number) => ({
+    workspaceId: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, name: "zeros/\u5de5".repeat(70), github: null, updatedAt: n,
+    repository: { repositoryId: "web", name: "web" },
+  });
+  const list = (count: number) => ({ pairingId: "pairing", enrolled: false, organizationId: null, workspaces: Array.from({ length: count }, (_, n) => row(n)) });
+
+  it("hold 200 workspaces of each computer for each account, encrypted, and are written only when they differ", async () => {
+    const { names, open, files, sealing, clock, cache } = fixture(), seal = vi.spyOn(sealing, "seal");
+    await names.update(host, () => list(200));
+    await expect(names.update(host, () => list(201))).rejects.toThrow("Workspace storage unavailable");
+    await names.update({ ...host, accountId: "account-two" }, () => list(1));
+    clock.now += 1_000;
+    await names.update(host, before => ({ ...list(200), workspaces: before!.workspaces }));
+    expect(seal).toHaveBeenCalledTimes(2);
+    expect(await open().names.list("account-one")).toEqual([{ ...list(200), ...host, savedAt: clock.now - 1_000 }]);
+    expect(files().every(file => !readFileSync(file, "utf8").includes("zeros/"))).toBe(true);
+    cache.keep(false);
+    cache.clear(host);
+    expect(await names.list("account-one")).toHaveLength(1);
+    open().forgetHost(host);
+    expect([await names.list("account-one"), await names.list("account-two")]).toMatchObject([[], [{ workspaces: [{}] }]]);
+  });
+
+  it("leave out a damaged file, and replace it with the next list", async () => {
+    const { names, files } = fixture();
+    await names.update(host, () => list(2));
+    await names.update({ ...host, hostId: randomUUID() }, () => list(1));
+    const [file] = files().filter(name => name.endsWith(".sealed") && statSync(name).size > 0).sort((a, b) => statSync(b).size - statSync(a).size);
+    writeFileSync(file!, "damaged", { mode: 0o600 });
+    expect((await names.list("account-one")).map(each => each.workspaces.length)).toEqual([1]);
+    let before: unknown;
+    await names.update(host, read => { before = read; return list(3); });
+    expect(before).toBeNull();
+    expect((await names.list("account-one")).map(each => each.workspaces.length).sort()).toEqual([1, 3]);
+  });
+
+  it("aren't written after access ended while they were being encrypted", async () => {
+    const { names, open, sealing } = fixture(), wait = gate(), seal = sealing.seal.bind(sealing);
+    vi.spyOn(sealing, "seal").mockImplementationOnce(async text => { await wait.pause(); return seal(text); });
+    const writing = names.update(host, () => list(1));
+    await wait.ready;
+    open().names.clear(host);
+    wait.release();
+    await writing;
+    expect(await names.list("account-one")).toEqual([]);
+  });
 });
 
 it("never moves recovery text to a scope changed while opening the queue", async () => {
@@ -480,12 +529,15 @@ describe("encrypted history", () => {
     expect(files().length).toBeGreaterThan(8);
   });
 
-  it("saves nothing until it is turned on, and turning it off removes what is saved and what is still being saved", async () => {
+  it("saves until it is turned off, which stays so and removes what is saved and what is still being saved", async () => {
     const { cache, open, files, sealing, queue } = fixture();
     await queue.putUnsent(remote, draft);
+    expect(cache.kept()).toBe(true);
+    await cache.store(remote, page);
     open().cache.keep(false);
     await cache.store(remote, page);
     expect(files().filter(name => name.includes("history"))).toEqual([]);
+    expect(open().cache.kept()).toBe(false);
     cache.keep(true);
     await cache.store(remote, page);
     expect(await open().cache.read(remote)).toEqual(page);
@@ -507,7 +559,7 @@ describe("encrypted history", () => {
   it("removes at the next start what turning it off left behind", async () => {
     const { dir, cache, files } = fixture();
     await cache.store(remote, page);
-    rmSync(join(dir, "workspace-saved-history"));
+    writeFileSync(join(dir, "workspace-history-off"), "off", { mode: 0o600 });
     expect(await cache.read(remote)).toBeNull();
     cache.tidy();
     expect(files()).toEqual([]);

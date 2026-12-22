@@ -13,7 +13,7 @@ import {
   RemoteWorkspaceAccessSummarySchema,
 } from "@zeros/protocol/remote-authority";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
-import { promptQueueKey, type StoredHistoryCache, type StoredPromptQueue } from "./workspace-storage";
+import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
 import { answersRefList, answersStashPage, type StashPage, base64Bytes, checkoutSwitches, checkoutReadResults, checkoutWriteResults, DEFAULT_BINARY_READ_BYTES } from "../../shared/remote-checkout-contract";
@@ -162,6 +162,7 @@ export interface RemoteControllerDeps {
   notices: UncertainSendStore;
   promptQueue?: () => StoredPromptQueue;
   historyCache?: () => StoredHistoryCache;
+  workspaceNames?: () => StoredWorkspaceNames;
   /** Removes this account's saved chat history from one host. */
   clearHistory?: (hostId: string) => void;
   open: OpenCarrier;
@@ -781,6 +782,10 @@ export class RemoteHostController {
     return this.deps.historyCache?.();
   }
 
+  openWorkspaceNames(): StoredWorkspaceNames | undefined {
+    return this.deps.workspaceNames?.();
+  }
+
   /** @internal A queued prompt must belong to this signed-in account. */
   ownsAccount(id: string): boolean {
     return this.deps.account === id;
@@ -1059,7 +1064,8 @@ export class RemoteHostController {
     for (const hostId of [...this.unclearedHistory]) this.clearHistory(hostId);
   }
 
-  private clearHistory(hostId: string): void {
+  /** Also what this device saved of its workspaces' names. */
+  clearHistory(hostId: string): void {
     try {
       this.deps.clearHistory?.(hostId);
       this.unclearedHistory.delete(hostId);

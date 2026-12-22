@@ -4,6 +4,7 @@ import { REMOTE_AUTHORITY_REFUSALS, type RemoteAccessFrame } from "@zeros/protoc
 import type { DeviceRegistrations } from "./device-registration";
 import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
 import { openHostReader } from "./workspace-reader";
+import { SavedWorkspaceLists } from "./saved-workspaces";
 import { SavedHistory } from "./saved-history";
 import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
 import { selectedSsh } from "./paired-hosts";
@@ -17,7 +18,8 @@ import type {
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
 import type { RemoteNoticeReader, RemoteNotices } from "./notices";
-import { WorkspaceStorageError, type SavedNames, type SavedPage, type StoredPromptQueue } from "./workspace-storage";
+import type { PairedHost } from "./paired-hosts";
+import { WorkspaceStorageError, type SavedNames, type SavedPage, type SavedWorkspace, type StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
@@ -61,7 +63,7 @@ export interface RemoteHostView {
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
   /** This pairing of the host, opaque: replies about a pairing that was forgotten are told apart by it. */
   pairing: string;
-  /** Its chats are kept on this device: the person turned that on, and no organization forbids it. */
+  /** Its chats are kept on this device: the person left that on, and no organization forbids it. */
   savesHistory?: true;
   /** Its organization doesn't let its chats be kept on this device. */
   historyProhibited?: true;
@@ -267,7 +269,7 @@ export interface RemoteHostsServiceDeps {
   /** Reads the public half of the owner's SSH identity. Never defaulted either: without one the step is refused. */
   readSshIdentity?: (file: string) => SshIdentityResult;
   /** Absent where there is no Zeros account to register a device with. */
-  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf">;
+  registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf"> & Partial<Pick<DeviceRegistrations, "unlisted">>;
   notices?: RemoteNotices;
   consent?: {
     unlocked(): boolean;
@@ -310,6 +312,9 @@ const codeOf = (view: PairCodeView): RemotePairingCode => ({
   instruction: view.instruction,
 });
 
+/** The grant this device has there covers reading it. */
+const mayList = ({ grant: { repositories } }: PairedHost, repositoryId: string) =>
+  Object.hasOwn(repositories, repositoryId) && repositories[repositoryId]!.includes("read");
 const refuse = (reason: string): RemoteCallResult => ({ ok: false, reason });
 
 function snapshotView(snapshot: RemoteHostSnapshot): RemoteHostSnapshotView {
@@ -403,6 +408,7 @@ export class RemoteHostsService {
   private readonly history = new SavedHistory({
     account: () => this.owner?.account, cache: () => this.current()?.openHistoryCache(), now: () => this.now(),
   });
+  private readonly names = new SavedWorkspaceLists({ account: () => this.owner?.account, store: () => this.current()?.openWorkspaceNames() });
   private readonly prompts = new DevicePrompts({
     admission: () => this.suspension ?? (this.owner && this.ownerCurrent() ? this.generation : null),
     scope: chat => this.promptScope(chat),
@@ -532,6 +538,71 @@ export class RemoteHostsService {
     }
   }
 
+  /** The workspaces each computer last listed, and only their names: also past its limit, and before any connection. */
+  async savedWorkspaces(caller: RemoteHostsCaller): Promise<RemoteCallResult> {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const { generation } = this;
+    try {
+      const lists = await this.names.list(list => {
+        const host = this.current()?.paired().find(entry => entry.hostId === list.hostId);
+        if (!host || host.pairingAlias !== list.pairingId || this.localOnly) return null;
+        return { ...list, workspaces: list.workspaces.filter(row => mayList(host, row.repository.repositoryId)) };
+      });
+      const changed = this.refusal(caller);
+      if (changed || this.generation !== generation) return changed ?? refuse("host-changed");
+      return { ok: true, result: { hosts: lists.map(({ hostId, organizationId, savedAt, workspaces }) =>
+        ({ hostId, savedAt, workspaces, ...(organizationId !== undefined && { organizationId }) })) } };
+    } catch {
+      return refuse("unavailable");
+    }
+  }
+
+  /** What the window showed of a connected computer. Main keeps only what that computer listed on this connection. */
+  async saveWorkspaces(caller: RemoteHostsCaller, hostId: string, workspaces: readonly SavedWorkspace[]): Promise<RemoteCallResult> {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const session = this.sessions.get(hostId), controller = this.current(), { generation } = this;
+    if (!session || !controller) return refuse("not-connected");
+    try {
+      await this.names.save(hostId, workspaces, () => {
+        const host = controller.paired().find(entry => entry.hostId === hostId);
+        if (!host || this.generation !== generation || this.sessions.get(hostId) !== session) return;
+        const organizationId = this.organizations.get(hostId);
+        return {
+          pairingId: host.pairingAlias, enrolled: session.enrolled, ...(organizationId !== undefined && { organizationId }),
+          shows: ({ workspaceId, repository: { repositoryId } }) => controller.repositoryOf(hostId, workspaceId) === repositoryId && mayList(host, repositoryId),
+        };
+      });
+      return { ok: true };
+    } catch {
+      return refuse("unavailable");
+    }
+  }
+
+  /** Asks Zeros about computers that can't say themselves that they turned this person away. No answer changes nothing. */
+  private async dropUnlisted(): Promise<void> {
+    const { generation, owner } = this, controller = this.current(), { registrations } = this.deps;
+    if (!owner || !controller || !registrations?.unlisted || this.localOnly) return;
+    try {
+      const enrolled = (await controller.openWorkspaceNames()?.list(owner.account) ?? []).filter(list => list.enrolled && !this.sessions.has(list.hostId));
+      const hosts = controller.paired().filter(host => enrolled.some(list => list.hostId === host.hostId && list.pairingId === host.pairingAlias));
+      const gone = hosts.length ? await registrations.unlisted(hosts, { account: owner.account, session: owner.session }) : [];
+      for (const { hostId, pairingAlias } of hosts.filter(host => gone?.includes(host.hostId))) {
+        // Connected meanwhile, it answers for itself.
+        if (this.generation !== generation || this.sessions.has(hostId) || !controller.paired().some(host => host.pairingAlias === pairingAlias)) continue;
+        controller.clearHistory(hostId);
+        this.dropAll(hostId);
+      }
+    } catch { /* Asked again at the next wake or start. */ }
+  }
+
+  /** The window lets go of every workspace it knows there. */
+  private dropAll(hostId: string): void {
+    const opened = [...this.opened.keys()].filter(key => key.startsWith(`${hostId}/`)).map(key => key.slice(hostId.length + 1));
+    void this.accessMoved(hostId, { changed: [], removed: [...new Set([...opened, ...this.names.known(hostId)])] });
+  }
+
   private expired(hostId: string): boolean {
     const until = this.history.openUntil(hostId), controller = this.current();
     if (until !== undefined && until <= this.now()) return true;
@@ -557,13 +628,17 @@ export class RemoteHostsService {
   }
 
   private async learnOrganization(hostId: string, kind: "personal" | "organization"): Promise<void> {
-    if (kind === "personal") return void this.organizations.set(hostId, null);
+    if (kind === "personal") {
+      this.organizations.set(hostId, null);
+      return void this.names.organization(hostId, null).catch(() => {});
+    }
     const { owner, generation } = this, host = this.current()?.paired().find(entry => entry.hostId === hostId);
     if (!owner || !host || this.organizations.get(hostId)) return;
     this.organizations.delete(hostId);
     const organizationId = await this.deps.registrations?.organizationOf(host, { account: owner.account, session: owner.session }).catch(() => undefined);
     if (!organizationId || this.generation !== generation) return;
     this.organizations.set(hostId, organizationId);
+    void this.names.organization(hostId, organizationId).catch(() => {});
     this.publish();
   }
 
@@ -603,7 +678,7 @@ export class RemoteHostsService {
 
   private async checkHistory(hostId: string): Promise<void> {
     const caller = this.ownerCaller();
-    if (!caller || !this.history.savesFor(hostId)) return;
+    if (!caller || !this.history.opensFor(hostId)) return;
     try {
       // Also teaches the controller every workspace this device may see, so one it then doesn't know is lost.
       if ((await this.read(caller, hostId, "workspace.list", undefined, {})).ok)
@@ -707,6 +782,7 @@ export class RemoteHostsService {
     this.owner = { contents: caller.contents, document: caller.document, account: identity.account, session: identity.session };
     this.localOnly = localOnly;
     this.history.start();
+    this.names.start();
   }
 
   /**
@@ -776,6 +852,7 @@ export class RemoteHostsService {
   /** From the first try, for every computer the person left connected: when they are admitted, and when this Mac wakes or has its network back. */
   reconnect(): void {
     for (const session of this.sessions.values()) void session.prove();
+    void this.dropUnlisted();
     for (const { hostId } of this.current()?.paired() ?? []) this.comeBack(hostId, 0);
   }
 
@@ -817,6 +894,7 @@ export class RemoteHostsService {
             this.line.shift()?.();
           }
         }
+        void this.dropUnlisted();
       }
     };
     void run().catch(() => undefined);
@@ -1082,7 +1160,7 @@ export class RemoteHostsService {
           ...(host.grant.expiresAt === undefined ? {} : { expiresAt: host.grant.expiresAt }),
         },
         pairing: pairingRevision(host),
-        ...(this.history.savesFor(host.hostId) && { savesHistory: true as const }),
+        ...((connected ? this.history.savesFor(host.hostId) : this.history.opensFor(host.hostId)) && { savesHistory: true as const }),
         ...(this.history.prohibits(host.hostId) && { historyProhibited: true as const }),
         ...(this.organizations.has(host.hostId) && { organizationId: this.organizations.get(host.hostId)! }),
         ...(this.expired(host.hostId) && { expired: true as const }),
@@ -1310,8 +1388,7 @@ export class RemoteHostsService {
     const { state, cause } = reading;
     if (cause === "directory-expired") this.setOverdue(hostId, true);
     if (state !== "access-revoked" && cause !== "not-a-member") return;
-    const removed = [...this.opened.keys()].filter(key => key.startsWith(`${hostId}/`)).map(key => key.slice(hostId.length + 1));
-    void this.accessMoved(hostId, { changed: [], removed });
+    this.dropAll(hostId);
   }
 
   private noteShown(hostId: string, workspaceId: string, accessRevision: string): void {
@@ -1347,6 +1424,7 @@ export class RemoteHostsService {
       this.opened.delete(`${hostId}/${workspaceId}`);
       this.shown.delete(`${hostId}/${workspaceId}`);
     }
+    void this.names.remove(hostId, removed);
     this.deps.notices?.lost(hostId, removed);
     const { generation } = this;
     // The window is told nothing while the owner's role is read again, and must still hear this.

@@ -25,7 +25,6 @@ function fixture() {
   const cache = createWorkspaceStorage(dir, fixtureSealing(), () => clock.now).cache;
   const history = new SavedHistory({ account: () => scope.accountId!, cache: () => cache, now: () => clock.now });
   history.start();
-  expect(history.keep(true)).toBe(true);
   history.connecting(scope.hostId);
   const read = () => history.read(scope, () => true, false, async () => ({ ok: false }));
   return { cache, clock, history, read };
@@ -61,6 +60,26 @@ it("forgets an organization's rules once the computer belongs to nobody", () => 
   expect([history.prohibits(scope.hostId), history.openUntil(scope.hostId)]).toEqual([true, 1_001_000]);
   history.unenrolled(scope.hostId);
   expect([history.savesFor(scope.hostId), history.openUntil(scope.hostId)]).toEqual([true, undefined]);
+});
+
+it("saves nothing of a computer before it said whose it is, and still opens what it saved", async () => {
+  const { history, cache, read } = fixture();
+  expect(await history.save(scope, page)).toBe(false);
+  await cache.store(scope, page);
+  expect([history.savesFor(scope.hostId), history.opensFor(scope.hostId)]).toEqual([false, true]);
+  expect(await read()).toEqual(page);
+});
+
+it("deletes the chats of a person's own computer at once when an organization takes it over, whatever its rule", async () => {
+  const { history, cache } = fixture();
+  history.access(scope.hostId, frame("personal"));
+  await history.save(scope, page);
+  history.access(scope.hostId, frame("organization"));
+  expect(await cache.saved({ accountId: scope.accountId })).toEqual([]);
+  // Not seen before in this launch, the page itself says that it had no limit.
+  await cache.store(scope, page);
+  await cache.renew(scope, 9_000_000);
+  expect(await cache.saved({ accountId: scope.accountId })).toEqual([]);
 });
 
 it("opens and saves nothing while what had to go is still there, and removes it at the next try", async () => {

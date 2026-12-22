@@ -15,13 +15,13 @@ type Chat = { hostId: string; workspaceId: string; chatId: string };
 const LOST = new Set(["unknown-workspace", "invalid-request", "repository-not-granted", "capability-not-granted", "binding-changed"]);
 
 /**
- * The chats this device keeps to read without a connection. Off until the
- * person turns it on. Every way of losing access removes the pages, and an
+ * The chats this device keeps to read without a connection, unless the person
+ * turned that off. Every way of losing access removes the pages, and an
  * organization's computer says how long they still open, or forbids them.
  */
 export class SavedHistory {
   private on = false;
-  private readonly hosts = new Map<string, { prohibited: boolean; openUntil?: number }>();
+  private readonly hosts = new Map<string, { prohibited: boolean; openUntil?: number; /** Whose it is, once it said so itself. */ kind?: "own" | "organization" }>();
   /** What had to go but couldn't be removed. Nothing is read or saved before it is. */
   private owed: { owner: HistoryOwner; except?: readonly RemoteScope[] }[] = [];
   /** Pages the host has confirmed since it connected, by their scope's key. */
@@ -79,8 +79,14 @@ export class SavedHistory {
     return this.hosts.get(hostId)?.openUntil;
   }
 
-  savesFor(hostId: string): boolean {
+  /** What was kept of it may open. */
+  opensFor(hostId: string): boolean {
     return this.on && !this.prohibits(hostId);
+  }
+
+  /** Not before the computer said whose it is. */
+  savesFor(hostId: string): boolean {
+    return this.opensFor(hostId) && this.hosts.get(hostId)?.kind !== undefined;
   }
 
   /** Before the host says anything on a new connection. */
@@ -90,7 +96,7 @@ export class SavedHistory {
 
   /** It answered as a computer nobody enrolled: what an organization said before no longer counts. */
   unenrolled(hostId: string): void {
-    this.hosts.delete(hostId);
+    this.hosts.set(hostId, { prohibited: false, kind: "own" });
   }
 
   access(hostId: string, { machine, expiresInMs, changed, removed }: RemoteAccessFrame): void {
@@ -98,22 +104,22 @@ export class SavedHistory {
     const openUntil = organization && expiresInMs !== null ? this.deps.now() + expiresInMs : undefined;
     const before = this.hosts.get(hostId);
     const prohibited = machine?.offlineHistory === "prohibited";
-    this.hosts.set(hostId, { prohibited, ...(openUntil !== undefined && { openUntil }) });
+    this.hosts.set(hostId, { prohibited, kind: organization ? "organization" : "own", ...(openUntil !== undefined && { openUntil }) });
     const accountId = this.deps.account();
     if (accountId === undefined) return;
-    if (prohibited) this.drop({ accountId, hostId });
+    if (prohibited || (organization && before?.kind === "own")) this.drop({ accountId, hostId });
     else {
       for (const workspaceId of removed) this.drop({ accountId, hostId, workspaceId });
       // Also named when only its title moved.
       for (const { workspaceId, accessRevision } of changed) this.drop({ accountId, hostId, workspaceId }, [...this.confirmed.get(hostId)?.values() ?? []]
         .filter(scope => scope.workspaceId === workspaceId && scope.accessRevision === accessRevision));
     }
-    if (this.savesFor(hostId) && before && before.openUntil !== openUntil) void this.renew(hostId);
+    if (this.opensFor(hostId) && before && before.openUntil !== openUntil) void this.renew(hostId);
   }
 
   async save(scope: RemoteScope, page: SavedPage, names?: SavedNames): Promise<boolean> {
     const cache = this.usable(scope.hostId);
-    if (!cache) return false;
+    if (!cache || !this.savesFor(scope.hostId)) return false;
     const { openUntil } = this.hosts.get(scope.hostId) ?? {};
     await cache.store(scope, page, { openUntil, names });
     this.confirmed.get(scope.hostId)?.set(workspaceScopeKey(scope), scope);
@@ -153,7 +159,7 @@ export class SavedHistory {
     if (accountId === undefined || !cache) return [];
     const chats: { scope: RemoteScope; names: SavedNames; savedAt: number }[] = [];
     for (const { scope, names, savedAt, openUntil } of await cache.named({ accountId })) {
-      if (scope.placement !== "remote" || !this.savesFor(scope.hostId) || !fits(scope)) continue;
+      if (scope.placement !== "remote" || !this.opensFor(scope.hostId) || !fits(scope)) continue;
       // After a restart the computer's own word on this is only in what was saved.
       if (openUntil !== undefined && !this.hosts.has(scope.hostId)) this.hosts.set(scope.hostId, { prohibited: false, openUntil });
       chats.push({ scope, names, savedAt });
@@ -191,7 +197,7 @@ export class SavedHistory {
   }
 
   private usable(hostId: string): StoredHistoryCache | undefined {
-    return this.savesFor(hostId) && this.settled() ? this.deps.cache() : undefined;
+    return this.opensFor(hostId) && this.settled() ? this.deps.cache() : undefined;
   }
 
   private drop(owner: HistoryOwner, except?: readonly RemoteScope[]): void {

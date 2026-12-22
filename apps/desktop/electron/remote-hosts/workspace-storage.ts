@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync, renameSync, unlinkSync, utimesSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import {
   WorkspaceReplySchema, WorkspaceRequestSchema, WorkspaceScopeSchema, workspaceScopeKey,
@@ -16,9 +17,13 @@ const HISTORY_LIMIT = 32;
 const HISTORY_BYTES = 8 * 1024 * 1024;
 const HISTORY_AGE_MS = 30 * 24 * 60 * 60_000;
 const queueName = /^workspace-queue-([a-f0-9]{64})\.sealed$/;
-/** Present while the person keeps chats on this device. Without it nothing is saved or opened. */
-const HISTORY_KEPT = "workspace-saved-history";
+/** Present once the person turned saving off. Then nothing is saved or opened. */
+const HISTORY_OFF = "workspace-history-off";
 const HISTORY = "workspace-saved-history-";
+const NAMES = "workspace-names-";
+const namesName = /^workspace-names-(?:[a-f0-9]{12}-){2}[a-f0-9]{32}\.sealed$/;
+/** The most workspaces kept of one computer. */
+export const SAVED_WORKSPACE_LIMIT = 200;
 const historyName = /^workspace-saved-history-(?:[a-f0-9]{12}-){4}[a-f0-9]{32}\.sealed$/;
 /** Room kept in a full queue, so its first prompt can still be marked sent. */
 const STATE_ROOM = 256;
@@ -104,6 +109,26 @@ const saved = z.strictObject({
   names: SavedNamesSchema.extend({ organizationId: name.nullable().optional() }).optional(),
 });
 
+const label = z.string().max(512);
+/** What the sidebar needs to list a workspace, `name` as it showed it. Nothing said in it, no chat title and no path. */
+export const SavedWorkspaceSchema = z.strictObject({
+  workspaceId: z.uuid(), name: label, repository: z.strictObject({ repositoryId: label.min(1), name: label }),
+  /** `owner/name`, where the computer's owner named it. */
+  github: label.nullable(),
+  /** The last work there. 0 for none. */
+  updatedAt: z.number().nonnegative(),
+});
+export type SavedWorkspace = z.infer<typeof SavedWorkspaceSchema>;
+const savedWorkspaces = z.strictObject({
+  accountId: z.string(), hostId: z.string(), pairingId: z.string(), organizationId: name.nullable().optional(),
+  /** Zeros listed the computer for this account. */
+  enrolled: z.boolean(), savedAt: time, workspaces: z.array(SavedWorkspaceSchema).max(SAVED_WORKSPACE_LIMIT),
+});
+/** The workspaces one paired computer last confirmed. */
+export type SavedWorkspaces = z.infer<typeof savedWorkspaces>;
+export type WorkspaceNames = Omit<SavedWorkspaces, "accountId" | "hostId" | "savedAt">;
+type HostOwner = { accountId: string; hostId: string };
+
 async function protect<T>(operation: () => Promise<T>): Promise<T> {
   try { return await operation(); }
   // Neither schema errors nor sealing errors may echo content.
@@ -156,17 +181,21 @@ async function serialize<T>(file: string, operation: () => Promise<T>) {
   }
 }
 
-/** Leads a saved page's file name with its owners, so clearing them needs neither the keychain nor an index. */
-function historyPrefix(root: string, owner: HistoryOwner): string {
-  const { accountId, hostId, workspaceId, chatId } = { workspaceId: undefined, chatId: undefined, ...owner };
-  let prefix = HISTORY;
-  const parts = ["zeros.workspace.v1", root, "history"] as (string | null)[];
-  for (const part of [accountId, hostId, workspaceId, chatId]) {
+/** Leads a file's name with its owners, so clearing them needs neither the keychain nor an index. */
+function ownedPrefix(root: string, start: string, kind: "history" | "names", owners: readonly (string | null | undefined)[]): string {
+  let prefix = start;
+  const parts = ["zeros.workspace.v1", root, kind] as (string | null)[];
+  for (const part of owners) {
     if (part === undefined) break;
     parts.push(part);
     prefix += createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 12) + "-";
   }
   return prefix;
+}
+
+function historyPrefix(root: string, owner: HistoryOwner): string {
+  const { accountId, hostId, workspaceId, chatId } = { workspaceId: undefined, chatId: undefined, ...owner };
+  return ownedPrefix(root, HISTORY, "history", [accountId, hostId, workspaceId, chatId]);
 }
 
 /** The place that keeps a scope's workspace: a computer, a Cloud owner or this app's profile. */
@@ -184,12 +213,21 @@ export interface StoredHistoryCache extends DeviceHistoryCache {
   usage(owner: HistoryOwner): { count: number; bytes: number };
   read(scope: WorkspaceScope): Promise<SavedPage | null>;
   store(scope: WorkspaceScope, page: SavedPage, options?: { openUntil?: number; names?: SavedNames }): Promise<void>;
-  /** The host still allows a page already saved. */
+  /** The host still allows a page already saved. One from before the computer had a limit was its owner's alone, and goes. */
   renew(scope: WorkspaceScope, openUntil: number | undefined): Promise<void>;
   /** What is saved for an owner, also what no longer opens. One that can't be read is left out. */
   saved(owner: HistoryOwner): Promise<readonly WorkspaceScope[]>;
   /** Those that open now and have names. */
   named(owner: HistoryOwner): Promise<readonly { scope: WorkspaceScope; names: SavedNames; savedAt: number; openUntil?: number }[]>;
+}
+
+/** Independent of {@link StoredHistoryCache}: kept whether or not chats are. */
+export interface StoredWorkspaceNames {
+  /** One that can't be read is left out. */
+  list(accountId: string): Promise<SavedWorkspaces[]>;
+  /** Writes only what differs. `change` gets null where nothing readable is kept, and keeps what is there by returning undefined. A `clear` meanwhile wins. */
+  update(owner: HostOwner, change: (before: SavedWorkspaces | null) => WorkspaceNames | undefined): Promise<void>;
+  clear(owner: HostOwner): void;
 }
 
 type StoredPrompt = DevicePrompt & { receiptHeld?: true };
@@ -214,6 +252,9 @@ export interface StoredPromptQueue extends DevicePromptQueue {
 export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, now: () => number = Date.now): {
   queue: StoredPromptQueue;
   cache: StoredHistoryCache;
+  names: StoredWorkspaceNames;
+  /** This account may use the computer no more. */
+  forgetHost(owner: HostOwner): void;
 } {
   const root = realpathSync(ensurePrivateDirectory(dir));
   const initial = lstatSync(root, { bigint: true });
@@ -228,23 +269,14 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       .parse(JSON.parse(plainText));
     return { data: envelope.data, shouldReEncrypt };
   }
-  function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed") {
-    const scopeKey = workspaceScopeKey(scope);
-    if (kind !== "history" && scope.placement !== "remote") throw unavailable();
-    const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
-    const key = keyOf(kind, owner);
-    const { accountId, workspaceId, chatId } = scope;
-    const name = kind === "history"
-      ? historyPrefix(root, { accountId, hostId: placeOf(scope), workspaceId, chatId }) + key.slice(0, 32) : `workspace-${kind}-${key}`;
-    const file = path.join(root, `${name}.sealed`);
-    function verify() {
-      const stat = lstatSync(root, { bigint: true });
-      if (stat.dev !== initial.dev || stat.ino !== initial.ino || stat.uid !== initial.uid ||
-          (stat.mode & 0o077n) !== 0n ||
-          realpathSync(dir) !== root || workspaceScopeKey(scope) !== scopeKey) throw unavailable();
-    }
-    verify();
-    async function encode(data: unknown, room = 0) {
+  function verifyRoot() {
+    const stat = lstatSync(root, { bigint: true });
+    if (stat.dev !== initial.dev || stat.ino !== initial.ino || stat.uid !== initial.uid ||
+        (stat.mode & 0o077n) !== 0n || realpathSync(dir) !== root) throw unavailable();
+  }
+  const sealed = (key: string) => ({
+    decode: (value: string) => decode(key, value),
+    async encode(data: unknown, room = 0) {
       if (!await sealing.available()) throw new WorkspaceStorageError("locked");
       const text = JSON.stringify({ version: 1, key, data });
       const limit = CONTROLLER_FILE_LIMIT - room;
@@ -255,8 +287,23 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       if (!value || (await sealing.unseal(encrypted)).plainText !== text)
         throw unavailable();
       return value;
-    }
-    return { file, verify, encode, decode: (value: string) => decode(key, value) };
+    },
+  });
+  function record(scope: WorkspaceScope, kind: "queue" | "history" | "failed") {
+    const scopeKey = workspaceScopeKey(scope);
+    if (kind !== "history" && scope.placement !== "remote") throw unavailable();
+    const owner = kind === "history" || scope.placement !== "remote" ? scopeKey : promptQueueKey(scope);
+    const key = keyOf(kind, owner);
+    const { accountId, workspaceId, chatId } = scope;
+    const name = kind === "history"
+      ? historyPrefix(root, { accountId, hostId: placeOf(scope), workspaceId, chatId }) + key.slice(0, 32) : `workspace-${kind}-${key}`;
+    const file = path.join(root, `${name}.sealed`);
+    const verify = () => {
+      if (workspaceScopeKey(scope) !== scopeKey) throw unavailable();
+      verifyRoot();
+    };
+    verify();
+    return { file, verify, ...sealed(key) };
   }
 
   async function editList<T, R>(
@@ -440,8 +487,8 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
 
   // Only explicitly stored history is cached. Purge needs no Keychain and
   // invalidates even a first write still waiting for encryption.
-  const marker = path.join(root, HISTORY_KEPT);
-  const kept = () => readPrivateFile(marker) !== null;
+  const marker = path.join(root, HISTORY_OFF);
+  const kept = () => readPrivateFile(marker) === null;
   const removeAll = (prefix: string, except: readonly string[] = []) => {
     for (const name of readdirSync(root)) if (name.startsWith(prefix) && !except.includes(path.join(root, name))) remove(path.join(root, name));
   };
@@ -463,11 +510,26 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
     }
     return rows;
   }
+  /** Removing the ticket cancels a write still waiting for encryption. */
+  async function writeUnlessCleared(file: string, encode: () => Promise<string | undefined>, write: (value: string | undefined) => void) {
+    const ticket = file + ".pending", nonce = randomUUID();
+    changeHistory(() => replace(ticket, nonce));
+    let value: string | undefined;
+    try { value = await encode(); }
+    finally {
+      verifyRoot();
+      changeHistory(() => {
+        if (readPrivateFile(ticket) !== nonce) return;
+        remove(ticket);
+        write(value);
+      });
+    }
+  }
   const cache: StoredHistoryCache = {
     kept,
     keep: on => changeHistory(() => {
-      if (on) return replace(marker, "kept");
-      remove(marker);
+      if (on) return remove(marker);
+      replace(marker, "off");
       removeAll(HISTORY);
     }),
     tidy: () => changeHistory(() => kept() ? trim() : removeAll(HISTORY)),
@@ -503,6 +565,7 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       if (value === null) return;
       const { openUntil: before, ...held } = saved.parse((await entry.decode(value)).data);
       if (before === openUntil) return;
+      if (before === undefined) return changeHistory(() => remove(entry.file));
       const renewed = await entry.encode({ ...held, openUntil });
       entry.verify();
       changeHistory(() => { if (readPrivateFile(entry.file) === value) save(entry.file, renewed, held.savedAt); });
@@ -512,23 +575,13 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       const savedAt = now();
       const data = saved.parse({ scope, page: input, shown, savedAt, openUntil, names });
       const entry = record(scope, "history");
-      const ticket = entry.file + ".pending";
-      const nonce = randomUUID();
-      changeHistory(() => replace(ticket, nonce));
-      let value: string | undefined;
-      try { value = await entry.encode(data); }
-      finally {
+      await writeUnlessCleared(entry.file, () => entry.encode(data), value => {
         entry.verify();
-        changeHistory(() => {
-          if (readPrivateFile(ticket) !== nonce) return;
-          remove(ticket);
-          if (value && kept()) {
-            readPrivateFile(entry.file);
-            save(entry.file, value, savedAt);
-            trim(entry.file);
-          }
-        });
-      }
+        if (!value || !kept()) return;
+        readPrivateFile(entry.file);
+        save(entry.file, value, savedAt);
+        trim(entry.file);
+      });
     }),
     purge: scope => protect(async () => {
       const { file } = record(scope, "history");
@@ -540,5 +593,52 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
       });
     }),
   };
-  return { queue, cache };
+  const namesPrefix = (accountId: string, hostId?: string) => ownedPrefix(root, NAMES, "names", [accountId, hostId]);
+  const namesFile = ({ accountId, hostId }: HostOwner) => {
+    const key = keyOf("names", JSON.stringify([accountId, hostId]));
+    return { file: path.join(root, `${namesPrefix(accountId, hostId)}${key.slice(0, 32)}.sealed`), ...sealed(key) };
+  };
+  async function readNames(owner: HostOwner) {
+    const { file, decode } = namesFile(owner), value = readPrivateFile(file);
+    if (value === null) return null;
+    const { data, shouldReEncrypt } = await decode(value), list = savedWorkspaces.parse(data);
+    if (list.accountId !== owner.accountId || list.hostId !== owner.hostId) throw unavailable();
+    return { list, shouldReEncrypt };
+  }
+  const readable = <T>(read: Promise<T>) => read.catch(error => {
+    if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;
+    return null;
+  });
+  const names: StoredWorkspaceNames = {
+    list: accountId => protect(async () => {
+      verifyRoot();
+      const prefix = namesPrefix(accountId), lists: SavedWorkspaces[] = [];
+      for (const name of readdirSync(root)) {
+        if (!name.startsWith(prefix) || !namesName.test(name)) continue;
+        const list = await readable((async () => {
+          const value = readPrivateFile(path.join(root, name));
+          return value === null ? null : savedWorkspaces.parse((await decode(null, value)).data);
+        })());
+        if (list?.accountId === accountId && namesFile(list).file === path.join(root, name)) lists.push(list);
+      }
+      return lists;
+    }),
+    update: (owner, change) => protect(() => {
+      const { file, encode } = namesFile(owner);
+      return serialize(file, () => writeUnlessCleared(file, async () => {
+        verifyRoot();
+        const before = await readable(readNames(owner)), next = change(before?.list ?? null);
+        if (!next) return;
+        const { savedAt: _at, accountId: _account, hostId: _host, ...held } = before?.list ?? {};
+        if (before && !before.shouldReEncrypt && isDeepStrictEqual(savedWorkspaces.partial().parse(held), savedWorkspaces.partial().parse(next))) return;
+        return encode(savedWorkspaces.parse({ ...next, ...owner, savedAt: now() }));
+      }, value => { if (value) replace(file, value); }));
+    }),
+    clear: ({ accountId, hostId }) => changeHistory(() => removeAll(namesPrefix(accountId, hostId))),
+  };
+  const forgetHost = ({ accountId, hostId }: HostOwner) => {
+    names.clear({ accountId, hostId });
+    cache.clear({ accountId, hostId });
+  };
+  return { queue, cache, names, forgetHost };
 }

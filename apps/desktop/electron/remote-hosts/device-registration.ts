@@ -1,4 +1,4 @@
-import { RemoteMachineListSchema } from "@zeros/protocol/remote-machines";
+import { RemoteMachineListSchema, type RemoteMachine } from "@zeros/protocol/remote-machines";
 import type { PairedHost } from "./paired-hosts";
 import type { RemoteHostsIdentity } from "./service";
 
@@ -82,6 +82,12 @@ export class DeviceRegistrations {
     return (await this.machineOf(host, owner))?.organizationId ?? undefined;
   }
 
+  /** Those Zeros no longer lists for this person. Undefined: it gave no answer. */
+  async unlisted(hosts: readonly RegisteredHost[], owner: RemoteHostsIdentity): Promise<string[] | undefined> {
+    const machines = await this.machines(owner);
+    return machines && hosts.filter(host => !machines.some(row => same(row, host))).map(host => host.hostId);
+  }
+
   /** Signed out, another account, or the feature is off. */
   stop(): void {
     for (const run of this.runs.values()) run.stop.abort();
@@ -114,11 +120,12 @@ export class DeviceRegistrations {
   }
 
   private async machineOf(host: RegisteredHost, owner: RemoteHostsIdentity) {
+    return (await this.machines(owner))?.find(row => same(row, host));
+  }
+
+  private async machines(owner: RemoteHostsIdentity) {
     const reply = await this.ask(owner, "GET", ROOT);
-    if (reply.status !== 200) return undefined;
-    // The key the person checked when they paired, not only an id anyone could enroll under.
-    return RemoteMachineListSchema.parse(reply.data).machines.find(row =>
-      row.hostId === host.hostId && row.profileId === host.profileId && row.hostKey === host.hostKey);
+    return reply.status === 200 ? RemoteMachineListSchema.parse(reply.data).machines : undefined;
   }
 
   /** Never as anyone but `owner`: main's session can change while a request waits for its token. */
@@ -134,6 +141,9 @@ export class DeviceRegistrations {
     return now?.account === owner.account && now.session === owner.session;
   }
 }
+
+/** The key the person checked when they paired, not only an id anyone could enroll under. */
+const same = (row: RemoteMachine, host: RegisteredHost) => row.hostId === host.hostId && row.profileId === host.profileId && row.hostKey === host.hostKey;
 
 const keyOf = (owner: RemoteHostsIdentity, host: RegisteredHost) => JSON.stringify([owner.account, owner.session, host.hostId, host.controllerKey]);
 
