@@ -43,11 +43,12 @@ export class MacAccess {
 
   get active() { return !!this.running && !this.running.abort.signal.aborted; }
 
-  private request(path: string, body: unknown): Promise<Receipt> {
-    return this.active ? this.ask(path, body) : Promise.reject(new Error("No signed-in desktop"));
+  private request(account: string, path: string, body: unknown): Promise<Receipt> {
+    return this.active ? this.ask(account, path, body) : Promise.reject(new Error("No signed-in desktop"));
   }
 
-  private ask(path: string, body: unknown): Promise<Receipt> {
+  /** Names whose Mac it is for: somebody else may have signed in meanwhile. */
+  private ask(account: string, path: string, body: unknown): Promise<Receipt> {
     if (!this.write) return Promise.reject(new Error("No signed-in desktop"));
     const write = this.write, id = randomUUID();
     return new Promise<Receipt>((resolve, reject) => {
@@ -60,7 +61,7 @@ export class MacAccess {
         this.requests.delete(id);
         resolve(reply);
       });
-      try { write(JSON.stringify({ type: "engine.macRequest", id, path, body }) + "\n"); }
+      try { write(JSON.stringify({ type: "engine.macRequest", id, account, path, body }) + "\n"); }
       catch { this.requests.get(id)?.({ status: 503, data: null }); }
     });
   }
@@ -106,7 +107,7 @@ export class MacAccess {
     const serving = Promise.resolve().then(() => this.start({
       ...this.profile, signal: abort.signal, accountId: config.account, base: config.base, origin: config.origin,
       projects: () => config.selection === "all" ? "all" : new Set(config.selection),
-      request: (path, body) => this.request(path, body),
+      request: (path, body) => this.request(config.account, path, body),
     }));
     const own = this.running = { config, abort, serving };
     const ended = (since?: number) => {
@@ -151,7 +152,7 @@ export class MacAccess {
     const abort = new AbortController(), signal = AbortSignal.any([abort.signal, AbortSignal.timeout(RELEASE_MS)]);
     const ended = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
     const own = this.releasing = { abort, done: this.release({
-      ...this.profile, accountId, signal, request: (path, body) => Promise.race([this.ask(path, body), ended]),
+      ...this.profile, accountId, signal, request: (path, body) => Promise.race([this.ask(accountId, path, body), ended]),
     }).catch(() => undefined).finally(() => { if (this.releasing === own) this.releasing = undefined; }) };
     ended.catch(() => undefined);
   }

@@ -137,22 +137,27 @@ it("only stops serving when the account signs out", async () => {
 
 it("accepts only personal enrollment and Relay room requests over the current private engine channel", async () => {
   const { MacControl } = await import("../mac-control");
+  const account = randomUUID();
   const sent: Array<Record<string, unknown>> = [];
   const request = vi.fn(async () => ({ status: 200, data: {} }));
   let authorized = true;
   const outcome = vi.fn();
   const control = new MacControl({ request, outcome, current: () => authorized,
     send: data => { sent.push(data); return true; },
-    account: randomUUID(), origin: "https://zeros-relay-staging.example.workers.dev", base: "https://example.test" });
+    account, origin: "https://zeros-relay-staging.example.workers.dev", base: "https://example.test" });
   const opening = control.apply("all");
   const id = sent[0]?.id;
-  const ask = (path: string, body: unknown) => control.accept({ type: "engine.macRequest", id: randomUUID(), path, body });
+  const ask = (path: string, body: unknown, owner = account) => control.accept({ type: "engine.macRequest", id: randomUUID(), account: owner, path, body });
   const root = "/v1/remote-hosts/machines";
   await ask(root, { organizationId: randomUUID() });
   await ask(root + "/" + randomUUID() + "/devices", {});
   await ask("/v1/remote-hosts/github-access", {});
   expect(request).not.toHaveBeenCalled();
   const room = { roomId: Buffer.alloc(16).toString("base64url"), roomKey: Buffer.alloc(32).toString("base64url") };
+  // An engine that still serves somebody else gets nothing for them from this sign-in.
+  await ask("/v1/remote-hosts/relay/reserve", room, randomUUID());
+  expect(request).not.toHaveBeenCalled();
+  expect(sent.at(-1)).toMatchObject({ type: "host.macAnswer", result: { status: 403, data: null } });
   await ask("/v1/remote-hosts/relay/reserve", room);
   expect(request).toHaveBeenCalledOnce();
   await control.accept({ type: "engine.macAccess", id, ok: true, projects: [] });

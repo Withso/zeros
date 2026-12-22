@@ -13,13 +13,13 @@ const reply = z.strictObject({
 const outcome = z.strictObject({
   type: z.literal("engine.macOutcome"), id: z.uuid(), refused: z.enum(Object.keys(MAC_REFUSALS) as MacRefusal[]).nullable(),
 });
-const id = z.uuid();
+const id = z.uuid(), account = z.uuid();
 const room = z.strictObject({ roomId: encoded(16), roomKey: encoded(32) });
 const request = z.discriminatedUnion("path", [
-  z.strictObject({ id, path: z.literal("/v1/remote-hosts/machines"), body: RemoteMachineEnrollSchema.extend({ organizationId: z.null() }) }),
-  z.strictObject({ id, path: z.literal("/v1/remote-hosts/relay/reserve"), body: room }),
-  z.strictObject({ id, path: z.literal("/v1/remote-hosts/relay/ticket"), body: room.extend({ slot: encoded(16), issuedAt: z.int().positive() }) }),
-  z.strictObject({ id, path: z.literal("/v1/remote-hosts/relay/remove"), body: z.strictObject({ roomId: encoded(16), slot: encoded(16) }) }),
+  z.strictObject({ id, account, path: z.literal("/v1/remote-hosts/machines"), body: RemoteMachineEnrollSchema.extend({ organizationId: z.null() }) }),
+  z.strictObject({ id, account, path: z.literal("/v1/remote-hosts/relay/reserve"), body: room }),
+  z.strictObject({ id, account, path: z.literal("/v1/remote-hosts/relay/ticket"), body: room.extend({ slot: encoded(16), issuedAt: z.int().positive() }) }),
+  z.strictObject({ id, account, path: z.literal("/v1/remote-hosts/relay/remove"), body: z.strictObject({ roomId: encoded(16), slot: encoded(16) }) }),
 ]);
 
 const RELEASE_MS = 15_000;
@@ -75,11 +75,14 @@ export class MacControl {
     const { type: _, ...fields } = message;
     const parsed = request.safeParse(fields);
     if (!parsed.success) return;
-    const { path, id, body } = parsed.data;
+    const { path, id, account, body } = parsed.data;
+    const respond = (status: number, data: unknown) => this.deps.send({ type: "host.macAnswer", id, result: { status, data } });
+    // Whoever signed in here since can't answer for this Mac's owner: Relay would call the room unknown.
+    if (account !== this.deps.account) return void respond(403, null);
     const allowed = () => this.deps.current() && (this.active || (path === "/v1/remote-hosts/relay/remove" && Date.now() < this.releasable));
     if (!allowed()) return;
     const answer = await this.deps.request("POST", path, body).catch(() => null);
     if (!allowed()) return;
-    this.deps.send({ type: "host.macAnswer", id, result: { status: answer?.status ?? 503, data: answer?.data ?? null } });
+    respond(answer?.status ?? 503, answer?.data ?? null);
   }
 }

@@ -124,15 +124,23 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   let runtime = engine();
   onTestFinished(() => runtime.stop());
   const write = (line: string) => { void control.accept(JSON.parse(line)); };
-  const control = new MacControl({
-    account: owner.id, origin: STAGING, base: BASE, current: () => state.signedIn,
-    request: (_method, path, body) => request(path, body as never) as never,
-    send: message => { void runtime.accept(message, write); return true; },
-    outcome: refused => { outcomes.push(refused); access.settled(refused); },
-  });
-  const access = new DesktopMacAccess({ apply: selection => control.apply(selection), login: () => {}, remember: () => {} });
+  let control!: MacControl, access!: DesktopMacAccess;
+  /** Main's side for whoever is signed in. What an engine asks reaches the newest one. */
+  const signIn = (who: ReturnType<typeof person>, saved: "all" | null) => {
+    const own: MacControl = control = new MacControl({
+      account: who.id, origin: STAGING, base: BASE, current: () => state.signedIn && control === own,
+      request: async (_method, path, body) => (who === owner ? request(path, body as never)
+        : { status: 200, data: who.sign(path, body as never) }) as never,
+      send: message => { void runtime.accept(message, write); return true; },
+      outcome: refused => { outcomes.push(refused); access.settled(refused); },
+    });
+    access = new DesktopMacAccess({ apply: selection => own.apply(selection), login: () => {}, remember: () => {} });
+    return access.restore(saved);
+  };
+  void signIn(owner, null);
   return {
     asked, outcomes, workers, state,
+    signIn,
     off: () => access.disable(),
     /** The switch and the answer to the question it asks, up to what the toast would say. */
     async on() { await access.enable(async () => true); return access.outcome(); },
@@ -332,6 +340,18 @@ it("keeps its room when the app quits or its person signs out", { timeout: 60_00
   await m.off();
   await m.quit();
   expect(m.room()).toMatchObject({ registered: true });
+  expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
+});
+
+it("ends for somebody else who signs in here, and is back with its room for its own person", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner);
+  expect(await m.on()).toBeNull();
+  await m.signIn(person(relay), null);
+  expect([m.workers.size, runningMacHosts()]).toEqual([0, []]);
+  // Readable once the engine is done with it.
+  await vi.waitFor(() => expect(m.room()).toMatchObject({ registered: true }), { timeout: 15_000 });
+  await m.signIn(owner, "all");
+  await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
   expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
 });
 
