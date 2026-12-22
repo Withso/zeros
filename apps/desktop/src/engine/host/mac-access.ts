@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { OtherAccountError } from "../../../shared/mac-access";
 import { z } from "zod";
 import { listProjects } from "../db/projects";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
@@ -75,6 +76,7 @@ export class MacAccess {
     this.last = config;
     const existing = this.running;
     if (existing) {
+      if (config.account !== existing.config.account) throw new OtherAccountError();
       if (!sameProfile(config, existing.config)) throw new Error("Another profile is serving");
       this.write = write;
       existing.config.selection = config.selection;
@@ -191,8 +193,8 @@ export class MacAccess {
       write(JSON.stringify({ type: "engine.macAccess", id, ok: true, projects }) + "\n");
       if (!config && last) this.giveBack(last.account);
       void session?.outcome.then(refused => write(JSON.stringify({ type: "engine.macOutcome", id, refused }) + "\n")).catch(() => {});
-    } catch {
-      write(JSON.stringify({ type: "engine.macAccess", id, ok: false }) + "\n");
+    } catch (error) {
+      write(JSON.stringify({ type: "engine.macAccess", id, ok: false, ...(error instanceof OtherAccountError && { otherAccount: true }) }) + "\n");
     }
   }
 }

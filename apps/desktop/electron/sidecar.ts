@@ -122,10 +122,13 @@ const state: SidecarStateShape = {
 };
 let mcpControlClient: McpControlClient | null = null;
 let macControl: ((message: unknown) => void) | undefined;
+let macAttached: (() => void) | undefined;
 
-export function attachMacControl(receive: (message: unknown) => void) {
+/** `attached` runs for each engine this app attaches to, which knows nothing of the one before. */
+export function attachMacControl(receive: (message: unknown) => void, attached: () => void) {
   if (!installedProfile) throw new Error("No installed app profile");
   macControl = receive;
+  macAttached = attached;
   return (message: Record<string, unknown>) => {
     const child = state.child;
     if (macControl !== receive || !child?.stdin?.writable || child.killed || state.shuttingDown ||
@@ -1457,6 +1460,7 @@ async function doSpawnEngine(
           if (manifest && typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 && !attachedManifest) {
             attachedManifest = manifest;
             attachedOwner = { child, pid };
+            macAttached?.();
           }
           return;
         }

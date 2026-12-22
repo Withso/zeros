@@ -19,7 +19,7 @@ export async function macDesktop(options: {
   const { owner: { account }, base, origin, current } = options;
   if (!current()) throw new Error("Remote access unavailable");
   const root = app.getPath("userData");
-  const send = attachMacControl(message => { void control.accept(message).catch(() => undefined); });
+  const send = attachMacControl(message => { void control.accept(message).catch(() => undefined); }, () => { void access.resume(); });
   const control = new MacControl({ account, base, origin, send, request: options.request, current, outcome: refused => access.settled(refused) });
   const access = new DesktopMacAccess({
     login: openAtLogin => app.setLoginItemSettings({ openAtLogin }),
@@ -30,10 +30,8 @@ export async function macDesktop(options: {
     },
   });
   const text = readPrivateFile(root, file, 64 * 1024);
-  if (text) {
-    const prior = saved.parse(JSON.parse(text));
-    if (current() && account === prior.account && origin === prior.origin && base === prior.base)
-      await access.restore(prior.selection);
-  }
+  const prior = text ? saved.parse(JSON.parse(text)) : undefined;
+  const own = prior && account === prior.account && origin === prior.origin && base === prior.base;
+  void access.restore(own ? prior.selection : null);
   return access;
 }

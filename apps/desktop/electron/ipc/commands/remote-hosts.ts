@@ -119,7 +119,7 @@ function wireAuth(): void {
   onMainAuthSessionChanged(() => {
     entitlements.invalidate();
     service.accountChanged();
-    if (ownMac && !sameIdentityOf(signedInIdentity(), ownMac.owner)) void endOwnMac();
+    if (ownMac && !sameIdentityOf(signedInIdentity(), ownMac.owner)) void endOwnMac(true);
   });
   onMainAuthSessionRetired(retired => {
     const identity = { account: retired.accountId, session: retired.sessionId };
@@ -132,7 +132,7 @@ function wireAuth(): void {
     signingOut = identity();
     entitlements.invalidate();
     service.signingOut();
-    await endOwnMac();
+    await endOwnMac(true);
   });
   onMainSignOutFailed(() => {
     // That same session is still held: the block ends, and the next enable reads its role afresh.
@@ -303,7 +303,7 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   if (!enabled) {
     const admitted = service.hosts(caller).enabled;
     const result = service.setEnabled(caller, false, request);
-    if (admitted) await endOwnMac();
+    if (admitted) await endOwnMac(false);
     return result;
   }
   const current = identity();
@@ -325,11 +325,15 @@ function macOrigin() {
 }
 
 let ownMac: { owner: RemoteHostsIdentity; access: Promise<import("../../remote-hosts/mac-access").DesktopMacAccess> } | undefined;
-async function endOwnMac() {
+/** `kept`: the account's next sign-in here finds remote access as it was. */
+async function endOwnMac(kept: boolean) {
   const closing = ownMac;
   if (!closing) return;
   ownMac = undefined;
-  try { await (await closing.access).disable(); } catch { /* The profile may already be closed. */ }
+  try {
+    const mac = await closing.access;
+    await (kept ? mac.suspend() : mac.disable());
+  } catch { /* The profile may already be closed. */ }
 }
 
 function forMac(owner: RemoteHostsIdentity) {
@@ -342,6 +346,8 @@ function forMac(owner: RemoteHostsIdentity) {
       request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
     }));
     ownMac = { owner, access };
+    // Asked for again: the next time it may be readable.
+    access.catch(() => { if (ownMac?.access === access) ownMac = undefined; });
   }
   return ownMac.access;
 }
@@ -365,8 +371,10 @@ export const remoteHostsMacAccess: CommandHandler = (args, event) => {
     }
     if (request.action === "enable") {
       const { askForMac } = await import("../../remote-hosts/mac-access");
-      await mac.enable(() => askForMac(window, current));
-    } else if (request.action === "disable") await mac.disable();
+      const refused = await mac.enable(() => askForMac(window, current));
+      if (refused) return current() ? { ...mac.view(), refused } : null;
+    } else if (request.action === "read") await mac.tried();
+    else if (request.action === "disable") await mac.disable();
     else if (request.action === "select") await mac.select(request.selection);
     return current() ? mac.view() : null;
   });

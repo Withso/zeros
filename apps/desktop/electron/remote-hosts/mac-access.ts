@@ -1,5 +1,6 @@
 import type { BrowserWindow } from "electron";
-import type { MacProject, MacRefusal, MacSelection, MacAccessView } from "../../shared/mac-access";
+import { OtherAccountError, type MacProject, type MacRefusal, type MacSelection, type MacAccessView } from "../../shared/mac-access";
+import { RelayRetry } from "../../src/engine/host/relay-retry";
 import { onWindowClosed } from "../window-closed";
 
 export async function askForMac(window: BrowserWindow, current: () => boolean) {
@@ -21,7 +22,12 @@ export class DesktopMacAccess {
   private selection: MacSelection | null = null;
   private projects: MacProject[] = [];
   private generation = 0;
-  private opening?: Promise<void>;
+  private opening?: Promise<MacRefusal | undefined>;
+  private trying?: Promise<void>;
+  /** Switched off while no engine could be told. One that kept running may still serve. */
+  private untold = false;
+  private waits = new RelayRetry();
+  private timer?: NodeJS.Timeout;
   private first?: { outcome: Promise<MacRefusal | null>; settle(refused: MacRefusal | null): void };
 
   constructor(private readonly deps: {
@@ -41,63 +47,116 @@ export class DesktopMacAccess {
 
   settled(refused: MacRefusal | null) { this.first?.settle(refused); }
 
-  enable(ask: () => Promise<boolean>) {
-    if (this.selection !== null) return Promise.resolve();
+  /** The try that is out, whose answer names the projects. */
+  async tried() { await this.trying; }
+
+  /** Answers why it stayed off, when that has words of its own. */
+  enable(ask: () => Promise<boolean>): Promise<MacRefusal | undefined> {
+    if (this.selection !== null) return Promise.resolve(undefined);
     return this.opening ??= this.open(ask).finally(() => { this.opening = undefined; });
   }
 
   private async open(ask: () => Promise<boolean>) {
     const generation = ++this.generation;
-    if (!await ask() || generation !== this.generation) return;
+    if (!await ask() || generation !== this.generation) return undefined;
     let settle!: (refused: MacRefusal | null) => void;
     const outcome = new Promise<MacRefusal | null>(resolve => { settle = resolve; });
     this.first = { outcome, settle };
+    let projects: MacProject[];
     try {
-      const projects = await this.deps.apply("all");
-      if (generation !== this.generation) return;
+      projects = await this.deps.apply("all");
+      if (generation !== this.generation) return undefined;
+    } catch (error) {
+      // What another account saved here, and its login item, stay.
+      if (generation === this.generation) await this.suspend();
+      if (error instanceof OtherAccountError) return "other-account";
+      throw error;
+    }
+    this.untold = false;
+    try {
       this.deps.login(true);
       this.deps.remember("all");
       this.projects = projects;
       this.selection = "all";
     } catch (error) {
-      if (generation === this.generation) await this.disable();
+      await this.disable();
       throw error;
     }
+    return undefined;
   }
 
-  async restore(saved: MacSelection) {
-    const generation = ++this.generation;
-    const projects = await this.deps.apply(saved);
-    if (generation !== this.generation) return;
-    this.projects = projects;
+  /**
+   * What this account left here: on from now, however long the engine takes to
+   * serve it. Without anything, an engine that outlived the app ends what it serves.
+   */
+  restore(saved: MacSelection | null) {
     this.selection = saved;
+    this.untold = saved === null;
+    return this.resume();
   }
 
-  async select(selection: MacSelection) {
+  /** What is chosen counts at once, and the engine is told until it has it. */
+  select(selection: MacSelection) {
     if (this.selection === null) throw new Error("Remote access is off");
+    this.deps.remember(selection);
+    this.selection = selection;
+    return this.resume();
+  }
+
+  /** Asks the engine for what is switched on: a new one doesn't know it, and a try can fail. */
+  resume(): Promise<void> {
+    const trying = this.trying = this.tell().finally(() => { if (this.trying === trying) this.trying = undefined; });
+    return trying;
+  }
+
+  private async tell() {
+    const { selection } = this;
+    if (selection === null) return this.untold ? this.stop() : undefined;
     const generation = ++this.generation;
+    clearTimeout(this.timer);
     try {
       const projects = await this.deps.apply(selection);
       if (generation !== this.generation) return;
-      this.deps.remember(selection);
-      this.selection = selection;
       this.projects = projects;
-    } catch (error) {
-      if (generation === this.generation) await this.disable();
-      throw error;
+      this.untold = false;
+      this.waits = new RelayRetry();
+    } catch {
+      if (generation !== this.generation) return;
+      this.timer = setTimeout(() => { void this.resume(); }, this.waits.next({ kind: "failed" }));
+      this.timer.unref();
     }
+  }
+
+  /** The account signed out or its session ended. Its next sign-in here finds it as it was. */
+  async suspend() {
+    if (!this.opening && this.selection === null) return;
+    this.end();
+    await this.stop();
+  }
+
+  private async stop() {
+    this.untold = true;
+    const { generation } = this;
+    try { await this.deps.apply(null); } catch { return; }
+    if (generation === this.generation) this.untold = false;
+  }
+
+  private end() {
+    ++this.generation;
+    clearTimeout(this.timer);
+    this.selection = null;
+    this.projects = [];
+    this.settled(null);
   }
 
   async disable() {
     if (!this.opening && this.selection === null) return;
-    ++this.generation;
-    this.selection = null;
-    this.projects = [];
-    this.settled(null);
-    try { await this.deps.apply(null); }
+    this.end();
+    // Written down first: the app may quit while the engine still ends it.
+    try { this.deps.remember(null); }
     finally {
-      try { this.deps.remember(null); }
-      finally { this.deps.login(false); }
+      try { this.deps.login(false); }
+      finally { await this.stop(); }
     }
   }
 }

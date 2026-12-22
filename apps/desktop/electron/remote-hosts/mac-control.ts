@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { RemoteMachineEnrollSchema } from "@zeros/protocol/remote-machines";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import { z } from "zod";
-import { MAC_REFUSALS, type MacProject, type MacRefusal, type MacSelection } from "../../shared/mac-access";
+import { MAC_REFUSALS, OtherAccountError, type MacProject, type MacRefusal, type MacSelection } from "../../shared/mac-access";
 import type { MachineRequest } from "./device-registration";
 
 const reply = z.strictObject({
   type: z.literal("engine.macAccess"), id: z.uuid(), ok: z.boolean(),
   projects: z.array(z.strictObject({ id: z.uuid(), name: z.string().max(1024) })).max(1000).optional(),
+  otherAccount: z.literal(true).optional(),
 });
 const outcome = z.strictObject({
   type: z.literal("engine.macOutcome"), id: z.uuid(), refused: z.enum(Object.keys(MAC_REFUSALS) as MacRefusal[]).nullable(),
@@ -26,7 +27,7 @@ const RELEASE_MS = 15_000;
 /** This channel starts at the attached engine's private pipe. Main chooses
  * every endpoint. No token or account request enters the renderer. */
 export class MacControl {
-  private readonly pending = new Map<string, (projects?: MacProject[]) => void>();
+  private readonly pending = new Map<string, (projects?: MacProject[], otherAccount?: boolean) => void>();
   private active = false;
   private latest?: string;
   private releasable = 0;
@@ -47,13 +48,13 @@ export class MacControl {
     this.releasable = config ? 0 : Date.now() + RELEASE_MS;
     return new Promise<MacProject[]>((resolve, reject) => {
       const id = this.latest = randomUUID();
-      const finish = (projects?: MacProject[]) => {
+      const finish = (projects?: MacProject[], otherAccount?: boolean) => {
         clearTimeout(timeout);
         this.pending.delete(id);
         if (projects && (!config || (this.active && this.deps.current()))) resolve(projects);
-        else reject(new Error("Remote access unavailable"));
+        else reject(otherAccount ? new OtherAccountError() : new Error("Remote access unavailable"));
       };
-      const timeout = setTimeout(finish, 25_000);
+      const timeout = setTimeout(() => finish(), 25_000);
       this.pending.set(id, finish);
       if (!this.deps.send({ type: "host.macAccess", id, config })) finish();
     });
@@ -62,7 +63,7 @@ export class MacControl {
   async accept(message: unknown) {
     const result = reply.safeParse(message);
     if (result.success) {
-      this.pending.get(result.data.id)?.(result.data.ok ? result.data.projects : undefined);
+      this.pending.get(result.data.id)?.(result.data.ok ? result.data.projects : undefined, result.data.otherAccount);
       return;
     }
     const first = outcome.safeParse(message);

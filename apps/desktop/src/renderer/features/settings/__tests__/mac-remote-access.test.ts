@@ -85,6 +85,19 @@ it("goes back and says the update failed when the switch itself did", async () =
   error.mockRestore();
 });
 
+it("goes back and says whose this Mac is when another account has it", async () => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  state.invoke.mockImplementation(async (_command: string, { action }: { action: string }) => action === "enable" ? { ...off, refused: "other-account" } : off);
+  const close = await mount();
+  const toggle = document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  await act(async () => toggle.click());
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(error.mock.calls).toEqual([["Remote access on this Mac belongs to another Zeros account."]]);
+  expect(state.invoke).toHaveBeenLastCalledWith("remote_hosts_mac_access", { action: "enable" });
+  await close();
+  error.mockRestore();
+});
+
 it("says nothing about a Mac that was already on", async () => {
   state.invoke.mockResolvedValue({ ...off, enabled: true });
   const close = await mount();

@@ -11,7 +11,7 @@ import { enrollHost } from "./enrollment";
 import { openMacConnector } from "./mac-connector";
 import { composeMacHost } from "./mac-host";
 import { openMacLedger } from "./mac-ledger";
-import type { MacRefusal } from "../../../shared/mac-access";
+import { OtherAccountError, type MacRefusal } from "../../../shared/mac-access";
 import type { ProjectSelection } from "./mac-workspaces";
 import { hostProfileLayout } from "./profile";
 import { issuerPost, signedRequest } from "./relay-room";
@@ -105,10 +105,9 @@ export async function startMacServing(options: Options, connect = openMacConnect
           return options.request(path, body);
         },
       }, { organizationId: null, name: hostname().replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 64) || "Mac" });
-    } else if (enrolled.origin !== base ||
-      (enrolled.directory && (enrolled.directory.machine.kind !== "personal" || enrolled.directory.machine.ownerId !== accountId))) {
-      throw new Error("This Mac belongs to another account.");
-    }
+    } else if (enrolled.directory && (enrolled.directory.machine.kind !== "personal" || enrolled.directory.machine.ownerId !== accountId)) {
+      throw new OtherAccountError();
+    } else if (enrolled.origin !== base) throw new Error("This Mac is enrolled elsewhere.");
     signal.throwIfAborted();
     const saved = ledger.room();
     if (saved) tripwire.add("room key", saved.key);

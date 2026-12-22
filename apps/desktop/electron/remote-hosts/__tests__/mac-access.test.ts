@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import type { BrowserWindow } from "electron";
 import { expect, it, vi } from "vitest";
+import { OtherAccountError } from "../../../shared/mac-access";
 import { askForMac, DesktopMacAccess } from "../mac-access";
 
 const show = vi.hoisted(() => vi.fn());
@@ -51,6 +52,87 @@ it("does not restore the login item after the person removed it in System Settin
   await mac.select([]);
   expect(login).not.toHaveBeenCalled();
   expect(apply).toHaveBeenCalledTimes(2);
+});
+
+it("stays on through a try the engine fails, tells a new engine at once, and stops asking once it is switched off", async () => {
+  vi.useFakeTimers();
+  try {
+    const login = vi.fn(), remember = vi.fn(), ready = { id: randomUUID(), name: "web" };
+    const apply = vi.fn(async (_: unknown) => [ready]).mockRejectedValueOnce(new Error("not attached yet")).mockRejectedValueOnce(new Error("busy"));
+    const mac = new DesktopMacAccess({ login, apply, remember });
+    await mac.restore("all");
+    expect(mac.view()).toMatchObject({ enabled: true, selection: "all", projects: [] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(apply).toHaveBeenCalledTimes(2);
+    // An engine that attaches doesn't wait for the next try.
+    await mac.resume();
+    expect(mac.view().projects).toEqual([ready]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(apply).toHaveBeenCalledTimes(3);
+
+    // What is chosen while the engine is away counts, and nothing is switched off for it.
+    apply.mockRejectedValueOnce(new Error("engine restarting"));
+    await mac.select([ready.id]);
+    expect(remember.mock.calls).toEqual([[[ready.id]]]);
+    expect(mac.view()).toMatchObject({ enabled: true, selection: [ready.id] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(apply).toHaveBeenLastCalledWith([ready.id]);
+
+    apply.mockRejectedValueOnce(new Error("engine restarting"));
+    await mac.resume();
+    await mac.disable();
+    const asked = apply.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await mac.resume();
+    expect(apply).toHaveBeenCalledTimes(asked);
+    expect(apply).toHaveBeenLastCalledWith(null);
+    expect(login.mock.calls).toEqual([[false]]);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["disable", "suspend"] as const)("is off at once without an engine to tell, and tells the next one: %s", async how => {
+  const apply = vi.fn(async (_: unknown) => []), remember = vi.fn();
+  const mac = new DesktopMacAccess({ login: vi.fn(), apply, remember });
+  await mac.restore("all");
+  apply.mockRejectedValueOnce(new Error("not attached"));
+  await mac[how]();
+  expect(mac.view().enabled).toBe(false);
+  await mac.resume();
+  await mac.resume();
+  expect(apply.mock.calls).toEqual([["all"], [null], [null]]);
+});
+
+it("ends what an engine that outlived the app serves, when nothing is switched on here", async () => {
+  const apply = vi.fn(async (_: unknown) => []);
+  const mac = new DesktopMacAccess({ login: vi.fn(), apply, remember: vi.fn() });
+  await mac.restore(null);
+  expect(apply.mock.calls).toEqual([[null]]);
+  expect(mac.view().enabled).toBe(false);
+});
+
+it("changes nothing that was saved when switching on fails, and says whose this Mac is", async () => {
+  const login = vi.fn(), remember = vi.fn(), apply = vi.fn(async (_: unknown) => []);
+  const mac = new DesktopMacAccess({ login, apply, remember });
+  apply.mockRejectedValueOnce(new Error("no engine"));
+  await expect(mac.enable(async () => true)).rejects.toThrow("no engine");
+  apply.mockRejectedValueOnce(new OtherAccountError());
+  expect(await mac.enable(async () => true)).toBe("other-account");
+  expect(mac.view().enabled).toBe(false);
+  expect(apply).toHaveBeenLastCalledWith(null);
+  expect([login.mock.calls, remember.mock.calls]).toEqual([[], []]);
+  expect(await mac.enable(async () => true)).toBeUndefined();
+  expect(mac.view().enabled).toBe(true);
+});
+
+it("only stops serving when the account signs out", async () => {
+  const login = vi.fn(), remember = vi.fn(), apply = vi.fn(async () => []);
+  const mac = new DesktopMacAccess({ login, apply, remember });
+  await mac.restore("all");
+  await mac.suspend();
+  expect(apply).toHaveBeenLastCalledWith(null);
+  expect(mac.view().enabled).toBe(false);
+  expect(remember).not.toHaveBeenCalled();
+  expect(login).not.toHaveBeenCalled();
 });
 
 it("accepts only personal enrollment and Relay room requests over the current private engine channel", async () => {

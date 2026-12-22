@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { OtherAccountError } from "../../../../shared/mac-access";
 import { MacAccess } from "../mac-access";
 
 const account = randomUUID();
@@ -22,6 +23,13 @@ it("does not open a host for a status read and ends its single run on disable", 
   await runtime.stop();
   expect(start.mock.calls[0]![0].signal.aborted).toBe(true);
   expect(runtime.active).toBe(false);
+});
+
+it.each([[new OtherAccountError(), { otherAccount: true }], [new Error("no room"), {}]])("tells the app apart that this Mac is another account's: %s", async (error, said) => {
+  const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, async () => { throw error; });
+  const write = vi.fn(), id = randomUUID();
+  await runtime.accept({ type: "host.macAccess", id, config }, write);
+  expect(write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([{ type: "engine.macAccess", id, ok: false, ...said }]);
 });
 
 it("does not start when a disable overtakes a pending activation", async () => {

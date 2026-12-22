@@ -2,6 +2,7 @@ import { hkdfSync } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { OtherAccountError } from "../../../shared/mac-access";
 import { claimProfile, inspectProfileOwner } from "../profile-owner";
 import { hostDeviceSigner, readHostDeviceKey } from "./device-key-store";
 import { ensureHostIdentity, openHostStateDb, readHostLedgerId } from "./host-db";
@@ -31,7 +32,8 @@ export function openMacLedger(data: string, accountId: string, profileKey: Buffe
     const raw = readPrivateFile(layout.runtimeDir, "ledger.json", 1024);
     const prior = raw && binding.parse(JSON.parse(raw));
     const file = hostStateDbFile(layout);
-    if (prior && (prior.accountId !== accountId || !existsSync(file))) throw refused();
+    if (prior && prior.accountId !== accountId) throw new OtherAccountError();
+    if (prior && !existsSync(file)) throw refused();
     if (!existsSync(file)) closeSync(openSync(file, "wx", 0o600));
     if (lstatSync(file).mode & 0o077) throw refused();
     const bootId = writer.bootId;
