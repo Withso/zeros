@@ -26,7 +26,7 @@ type Clicked = { note: string; saved: string; committed: boolean; repositoryUnto
 type Summary = { name: string; ok: boolean; step: string; reason?: string; room: string; released?: boolean; signedOut: boolean; cleaned: boolean; clicked: Clicked | null };
 
 it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS === "1" && !!DATABASE)("uses three other machines by clicks", async () => {
-  const relay = await localRelay({ minutes: 20, answering: false }), preview = await livePreview(relay.issuer, LEASE, DATABASE!);
+  const relay = await localRelay({ minutes: 14, answering: false }), preview = await livePreview(relay.issuer, LEASE, DATABASE!);
   onTestFinished(() => preview.close());
   const root = mkdtempSync(join(realpathSync("/tmp"), "zclicks-"));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
