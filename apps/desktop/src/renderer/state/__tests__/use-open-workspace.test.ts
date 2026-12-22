@@ -109,6 +109,14 @@ describe("useOpenWorkspace", () => {
     expect(spawnDefaultChatForWorkspace).not.toHaveBeenCalled();
   });
 
+  it("opens a paired computer's workspace on its saved chats, without preparing or starting anything here", () => {
+    const folder = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    selectChatToRestoreForFolder.mockReturnValue(null);
+    useOpenWorkspace()({ id: folder, path: folder, repoRoot: folder });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "OPEN_WORKSPACE", folder, chatId: null }));
+    for (const work of [wake.request, prefetchWorkspaceSurface, prepareChatView, spawnDefaultChatForWorkspace]) expect(work).not.toHaveBeenCalled();
+  });
+
   it("publishes the exact destination before requesting a wake on explicit cloud open", () => {
     const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     selectChatToRestoreForFolder.mockReturnValue("saved-chat");

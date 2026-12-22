@@ -16,6 +16,7 @@
 // skipped while stepping, so it can come back if its row does.
 
 import { useSyncExternalStore } from "react";
+import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 
 import {
   getActiveTeamId,
@@ -200,6 +201,8 @@ export function resolveSidebarDestination(
         scope.workspaces,
       );
       if (listed) return { kind: "workspace", workspace: listed };
+      const remote = remoteProjectForFolder(destination.folder)?.repoRoot;
+      if (remote) return { kind: "workspace", workspace: { id: remote, path: remote, repoRoot: remote } };
       const pending = scope.pendingCreates.find(
         (create) => create.path === destination.folder,
       );

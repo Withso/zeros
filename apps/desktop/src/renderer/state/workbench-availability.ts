@@ -13,6 +13,7 @@ import {
   type ConnectionRejection,
   type RuntimeClient,
 } from "../platform/bridge/ws-client";
+import { isRemoteDestinationValue } from "./remote-destination";
 import { toast } from "../shared/ui/primitives/elements";
 import { cloudConnectBackoffKey, cloudConnectFailing, cloudConnectFailureQuiet } from "../platform/bridge/cloud-connect-backoff";
 import {
@@ -97,7 +98,7 @@ const visibleFrames = new Map<string, number>();
 const visibilityListeners = new Set<() => void>();
 function visibilityKey(folder: string): string {
   const target = parseCloudWorkspaceKey(folder);
-  return target ? cloudWorkspaceKey(target) : "local";
+  return target ? cloudWorkspaceKey(target) : isRemoteDestinationValue(folder) ? folder : "local";
 }
 function frameVisible(folder: string): boolean {
   return (visibleFrames.get(visibilityKey(folder)) ?? 0) > 0;
@@ -170,6 +171,7 @@ function entryFor(folder: string): AvailabilityEntry {
   const retained = entries.get(owner);
   if (retained) return retained;
   const target = parseCloudWorkspaceKey(folder);
+  const remote = isRemoteDestinationValue(folder);
   const value: WorkspaceAvailability = {
     cloud: !!target, connection: "disconnected", since: Date.now(),
   };
@@ -237,14 +239,14 @@ function entryFor(folder: string): AvailabilityEntry {
     };
     changed();
     offStatus =
-      bridge instanceof WorkspaceRuntimeClient && target
+      bridge instanceof WorkspaceRuntimeClient && (target || remote)
         ? bridge.onWorkspaceStatusChange(owner, changed)
         : (bridge?.onStatusChange(changed) ?? (() => {}));
     // WorkspaceRuntimeClient routes cloud peers separately; its inherited
     // rejection subscription represents only the Local engine. Cloud admission
     // failures arrive through the existing workspace lifecycle below.
     offRejected =
-      !target && bridge
+      !target && !remote && bridge
         ? (bridge.onConnectionRejected?.((rejection) =>
             publish({ rejected: true, rejection }),
           ) ?? (() => {}))
