@@ -5,7 +5,7 @@ import { useInternalFeatureActive } from "../../features/settings/internal-featu
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import type { PanelActions } from "../../platform/bridge/remote-panel-actions";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
-import { panelFailure, REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
+import { GithubDeclined, panelFailure, REMOTE_UNSUPPORTED_MESSAGE } from "../../platform/bridge/remote-unavailable";
 import { gitPull, gitPush, type Workspace } from "../../platform/git";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
@@ -114,7 +114,7 @@ export function RemoteGitActions({ workspace, active, hover }: { workspace: Work
       } else if (action === "push") await gitPush({ workspaceId: id });
       else await gitPull({ workspaceId: id });
     } catch (error) {
-      if (showPendingChange(error, id, action === "pull" ? "Pull" : "Push")) return;
+      if (error instanceof GithubDeclined || showPendingChange(error, id, action === "pull" ? "Pull" : "Push")) return;
       toast.error(error instanceof Error ? error.message : REMOTE_UNSUPPORTED_MESSAGE);
     } finally {
       releaseWorkspaceGitAction(claim);

@@ -16,6 +16,7 @@ vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await 
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label?: string; children: ReactElement }) => label ? cloneElement(children, { "data-reason": label }) : children }));
 
+import { panelFailure } from "../../../platform/bridge/remote-unavailable";
 import { RemoteGitActions } from "../remote-git-actions";
 import { AGENT_WORKING_REASON } from "../use-agent-working";
 
@@ -115,6 +116,15 @@ it("keeps the last known action in place through a failed read and a lost connec
   expect(h.push).not.toHaveBeenCalled();
   await row.after({ fails: false });
   expect([row.text, row.off]).toEqual(["Push", null]);
+});
+
+it("says nothing when the person themselves chose Cancel in the GitHub question", async () => {
+  h.push.mockRejectedValueOnce(panelFailure("github-declined"));
+  const row = await show();
+  await row.press();
+  expect(h.push).toHaveBeenCalledOnce();
+  expect(h.error).not.toHaveBeenCalled();
+  expect(panelFailure("github-declined").message).toBe("You chose not to use this GitHub repository. Nothing was pushed or fetched.");
 });
 
 it("shows a refusal as a toast", async () => {
