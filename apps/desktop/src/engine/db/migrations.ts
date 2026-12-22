@@ -2009,14 +2009,12 @@ MIGRATIONS.push({
   `,
 });
 
-/** Run all pending migrations in order, each in its own transaction. Idempotent
- *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to
  *  `<name>_v1_backup` first (the subsequent `DROP TABLE IF EXISTS` then no-ops
- *  on the now-absent name) so no data is silently lost. Runs inside migration
- *  7's transaction. */
+ *  on the now-absent name) so no data is silently lost. Runs inside the
+ *  upgrade's transaction. */
 function backupNonEmptyV1Tables(db: Database.Database): void {
   for (const name of ["workspaces", "messages", "sessions", "policies"]) {
     const exists = db
@@ -2068,7 +2066,7 @@ function hasFeatureBranchWorkspaceOwnerColumns(db: Database.Database): boolean {
 /** Repair databases that saw the feature-branch draft v28/v29. Those versions
  * are already recorded, so the final v28/v29 cannot replay. Preserve the old
  * native values, add the generalized columns, then fill any remaining mainline
- * `session_id` locators. Runs inside v30's transaction and is idempotent. */
+ * `session_id` locators. Runs inside the upgrade's transaction and is idempotent. */
 function repairDraftChatIdentityColumns(db: Database.Database): void {
   let columns = tableColumns(db, "chats");
   const needsCompatibilityRepair =
@@ -2240,16 +2238,10 @@ export function runMigrations(db: Database.Database): void {
   const insert = db.prepare(
     "INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?, ?)",
   );
-  // SINGLE-WRITER (2026-06-09): the engine is now the ONLY process that opens
-  // zeros.db. The desktop's DB-touching git/GitHub/workspace IPC handlers were
-  // moved onto the engine bridge (apps/desktop/src/renderer/platform/git.ts → workspace/service.ts), so
-  // Electron main no longer opens the DB — its remaining handlers are all
-  // DB-free. Migrations therefore run in ONE process, so the old cross-process
-  // WAL-race workaround (swallow "table already exists" when the other writer
-  // won the race) is gone: each migration runs once, in order, and a genuine
-  // failure now surfaces instead of being silently continued past.
-  for (const m of pending) {
-    const tx = db.transaction(() => {
+  // One transaction for the whole upgrade: a failure or kill at any step leaves
+  // the schema the previous engine can still open, never one between releases.
+  db.transaction(() => {
+    for (const m of pending) {
       if (m.version === 7) backupNonEmptyV1Tables(db); // Preserve non-empty v1 tables.
       let skipSql = false;
       if (
@@ -2288,9 +2280,8 @@ export function runMigrations(db: Database.Database): void {
         db.exec(m.up);
       }
       insert.run(m.version, m.name);
-    });
-    tx();
-  }
+    }
+  })();
 }
 
 /** The highest migration version this build knows about (for diagnostics). */

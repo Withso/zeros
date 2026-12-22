@@ -797,12 +797,13 @@ function runHostMigrations(db: Database.Database): void {
     );
   `);
   const applied = (db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null }).v ?? 0;
-  for (const migration of HOST_MIGRATIONS.filter(m => m.version > applied).sort((a, b) => a.version - b.version)) {
-    withImmediate(db, () => {
+  // One transaction, as zeros.db upgrades: a failure leaves the schema the previous host can still open.
+  withImmediate(db, () => {
+    for (const migration of HOST_MIGRATIONS.filter(m => m.version > applied).sort((a, b) => a.version - b.version)) {
       db.exec(migration.sql);
       db.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(migration.version, migration.name);
-    });
-  }
+    }
+  });
 }
 
 /** One short write transaction. BEGIN IMMEDIATE takes the writer up front, so
