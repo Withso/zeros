@@ -3,7 +3,7 @@ import { z } from "zod";
 import { homedir } from "node:os";
 import { openZerosDb } from "../db";
 import { getChat, listChatsForFolder, type ChatRow } from "../db/chats";
-import { projectForRoot } from "../db/projects";
+import { canonicalRepoRoot, projectForRoot } from "../db/projects";
 import { getWorkspaceById, getWorkspaceByPath } from "../git/state";
 import type { Workspace } from "../git/types";
 import type { HostEnginePort } from "./adapter";
@@ -27,11 +27,10 @@ function publicId(workspaceId: string, chatId: string) {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-type Shared = { workspace: Workspace; repositoryId: string; workspaceId: string; nativeWorkspaceId: string };
+type Shared = { workspace: Workspace; repositoryId: string; repository: string; workspaceId: string; nativeWorkspaceId: string };
 
 const personalWorkspaces = `
-  FROM repos r JOIN workspaces w ON w.repo_root = r.root_path
- WHERE r.hidden = 0 AND w.archived_at IS NULL AND w.placement = 'local'
+  FROM workspaces w WHERE w.archived_at IS NULL AND w.placement = 'local'
    AND w.organization_id IS NULL AND w.canonical_id IS NOT NULL AND w.kind <> 'design'
    AND NOT EXISTS (SELECT 1 FROM remote_restricted_workspaces WHERE workspace_id = w.id)
    AND NOT EXISTS (SELECT 1 FROM workspace_lifecycle_journal WHERE workspace_id = w.id)`;
@@ -47,16 +46,15 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
   }
 
   projectIds() {
-    const selected = this.selection();
-    if (!selected) return [];
-    const rows = openZerosDb().prepare(`SELECT DISTINCT r.canonical_id AS id ${personalWorkspaces}`).all() as { id: string }[];
-    return rows.map(({ id }) => id).filter(id => selected === "all" || selected.has(id));
+    return [...new Set(this.bindings().map(row => row.repositoryId))];
   }
 
   repositoryApproved(repositoryId: string) {
     const selected = this.selection();
     if (!selected || (selected !== "all" && !selected.has(repositoryId))) return false;
-    return !!openZerosDb().prepare(`SELECT 1 ${personalWorkspaces} AND r.canonical_id = ? LIMIT 1`).get(repositoryId);
+    if (openZerosDb().prepare(`SELECT 1 FROM repos r WHERE r.hidden = 0 AND r.canonical_id = ?
+      AND r.root_path IN (SELECT w.repo_root ${personalWorkspaces})`).get(repositoryId)) return true;
+    return this.bindings().some(row => row.repositoryId === repositoryId);
   }
 
   private shared(workspace: Workspace | null, selected = this.selection()): Shared | null {
@@ -65,17 +63,27 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
         openZerosDb().prepare(`SELECT 1 FROM remote_restricted_workspaces WHERE workspace_id = ?
           UNION ALL SELECT 1 FROM workspace_lifecycle_journal WHERE workspace_id = ?`).get(workspace.id, workspace.id)) return null;
     const project = projectForRoot(workspace.repoRoot);
-    if (!project || project.repoRoot !== workspace.repoRoot || (selected !== "all" && !selected.has(project.canonicalId))) return null;
-    return { workspace, workspaceId: workspace.canonicalId, nativeWorkspaceId: workspace.id, repositoryId: project.canonicalId };
+    if (!project || (selected !== "all" && !selected.has(project.canonicalId))) return null;
+    return { workspace, workspaceId: workspace.canonicalId, nativeWorkspaceId: workspace.id, repositoryId: project.canonicalId, repository: project.name };
   }
 
   bindings() {
     const selected = this.selection();
     if (!selected) return [];
-    const rows = openZerosDb().prepare(`
-      SELECT w.id AS nativeWorkspaceId, w.canonical_id AS workspaceId, r.canonical_id AS repositoryId
-      ${personalWorkspaces}`).all() as Omit<Shared, "workspace">[];
-    return selected === "all" ? rows : rows.filter(row => selected.has(row.repositoryId));
+    const db = openZerosDb();
+    const projects = new Map((db.prepare("SELECT root_path AS root, canonical_id AS id FROM repos WHERE hidden = 0").all() as { root: string; id: string }[])
+      .map(({ root, id }) => [root, id]));
+    // A workspace keeps its project's folder as it was opened, which may lead there through a link.
+    const project = new Map<string, string | undefined>();
+    const projectAt = (root: string) => {
+      if (!project.has(root)) project.set(root, projects.get(root) ?? projects.get(canonicalRepoRoot(root)));
+      return project.get(root);
+    };
+    return (db.prepare(`SELECT w.id AS nativeWorkspaceId, w.canonical_id AS workspaceId, w.repo_root AS root ${personalWorkspaces}`)
+      .all() as { nativeWorkspaceId: string; workspaceId: string; root: string }[]).flatMap(({ root, ...row }) => {
+      const repositoryId = projectAt(root);
+      return repositoryId && (selected === "all" || selected.has(repositoryId)) ? [{ ...row, repositoryId }] : [];
+    });
   }
 
   async getWorkspace(native: string, repository?: string) {
@@ -84,7 +92,8 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
     const { branch, title, status } = item.workspace;
     this.tripwire.refresh();
     if (this.tripwire.scan(branch)) return null;
-    return { branch, title: this.title(item, title), status };
+    const name = this.title(item, item.repository)?.slice(0, 128);
+    return { branch, title: this.title(item, title), status, ...(name && { repository: name }) };
   }
 
   private title(item: Shared, title?: string | null) {

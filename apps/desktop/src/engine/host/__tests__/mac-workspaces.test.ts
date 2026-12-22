@@ -1,14 +1,14 @@
 import { canonicalRemoteOperationInput } from "@zeros/protocol/remote-host";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../../db";
 import { setChatWorkspaceResolver, upsertChat } from "../../db/chats";
 import { upsertChatMessagesBulk } from "../../db/messages";
-import { projectForRoot, removeRepoByRoot, upsertRepoByRoot } from "../../db/projects";
+import { projectForRoot, removeRepoByRoot, renameRepoByRoot, upsertRepoByRoot } from "../../db/projects";
 import { getWorkspaceByPath, insertWorkspace, setWorkspaceRemoteRestricted, updateWorkspace } from "../../git/state";
 import { CredentialTripwire } from "../credential-tripwire";
 import { MacWorkspaces, type ProjectSelection } from "../mac-workspaces";
@@ -65,6 +65,24 @@ it("only projects the owner's selected, live personal workspaces, including futu
   removeRepoByRoot(a.repoRoot);
   expect(await mac.getWorkspace(a.id)).toBeNull();
   expect(await mac.listChats(cloud.id)).toEqual([]);
+});
+
+it("names a project as Local does, and finds one that was opened through a link", async () => {
+  const a = local("a");
+  const link = join(root, "link"), folder = join(root, "real");
+  mkdirSync(folder);
+  symlinkSync(folder, link);
+  const b = local("link");
+  expect(projectForRoot(b.repoRoot)!.repoRoot).toBe(folder);
+  selected = new Set([b.repositoryId]);
+  const mac = catalog();
+  expect(mac.bindings()).toEqual([{ workspaceId: b.canonicalId, nativeWorkspaceId: b.id, repositoryId: b.repositoryId }]);
+  expect(mac.projectIds()).toEqual([b.repositoryId]);
+  expect([a, b].map(({ repositoryId }) => mac.repositoryApproved(repositoryId))).toEqual([false, true]);
+  expect(await mac.getWorkspace(b.id)).toMatchObject({ repository: "real" });
+  expect(await mac.listChats(b.id)).toHaveLength(1);
+  renameRepoByRoot(b.repoRoot, "Web shop");
+  expect(await mac.getWorkspace(b.id)).toMatchObject({ repository: "Web shop" });
 });
 
 it("maps an existing Local chat to one stable public id and stops history on removal without writing Local", async () => {

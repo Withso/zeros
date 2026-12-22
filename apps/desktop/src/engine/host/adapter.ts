@@ -269,6 +269,8 @@ export type HostChatClaim =
 
 export interface HostWorkspaceView {
   branch: string;
+  /** The repository's name, on a computer whose repository ids say nothing. */
+  repository?: string;
   title: string | null;
   status: string;
 }
@@ -2661,12 +2663,12 @@ function transcriptKey(workspaceId: string, bindingGeneration: number, chatId: s
 /**
  * Explicit field lists: whatever else the engine returns stays on the host.
  * The repository is named by the id the host's owner approved it under,
- * which is also its display name; never by its folder.
+ * unless the engine has a name for it; never by its folder's path.
  */
 function workspaceResult(workspaceId: string, view: HostWorkspaceView, repositoryId: string) {
   return {
     workspaceId, branch: view.branch, title: view.title, status: view.status,
-    repository: { repositoryId, name: repositoryId },
+    repository: { repositoryId, name: view.repository ?? repositoryId },
   };
 }
 
