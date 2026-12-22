@@ -156,3 +156,13 @@ describe("settings sections with unified-workspaces", () => {
     expect(isSettingsSectionAvailable("retired-page", unified)).toBe(false);
   });
 });
+
+it("keeps Machines behind the Remote gate on both rails", () => {
+  for (const unified of [true, false]) for (const local of [true, false]) {
+    const context = { ...base, unified, local };
+    expect(isSettingsSectionAvailable("machines", context)).toBe(false);
+    expect(isSettingsSectionAvailable("machines", { ...context, internalUser: true })).toBe(false);
+    expect(isSettingsSectionAvailable("machines", { ...context, internalUser: true, remoteWorkspaces: true })).toBe(true);
+  }
+  expect(UNIFIED_PERSONAL_SECTIONS.indexOf("machines")).toBe(UNIFIED_PERSONAL_SECTIONS.indexOf("browser-use") + 1);
+});

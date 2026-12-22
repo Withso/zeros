@@ -4,10 +4,11 @@
 // document for an account it entitles, and refuses every remote_hosts_* call
 // and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
 import { setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
+  activeRemoteHostBridge,
   RemoteHostBridge,
   type RemoteHostCommands,
   type RemoteHostsMessage,
@@ -72,6 +73,27 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
   active: () => isInternalFeatureActive("remoteWorkspaces"),
 };
 
+export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected">;
+const empty: readonly RemoteMachine[] = [];
+let machines = empty;
+const machineListeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  machineListeners.add(listener);
+  return () => { machineListeners.delete(listener); };
+};
+
+export const remoteMachines = () => machines;
+export function useRemoteMachines() {
+  const active = useInternalFeatureActive("remoteWorkspaces");
+  const rows = useSyncExternalStore(subscribe, remoteMachines, () => empty);
+  return active ? rows : empty;
+}
+
+export async function connectMachine(machine: RemoteMachine) {
+  if (machine.connected || !machines.includes(machine)) return;
+  return activeRemoteHostBridge()?.connect(machine.hostId);
+}
+
 /**
  * Starts routing for one gate-on period and returns its teardown. The router
  * is installed before main is told, and removed before main is told it is
@@ -79,7 +101,16 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
  */
 export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeRuntime): () => void {
   let live = true;
-  const bridge = new RemoteHostBridge({ commands: runtime.commands, active: () => live && runtime.active() });
+  const bridge = new RemoteHostBridge({
+    commands: runtime.commands,
+    active: () => live && runtime.active(),
+    hostsChanged(hosts) {
+      if (activeRemoteHostBridge() !== bridge) return;
+      machines = [...hosts].filter(host => host.carrier !== "local")
+        .map(({ hostId, pairing, name, connected }) => ({ hostId, pairing, name, connected }));
+      for (const listener of machineListeners) listener();
+    },
+  });
   const pairing = new RemotePairingClient({ commands: runtime.pairing, active: () => live && runtime.active() });
   setRemoteRouter(bridge);
   setActivePairing(pairing);

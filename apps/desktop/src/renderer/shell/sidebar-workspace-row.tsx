@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
 
+import type { MachineWorkspace } from "./sidebar-machine-workspace";
 import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
@@ -726,6 +727,27 @@ export function PendingSidebarWorkspaceRow({
               Creating…
             </span>
           )}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+export function SidebarMachineWorkspaceRow({ row, grouped, active, surfaceActive, onOpen }: {
+  row: MachineWorkspace; grouped: boolean; active: boolean; surfaceActive: boolean; onOpen(): void;
+}) {
+  return (
+    <div data-active={active} className={cn(SIDEBAR_WORKSPACE_ROW_CLS, SIDEBAR_WORKSPACE_TWO_LINE_ROW_CLS,
+      grouped ? SIDEBAR_WORKSPACE_GROUPED_INSET_CLS : SIDEBAR_WORKSPACE_FLAT_INSET_CLS)}>
+      <Button type="button" variant="ghost" className={SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS}
+        aria-current={active ? "page" : undefined} aria-label={`Open workspace ${row.label}, ${row.machine.name}`}
+        onClick={onOpen} />
+      <span className={cn(SIDEBAR_WORKSPACE_CONTENT_CLS, "h-auto items-start")}>
+        <span className={GLYPH_BOX_CLS} aria-hidden><span className={IDLE_DOT_CLS} /></span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-fg1 h-4.5 min-w-0 truncate">{row.label}</span>
+          <SidebarWorkspaceRowMeta workspace={{ id: row.key }} machine={row.machine} pulls={[]} status={null}
+            cloud={false} cloudStatus={null} updatedAt={row.updatedAt} active={surfaceActive} />
         </span>
       </span>
     </div>

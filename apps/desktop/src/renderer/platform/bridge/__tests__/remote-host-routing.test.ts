@@ -7,7 +7,7 @@ import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../
 import { activeRemoteHostBridge, RemoteHostBridge, RemoteRefusedError, remoteRequestTarget, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { bridgeChatSummaries, bridgeChatTitleSeeds, bridgeChatTitleSeedsByOwner, bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
 import { remoteRouter, setRemoteRouter } from "../remote-router";
-import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
+import { remoteMachines, connectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import type { BridgeMessage } from "../messages";
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -684,6 +684,28 @@ describe("routing follows the effective gate", () => {
     };
     return { value, fake, report, unlisten, emit: (message: unknown) => listeners.forEach(listener => listener(message as never)) };
   }
+
+  it("shows only current paired machines and never connects a replacement from an old menu", async () => {
+    const rt = runtime();
+    const stop = startRemoteWorkspaces(rt.value);
+    try {
+      await vi.waitFor(() => expect(remoteMachines()).toHaveLength(1));
+      expect(rt.fake.connect).not.toHaveBeenCalled();
+      const offline = hostView({ connected: false });
+      rt.emit({ kind: "hosts", enabled: true, hosts: [offline, hostView({ hostId: HOST_B, carrier: "local" })] });
+      expect(remoteMachines()).toEqual([{ hostId: HOST_A, name: offline.name, pairing: offline.pairing, connected: false }]);
+      const first = remoteMachines()[0]!;
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...offline, pairing: "different" }] });
+      await connectMachine(first);
+      expect(rt.fake.connect).not.toHaveBeenCalled();
+      await connectMachine(remoteMachines()[0]!);
+      expect(rt.fake.connect).toHaveBeenCalledExactlyOnceWith(HOST_A);
+      expect(remoteMachines()[0]?.connected).toBe(true);
+      rt.emit({ kind: "hosts", enabled: false, hosts: [offline] });
+      expect(remoteMachines()).toEqual([]);
+    } finally { stop(); }
+    expect(remoteMachines()).toEqual([]);
+  });
 
   it("requests the selected host inventory without a workspace and rejects extra account data", async () => {
     const read = vi.fn().mockResolvedValueOnce({ ok: true, result: { agents: [], checkedAt: 100 } })

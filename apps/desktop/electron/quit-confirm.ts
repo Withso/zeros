@@ -49,8 +49,10 @@ export function quitConfirmDetail(count: number): string {
 }
 
 export function quitEngineDetail(count: number, stopFailed: boolean): string {
-  const agents = count === 0 ? "" : count === 1 ? "1 agent is still working. " : `${count} agents are still working. `;
-  return agents + (stopFailed ? "The engine couldn't finish saving, so it is still running." : "The engine can keep running after Zeros quits.");
+  if (stopFailed) return "It couldn't finish saving." + (count ? " Your agents are still working." : "");
+  if (!count) return "Zeros can stay available in the background.";
+  const agents = count === 1 ? "1 agent is" : `${count} agents are`;
+  return `${agents} still working. They can finish in the background.`;
 }
 
 export function installQuitConfirmHost(next: QuitConfirmHost, initiallyAsking: boolean): void {
@@ -67,8 +69,8 @@ export function isAskingBeforeQuit(): boolean {
 }
 
 export function setAskingBeforeQuit(enabled: boolean): void {
-  asking = enabled;
   host?.saveAsking(enabled);
+  asking = enabled;
 }
 
 /** An update install or an app restart the person already chose. */
