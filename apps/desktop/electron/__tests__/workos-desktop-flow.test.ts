@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   WorkOSDesktopAuthorizationFlow,
@@ -399,6 +399,54 @@ describe("WorkOS desktop hosted authorization", () => {
     });
     expect(harness.persistSession).not.toHaveBeenCalled();
     expect(harness.revokeSession).toHaveBeenCalledWith(session.accessToken);
+  });
+
+  describe("while the server is busy", () => {
+    const busy = () => Object.assign(new Error("busy"), { code: "service_busy", status: 503 });
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+    async function finished(resolveAccountId: () => Promise<string>) {
+      const onError = vi.fn(), onComplete = vi.fn(), lookup = vi.fn(resolveAccountId);
+      const harness = setup({ onError, onComplete, resolveAccountId: lookup });
+      await harness.flow.start();
+      harness.flow.acceptCallback({ state: callbackState(harness.openedUrl!), code: "real-code" });
+      return { ...harness, onError, onComplete, lookup };
+    }
+
+    it("asks for the account again, and signs in without another trip to the browser", async () => {
+      let answers = 0;
+      const { lookup, onComplete, onError, exchangeCode, persistSession } = await finished(async () => {
+        if (answers++ < 2) throw busy();
+        return "00000000-0000-4000-8000-000000000001";
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(onComplete).toHaveBeenCalledOnce();
+      expect(onError).not.toHaveBeenCalled();
+      expect(lookup).toHaveBeenCalledTimes(3);
+      expect(exchangeCode).toHaveBeenCalledOnce();
+      expect(persistSession).toHaveBeenCalledOnce();
+    });
+
+    it("gives up after a few tries and says so", async () => {
+      const { lookup, onError, revokeSession } = await finished(async () => { throw busy(); });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lookup).toHaveBeenCalledTimes(4);
+      expect(onError).toHaveBeenCalledExactlyOnceWith("account_failed");
+      expect(revokeSession).toHaveBeenCalledOnce();
+    });
+
+    it("stops once the person cancels, and never asks again after another refusal", async () => {
+      const cancelled = await finished(async () => { throw busy(); });
+      await vi.advanceTimersByTimeAsync(0);
+      cancelled.flow.cancel();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(cancelled.lookup.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(cancelled.onComplete).not.toHaveBeenCalled();
+      const refused = await finished(async () => { throw Object.assign(new Error("no"), { code: "account_suspended", status: 403 }); });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refused.lookup).toHaveBeenCalledOnce();
+      expect(refused.onError).toHaveBeenCalledExactlyOnceWith("account_inactive");
+    });
   });
 
   it("still reports an unnamed exchange failure as the generic reason", async () => {

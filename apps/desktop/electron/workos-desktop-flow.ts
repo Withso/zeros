@@ -12,6 +12,8 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_OPEN_EXTERNAL_TIMEOUT_MS = 5_000;
 /** How long after its expiry a finished browser page may still open a fresh request (once). */
 const STALE_RESTART_MS = 24 * 60 * 60_000;
+/** Waits before asking a busy server for the account again. The browser part is done by then, and can't be repeated. */
+const ACCOUNT_BUSY_WAITS_MS = [1_000, 2_000, 4_000];
 const MAX_CALLBACK_VALUE_LENGTH = 8_192;
 const MAX_STATE_LENGTH = 256;
 const DESKTOP_SCHEME = /^zeros(?:-(?:alpha|dev))?$/;
@@ -395,6 +397,19 @@ export class WorkOSDesktopAuthorizationFlow {
     return true;
   }
 
+  private async accountOf(accessToken: string, pending: PendingFlow): Promise<string> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.deps.resolveAccountId(accessToken);
+      } catch (error) {
+        const wait = ACCOUNT_BUSY_WAITS_MS[attempt];
+        const busy = (error as { status?: unknown } | null)?.status === 503;
+        if (!busy || wait === undefined || this.pending !== pending) throw error;
+        await new Promise<void>((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+
   /** Exchange and verify the matching callback, persist only the active
    * attempt, revoke abandoned sessions, and always release its routing entry. */
   private async complete(pending: PendingFlow): Promise<void> {
@@ -417,7 +432,7 @@ export class WorkOSDesktopAuthorizationFlow {
       }
       let accountId: string;
       try {
-        accountId = await this.deps.resolveAccountId(session.accessToken);
+        accountId = await this.accountOf(session.accessToken, pending);
       } catch (error) {
         logSignInFailure("account lookup", error);
         const failure = accountFailure(error);
