@@ -23,9 +23,11 @@ beforeAll(async () => {
   listener.on("request", server.middlewares);
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
-  origin = process.env.DEBUG_ORIGIN ?? `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+  origin = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
   browser = await chromium.launch();
-}, 120_000);
+  // The first load transforms the whole app.
+  await (await app()).close();
+}, 180_000);
 afterAll(async () => {
   await browser?.close();
   await server?.close();
@@ -37,6 +39,7 @@ type Options = { paired?: boolean; feature?: boolean; project?: boolean };
 /** The whole app over a synthetic main process and control plane: one Local and one Cloud workspace, and one paired computer. */
 async function app({ paired = true, feature = true, project = true }: Options = {}): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultNavigationTimeout(120_000);
   const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
   await page.route(`${origin}/app.html`, route => route.fulfill({ contentType: "text/html", body: html }));
   await page.route("https://api.example.test/**", route => {
@@ -79,13 +82,19 @@ async function app({ paired = true, feature = true, project = true }: Options = 
         return result === undefined ? { ok: false, reason: "not-available" } : { ok: true, result };
       },
     };
-    Object.assign(window, { calls, __ZEROS_NATIVE__: {
-      on: () => () => {},
-      invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return answers[op](params); throw new Error(`${op} is unavailable`); },
+    const listeners = new Set<(event: unknown) => void>();
+    /** The computer passed its limit: main says so, as it says every change of a computer. */
+    const expire = () => {
+      Object.assign(hosts[0]!, { expired: true });
+      for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
+    };
+    Object.assign(window, { calls, expire, __ZEROS_NATIVE__: {
+      on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
+      invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return structuredClone(answers[op](params)); throw new Error(`${op} is unavailable`); },
     } });
   }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired, feature });
   await page.goto(`${origin}/app.html`);
-  await page.getByText("My workspaces").first().waitFor({ timeout: 30_000 }).catch(async error => { throw new Error(`${String(error).split("\n")[0]} | ${(await page.locator("body").innerText()).slice(0, 400)}`); });
+  await page.getByText("My workspaces").first().waitFor({ timeout: 60_000 }).catch(async error => { throw new Error(`${String(error).split("\n")[0]} | ${(await page.locator("body").innerText()).slice(0, 400)}`); });
   if (project) await page.evaluate(`(async () => {
     const { upsertProject } = await import("${src}/state/projects-store.ts");
     const project = upsertProject({ repoRoot: "/fixture/web", originUrl: "https://github.com/acme/web.git", isGitRepository: true });
@@ -143,5 +152,18 @@ it("shows and opens them for someone with no project on this Mac", async () => {
   try {
     await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click({ timeout: 10_000 });
     await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
+  } finally { await page.close(); }
+}, 60_000);
+
+it("takes everything of a computer past its limit off the screen, and its rows", async () => {
+  const page = await app();
+  try {
+    await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click();
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
+    await page.evaluate(() => (window as unknown as { expire(): void }).expire());
+    await page.getByText("Work on studio-linux is hidden").waitFor({ timeout: 10_000 });
+    const shown = await page.locator("body").innerText();
+    for (const gone of ["Fix the menu", "boston", "lisbon"]) expect(shown).not.toContain(gone);
+    expect(shown).toContain("atlanta");
   } finally { await page.close(); }
 }, 60_000);
