@@ -191,10 +191,10 @@ export function commandPaletteIdentity(): string {
   ]);
 }
 
-/** Team sharing: only people who can manage a cloud workspace archive or
- * restore it, as in its right-click menu. Other rows are the account's own. */
 const openElsewhere = (key: string) => void openRemoteWorkspace(key);
 
+/** Team sharing: only people who can manage a cloud workspace archive or
+ * restore it, as in its right-click menu. Other rows are the account's own. */
 function workspaceCanManage(workspace: Workspace): boolean {
   const target = parseCloudWorkspaceKey(workspace.path);
   const document = target ? cloudWorkspaceDocument(target) : undefined;
