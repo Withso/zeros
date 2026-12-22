@@ -13,7 +13,7 @@ import { z } from "zod";
 import {
   assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout, within,
 } from "../../src/engine/host/profile";
-import { acquireHostProfileLock } from "../../src/engine/host/profile-lock";
+import { acquireHostProfileLock, HostProfileHeldError } from "../../src/engine/host/profile-lock";
 import { assertWindowsStorage, createPrivateWindowsProfile, publishWindowsLedger } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 
@@ -109,7 +109,7 @@ type Ownership = Pick<Options, "root" | "environment" | "current" | "signal">;
 
 type RuntimeIdentity = { dev: bigint; ino: bigint };
 
-function lockRuntime({ root, signal, current }: Ownership, create: boolean, expected?: RuntimeIdentity, exclusive = false, take = true) {
+function lockRuntime({ root, signal, current }: Ownership, create: boolean, expected?: RuntimeIdentity, exclusive = false, take = true, patience = 0) {
   const layout = hostProfileLayout(root);
   const live = () => {
     try { return !signal.aborted && current(); } catch { return false; }
@@ -137,8 +137,19 @@ function lockRuntime({ root, signal, current }: Ownership, create: boolean, expe
     if (!dir.isDirectory() || dir.dev !== identity.dev || dir.ino !== identity.ino) throw unavailable();
     requireLive();
   };
-  const lock = take ? acquireHostProfileLock({ ...layout, lockFile: join(root, "install.lock") }) : { release() {} };
+  const lock = take ? waitForLock({ ...layout, lockFile: join(root, "install.lock") }, patience) : { release() {} };
   return { lock, owned, live, identity };
+}
+
+function waitForLock(layout: Parameters<typeof acquireHostProfileLock>[0], patience: number) {
+  const until = performance.now() + patience;
+  while (true) {
+    try { return acquireHostProfileLock(layout); } catch (error) {
+      if (!(error instanceof HostProfileHeldError) || performance.now() >= until) throw error;
+    }
+    // Uneven, so that commands waiting together do not keep meeting.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 + Math.random() * 60);
+  }
 }
 
 const releaseName = (release: Release) => release.environment + "-" + release.version + "-" + release.sha256 + ".cjs";
@@ -388,8 +399,14 @@ export async function superviseInstalledHost(options: SupervisorOptions) {
 }
 
 /** The standalone installer uses the same protected root and lock as staging. */
+/**
+ * Every installed command holds this lock while it checks and loads its
+ * version. A command waits for another one: Windows starts a service only
+ * once, so giving up beside a status check would leave it stopped.
+ */
 export function lockHostInstallation(root: string, create: boolean) {
-  return lockRuntime({ root, environment: "dev", current: () => true, signal: new AbortController().signal }, create, undefined, create);
+  return lockRuntime({ root, environment: "dev", current: () => true, signal: new AbortController().signal }, create, undefined, create, true,
+    create ? 0 : 60_000);
 }
 
 /** The same checks without the lock, for a stop when the disk has no room to write one. */

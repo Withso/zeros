@@ -12,6 +12,8 @@ import ts from "typescript";
 import { expect, it, onTestFinished } from "vitest";
 import { hostApprovalCode } from "../../../src/engine/host/approval-args";
 import { mirrorServiceFolder, mirrorServiceLabel, mirrorServiceSpec } from "../../../src/engine/host/mirror-service";
+import { hostProfileLayout } from "../../../src/engine/host/profile";
+import { acquireHostProfileLock } from "../../../src/engine/host/profile-lock";
 import { hostServiceSpec, systemdUnit } from "../../../src/engine/host/service-definition";
 import { UpdateRefused, type PublishedVersion } from "../internal-service-update";
 
@@ -701,6 +703,24 @@ installed("stops a service on a full disk, and leaves an installation every comm
   expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")])).toMatchObject({ status: 0 });
   expect(f.active()).toEqual(["a", "b"]);
 });
+
+installed("waits for another command on the same installation, and never fails beside one", async () => {
+  const f = await interrupted();
+  const held = acquireHostProfileLock({ ...hostProfileLayout(f.root), lockFile: join(f.root, "install.lock") });
+  const waiting = launch(f, "", ["host", "service", "stop", "--profile", join(f.home, "a")]);
+  try {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect(waiting.child.exitCode, waiting.output()).toBeNull();
+    expect(f.active()).toEqual(["a", "b"]);
+  } finally { held.release(); }
+  await waiting.exit;
+  expect(waiting.child.exitCode, waiting.output()).toBe(0);
+  expect(f.active()).toEqual(["b"]);
+  // As when someone asks for the status while the service starts at sign-in.
+  const together = Array.from({ length: 24 }, () => launch(f, "", ["host", "service", "status", "--profile", join(f.home, "b")]));
+  await Promise.all(together.map(one => one.exit));
+  expect(together.filter(one => one.child.exitCode !== 0).map(one => one.output())).toEqual([]);
+}, 30000);
 
 installed("retains recovery and lists each restart command if the disk stays full", async () => {
   const f = await interrupted();

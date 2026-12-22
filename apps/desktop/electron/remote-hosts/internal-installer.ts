@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
-  realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+  realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { get, type IncomingMessage } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
 import { homedir } from "node:os";
@@ -92,8 +92,11 @@ function parseRelease(record: Buffer) {
   return { version, files, inventory };
 }
 
+/** A plain file, or one that another command removed since the folder was listed. */
+const passing = (file: string) => lstatSync(file, { throwIfNoEntry: false })?.isFile() ?? true;
+
 /** macOS adds this to a folder someone opens in Finder. */
-const finderFile = (dir: string, name: string) => name === ".DS_Store" && lstatSync(join(dir, name)).isFile();
+const finderFile = (dir: string, name: string) => name === ".DS_Store" && passing(join(dir, name));
 
 function inspect(dir: string, installed: boolean) {
   if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw unavailable();
@@ -183,14 +186,14 @@ function privateStage(root: string, name: string) {
 
 /** A lock's unfinished file or recovery fence that an ended run left, or what Finder adds to a folder someone opens. None matters here. */
 const incidental = (root: string, name: string) =>
-  finderFile(root, name) || ((/^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && lstatSync(join(root, name)).isFile());
+  finderFile(root, name) || ((/^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && passing(join(root, name)));
 
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
   const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, POLICY, READY, ...bootstrapNames];
   const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
-    z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && lstatSync(join(root, name)).isFile();
+    z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && passing(join(root, name));
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
   const versions = entries.filter(name => !fixed.includes(name) && !incidental(root, name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
     (removing || (!temporary(name) && !privateStage(root, name)))).map(name => {
@@ -538,7 +541,7 @@ function emptiedByUninstall(base: string, root: string, check: (dir: string, pri
     check(root, true);
     const names = readdirSync(root);
     if (!names.every(name => incidental(root, name))) return false;
-    for (const name of names) unlinkSync(join(root, name));
+    for (const name of names) rmSync(join(root, name), { force: true });
     return true;
   } catch { return false; }
 }
@@ -693,7 +696,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
           unlinkSync(join(root, name));
         }
         unlinkSync(__filename);
-        for (const name of readdirSync(root)) if (incidental(root, name)) unlinkSync(join(root, name));
+        for (const name of readdirSync(root)) if (incidental(root, name)) rmSync(join(root, name), { force: true });
         return console.log("Uninstalled internal host. Profiles retained.");
       }
       if (holding && run) process.once("exit", () => run.release());
