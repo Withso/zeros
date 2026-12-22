@@ -14,6 +14,7 @@ import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
+import type { RemoteNoticeReader, RemoteNotices } from "./notices";
 import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
@@ -246,6 +247,7 @@ export interface RemoteHostsServiceDeps {
   readSshIdentity?: (file: string) => SshIdentityResult;
   /** Absent where there is no Zeros account to register a device with. */
   registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop">;
+  notices?: RemoteNotices;
 }
 
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
@@ -674,6 +676,7 @@ export class RemoteHostsService {
     }
     controller?.shutdown();
     this.deps.registrations?.stop();
+    this.deps.notices?.clear();
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
   }
@@ -682,6 +685,10 @@ export class RemoteHostsService {
     if (!this.owner) return null;
     this.controller ??= this.deps.controller(this.owner.account);
     return this.controller;
+  }
+
+  private reader(hostId: string): RemoteNoticeReader {
+    return { account: this.owner?.account ?? "", controllerId: this.current()?.paired().find(host => host.hostId === hostId)?.controllerId };
   }
 
   private now(): number {
@@ -844,7 +851,10 @@ export class RemoteHostsService {
           const seq = delivered + 1;
           const order = { bootId: cursor.bootId, sequence: cursor.sequence };
           // Numbered only once emitted: nothing dropped here leaves a gap the window would read as lost.
-          if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) delivered = seq;
+          if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) {
+            delivered = seq;
+            this.deps.notices?.event(hostId, this.reader(hostId), event);
+          }
           void this.prompts.receive(hostId, event);
         },
         // The list names what the host allows now. A revalidation publishes it again when it ends.
@@ -854,10 +864,11 @@ export class RemoteHostsService {
           // A revalidation that started and already ended while the snapshot was held still invalidates it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
           delivered = 0;
-          this.emitFrom(generation, {
+          if (this.emitFrom(generation, {
             kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
-          });
+          })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
         },
+        onRemoved: workspaceIds => { if (this.generation === generation) this.deps.notices?.lost(hostId, workspaceIds); },
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
         // and before each step of the admission itself: the challenge's answer and the catch-up requests.
         mayDispatch: valid,
@@ -871,7 +882,10 @@ export class RemoteHostsService {
       if (outcome.ok) outcome.session.close();
       return refuse("feature-off");
     }
-    if (!outcome.ok && remoteHostStateBlocksExecution(outcome.reading.state)) this.draftStreams.delete(hostId);
+    if (!outcome.ok && remoteHostStateBlocksExecution(outcome.reading.state)) {
+      this.draftStreams.delete(hostId);
+      this.deps.notices?.lost(hostId);
+    }
     if (this.suspensions !== suspensions) {
       // A revalidation started while it connected: its sync may have been dropped, so this session is never handed out.
       if (outcome.ok) outcome.session.close();
@@ -893,6 +907,7 @@ export class RemoteHostsService {
           this.draftStreams.delete(hostId);
         // Only this generation's current session for the host is removed, and the window hears the state it ended in.
         if (this.generation !== generation || this.sessions.get(hostId) !== session) return;
+        if (remoteHostStateBlocksExecution(reading.state)) this.deps.notices?.lost(hostId);
         this.sessions.delete(hostId);
         // On this the window drops the host's content, so a replay would have nothing to continue:
         // it would ask for a second connection, and refuse work sent meanwhile.
@@ -1133,7 +1148,10 @@ export class RemoteHostsService {
 
   async answer(caller: RemoteHostsCaller, hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<RemoteCallResult> {
     if (answer.destination.hostId !== hostId) return this.refusal(caller) ?? refuse("wrong-host");
-    return this.on(caller, hostId, undefined, "change", session => session.answer(answer, response));
+    const result = await this.on(caller, hostId, undefined, "change", session => session.answer(answer, response));
+    const { requestId } = answer as { requestId?: unknown };
+    if (result.ok && typeof requestId === "string") this.deps.notices?.answered(hostId, requestId);
+    return result;
   }
 
   async pending(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
@@ -1460,6 +1478,7 @@ export class RemoteHostsService {
     const forgotten = controller.paired().find(host => host.hostId === hostId);
     if (forgotten && this.owner) this.deps.registrations?.forget(forgotten, { account: this.owner.account, session: this.owner.session });
     controller.forget(hostId);
+    this.deps.notices?.lost(hostId);
     this.publish();
     return { ok: true };
   }
