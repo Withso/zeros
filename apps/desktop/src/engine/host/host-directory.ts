@@ -1,3 +1,4 @@
+import { FULL_TERMINAL_WORDING } from "./full-terminal";
 import { createHash, randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import { withImmediate } from "./host-db";
@@ -277,7 +278,8 @@ export class HostDirectory implements HostAccessDirectory {
   }
 
   private accepted(controllerId: string, consent: "untracked-files" | "full-terminal"): boolean {
-    return this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = ?").get(controllerId, consent) !== undefined;
+    return this.deps.db.prepare("SELECT 1 FROM host_device_consents WHERE controller_id = ? AND consent = ? AND wording = ?")
+      .get(controllerId, consent, consent === "full-terminal" ? FULL_TERMINAL_WORDING : 1) !== undefined;
   }
 
   launchFacts(controllerId: string, sharing: HostWorkspaceSharing | null): Omit<LaunchFacts, "capabilities"> {

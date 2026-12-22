@@ -2,7 +2,9 @@ import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
-import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { localProfileRoot } from "../../remote-hosts/local-carrier";
+import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
+import { powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { CommandHandler } from "../router";
@@ -54,9 +56,12 @@ let service: RemoteHostsService;
 
 /** Events go to the owner's document and nowhere else: not broadcast, not buffered for a later window. */
 function sendToOwner(owner: RemoteHostsOwner, event: RemoteHostsEvent): void {
+  sendOwnerEvent(owner, { name: REMOTE_HOSTS_EVENT, payload: event });
+}
+
+function sendOwnerEvent(owner: RemoteHostsOwner, envelope: ZerosEventEnvelope): void {
   const contents = getMainWindow()?.webContents;
   if (!contents || contents.isDestroyed() || contents.id !== owner.contents || (documents.get(owner.contents) ?? 0) !== owner.document) return;
-  const envelope: ZerosEventEnvelope = { name: REMOTE_HOSTS_EVENT, payload: event };
   contents.send(IPC_EVENT_CHANNEL, envelope);
 }
 
@@ -91,6 +96,14 @@ export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = s
 const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
 
 service = new RemoteHostsService({
+  consent: process.platform === "darwin" ? {
+    unlocked: () => !!signedInIdentity() && ["active", "idle"].includes(powerMonitor.getSystemIdleState(1)),
+    async watch(host, signal, ask) {
+      const profile = localProfileRoot(host.profileId);
+      if (profile) await watchDeviceConsent(profile, host, signal, ask);
+    },
+    present: (owner, payload) => sendOwnerEvent(owner, { name: "machine-permission", payload }),
+  } : undefined,
   controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, ...systemSsh,
 });
 
@@ -435,6 +448,10 @@ export const remoteHostsSshScan: CommandHandler = (args, event) => {
 export const remoteHostsPair: CommandHandler = (args, event) => {
   const request = parsed(PairArgs, args);
   return service.startPairing(callerOf(event), request);
+};
+export const remoteHostsConsentAnswer: CommandHandler = (args, event) => {
+  const { id, allowed } = parsed(z.strictObject({ id: uuid, allowed: z.boolean() }), args);
+  return service.answerConsent(callerOf(event), id, allowed);
 };
 export const remoteHostsPairAnswer: CommandHandler = (args, event) => {
   const { pairingId, go } = parsed(PairingAnswerArgs, args);

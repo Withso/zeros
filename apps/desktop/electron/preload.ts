@@ -199,6 +199,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "remote_hosts_ssh_identity",
   "remote_hosts_ssh_scan",
   "remote_hosts_pair",
+  "remote_hosts_consent_answer",
   "remote_hosts_pair_answer",
   "remote_hosts_pair_cancel",
   "remote_hosts_pairings",

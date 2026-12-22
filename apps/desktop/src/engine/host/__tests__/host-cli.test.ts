@@ -8,7 +8,7 @@ import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
 import type { HostAdmin } from "../admin";
-import { callHostAdmin, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
+import { callHostAdmin, watchDeviceConsent, HostAdminChannel, HostAdminChannelError, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runDeviceCli, runHostCli } from "../cli";
 import type { ListedController } from "../controllers";
 import { HostDirectoryStore } from "../directory-store";
@@ -499,6 +499,36 @@ posixOnly("workspace commands on the admin channel", () => {
     }
   });
 
+  it("hands only the owner's local question to the attached app and treats a lost answer as no", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const layout = hostProfileLayout(profile);
+    const hostId = randomUUID(), profileId = randomUUID(), controllerId = randomUUID();
+    const admin = { listControllers: () => [{ controllerId, hostId, profileId, epoch: 1, deviceName: "Studio Mac" }] } as unknown as HostAdmin;
+    const channel = new HostAdminChannel({ profileRoot: profile, runtimeDir: layout.runtimeDir, admin, status: () => ({ hostId, profileId }) as HostStatus });
+    await channel.start();
+    const ask = () => callHostAdmin(profile, { op: "grants.ask", controllerId, consent: "untracked-files", epoch: 1 });
+    const stop = new AbortController();
+    try {
+      expect(await ask()).toMatchObject({ decision: "terminal" });
+      const received: string[] = [];
+      let answer!: (choice: "allow" | "deny") => void;
+      await watchDeviceConsent(profile, { hostId, profileId }, stop.signal, async question => {
+        received.push(question.device);
+        return new Promise(resolve => { answer = resolve; });
+      });
+      const first = ask();
+      await vi.waitFor(() => expect(received).toEqual(["Studio Mac"]));
+      expect(await ask()).toMatchObject({ decision: "deny" });
+      answer("allow");
+      expect(await first).toMatchObject({ decision: "allow" });
+      const second = ask();
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      stop.abort();
+      expect(await second).toMatchObject({ decision: "deny" });
+    } finally { stop.abort(); await channel.stop(); }
+  });
+
   it("refuses workspace and Relay pairing commands on a host that cannot answer them", async () => {
     const profile = tempProfile();
     provision(profile);
@@ -862,7 +892,27 @@ posixOnly("zeros host pairing review and repositories", () => {
     expect((await grants()).some(grant => grant.fullTerminal)).toBe(false);
     expect(await cli("grants", "full-terminal", "allow", randomUUID(), "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
     expect((await cli("grants", "full-terminal", yes.controllerId, "--profile", profile)).code).toBe(HOST_CLI_EXIT.usage);
-    expect((await cli("grants", "full-terminal", "allow", no.controllerId, "--profile", profile)).code).toBe(0);
+    const change = async (what: string, answer: string) => {
+      const lines: string[] = [];
+      const code = await runHostCli(["grants", what, "allow", no.controllerId, "--profile", profile], {
+        io: { out: line => lines.push(line), err: line => lines.push(line) },
+        prompt: async question => { lines.push(question); return answer; },
+      });
+      return { code, lines };
+    };
+    expect((await change("full-terminal", "")).lines).toContain("Kept limited.");
+    expect((await grants()).some(grant => grant.fullTerminal)).toBe(false);
+    expect((await change("full-terminal", "yes")).code).toBe(0);
+    expect((await change("untracked-files", "no")).lines).toContain("Show untracked files?");
+    expect((await grants()).some(grant => grant.untrackedFiles)).toBe(false);
+    expect((await change("untracked-files", "yes")).code).toBe(0);
+    const devices = await cli("devices", "--profile", profile);
+    expect(devices.out).toMatch(new RegExp(`${no.controllerId}.*full terminal.*untracked files`));
+    expect((await grants()).filter(grant => grant.untrackedFiles).map(grant => grant.controllerId)).toEqual([no.controllerId]);
+    expect((await cli("grants", "untracked-files", "show", no.controllerId, "--profile", profile)).out).toContain("allowed");
+    expect((await cli("grants", "untracked-files", "withdraw", no.controllerId, "--profile", profile)).code).toBe(0);
+    expect((await grants()).some(grant => grant.untrackedFiles)).toBe(false);
+    expect((await cli("grants", "full-terminal", "show", no.controllerId, "--profile", profile)).out).toContain("allowed");
     expect((await cli("grants", "list", "--profile", profile)).out).toMatch(new RegExp(`${no.controllerId}.*  full terminal`));
   });
 

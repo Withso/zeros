@@ -34,9 +34,6 @@ async function enroll(host, identity, devices, cleanup) {
   const db = new Database(hostStateDbFile(layout), { fileMustExist: true });
   try {
     new HostDirectoryStore(db).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: ownerId }, Date.now());
-    // Seed the administrator's two decisions while the disposable host is stopped.
-    for (const device of devices) for (const consent of ["untracked-files", "full-terminal"])
-      db.prepare("INSERT INTO host_device_consents VALUES (?, ?, 1, ?)").run(device.controllerId, consent, Date.now());
   } finally { db.close(); }
   return plane;
 }
@@ -122,11 +119,18 @@ it.runIf(!!process.env.ZEROS_SHARED_RUN)("proves C on a signed standalone host",
     running = await relay.start("resume");
     await expect.poll(() => plane.asked.some(q => q.after === 1), limit).toBe(true);
     const live = liveChat({ trace, first, dest, bindingGeneration, read, change, host, commands, running, mark });
+    for (const device of devices) for (const consent of ["untracked-files", "full-terminal"]) {
+      const allow = host.command("host", "grants", consent, "allow", device.controllerId, "--profile", host.profile);
+      allow.child.stdin.on("error", () => {});
+      allow.child.stdin.end("yes\n");
+      const { stdout } = await allow;
+      expect(stdout.includes(consent === "full-terminal" ? "Allow a full terminal?" : "Show untracked files?")).toBe(true);
+    }
     step("reconnect");
     await first.connect(live.receive);
     await other.connect();
     step("access");
-    expect((await read("workspace.access")).may.terminal).toBe("full");
+    expect((await read("workspace.access")).may).toMatchObject({ terminal: "full", untrackedFiles: true });
     step("worktree");
     const paths = host.git("worktree", "list", "--porcelain", "-z").split("\0").filter(s => s.startsWith("worktree ")).map(s => realpathSync.native(s.slice(9)));
     expect(paths).toHaveLength(2);
