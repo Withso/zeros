@@ -11,7 +11,7 @@ vi.mock("../../../features/remote-hosts/open-remote-workspace", () => ({ openRem
 vi.mock("../../../shared/ui/primitives/elements", async original => ({ ...await original<object>(), toast: h.toast }));
 
 import type { RemoteCallResult } from "../../../features/remote-hosts/remote-create";
-import { createDrafts, retainCreates } from "../../../features/remote-hosts/remote-create-here";
+import { createDrafts, forgetTyped, retainCreates } from "../../../features/remote-hosts/remote-create-here";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { RemoteCreatePage, remoteRepositories } from "../remote-create-page";
 
@@ -72,12 +72,10 @@ const menu = async (label: string) => {
   await act(async () => { button(label)!.focus(); button(label)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   return [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
 };
-/** The page itself never grows a line: everything is said by a toast, or a tooltip. */
-const said = () => { expect(document.querySelector("[role=status], [role=alert], [data-composer-tray]")).toBeNull(); return String(last()?.[0] ?? ""); };
-const last = () => [...h.toast.error.mock.calls.map((call, n) => ({ call, at: h.toast.error.mock.invocationCallOrder[n]! })), ...h.toast.info.mock.calls.map((call, n) => ({ call, at: h.toast.info.mock.invocationCallOrder[n]! }))]
-  .sort((a, b) => a.at - b.at).at(-1)?.call as unknown[] | undefined;
-const offered = () => (last()?.[1] as { action?: { label: string; onClick(): void } } | undefined)?.action;
-const take = async (label: string) => { const action = offered(); expect(action?.label).toBe(label); await act(async () => action!.onClick()); await settle(); };
+/** The line under the box, as on Local's Create page. */
+const line = () => document.querySelector("[role=status]")?.textContent ?? "";
+const refused = () => String(h.toast.error.mock.calls.at(-1)?.[0] ?? "");
+const offered = () => (h.toast.error.mock.calls.at(-1)?.[1] as { action?: { label: string } } | undefined)?.action?.label;
 const off = () => button("Create")!.getAttribute("aria-disabled") === "true";
 const chatKey = () => `remote:${HOST}:${WORKSPACE}:${(c.calls[1]!.params.chat as { chatId: string }).chatId}`;
 
@@ -96,6 +94,21 @@ it("makes the workspace and its chat, gives the first message to that chat's que
   expect(createDrafts.size()).toBe(0);
 });
 
+it("stays busy with its text until the new workspace is on screen", async () => {
+  let opened!: () => void;
+  h.open.mockImplementationOnce(() => new Promise<boolean>(resolve => { opened = () => resolve(true); }));
+  await show();
+  await write("Fix the menu");
+  await click("Create");
+  expect(c.saved).toHaveLength(1);
+  expect([prompt().value, prompt().readOnly]).toEqual(["Fix the menu", true]);
+  await click("Create");
+  expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
+  opened();
+  await settle();
+  expect(createDrafts.size()).toBe(0);
+});
+
 it("sends the first message with the mode shown, and keeps it for the chat", async () => {
   await show();
   await click("Permission mode: Default").catch(async () => click([...document.querySelectorAll("button")].find(element => /default/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!));
@@ -111,34 +124,38 @@ it("follows a lost answer up by its own id, never makes a second workspace, and 
   await write("Fix the menu");
   await click("Create");
   expect(c.bridge.checkStatus).toHaveBeenCalledExactlyOnceWith(HOST, "op-1");
-  expect(said()).toContain("No answer came back. studio may have made the workspace.");
+  expect(line()).toContain("No answer came back. studio may have made the workspace.");
   expect(prompt().value).toBe("Fix the menu");
-  expect([off(), offered()?.label]).toEqual([true, "Check again"]);
-  // Pressed again, it says so again and sends nothing.
-  h.toast.error.mockClear();
-  h.toast.info.mockClear();
+  expect([off(), !!button("Check again")]).toEqual([true, true]);
   await click("Create");
-  expect(said()).toContain("No answer came back.");
   expect(c.sent()).toEqual(["workspace.create"]);
   // What it said before is not true any more.
   await c.connect(false);
-  expect(said()).toContain("Waiting for studio.");
+  expect(line()).toContain("Waiting for studio.");
   c.statuses.push({ ok: true, result: { state: "succeeded", result: { workspaceId: WORKSPACE } } });
   let answer!: () => void;
   const upsert = c.bridge.operate, held = new Promise<void>(resolve => { answer = resolve; });
   c.bridge.operate = async (...call) => { await held; return upsert(...call); };
   await c.connect(true);
   // It goes on by itself now: nothing here may throw away the workspace that exists.
-  h.toast.error.mockClear();
-  h.toast.info.mockClear();
-  await click("Create");
-  expect(last()).toBeUndefined();
+  expect([line(), button("Start over")]).toEqual(["", undefined]);
   expect(prompt().readOnly).toBe(true);
   answer();
   await settle();
   expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
   expect(c.saved).toMatchObject([{ text: "Fix the menu" }]);
   expect(h.open).toHaveBeenCalledOnce();
+  // Said once, where the person looks.
+  expect([h.toast.error.mock.calls, h.toast.info.mock.calls]).toEqual([[], []]);
+});
+
+it("says that an answer is missing where the person is, when Create isn't on screen", async () => {
+  c.answers["workspace.create"] = () => ({ ok: false, reason: "uncertain", operationId: "op-1" });
+  const leave = await show();
+  await click("Create");
+  leave();
+  await c.connect(false);
+  expect(h.toast.info).toHaveBeenCalledExactlyOnceWith("Waiting for studio. It may have made the workspace.", expect.anything());
 });
 
 it("sends the same create again only when asked, once the computer says it never came", async () => {
@@ -147,10 +164,10 @@ it("sends the same create again only when asked, once the computer says it never
   c.statuses.push({ ok: true, result: { state: "unconfirmed" } });
   await show();
   await click("Create");
-  expect(said()).toContain("studio never got this.");
+  expect(line()).toContain("studio never got this.");
   expect(c.bridge.retry).not.toHaveBeenCalled();
   c.answers["workspace.create"] = made;
-  await take("Try again");
+  await click("Try again");
   expect(c.bridge.retry).toHaveBeenCalledExactlyOnceWith(HOST, "op-1");
   expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
 });
@@ -161,7 +178,7 @@ it("says why the computer refused and keeps the text for another try", async () 
   await show();
   await write("Fix the menu");
   await click("Create");
-  expect(said()).toContain("You have reached the number of workspaces");
+  expect(refused()).toContain("You have reached the number of workspaces");
   expect(prompt().value).toBe("Fix the menu");
   c.answers["workspace.create"] = made;
   await click("Create");
@@ -174,13 +191,45 @@ it("goes on with the workspace it has when only the chat was refused", async () 
   await show();
   await write("Fix the menu");
   await click("Create");
-  expect(said()).toContain("only people its administrator trusts");
-  expect([prompt().value, offered()?.label, off()]).toEqual(["Fix the menu", "Open workspace", false]);
+  expect(refused()).toContain("only people its administrator trusts");
+  expect([prompt().value, offered(), off()]).toEqual(["Fix the menu", "Open workspace", false]);
   c.answers["chats.upsert"] = made;
   await write("Fix the menu and the tab");
   await click("Create");
   expect(c.sent()).toEqual(["workspace.create", "chats.upsert", "chats.upsert"]);
   expect(c.saved).toMatchObject([{ text: "Fix the menu and the tab" }]);
+});
+
+it("gives the message to the agent, model and mode on screen when it tries again", async () => {
+  c.agents.push(agent("codex", { models: [{ id: "deep", name: "Deep" }], permissionModes: [{ id: "auto", name: "Auto" }] }));
+  const made = c.answers["chats.upsert"]!;
+  c.answers["chats.upsert"] = () => ({ ok: false, reason: "failed", operationId: "op-2", error: { code: "agent-unavailable" } });
+  await show();
+  await write("Fix the menu");
+  await click("Create");
+  expect(refused()).toBe("That agent can’t start on studio now.");
+  c.answers["chats.upsert"] = made;
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="codex:deep"]')!.click());
+  await settle();
+  await click("Create");
+  expect(c.sent().filter(operation => operation !== "AGENT_SET_MODEL")).toEqual(["workspace.create", "chats.upsert", "chats.upsert"]);
+  expect(c.calls.filter(call => call.operation === "chats.upsert").at(-1)!.params.chat).toMatchObject({ agentId: "codex" });
+  expect(c.saved).toMatchObject([{ text: "Fix the menu", modelId: "deep" }]);
+});
+
+it("reads the agents again when Create is pressed without them, and says so when it can't", async () => {
+  const { agentLists } = c.bridge, listed = agentLists.view;
+  agentLists.view = () => undefined as never;
+  await show();
+  await write("Fix the menu");
+  await click("Create");
+  expect(refused()).not.toBe("");
+  expect([c.sent(), prompt().value]).toEqual([[], "Fix the menu"]);
+  agentLists.refresh = async () => { agentLists.view = listed; };
+  await click("Create");
+  expect(c.sent()).toEqual(["workspace.create", "chats.upsert"]);
+  expect(c.saved).toMatchObject([{ text: "Fix the menu" }]);
 });
 
 it("puts the message in the chat's box when this device can't keep it, or it isn't to be sent", async () => {
@@ -219,7 +268,7 @@ it("greys out what the computer can't do, with why", async () => {
   c.host.grant.repositories.hidden = ["read"];
   await show();
   const repositories = await menu("Choose repository");
-  expect(repositories.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["tools", null], ["WebsiteNot allowed there", "true"]]);
+  expect(repositories.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["tools", null], ["Website", "true"]]);
   await act(async () => repositories[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   await settle();
   await click("Model: OpenCode, Default model");
@@ -234,13 +283,51 @@ it("greys out what the computer can't do, with why", async () => {
   expect(button("Create from")!.getAttribute("aria-disabled")).toBe("true");
 });
 
+it("keeps the repository, model and mode picked when the person comes back to it", async () => {
+  const leave = await show();
+  const [, website] = await menu("Choose repository");
+  await act(async () => website!.click());
+  await click("Model: OpenCode, Default model");
+  await act(async () => document.querySelector<HTMLElement>('[data-model-key="opencode:fast"]')!.click());
+  await click([...document.querySelectorAll("button")].find(element => /default/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!);
+  await write("Plan it");
+  leave();
+  await show();
+  expect([button("Choose repository")!.textContent, !!button("Model: OpenCode, Fast"), prompt().value]).toEqual(["Website", true, "Plan it"]);
+  await click("Create");
+  expect(c.saved).toMatchObject([{ text: "Plan it", modeId: "plan", modelId: "fast" }]);
+});
+
+it("forgets what one account typed only when that account forgets the computer", () => {
+  const typed = (account: string) => ({ account, hostId: HOST, repositoryId: "web" });
+  const texts = () => ["ann", "ben"].map(account => createDrafts.get(typed(account))?.text);
+  const studio = [{ hostId: HOST }];
+  forgetTyped("ann", studio);
+  createDrafts.set(typed("ann"), { text: "Ann's plan" });
+  // Ann signs out and Ben, who has no computer, signs in: with or without a word from main between.
+  forgetTyped("ann", null);
+  forgetTyped("ben", []);
+  forgetTyped("ann", studio);
+  forgetTyped("ben", []);
+  expect(texts()).toEqual(["Ann's plan", undefined]);
+  // Main's list for Ben can come while this window still knows Ann.
+  forgetTyped("ann", null);
+  forgetTyped("ann", []);
+  expect(texts()).toEqual(["Ann's plan", undefined]);
+  createDrafts.set(typed("ben"), { text: "Ben's plan" });
+  forgetTyped("ann", studio);
+  forgetTyped("ann", []);
+  expect(texts()).toEqual([undefined, "Ben's plan"]);
+  createDrafts.clear();
+});
+
 it("creates nothing while the computer is offline", async () => {
   await show();
   await write("Fix the menu");
   await c.connect(false);
   expect(off()).toBe(true);
   await act(async () => { prompt().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  expect(said()).toContain("studio is offline.");
+  expect(line()).toContain("studio is offline.");
   expect(c.calls).toEqual([]);
   expect(prompt().value).toBe("Fix the menu");
 });

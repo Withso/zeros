@@ -68,13 +68,13 @@ export function AddMachine({ onClose }: Close) {
   const name = attempt?.name ?? (pending && machineName(pending.name));
 
   useEffect(() => {
-    if (!client) { setProblem(unavailable); return; }
+    if (!client) { toast.error(unavailable); return; }
     let live = true;
     void client.refresh().then(() => {
       if (!live) return;
       setPending(client.snapshot().pending.find(row => "carrier" in row && row.carrier === "relay" && row.expiresAt > Date.now()));
       setReady(true);
-    }, error => { if (live) setProblem(error instanceof RemotePairingError ? failure(error.reason) : unavailable); });
+    }, error => { if (live) toast.error(error instanceof RemotePairingError ? failure(error.reason) : unavailable); });
     return () => {
       live = false;
       const id = active.current?.id;
@@ -92,7 +92,7 @@ export function AddMachine({ onClose }: Close) {
       if (progress.step === "approved") onClose();
       else {
         setAttempt(undefined);
-        setProblem(failure(progress.reason));
+        toast.error(failure(progress.reason));
       }
     } else if (progress.step === "confirm-code" && answered.current !== id) {
       answered.current = id;
@@ -101,7 +101,7 @@ export function AddMachine({ onClose }: Close) {
         active.current = null;
         void client.cancel(id).catch(() => {});
         setAttempt(undefined);
-        setProblem(unavailable);
+        toast.error(unavailable);
       });
     }
   }, [client, attempt, progress, onClose]);
@@ -115,7 +115,7 @@ export function AddMachine({ onClose }: Close) {
       active.current = null;
       setAttempt(undefined);
       setPending(undefined);
-      setProblem(expired);
+      toast.error(expired);
     }, Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
   }, [client, code?.expiresAt, pending?.expiresAt]);
@@ -145,7 +145,7 @@ export function AddMachine({ onClose }: Close) {
         if (active.current !== run) return;
         active.current = null;
         setAttempt(undefined);
-        setProblem(error instanceof RemotePairingError ? failure(error.reason) : unavailable);
+        toast.error(error instanceof RemotePairingError ? failure(error.reason) : unavailable);
       });
     };
     if (pending) return send(machineName(pending.name), { carrier: "relay", controllerName: "This Mac", resume: pending.alias });
@@ -180,12 +180,12 @@ export function AddMachine({ onClose }: Close) {
                   <IconButton size="compact" label="Copy command" onClick={() => void copyToClipboardWithFallback(command)
                     .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
                 </div>
-                <Textarea ref={field} aria-label="Invitation" placeholder="Paste the invitation" rows={3} disabled={!ready || !!attempt}
+                <Textarea ref={field} aria-label="Invitation" placeholder={problem ?? "Paste the invitation"}
+                  aria-invalid={problem ? true : undefined} aria-description={problem} rows={3} disabled={!ready || !!attempt}
                   autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
                   onInput={event => { setFilled(!!event.currentTarget.value.trim()); setProblem(undefined); }} />
               </>
             )}
-            {problem && <p role="alert" className="text-red-text text-xs">{problem}</p>}
           </DialogBody>
         )}
         <DialogFooter>

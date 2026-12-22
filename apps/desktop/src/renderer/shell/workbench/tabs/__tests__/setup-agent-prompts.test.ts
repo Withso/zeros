@@ -82,6 +82,13 @@ describe("Setup tab agent buttons", () => {
   const button = (name: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === name);
   const appended = () => fx.dispatch.mock.calls.map(([action]) => action).filter((a) => a.type === "ENQUEUE_COMPOSER_APPEND");
 
+  it("keeps the ordinary Run setup button reachable for the permission tooltip", async () => {
+    await render({ hasCommand: true, command: null, state: null, log: "", truncated: false, blocked: "Needs permission" });
+    expect(button("Run setup")?.getAttribute("aria-disabled")).toBe("true");
+    expect(button("Run setup")?.disabled).toBe(false);
+    expect(container.textContent).not.toContain("Needs permission");
+  });
+
   it("offers Write with agent beside Add setup script and only fills the composer", async () => {
     await render({ hasCommand: false, command: null, state: null, log: "", truncated: false });
     expect(button("Add setup script")).toBeDefined();

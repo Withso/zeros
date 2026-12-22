@@ -8,7 +8,7 @@ import type { RemoteHostView, RemoteHostsEvent } from "../service";
 import { before, handover, pause as pauseFor, type Confirmed } from "./relay-journey-handover";
 import { CUES, OWNER_STEPS, type OwnerInvited } from "./live-shared-handover";
 import type { Hands, Press, Sight } from "./live-shared-window";
-import { promptFor } from "./scripted-opencode-model";
+import { EDITED, promptFor } from "./scripted-opencode-model";
 
 export interface Window {
   events: RemoteHostsEvent[];
@@ -67,10 +67,10 @@ export function hostIn(window: Window, hostId: string, signal: AbortSignal) {
     }, 45_000, "The computer never answered."),
     async listed() { return answered<{ workspaces: { workspaceId: string }[] }>(await read("workspace.list"), "No list").workspaces.map(row => row.workspaceId).sort(); },
     access: async (workspaceId: string) => answered<RemoteWorkspaceAccess>(await read("workspace.access", workspaceId), "No access"),
-    /** Stages one new file and commits it, as the app does. */
-    async commit(workspaceId: string, path: string, text: string, message: string) {
+    /** Writes one new file and commits it with `also`, as the app does. */
+    async commit(workspaceId: string, path: string, text: string, message: string, also: string[] = []) {
       answered(await operate("checkout.create", workspaceId, { path, text }), `${path} was not written`);
-      answered(await operate("git.stage", workspaceId, { paths: [path] }), `${path} was not staged`);
+      answered(await operate("git.stage", workspaceId, { paths: [path, ...also] }), `${path} was not staged`);
       const { indexFingerprint } = answered<{ indexFingerprint: string }>(await read("git.status", workspaceId), "No status");
       return answered<{ sha: string }>(await operate("git.commit", workspaceId, { message, expectedIndexFingerprint: indexFingerprint }), "Not committed").sha;
     },
@@ -225,7 +225,8 @@ export async function ownerJourney(window: Window, options: {
       inChat().filter(event => event.kind === "message" && event.state === "running" && event.operationId === running.operationId).length === 1);
 
     step("commit");
-    const sha = await host.commit(workspaceId, "owner.txt", `${planted} owner\n`, `${planted} owner's change`);
+    // With nothing left uncommitted, the window offers Push.
+    const sha = await host.commit(workspaceId, "owner.txt", `${planted} owner\n`, `${planted} owner's change`, [EDITED, "private.txt", CUES.sharing]);
     const log = async () => answered<{ commits: { sha: string }[] }>(await host.read("git.log", workspaceId), "No log").commits;
     const head = await until(async () => { const [first] = await log(); return first && first.sha !== sha && first.sha; }, 60_000, "The member never committed.");
 

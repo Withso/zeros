@@ -15,8 +15,10 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestProviderSettings, requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { createDrafts, lastCreateMachine, machineOwner, rememberCreateMachine } from "../../features/remote-hosts/remote-create-here";
-import { useRemoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { createDrafts, lastCreateMachine, machineOwner, pickForCreate, rememberCreateMachine } from "../../features/remote-hosts/remote-create-here";
+import { remoteMachines, useRemoteMachines, type RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { RemoteCreatePage } from "./remote-create-page";
 import { RunOnMenu } from "./run-on-menu";
@@ -165,7 +167,15 @@ export function DispatcherPage(props: DispatcherPageProps) {
   const paused = useOrganizationCloudPaused();
   const { active, initialProjectId } = props;
   const machines = useRemoteMachines(), account = useMyUserId(), { projects } = useOrganizationProjects(), organizationId = useActiveOrganization() && getActiveOrganizationIdSnapshot();
-  const [pairing, setPairing] = useState(() => initialProjectId ? null : lastCreateMachine());
+  // From a workspace on another computer, Create starts there, with its repository.
+  const there = () => {
+    const target = initialProjectId ? parseRemoteWorkspaceKey(initialProjectId) : null, machine = target && remoteMachines().find(row => row.hostId === target.hostId);
+    if (!machine) return null;
+    const repositoryId = activeRemoteHostBridge()?.rows.view().find(row => row.key === initialProjectId)?.repository.repositoryId;
+    if (repositoryId) pickForCreate(machine, { repositoryId });
+    return machine.pairing;
+  };
+  const [pairing, setPairing] = useState(() => initialProjectId ? there() : lastCreateMachine());
   const dispatch = useWorkspaceDispatch();
   const choose = (next: string | null) => {
     rememberCreateMachine(next);
@@ -174,13 +184,16 @@ export function DispatcherPage(props: DispatcherPageProps) {
     if (next && initialProjectId) dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
   };
   // A repository chosen in the sidebar is on this Mac or in Cloud.
-  const routed = useRef(initialProjectId);
+  const routed = useRef<string | null | undefined>(null);
   useLayoutEffect(() => {
     if (initialProjectId && routed.current !== initialProjectId) {
-      rememberCreateMachine(null);
-      setPairing(null);
+      const next = there();
+      rememberCreateMachine(next);
+      setPairing(next);
+      if (next) dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
     }
     routed.current = initialProjectId;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each place it is opened from
   }, [initialProjectId]);
   if (paused) return <main className="p-8"><CloudWorkspacePausedNotice /></main>;
   const machine = machines.find(row => row.pairing === pairing), owner = machine && machineOwner(machine);

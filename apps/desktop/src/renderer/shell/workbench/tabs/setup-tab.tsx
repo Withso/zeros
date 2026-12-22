@@ -1,3 +1,4 @@
+import { Tooltip } from "../../../shared/ui/primitives/tooltip";
 import { isRemoteDestinationValue } from "../../../state/remote-destination";
 // ──────────────────────────────────────────────────────────
 // Setup tab — workbench terminal panel's pinned Setup tab
@@ -47,9 +48,6 @@ import {
   type ForwardedRef,
   type ReactNode,
 } from "react";
-import { Terminal as XTerm } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import "@xterm/xterm/css/xterm.css";
 import { FileCode, RotateCw, Square, SquarePlay } from "lucide-react";
 
 import {
@@ -59,7 +57,6 @@ import {
   type Workspace,
   type WorkspaceSetupInfo,
 } from "../../../platform/git";
-import { cn } from "../../../shared/ui/cn";
 import { Button } from "../../../shared/ui";
 import { Badge } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
@@ -77,10 +74,8 @@ import { repoPageViewForSection } from "../../../features/repositories/repo-page
 import { requestCloudEnvironmentSettings } from "../../../features/settings/environment-selection";
 import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument } from "../../../state/cloud-workspace-catalog";
-import { useAppThemeRevision } from "../../../shared/theme/use-theme-variant";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
-import { createTerminalResizeScheduler } from "../../terminal/terminal-resize-scheduler";
-import { isUsableTerminalDimensions } from "../../terminal/terminal-dimensions";
+import { LogTerminal, type LogTerminalHandle } from "../../terminal/log-terminal";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { setupStatusAction } from "./setup-status-action";
 import { buildFixSetupPrompt, buildWriteSetupPrompt } from "./setup-agent-prompts";
@@ -103,20 +98,6 @@ export function isSetupOutcome(
   state: WorkspaceSetupInfo["state"],
 ): state is SetupOutcome {
   return state === "passed" || state === "failed" || state === "stopped";
-}
-
-/** Resolve a CSS token to a concrete color (xterm can't read CSS vars). Returns
- *  undefined when unavailable so xterm falls back to its built-in default — same
- *  pattern as terminal-session-view's resolveTerminalTheme (no hex literals). */
-function resolveToken(token: string): string | undefined {
-  try {
-    const v = getComputedStyle(document.documentElement)
-      .getPropertyValue(token)
-      .trim();
-    return v || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export interface SetupViewHandle {
@@ -251,14 +232,10 @@ function WorkspaceSetup({
   controlRef: ForwardedRef<SetupViewHandle>;
   onBusyChange(workspaceId: string, busy: boolean): void;
 }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(false);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
-  const xtermRef = useRef<XTerm | null>(null);
-  const resizeSchedulerRef = useRef<ReturnType<
-    typeof createTerminalResizeScheduler
-  > | null>(null);
+  const logRef = useRef<LogTerminalHandle | null>(null);
   const refetchRequestRef = useRef<Promise<void> | null>(null);
   // A state-change broadcast that lands during an in-flight snapshot must earn
   // one trailing exact-key read. Plain concurrent readers still share the
@@ -271,9 +248,6 @@ function WorkspaceSetup({
       refetchQueuedRef.current = false;
     };
   }, []);
-  // Keep the exact rendered prefix: a hidden rerun can replace the full buffer
-  // without this observer ever seeing the intermediate empty snapshot.
-  const renderedLogRef = useRef("");
   const [info, setInfo] = useState<WorkspaceSetupInfo | null>(null);
   const [readFailure, setReadFailure] = useState<unknown>(null);
   const [readPending, setReadPending] = useState(false);
@@ -289,8 +263,7 @@ function WorkspaceSetup({
   );
   const bridge = useBridge();
 
-  // Pull the buffer + state and append only an exact extension. A replacement
-  // (even one of equal or greater length) resets the grid + cursor.
+  // Pull the buffer + state.
   const refetch = useCallback(
     (ensureLatest = false): Promise<void> => {
       const active = () =>
@@ -324,17 +297,7 @@ function WorkspaceSetup({
           // An invalidation or reveal supersedes this snapshot. Preserve the
           // confirmed buffer until the trailing exact-key read completes.
           if (refetchQueuedRef.current) continue;
-          const term = xtermRef.current;
-          if (term) {
-            if (!next.log.startsWith(renderedLogRef.current)) {
-              term.reset();
-              renderedLogRef.current = "";
-            }
-            if (next.log.length > renderedLogRef.current.length) {
-              term.write(next.log.slice(renderedLogRef.current.length));
-              renderedLogRef.current = next.log;
-            }
-          }
+          logRef.current?.show(next.log);
           setInfo(next);
           setReadFailure(null);
         } while (refetchQueuedRef.current);
@@ -391,71 +354,6 @@ function WorkspaceSetup({
     return () => off?.();
   }, [bridge, refetch, visible, workspaceId]);
 
-  // Mount the xterm once. The visible effect below owns the initial read too.
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const term = new XTerm({
-      fontFamily:
-        'ui-monospace, "Geist Mono", "SF Mono", Menlo, Consolas, monospace',
-      fontSize: 12,
-      // Same rationale as terminal-session-view: scrollback is resident
-      // memory per mounted terminal; setup logs rarely need more than a
-      // couple thousand lines of history.
-      scrollback: 2_000,
-      disableStdin: true, // read-only log
-      cursorStyle: "underline",
-      cursorBlink: false,
-      // The setup PTY is a real TTY → output already has CRLF; don't re-convert
-      // (matches terminal-session-view; convertEol:true would double the \r).
-      convertEol: false,
-      theme: {
-        background: resolveToken("--bg1"),
-        foreground: resolveToken("--fg1"),
-      },
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(host);
-    xtermRef.current = term;
-    const doFit = () => {
-      if (!visibleRef.current) return;
-      const proposed = fit.proposeDimensions();
-      if (
-        !isUsableTerminalDimensions(proposed) ||
-        (proposed.cols === term.cols && proposed.rows === term.rows)
-      ) {
-        return;
-      }
-      try {
-        fit.fit();
-      } catch {
-        /* not yet sized */
-      }
-    };
-    doFit();
-    // Setup used to run `fit()` synchronously for every ResizeObserver
-    // notification. Unlike a normal box measurement, xterm fit reflows its
-    // scrollback buffer; that hot loop was the visible terminal-panel jerk in
-    // the reported screenshots. Share the same settled scheduler as shells.
-    const scheduler = createTerminalResizeScheduler(doFit);
-    resizeSchedulerRef.current = scheduler;
-    const ro = new ResizeObserver(() => {
-      if (visibleRef.current) scheduler.request();
-    });
-    ro.observe(host);
-    return () => {
-      ro.disconnect();
-      scheduler.dispose();
-      if (resizeSchedulerRef.current === scheduler) {
-        resizeSchedulerRef.current = null;
-      }
-      term.dispose();
-      xtermRef.current = null;
-      renderedLogRef.current = "";
-    };
-  }, [refetch]);
-
   // While a run is live, poll the buffer for new output + the terminal state.
   useEffect(() => {
     if (!visible || info?.state !== "running") return;
@@ -474,42 +372,13 @@ function WorkspaceSetup({
   }, [visible, info, refetch]);
 
   // A hidden retained setup does no polling. On reveal, catch up the complete
-  // log/state once and fit the already-mounted grid to its real bounds.
+  // log/state once.
   useEffect(() => {
     if (!visible) return;
     // A pre-hide read may still be pending. Sharing it alone would miss setup
     // invalidations received while unsubscribed, so coalesce one trailing read.
     void refetch(true);
-    // This also marks the scheduler dirty when dragging the collapsed row
-    // open, guaranteeing one exact release-time fit even if ResizeObserver
-    // coalesces away the visibility geometry change.
-    resizeSchedulerRef.current?.flush();
   }, [visible, refetch]);
-
-  // Re-resolve the xterm colors when the concrete app theme flips. xterm holds concrete values, not CSS vars, so
-  // the mount-time resolve goes stale without this. Runs once at mount too,
-  // which is a harmless re-set of the same values.
-  //
-  // useLayoutEffect (not useEffect): applyTheme() sets data-theme on <html>
-  // synchronously inside the store's refresh(), so the whole app re-themes in
-  // the same commit. A post-paint useEffect would re-resolve this terminal a
-  // frame LATER — a visible flash of the old background against the flipped app
-  // (the "switches very lately" report). Running pre-paint (the token values are
-  // already live) lands it in the same frame; refresh() repaints the grid now.
-  const themeRevision = useAppThemeRevision();
-  useLayoutEffect(() => {
-    const term = xtermRef.current;
-    if (!term) return;
-    term.options.theme = {
-      background: resolveToken("--bg1"),
-      foreground: resolveToken("--fg1"),
-    };
-    try {
-      term.refresh(0, Math.max(0, term.rows - 1));
-    } catch {
-      /* not laid out yet — the mount effect paints the initial theme */
-    }
-  }, [themeRevision]);
 
   const run = useCallback(async () => {
     if (busyRef.current) return;
@@ -521,8 +390,7 @@ function WorkspaceSetup({
         return;
       }
       // Reset the grid for the fresh run, then start tracking it.
-      xtermRef.current?.reset();
-      renderedLogRef.current = "";
+      logRef.current?.reset();
       await refetch(true);
     } catch (err) {
       toast.error(
@@ -576,31 +444,19 @@ function WorkspaceSetup({
 
   return (
     <div className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden">
-      {/* The xterm is always mounted (so writes land); the empty overlay covers
+      {/* The terminal is always mounted (so writes land); the empty overlay covers
           it until there's output. */}
-      <div
-        className={cn(
-          // FitAddon reads width/height from xterm's immediate parent but only
-          // subtracts padding from xterm's own element. Under the app-wide
-          // border-box sizing, host padding is included in those dimensions,
-          // so it lives here and the measured child is the exact content area.
-          "size-full min-h-0 min-w-0 overflow-hidden px-2 py-1",
-          hasLog ? "opacity-100" : "opacity-0",
-        )}
-      >
-        <div
-          ref={hostRef}
-          className="size-full min-h-0 min-w-0 overflow-hidden"
-        />
-      </div>
+      <LogTerminal ref={logRef} visible={visible} shown={hasLog} />
 
       {!hasLog && (
         <div className="absolute inset-0">
           {!info ? (
             // First paint — never flash an empty state before the state is known.
             <SetupLoading />
-          ) : info.blocked || (!info.hasCommand && isRemoteDestinationValue(workspaceId)) ? (
-            <SetupEmptyLayout icon={FileCode} action={null} description={info.blocked ?? "No setup script on this computer."} />
+          ) : !info.hasCommand && isRemoteDestinationValue(workspaceId) ? (
+            <SetupEmptyLayout icon={FileCode} action={null} description="No setup script on this computer." />
+          ) : info.blocked ? (
+            <SetupRunEmpty busy={false} blocked={info.blocked} />
           ) : !info.hasCommand ? (
             <SetupAddEmpty
               onAdd={onAddSetupScript}
@@ -804,20 +660,18 @@ function SetupEmptyLayout({
 
 /** "Run setup" empty state — a setup script exists but nothing has run yet
  *  this session and no prior result is on record. */
-function SetupRunEmpty({ busy, onRun }: { busy: boolean; onRun?: () => void }) {
+function SetupRunEmpty({ busy, onRun, blocked }: { busy: boolean; onRun?: () => void; blocked?: string }) {
   return (
     <SetupEmptyLayout
       icon={SquarePlay}
-      action={onRun ? (
-        <Button
-          variant="secondary"
-          disabled={busy}
-          onClick={() => onRun()}
-        >
-          Run setup
-        </Button>
+      action={onRun || blocked ? (
+        <Tooltip label={blocked}>
+          <Button variant="secondary" disabled={busy} aria-disabled={blocked ? true : undefined} onClick={blocked ? undefined : onRun}>
+            Run setup
+          </Button>
+        </Tooltip>
       ) : null}
-      description={onRun ? "Run the setup script." : "Setup runs when the workspace is created."}
+      description={onRun || blocked ? "Run the setup script." : "Setup runs when the workspace is created."}
     />
   );
 }

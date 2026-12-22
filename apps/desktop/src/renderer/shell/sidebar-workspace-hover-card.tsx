@@ -164,7 +164,7 @@ export function SidebarWorkspaceHoverCard({
         </div>
       )}
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
-        {paired ? <RemoteGitActions key={workspace.id} workspace={workspace} active hover onMenuOpenChange={onMenuOpenChange} /> : action === "archive" ? (
+        {paired ? <RemoteGitActions key={workspace.id} workspace={workspace} active hover /> : action === "archive" ? (
           <Button onClick={onArchive} className="bg-violet-bg text-violet-on-bg hover:bg-violet-bg border-transparent">
             <ArchiveIcon />Archive
           </Button>

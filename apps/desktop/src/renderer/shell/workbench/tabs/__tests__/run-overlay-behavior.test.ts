@@ -383,6 +383,16 @@ describe("Run action status presentation", () => {
     expect(start?.className).toBe(rerun?.className);
   });
 
+  it("keeps a blocked run on its usual empty surface without inline refusal text", () => {
+    const markup = renderToStaticMarkup(h(RunActionOverlay, {
+      folderKey: "/fixture/run", action, session: null, status: null, blocked: "Needs permission",
+      runStatusesReady: true, runStatusesFailed: false, visible: true, onStart: () => {},
+    }));
+    expect(markup).toContain("data-run-action-control");
+    expect(markup).toContain('aria-disabled="true"');
+    expect(markup).not.toContain("Needs permission");
+  });
+
   it("keeps the completed copy in a narrow pane when the hidden command is long", async () => {
     const longAction = {
       ...action,
