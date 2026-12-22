@@ -11,6 +11,7 @@ import {
   paletteWorkspacesForOwner,
   selectPaletteEntries,
   settingsPaletteEntries,
+  unopenedMachineWorkspaces,
   workspacePaletteEntries,
 } from "../command-palette-model";
 import type { GitShortcut } from "../pr/git-shortcuts";
@@ -243,6 +244,17 @@ describe("supported command availability", () => {
     const ids = actionPaletteEntries(paletteCapabilities(input)).map((row) => row.id);
     for (const id of ["new-chat", "files", "changes", "new-terminal", "copy-chat", "git-show-uncommitted"]) expect(ids).toContain(`action:${id}`);
     for (const id of ["browser", "reveal-folder", "archive-workspace", "review-changes", "git-create-pr", "copy-workspace-path", "open-default-app"]) expect(ids).not.toContain(`action:${id}`);
+  });
+
+  it("finds what the sidebar lists on another computer before it was ever opened, once", () => {
+    const key = (last: string) => `remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-22222222222${last}`;
+    const row = (last: string, label: string) => ({ key: key(last), label, updatedAt: 5, repository: { key: "h:web", name: "web" } });
+    const opened = workspace(key("1"), { path: key("1"), repoRoot: key("1"), repoSlug: key("1"), title: "Opened" });
+    const found = unopenedMachineWorkspaces([row("1", "Opened"), row("2", "Fix the export")], [opened]);
+    expect(found.map(({ workspace }) => workspace.id)).toEqual([key("2")]);
+    const [entry] = workspacePaletteEntries(found.map(({ workspace }) => workspace), [], "active", undefined, { computerOf: () => "Studio", repositoryOf: ({ id }) => found.find(({ workspace }) => workspace.id === id)?.repository });
+    expect(entry).toMatchObject({ label: "Fix the export", workspace: { projectName: "web", placement: "Studio" }, timestamp: 5 });
+    expect(entry!.keywords).toContain("web");
   });
 
   it("offers the next chat that needs you for Local and cloud, on any page", () => {

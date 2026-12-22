@@ -257,7 +257,10 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await row().waitFor({ timeout: 10_000 });
     const shown = await sidebar();
     if (!shown.includes(promptFor("allow"))) throw new Error(`Its row is gone: ${shown}`);
-    await row().click();
+    // ⌘K finds it too, though nothing of it was opened since the start.
+    await page.keyboard.press("Meta+k");
+    await page.getByRole("dialog").locator("[cmdk-input]").fill(promptFor("allow"));
+    await page.getByRole("dialog").getByRole("option").filter({ hasText: promptFor("allow") }).first().click({ timeout: 10_000 });
     await page.getByText("Offline. Connect to see its chats.", { exact: true }).waitFor({ timeout: 10_000 });
     await page.getByText("Files", { exact: true }).first().click();
     await page.getByText("Offline. Connect to see its files.", { exact: true }).waitFor({ timeout: 10_000 });
