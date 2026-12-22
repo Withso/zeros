@@ -64,7 +64,7 @@ First read against `e92f7d6b6`. Evidence is from `conductor/b-authority` at `c09
 | **10-a** | Closed on Linux for the refusal. Mac and Windows native runs are open | `fe099a395`, `3b0e140d1` | `host-directory` "starts no agent or terminal for someone not trusted, and leaves them their files"; `launch-decision` table | `isolation-unavailable`; no provider start, no payer recorded |
 | **10-b** | Closed | `22c4297b6`, `d39dd18cd` | `machines.integration` "names people and what they may do, and nothing by itself", "ends every trust when the machine stops allowing it"; `enrollment-cli` "people are let in while it runs" | Someone who leaves and comes back is not trusted again |
 | **10-c** | Linux only. Mac and Windows stay refused | `3b0e140d1`, `901d055ed` | `terminal` "runs a real interactive Linux shell with only the granted checkout writable" (Bubblewrap 0.8.0 here); `host-directory` "opens the separated terminal for someone not trusted only where it is proved" | `isolation-unavailable` where nothing proved it. Fork bomb and full disk: **not tested** |
-| **10-d** | Closed | `a8ad82c72`, `0265d6d34` | `host-names`, all seven | Hidden names are left out. See "What the owner should know" |
+| **10-d** | Closed | `a8ad82c72`, `0265d6d34`, `ebcbe9df9`, `c67f7db17`, `308b2f1b7` | `host-names`; `host-agent-branches`, all ten: a name used again, with Git's logs whole, expired, cut or deleted; `host-branch-reads`: no log is read for files, status, tags or stashes | Hidden names are left out. See "What the owner should know" |
 | **10-e** | Closed for what exists | `3b0e140d1`, `bf502a6cd` | `host-launches` "asks the one decision, and starts nothing it refuses": every operation, with the decision forced to no. A new operation does not compile until it is named there | A planted script: `launch-decision` refuses setup, run and MCP where someone not trusted can edit. **Hosts have no setup, run or MCP launch yet**, so that is the table only |
 | **23 (B)** | My share closed | `8764df4dd`, `bf502a6cd`, `3859d4c60` | F12; `host-outbound`; `github-access.integration` "keeps a repository's name in no table and no log" | A teammate can't start, read or replace a login |
 | **26 (B)** | Closed on Linux | `bf502a6cd` | `host-together`, both: two saves of one file at once, a commit after the other person staged. Astra 2: simultaneous sends and answers (`host-adapter` "shared host turns"); `shared-host-journey`, installed | The later save is refused, and the first version stays on disk |
@@ -177,7 +177,7 @@ Each row is tested with: the owner, a teammate with access, a member without, a 
 | Crash and restart | Closed for workspaces and messages | `host-crash-recovery`; `host-directory` "made just before the host died"; `prompt-store` "survives SIGKILL on both sides of every row write and commit". A list is saved in one transaction. A kill between receiving and saving it: **not tested** |
 | Older client | Closed `3859d4c60` | `older-versions`, with A's app built from `65352d182`. **Host not enrolled:** pairs, creates, chats, prompts, stops as before. **Host enrolled:** it can't connect, changes nothing and keeps its pairing. It says the computer is unreachable, with the cause `update-required`, and does **not** say "Update Zeros" |
 | Older host | Closed `3859d4c60` | `older-versions`: this app against A's host works as before and sends it nothing new |
-| Rollback | Closed `3859d4c60` | `older-versions`: A's engine refuses the database at schema 21, enrolled or released, and leaves it unchanged. It opens the copy kept before the upgrade. **So releasing does not make the profile readable for A.** Going back means that copy, with the devices it had then |
+| Rollback, agreed with the lead | Closed `3859d4c60` | `older-versions`: A's engine refuses the database at schema 21, enrolled or released, and leaves it unchanged. It opens the copy kept before the upgrade. **So releasing does not make the profile readable for A.** Going back means that copy, with the devices it had then |
 | Local, Cloud, iOS Cloud and Bots unchanged | Closed, commands below | B changes no file of the renderer, Cloud worker, iOS, web or Relay |
 | Cloud attribution | Astra 2 | Its switch stays off after B |
 
@@ -210,7 +210,7 @@ Run here at `901d055ed`: Bots and iOS push 108 passed, sharing and projects 423,
 
 ### What the owner should know
 
-- **Branches on an organization's computer:** people see branches from work they can see, branches on the remote, and the one open in the main folder. Tags, and branches an agent made itself, are left out even for the person whose agent made them, unless that branch is open.
+- **Branches on an organization's computer:** people see branches from work they can see, branches their own agents made and opened, branches on the remote, and the one open in the main folder. A tag an agent made itself is left out. After about 90 days, when Git drops its logs, a person's own branch is listed only while they have it open.
 - **A new workspace** can start only from those. A branch known only from the remote starts from what was pushed.
 
 ## 6. Native checks, for the lead to run

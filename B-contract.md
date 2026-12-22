@@ -276,9 +276,13 @@ On `conductor/b-authority`. The commands and the app are there, but the control 
 A repository's worktrees share one set of branches, tags and stashes. On an organization's computer (`checkout.ts`, `workspace-refs.ts`):
 
 - **Branches a person is told of:** those made in workspaces they can see, those on the repository's remote, and the one open in its main folder. Tags and stashes only when made in a workspace they can see. The rest are left out before the list is cut to its limit.
+- **Whose a branch is comes from Git's own logs** (`branch-origins.ts`), not from its name. A name can be deleted with Git and used again by someone else, so what the host recorded is good only for the branch it was made for.
+  - A branch an agent made and opened, with `git switch -c`, `git checkout -b` or a rename, belongs to its workspace.
+  - One made with `git branch x` and opened a second or more later is listed only while it is open.
+  - Once Git has dropped the start of a branch's log, after about 90 days, its name is shown only while one of that person's checkouts has it open.
 - **What a new workspace may start from:** the same branches, by plain name. A branch known only from the remote gives what was pushed, never newer commits on this computer. A tag, a commit id or a full ref is answered like a branch that doesn't exist.
-- **Any operation that starts from a branch** asks `branchStart`. `workspace.createFromBranch`, on the partner's branch, must too: refuse unless it returns `refs/heads/<branch>`.
-- **What this costs:** a branch or tag an agent made with Git itself isn't listed, even for its own person, unless it is open.
+- **Any operation that starts from, renames or deletes a branch** asks the same rule.
+- **Only requests about branches read the logs.** Each is kept until it changes.
 
 ### Enrolling and people: routes
 
