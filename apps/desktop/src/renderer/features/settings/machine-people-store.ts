@@ -18,12 +18,20 @@ const refusedAs = <T>(value: T, ...statuses: number[]) => (error: unknown): T =>
   throw error;
 };
 
+const listMachines = () => controlPlane.listMachines().catch(refusedAs<RemoteMachine[]>([], 404));
+
 /** Organization computers this account administers, by host. Empty while Zeros offers none or can't say. */
 export function useAdministeredMachines(surfaceActive: boolean): ReadonlyMap<string, RemoteMachine> {
   const active = useInternalFeatureActive("remoteWorkspaces") && !!CONTROL_PLANE_URL;
-  const { data } = useRecoveringRead(machines, active ? keyed() : null, () => controlPlane.listMachines().catch(refusedAs<RemoteMachine[]>([], 404)),
+  const { data } = useRecoveringRead(machines, active ? keyed() : null, listMachines,
     { enabled: surfaceActive, maxAgeMs: 30_000 });
   return useMemo(() => new Map((active && data || []).filter(row => row.administer && row.kind === "organization").map(row => [row.hostId, row])), [active, data]);
+}
+
+/** The organization of a computer this account may use. Null while Zeros hasn't said. */
+export function useMachineOrganization(hostId: string, active: boolean): string | null {
+  const { data } = useRecoveringRead(machines, active && CONTROL_PLANE_URL ? keyed() : null, listMachines, { enabled: active, maxAgeMs: 30_000 });
+  return data?.find(row => row.hostId === hostId)?.organizationId ?? null;
 }
 
 export function useMachineDetail(machineId: string, surfaceActive: boolean) {
