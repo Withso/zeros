@@ -82,11 +82,14 @@ vi.mock("../../../features/agent/sessions-hooks", () => {
 vi.mock("../../../features/agent/sessions-store", () => ({
   useSessionsStore: Object.assign(
     (selector: (state: unknown) => unknown) => selector({ sessions: harness.slots }),
-    { getState: () => ({ sessions: harness.slots }) },
+    { getState: () => ({ sessions: harness.slots, patchSession: (id: string, patch: object) => {
+      harness.slots[id] = { ...harness.slots[id], ...patch };
+    } }) },
   ),
 }));
 vi.mock("../../../features/agent/model-catalog", () => ({
-  envForChat: () => ({}),
+  envForChat: (chat: ChatThread) => ({ model: chat.model }),
+  chatEnvDriftKey: (env: object) => JSON.stringify(env),
   agentFamily: (id: string) => id,
 }));
 vi.mock("../../../features/agent/workspace-agent-registry", () => ({
@@ -267,5 +270,40 @@ describe.each(placements)("pristine session retirement ($placement)", ({ folder,
     await settle();
     vi.advanceTimersByTime(HIDDEN_PRISTINE_SESSION_GRACE_MS);
     expect(harness.close).not.toHaveBeenCalled();
+  });
+});
+
+describe("a model or effort change on the visible chat", () => {
+  const start = async (agentId: string) => {
+    const id = addChat("a", LOCAL);
+    harness.chats.set(id, { ...harness.chats.get(id)!, agentId, model: "one" });
+    harness.slots[id] = { ...liveSlot(LOCAL), agentId, hasTranscript: true, appliedChatEnvKey: '{"model":"one"}',
+      configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "one", options: [] }] };
+    await render(id, true);
+    return id;
+  };
+  const change = async (id: string, update: Partial<ChatThread>, live: string) => {
+    harness.chats.set(id, { ...harness.chats.get(id)!, ...update });
+    harness.slots[id] = { ...harness.slots[id],
+      configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: live, options: [] }] };
+    await render(id, true);
+  };
+
+  // The same row also arrives from the engine in a second window.
+  it.each(["antigravity", "opencode"])("keeps the running %s session when its provider confirmed the model", async agentId => {
+    const id = await start(agentId);
+    await change(id, { model: "two" }, "two");
+    expect(harness.ensure).not.toHaveBeenCalled();
+    expect(harness.slots[id]?.appliedChatEnvKey).toBe('{"model":"two"}');
+  });
+
+  it.each<[string, Partial<ChatThread>, string]>([
+    ["an unconfirmed model", { model: "two" }, "one"],
+    ["a new effort", { effort: "low" }, "one"],
+    ["a new effort beside a confirmed model", { model: "two", effort: "low" }, "two"],
+  ])("restarts an agent without live settings after %s", async (_name, update, live) => {
+    const id = await start("antigravity");
+    await change(id, update, live);
+    expect(harness.ensure).toHaveBeenCalledExactlyOnceWith("antigravity", expect.objectContaining({ force: true }));
   });
 });
