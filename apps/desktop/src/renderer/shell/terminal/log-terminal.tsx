@@ -17,6 +17,9 @@ function resolveToken(token: string): string | undefined {
   }
 }
 
+/** Before a log whose first lines are gone. */
+export const CUT = "…\r\n";
+
 export interface LogTerminalHandle {
   /** The whole log as it is now. Only what an earlier one lacks is written; a different log starts afresh. */
   show(log: string): void;
@@ -42,7 +45,16 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
       reset,
       show(log) {
         if (!xtermRef.current) return;
-        if (!log.startsWith(rendered.current)) reset();
+        if (!log.startsWith(rendered.current)) {
+          // A long log loses its oldest lines. What is on screen stays, so someone reading back keeps their place.
+          const old = rendered.current.indexOf(log.slice(CUT.length, CUT.length + 200), CUT.length);
+          if (log.startsWith(CUT) && old >= 0 && log.startsWith(rendered.current.slice(old), CUT.length)) {
+            xtermRef.current.write(log.slice(CUT.length + rendered.current.length - old));
+            rendered.current = log;
+            return;
+          }
+          reset();
+        }
         if (log.length === rendered.current.length) return;
         xtermRef.current.write(log.slice(rendered.current.length));
         rendered.current = log;
@@ -65,9 +77,9 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
       disableStdin: true, // read-only log
       cursorStyle: "underline",
       cursorBlink: false,
-      // The script's PTY is a real TTY → output already has CRLF; don't re-convert
-      // (matches terminal-session-view; convertEol:true would double the \r).
-      convertEol: false,
+      // Here a script writes to a TTY and its lines end in CRLF, which this leaves as they are.
+      // On another computer it writes to a pipe, and a bare LF would start each line under the end of the last.
+      convertEol: true,
       theme: {
         background: resolveToken("--bg1"),
         foreground: resolveToken("--fg1"),

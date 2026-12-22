@@ -3,10 +3,11 @@ import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const screen = vi.hoisted(() => ({ text: "", resets: 0, writes: [] as string[] }));
+const screen = vi.hoisted(() => ({ text: "", resets: 0, writes: [] as string[], convertEol: undefined as boolean | undefined }));
 const readRunLog = vi.hoisted(() => vi.fn());
 vi.mock("@xterm/xterm", () => ({ Terminal: class {
   options = {}; rows = 24; cols = 80;
+  constructor(options: { convertEol?: boolean }) { screen.convertEol = options.convertEol; }
   loadAddon() {} open() {} refresh() {} dispose() {}
   reset() { screen.resets++; screen.text = ""; }
   write(chunk: string) { screen.writes.push(chunk); screen.text += chunk; }
@@ -49,6 +50,24 @@ it("writes only what is new, and starts afresh for a different log", async () =>
   expect(screen.writes).toEqual(["one\r\n", "two\r\n"]);
   await later();
   expect(screen).toMatchObject({ text: "…\r\ntwo\r\nthree\r\n", resets: 1 });
+});
+
+it("starts each line at the left, though a script on another computer ends it with a bare LF", async () => {
+  readRunLog.mockResolvedValueOnce(reply("one\ntwo\n"));
+  await render();
+  expect(screen).toMatchObject({ convertEol: true, text: "one\ntwo\n" });
+});
+
+it("adds only the new lines to a long log that lost its oldest ones, so a reader keeps their place", async () => {
+  const lines = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `line ${from + i}\n`).join("");
+  readRunLog.mockResolvedValueOnce(reply(lines(0, 100))).mockResolvedValueOnce(reply(lines(20, 120), true)).mockResolvedValueOnce(reply(lines(30, 130), true))
+    .mockResolvedValueOnce(reply(lines(400, 500), true));
+  await render();
+  await later();
+  await later();
+  expect(screen).toMatchObject({ writes: [lines(0, 100), lines(100, 120), lines(120, 130)], resets: 0 });
+  await later();
+  expect(screen).toMatchObject({ text: `…\r\n${lines(400, 500)}`, resets: 1 });
 });
 
 it("keeps the log and keeps reading when a read fails, and says so once", async () => {

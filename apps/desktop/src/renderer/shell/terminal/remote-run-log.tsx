@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { workspaceRunLog } from "../../platform/git";
 import { runSessionId } from "../../platform/workspace-run-identity";
 import { toast } from "../../shared/ui/primitives/elements";
-import { LogTerminal, type LogTerminalHandle } from "./log-terminal";
+import { CUT, LogTerminal, type LogTerminalHandle } from "./log-terminal";
 
 const READ_MS = 1500;
 /** Of the last read, once nothing runs any more. */
@@ -21,7 +21,7 @@ export function RemoteRunLog({ workspaceId, actionId, operationId, running }: {
         const reply = await workspaceRunLog({ workspaceId, sessionId: runSessionId(workspaceId, actionId), actionId, operationId });
         if (cancelled) return;
         told.current = false;
-        log.current?.show((reply.truncated ? "…\r\n" : "") + reply.log);
+        log.current?.show((reply.truncated ? CUT : "") + reply.log);
         setShown(true);
         if (running) timer = setTimeout(read, READ_MS);
       } catch (error) {
