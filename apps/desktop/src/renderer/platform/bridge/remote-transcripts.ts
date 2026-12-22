@@ -219,7 +219,7 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
 }
 
 function openedBy(messages: AgentMessage[], turnId: string): string | undefined {
-  const prompt = messages.findLast(message => message.kind === "text" && message.role === "user" && message.turnId === turnId);
+  const prompt = messages.filter(message => message.kind === "text" && message.role === "user" && message.turnId === turnId).at(-1);
   return prompt?.kind === "text" ? prompt.steeredTurnId ?? prompt.id : undefined;
 }
 
