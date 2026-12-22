@@ -34,7 +34,7 @@ First read against `e92f7d6b6`. Evidence is from `conductor/b-authority` at `c09
 | Exit | Closed by | Refusal that must be shown |
 |---|---|---|
 | **09-a** The directory reaches an installed host | `zeros host enroll`, then a signed-in app pairs and lists only its own work | A directory for another host, with a bad signature, an older revision or an unknown key changes nothing |
-| **09-b** Every read, list and guess is checked | Section 4, each row, by a second person's installed app | A guessed id answers exactly as one that never existed, with the same number of Git commands and database queries |
+| **09-b** Every read, list and guess is checked | Section 4, each row, by a second person's installed app | A guessed id answers exactly as one that never existed. Git never runs and nothing in the workspace is read |
 | **09-c** Losing access works while connected | Membership, hold, project, device and visibility removals, each during an open chat, a running turn, a terminal, an upload and a snapshot | Content stops within 2 seconds online; nothing already queued starts |
 | **09-d** Offline only as far as policy allows | Control plane cut off, clock moved both ways, restart in between | `directory-expired` for the organization; the personal owner still works |
 | **09-e** Sharing and reassigning | `workspace.share`, `workspace.reassign` through the app's command; `zeros host workspaces` on the machine | `owner-required`; a stale `expectedRevision` changes nothing |
@@ -57,7 +57,7 @@ First read against `e92f7d6b6`. Evidence is from `conductor/b-authority` at `c09
 | Exit | State | Commit | Test | Counterexample shown |
 |---|---|---|---|---|
 | **09-a** | Closed on Linux. A real preview is open | `f5310094c`, `9fbc6283d`, `5e2bba8bf`, `c93e5d69b` | `installed-enrollment` (installed host: sign in, enroll, get its list, release, enroll again); `device-registration` "lets a newly paired device in with one Connect" | `directory` "is refused when anything in it, its key or its signature changed", "is refused for another host, profile or host key", "never goes back" |
-| **09-b** | Closed, with one change below | `6def8ce8e`, `bf502a6cd` | `host-visibility`, all four: 25 reads and 33 operations sent to a hidden workspace and to one that never existed | The answers are equal, Git never runs, no receipt is kept. A hidden workspace's chat id or commit in one's own workspace answers as an unknown one |
+| **09-b** | Closed | `6def8ce8e`, `bf502a6cd` | `host-visibility`, all four: 25 reads and 33 operations sent to a hidden workspace and to one that never existed | The answers are equal, Git never runs, no receipt is kept. A hidden workspace's chat id or commit in one's own workspace answers as an unknown one |
 | **09-c** | Closed on Linux | `6def8ce8e`, `bf502a6cd` | `host-removal` (5 ways: organization, device, project, only own work, no longer shared; during a chunked read and an upload); `host-directory` "is heard live no longer by someone %s" (same 5 ways, live events, old cursor, snapshot), "takes a removal while connected", "opens the separated terminal…" | Each within 2 seconds. Half an upload leaves no file. An earlier receipt is no way back. The owner's turn goes on |
 | **09-d** | Closed with simulated clocks. Real sleep is open | `f5310094c`, `c3b634938` | `directory-age` (all); `host-directory` "is over its limit at its first check after sleeping", "was off past its limit, or can't tell how long", "never runs out" (personal) | A clock set back never makes a list younger |
 | **09-e** | Closed on Linux | `8764df4dd`, `2abb46158`, `0265d6d34` | `host-directory` "goes to someone else only by its owner's word, once", "given away while its whole project sees it", "shared or given away with the reply lost"; `enrollment-cli` "a workspace whose owner is gone" | `owner-required`; a stale revision changes nothing |
@@ -69,7 +69,7 @@ First read against `e92f7d6b6`. Evidence is from `conductor/b-authority` at `c09
 | **23 (B)** | My share closed | `8764df4dd`, `bf502a6cd`, `3859d4c60` | F12; `host-outbound`; `github-access.integration` "keeps a repository's name in no table and no log" | A teammate can't start, read or replace a login |
 | **26 (B)** | Closed on Linux | `bf502a6cd` | `host-together`, both: two saves of one file at once, a commit after the other person staged. Astra 2: simultaneous sends and answers (`host-adapter` "shared host turns"); `shared-host-journey`, installed | The later save is refused, and the first version stays on disk |
 
-**09-b differs from what I first promised, please confirm.** I wrote "the same number of database queries". A hidden workspace takes a few more lookups by id than one that never existed, because the host has to find whose it is. Git doesn't run, nothing in the workspace is read, and ids are random. I would leave it.
+**09-b, agreed with the lead:** a hidden workspace costs a few more database lookups by id than one that never existed, because the host has to find whose it is.
 
 ## 3. Decisions
 
