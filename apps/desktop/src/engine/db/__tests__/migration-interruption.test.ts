@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
@@ -43,8 +43,8 @@ it("never lists an unfinished copy as a recovery copy, and replaces one a killed
     } };
   } });
   expect(prepareMigrationBackup(interrupted, file, 56, () => new Date("2026-12-21T00:00:00Z"))).toMatchObject({ outcome: "failed" });
-  expect(existsSync(named)).toBe(false);
-  writeFileSync(named, "SQLite format 3");
+  // Fails if the unfinished copy is still there.
+  writeFileSync(named, "SQLite format 3", { flag: "wx" });
   expect(good).toMatchObject({ outcome: "created", file: migrationBackups(file)[0] });
   expect(migrationBackups(file)).toHaveLength(1);
 

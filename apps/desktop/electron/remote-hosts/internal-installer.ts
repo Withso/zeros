@@ -92,6 +92,9 @@ function parseRelease(record: Buffer) {
   return { version, files, inventory };
 }
 
+/** macOS adds this to a folder someone opens in Finder. */
+const finderFile = (dir: string, name: string) => name === ".DS_Store" && lstatSync(join(dir, name)).isFile();
+
 function inspect(dir: string, installed: boolean) {
   if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw unavailable();
   if (installed && basename(dir) === READY && !privateStage(dirname(dir), READY)) throw unavailable();
@@ -102,7 +105,7 @@ function inspect(dir: string, installed: boolean) {
   if (installed) {
     if (update) inventory.add("update.json");
     inventory.add("release.json");
-    if (readdirSync(dir).some(name => !inventory.has(name))) throw unavailable();
+    if (readdirSync(dir).some(name => !inventory.has(name) && !finderFile(dir, name))) throw unavailable();
     if (windows) assertWindowsStorage(dir, [...inventory].map(name => join(dir, name)));
   }
   for (const item of files) checked(dir, item);
@@ -180,7 +183,7 @@ function privateStage(root: string, name: string) {
 
 /** A lock's unfinished file or recovery fence that an ended run left, or what Finder adds to a folder someone opens. None matters here. */
 const incidental = (root: string, name: string) =>
-  (name === ".DS_Store" || /^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && lstatSync(join(root, name)).isFile();
+  finderFile(root, name) || ((/^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && lstatSync(join(root, name)).isFile());
 
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
@@ -223,6 +226,7 @@ function removeVersion(path: string, n: number, owned: () => void) {
   for (const file of release.files) unlinkSync(join(path, file.name));
   if (release.update) unlinkSync(join(path, "update.json"));
   unlinkSync(join(path, "release.json"));
+  if (readdirSync(path).some(name => finderFile(path, name))) unlinkSync(join(path, ".DS_Store"));
   rmdirSync(path);
 }
 

@@ -4,7 +4,7 @@
 
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect as tcp, createServer, type AddressInfo, type Socket } from "node:net";
 import { join, relative } from "node:path";
 import Database from "better-sqlite3";
@@ -297,10 +297,13 @@ export async function recoveryWorld(route: Route, shared?: { controllerDir: stri
     const effect: Record<Kind, () => number> = {
       create: () => worktrees().length - existing,
       edit: () => {
-        const now = statSync(edited, { bigint: true });
-        if (now.mtimeNs === first.mtimeNs && now.ino === first.ino) return 0;
-        written ??= now.mtimeNs;
-        return readFileSync(edited, "utf8") === "after\n" && now.mtimeNs === written ? 1 : 2;
+        const file = openSync(edited, "r");
+        try {
+          const now = fstatSync(file, { bigint: true });
+          if (now.mtimeNs === first.mtimeNs && now.ino === first.ino) return 0;
+          written ??= now.mtimeNs;
+          return readFileSync(file, "utf8") === "after\n" && now.mtimeNs === written ? 1 : 2;
+        } finally { closeSync(file); }
       },
       commit: () => Number(git("-C", tree, "rev-list", "--count", "HEAD")) - commits,
       terminal: () => existsSync(join(tree, "hits")) ? readFileSync(join(tree, "hits"), "utf8").split("\n").filter(Boolean).length : 0,

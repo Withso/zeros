@@ -324,7 +324,7 @@ installed.each(
     expect(fs.existsSync(join(f.home, name, "service.json"))).toBe(verb !== "disable");
     expect(owner.output().match(/waiting.*update/gi)).toHaveLength(1);
   } finally {
-    if (!fs.existsSync(resume)) fs.writeFileSync(resume, "");
+    fs.writeFileSync(resume, "", { flag: "a" });
     await Promise.all([update.exit, ownerExit]);
   }
 }, 30000);
@@ -380,8 +380,10 @@ installed.each(["damage", "foreign", "profile", "newer"])(
   "refuses recovery before starting anything after %s", async change => {
     const fixture = await interrupted();
     expect(fixture.run("published").signal).toBe("SIGKILL");
-    expect(fs.statSync(fixture.pending).mode & 0o777).toBe(0o600);
-    if (change === "damage") fs.writeFileSync(fixture.pending, "{");
+    const pending = fs.openSync(fixture.pending, "r+");
+    expect(fs.fstatSync(pending).mode & 0o777).toBe(0o600);
+    if (change === "damage") { fs.ftruncateSync(pending); fs.writeSync(pending, "{"); }
+    fs.closeSync(pending);
     if (change === "foreign") {
       const other = await interrupted();
       expect(other.run("published").signal).toBe("SIGKILL");
@@ -694,7 +696,7 @@ installed("stops a service on a full disk, and leaves an installation every comm
   fs.writeFileSync(join(f.root, `install-${randomUUID()}.tmp`), "");
   fs.writeFileSync(join(f.root, `recovery-${"a".repeat(64)}.lock`), "");
   // Finder adds this to a folder someone opens.
-  fs.writeFileSync(join(f.root, ".DS_Store"), "finder");
+  for (const dir of [f.root, join(f.root, "build-1")]) fs.writeFileSync(join(dir, ".DS_Store"), "finder");
   expect(f.run("", ["build-version"])).toMatchObject({ status: 0, output: expect.stringContaining("version 1") });
   expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")])).toMatchObject({ status: 0 });
   expect(f.active()).toEqual(["a", "b"]);
