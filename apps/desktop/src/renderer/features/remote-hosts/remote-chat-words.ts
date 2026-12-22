@@ -1,0 +1,37 @@
+import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
+import type { RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+
+/** Every word a chat on another computer adds to the composer's own. */
+
+export function pausedLabel({ paused, pausedHere }: Pick<RemoteQueueView, "paused" | "pausedHere">, host: string): string | undefined {
+  if (!paused) return undefined;
+  if (paused.reason === "away") return `Paused while ${host} was off`;
+  return `Paused by ${pausedHere ? "you" : paused.by.name ?? "another device"}`;
+}
+
+export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => sender ? sender.name ?? "Another device" : "You";
+
+/** Why this device's messages are still here. */
+export function waitingHere(view: Pick<RemoteQueueView, "messages" | "problem">, host: string, connected: boolean): string | undefined {
+  if (!view.messages.some(message => message.state !== "waiting")) return undefined;
+  if (!connected) return `Sends when ${host} connects`;
+  const held = view.messages.find(message => message.held)?.held;
+  if (held) return held === "pairing-changed" ? `${host} was paired again. Remove this message and send it again.` : "This workspace changed. Remove this message and send it again.";
+  return view.problem === undefined ? undefined : refusalText(view.problem);
+}
+
+export const refusalText = (reason: string | undefined) =>
+  reason !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason)
+    ? REMOTE_AUTHORITY_REFUSALS[reason as keyof typeof REMOTE_AUTHORITY_REFUSALS]
+    : REFUSALS[reason ?? ""] ?? "That didn’t work. Try again.";
+
+const REFUSALS: Record<string, string> = {
+  "capability-not-granted": "This device may not run agents there.",
+  "storage-locked": "Unlock this Mac’s keychain, then try again.",
+  full: "Too many messages are saved on this device. Remove one, then try again.",
+  superseded: "That message was already sent.",
+  uncertain: "No answer came back. The message may have been sent.",
+};
+
+export const TOO_LONG = "That message is too long to send to another computer.";
+export const PLACEHOLDER = "What do you want to work on?";

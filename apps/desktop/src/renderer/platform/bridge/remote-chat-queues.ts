@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RemoteResumeQueueResultSchema, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
+import type { RemoteChatEvent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
 
 const id = z.string().min(1), choice = z.string().nullable().optional();
@@ -9,7 +10,7 @@ const DevicePromptsSchema = z.object({
     state: z.enum(["unsent", "uncertain", "waiting"]), held: z.enum(["pairing-changed", "workspace-changed"]).optional(),
   }).strict()),
   failed: z.array(z.object({ operationId: id, text: z.string() }).strict()),
-  problem: z.string().optional(),
+  problem: z.string().optional(), deviceId: id,
 }).strict();
 type DevicePrompts = z.infer<typeof DevicePromptsSchema>;
 
@@ -40,6 +41,10 @@ export interface RemoteQueueView {
   problem?: string;
   /** Null: it goes on by itself, or nobody can say now. */
   paused: RemoteChatQueue["paused"];
+  /** Someone using this device paused it. */
+  pausedHere: boolean;
+  /** The turn that runs there. */
+  turnId: string | null;
 }
 
 interface Chat {
@@ -47,6 +52,7 @@ interface Chat {
   listeners: Set<() => void>;
   device?: DevicePrompts;
   host?: RemoteChatQueue;
+  turnId: string | null;
   view?: RemoteQueueView;
   reading?: Promise<void>;
   again: boolean;
@@ -59,6 +65,8 @@ interface Chat {
  */
 export class RemoteChatQueues {
   private readonly chats = new Map<string, Chat>();
+  /** What is typed for each chat and not sent. */
+  readonly drafts = new Map<string, string>();
 
   constructor(private readonly deps: {
     hostOf(chatKey: string): string;
@@ -67,12 +75,15 @@ export class RemoteChatQueues {
     /** Null from a host that keeps no queue. */
     waiting(chatKey: string): Promise<RemoteChatQueue | null>;
     resume(chatKey: string): Promise<unknown>;
+    /** The turn the window's stream shows as running. */
+    turn(chatKey: string): string | null;
+    stop(chatKey: string, turnId: string): Promise<unknown>;
   }) {}
 
   subscribe(chatKey: string, listener: () => void): () => void {
     let chat = this.chats.get(chatKey);
     if (!chat) {
-      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false };
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey) };
       this.chats.set(chatKey, chat);
       void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
@@ -102,6 +113,16 @@ export class RemoteChatQueues {
     return result.data.resumed;
   }
 
+  /** Stops the running turn, and with it what waits. */
+  async stop(chatKey: string): Promise<void> {
+    const chat = this.chats.get(chatKey), turnId = chat?.turnId;
+    if (!chat || !turnId) return;
+    await this.deps.stop(chatKey, turnId);
+    // Also when the host knows no such turn: it ended without an event.
+    if (chat.turnId === turnId) this.show(chat, { turnId: null });
+    void this.read(chatKey, chat);
+  }
+
   /** What main says this device keeps. */
   device(chatKey: string, value: unknown): void {
     const device = DevicePromptsSchema.safeParse(value);
@@ -110,15 +131,20 @@ export class RemoteChatQueues {
     if (chat) this.show(chat, { device: device.data });
   }
 
-  event(chatKey: string, kind: string): void {
+  event(chatKey: string, { kind, state, turnId }: Pick<RemoteChatEvent, "kind" | "state" | "turnId">): void {
     const chat = this.chats.get(chatKey);
-    if (chat && (kind === "message" || kind === "queue")) void this.read(chatKey, chat);
+    if (!chat) return;
+    if (kind === "message" || kind === "queue") void this.read(chatKey, chat);
+    if (!turnId || (kind === "message" && state !== "running")) return;
+    if (kind !== "done") this.show(chat, { turnId });
+    else if (chat.turnId === turnId) this.show(chat, { turnId: null });
   }
 
   /** Its connection began or ended. */
   changed(hostId: string): void {
     for (const [chatKey, chat] of this.chats) {
       if (chat.hostId !== hostId) continue;
+      this.show(chat, { turnId: this.deps.connected(hostId) ? this.deps.turn(chatKey) : null });
       if (!chat.device) void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
     }
@@ -139,17 +165,17 @@ export class RemoteChatQueues {
     })().finally(() => { chat.reading = undefined; });
   }
 
-  private show(chat: Chat, change: Pick<Chat, "device"> | Pick<Chat, "host">): void {
+  private show(chat: Chat, change: Pick<Chat, "device"> | Pick<Chat, "host"> | Pick<Chat, "turnId">): void {
     Object.assign(chat, change);
     if (!chat.device) return;
-    const view = merge(chat.device, chat.host);
+    const view = merge(chat.device, chat.host, chat.turnId);
     if (JSON.stringify(view) === JSON.stringify(chat.view)) return;
     chat.view = view;
     for (const listener of [...chat.listeners]) listener();
   }
 }
 
-function merge({ prompts, failed, problem }: DevicePrompts, host: RemoteChatQueue | undefined): RemoteQueueView {
+function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: RemoteChatQueue | undefined, turnId: string | null): RemoteQueueView {
   const mine = new Map(prompts.map(({ operationId, text, state, held }) =>
     [operationId, { operationId, text, cut: false, sender: null, state, ...(held && { held }) } satisfies RemoteQueuedMessage]));
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
@@ -157,5 +183,9 @@ function merge({ prompts, failed, problem }: DevicePrompts, host: RemoteChatQueu
     mine.delete(sender.operationId);
     return own ? { ...own, state: "waiting" } : { operationId: sender.operationId, text, cut, sender, state: "waiting" };
   });
-  return { messages: [...there, ...mine.values()], failed, ...(problem !== undefined && { problem }), paused: host?.paused ?? null };
+  const paused = host?.paused ?? null;
+  return {
+    messages: [...there, ...mine.values()], failed, ...(problem !== undefined && { problem }),
+    paused, pausedHere: paused?.reason === "stopped" && paused.by.controllerId === deviceId, turnId,
+  };
 }

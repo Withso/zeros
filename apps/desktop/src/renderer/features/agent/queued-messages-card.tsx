@@ -64,6 +64,8 @@ const PAUSED_LABEL: Record<QueuePauseReason, string> = {
   unconfirmed: "Paused, delivery unconfirmed",
 };
 
+export type QueuedRowAction = "edit" | "delete" | "send";
+
 export interface QueuedMessagesCardProps {
   /** Still-pending queued sends, FIFO (oldest first — send order). */
   messages: AgentTextMessage[];
@@ -74,7 +76,8 @@ export interface QueuedMessagesCardProps {
   editingId: string | null;
   collapsed: boolean;
   onToggleCollapsed: () => void;
-  onSelect: (id: string | null) => void;
+  /** Absent: the keyboard does not reach these rows. */
+  onSelect?: (id: string | null) => void;
   onEdit: (id: string) => void;
   /** Save the in-progress composer edit (tick icon on the editing row). */
   onSaveEdit: () => void;
@@ -106,6 +109,13 @@ export interface QueuedMessagesCardProps {
   statusStartedAt?: number;
   active?: boolean;
   onReconnect?: () => void;
+  /** In place of the pause reason's own words. */
+  pausedLabel?: string;
+  onResume?: () => void;
+  /** Who sent a row, at its end until the row's actions show. */
+  senderOf?: (id: string) => string;
+  /** What can be done with a row besides Copy. Absent: everything. */
+  actionsOf?: (id: string) => readonly QueuedRowAction[];
   /** Name for a provider without mid-turn steering. */
   agentName: string;
 }
@@ -137,6 +147,10 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   statusStartedAt,
   active = true,
   onReconnect,
+  pausedLabel,
+  onResume,
+  senderOf,
+  actionsOf,
   agentName,
 }: QueuedMessagesCardProps) {
   const editing = editingId != null;
@@ -144,6 +158,8 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   const drag = useRowDrag(listRef, messages, editing ? undefined : onMove, onSelect);
   if (messages.length === 0) return null;
   const reorderable = !editing && !!onMove && messages.filter(rowMovable).length > 1;
+  const can = (id: string, action: QueuedRowAction) => actionsOf?.(id).includes(action) ?? true;
+  const selectedCan = (action: QueuedRowAction) => selectedId != null && can(selectedId, action);
   const sendBlocked = waitingForWorkspace || waiting || streaming && !steeringSupported;
   const sendLabel = waitingForWorkspace ? "Waiting for workspace" : waiting ? "Waiting for agent" : sendBlocked
     ? steeringSupported === false
@@ -166,7 +182,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
           <span>
             {waitingForWorkspace ? "Waiting for workspace" : waiting ? "Waiting for agent" : notSent ? "Not sent" : <>
               <span className="whitespace-nowrap">{`${messages.length} queued message${messages.length === 1 ? "" : "s"}`}</span>
-              {paused && <>{" · "}<span className="whitespace-nowrap">{(pauseReason && PAUSED_LABEL[pauseReason]) ?? "Paused"}</span></>}
+              {paused && <>{" · "}<span className="whitespace-nowrap">{pausedLabel ?? (pauseReason && PAUSED_LABEL[pauseReason]) ?? "Paused"}</span></>}
             </>}
           </span>
           {collapsed ? (
@@ -176,6 +192,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
           )}
         </button>
           {onReconnect && <Button variant="ghost" size="compact" onClick={onReconnect}>Reconnect</Button>}
+          {onResume && <Button variant="ghost" size="compact" onClick={onResume}>Resume</Button>}
         </div>
         {statusMessage && <div role="status" className="text-fg3 px-3.5 pb-2 text-xs">
           {statusMessage}
@@ -207,7 +224,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                     key={m.id}
                     data-queued-id={m.id}
                     data-queued-dragging={dragging || undefined}
-                    onClick={() => onSelect(m.id)}
+                    onClick={() => onSelect?.(m.id)}
                     onPointerDown={reorderable && rowMovable(m) ? (event) => drag.start(m.id, event) : undefined}
                     className={cn(
                       "group/qrow flex items-center gap-2 rounded-md px-2.5 py-2",
@@ -237,14 +254,26 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         </span>
                       </Tooltip>
                     )}
+                    <div className="grid shrink-0 items-center justify-items-end">
+                    {senderOf && (
+                      <span
+                        data-queued-sender=""
+                        className={cn(
+                          "text-fg3 col-start-1 row-start-1 text-xs",
+                          (isSelected || notSent) && !drag.state ? "opacity-0" : !drag.state && "group-focus-within/qrow:opacity-0 group-hover/qrow:opacity-0",
+                        )}
+                      >
+                        {senderOf(m.id)}
+                      </span>
+                    )}
                     <div
                       className={cn(
-                        "flex shrink-0 items-center gap-0.5",
+                        "col-start-1 row-start-1 flex items-center gap-0.5",
                         drag.state
                           ? "opacity-0"
                           : isSelected || notSent
                             ? "opacity-100"
-                            : "opacity-0 group-hover/qrow:opacity-100",
+                            : "opacity-0 group-focus-within/qrow:opacity-100 group-hover/qrow:opacity-100",
                       )}
                       // Row-click selects; the buttons act on their own row —
                       // don't let the bubble re-select mid-action.
@@ -266,7 +295,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         >
                           <Check size={14} aria-hidden="true" />
                         </RowAction>
-                      ) : (
+                      ) : can(m.id, "edit") && (
                         <RowAction
                           label="Edit"
                           onClick={() => onEdit(m.id)}
@@ -275,15 +304,15 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                           <Pencil size={14} aria-hidden="true" />
                         </RowAction>
                       )}
-                      <RowAction
+                      {can(m.id, "delete") && <RowAction
                         label={notSent ? "Remove" : "Delete"}
                         destructive
                         onClick={() => onDelete(m.id)}
-                        disabled={!!m.queuedDelivery}
+                        disabled={!actionsOf && !!m.queuedDelivery}
                       >
                         <Trash2 size={14} aria-hidden="true" />
-                      </RowAction>
-                      {notSent && !m.queuedDelivery ? (
+                      </RowAction>}
+                      {!can(m.id, "send") ? null : notSent && !m.queuedDelivery ? (
                         <Button variant="ghost" size="compact" onClick={() => onSendNow(m.id)} disabled={sendBlocked}>Retry</Button>
                       ) : (
                         <RowAction
@@ -295,11 +324,12 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         </RowAction>
                       )}
                     </div>
+                    </div>
                   </div>
                 );
               })}
             </div>
-            <div className="border-border1 text-fg2 flex items-center gap-3 border-t px-3.5 py-2 text-xs">
+            {onSelect && <div className="border-border1 text-fg2 flex items-center gap-3 border-t px-3.5 py-2 text-xs">
               {editing ? (
                 <>
                   <span className="flex items-center gap-1.5">
@@ -316,18 +346,18 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                   </span>
                   {selectedId != null && (
                     <>
-                      <span className="flex items-center gap-1.5">
+                      {selectedCan("edit") && <span className="flex items-center gap-1.5">
                         <Kbd>↵</Kbd> edit
-                      </span>
-                      <span className="flex items-center gap-1.5">
+                      </span>}
+                      {selectedCan("delete") && <span className="flex items-center gap-1.5">
                         <Kbd>⌫</Kbd> delete
-                      </span>
+                      </span>}
                       {reorderable && messages.some((m) => m.id === selectedId && rowMovable(m)) && (
                         <span className="flex items-center gap-1.5">
                           <Kbd>⌥↑↓</Kbd> move
                         </span>
                       )}
-                      {!sendBlocked && (
+                      {!sendBlocked && selectedCan("send") && (
                         <span className="flex items-center gap-1.5">
                           <Kbd>⌘↵</Kbd> send now
                         </span>
@@ -336,7 +366,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                   )}
                 </>
               )}
-            </div>
+            </div>}
           </>
         )}
       </div>
@@ -363,7 +393,7 @@ function useRowDrag(
   listRef: RefObject<HTMLDivElement | null>,
   messages: AgentTextMessage[],
   onMove: ((id: string, beforeId: string | null) => void) | undefined,
-  onSelect: (id: string | null) => void,
+  onSelect: ((id: string | null) => void) | undefined,
 ) {
   const [state, setState] = useState<RowDragState | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -395,7 +425,7 @@ function useRowDrag(
       setState(null);
       if (!commit || !rects) return;
       const { messages: rows, onMove: reorder, onSelect: select } = latest.current;
-      select(id);
+      select?.(id);
       if (target !== null) reorder?.(id, rows[target]?.id ?? null);
     };
     const move = (e: PointerEvent) => {

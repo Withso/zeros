@@ -20,6 +20,8 @@ export interface DevicePromptsView {
   failed: { operationId: string; text: string }[];
   /** Why what is left was not sent, when something was tried. */
   problem?: string;
+  /** Names this device where the host names a sender's device. */
+  deviceId: string;
 }
 
 interface ChatState {
@@ -190,7 +192,7 @@ export class DevicePrompts {
   private async view(state: ChatState, scope: RemoteScope, queue: StoredPromptQueue): Promise<DevicePromptsView> {
     const [prompts, failed] = [await queue.list(scope), await queue.failedDrafts(scope)];
     return {
-      prompts: prompts.map(({ receiptHeld: _, ...prompt }) => prompt), failed: [...failed],
+      prompts: prompts.map(({ receiptHeld: _, ...prompt }) => prompt), failed: [...failed], deviceId: scope.deviceId,
       ...(state.problem === undefined ? {} : { problem: state.problem }),
     };
   }

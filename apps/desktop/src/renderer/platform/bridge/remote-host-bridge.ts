@@ -63,7 +63,7 @@ export type RemoteHostsMessage =
   | { kind: "event"; hostId: string; stream: string; seq: number; order: unknown; event: unknown }
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
-  | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string }
+  | { kind: "prompts"; hostId: string; workspaceId: string; chatId: string; prompts: readonly unknown[]; failed: readonly unknown[]; problem?: string; deviceId: string }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
 
@@ -325,6 +325,18 @@ export class RemoteHostBridge implements RemoteRouter {
       if (!answer.ok) throw new RemoteRefusedError(answer.reason ?? "refused");
       return answer.result;
     },
+    turn: chatKey => {
+      const { target, chatId } = chatTarget(chatKey), content = this.content(target.hostId);
+      const live = Object.entries(content?.live ?? {}).filter(([, turn]) => turn.chatId === chatId).at(-1);
+      if (live) return live[1].done === null ? live[0] : null;
+      const last = content?.transcripts[chatId]?.entries.at(-1);
+      return last && last.kind !== "done" ? last.turnId : null;
+    },
+    stop: async (chatKey, turnId) => {
+      const { target, chatId } = chatTarget(chatKey);
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_CANCEL", { chatId, turnId });
+      if (!answer.ok) throw new RemoteRefusedError(answer.reason ?? "refused");
+    },
   });
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
@@ -354,11 +366,12 @@ export class RemoteHostBridge implements RemoteRouter {
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
         if (message.mode === "resynced") this.transcripts.forget(hostId);
+        this.queues.changed(hostId);
         this.reread(hostId);
       } else {
         const event = message.event as RemoteChatEvent;
         this.transcripts.receive(hostId, event);
-        this.queues.event(remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId), event.kind);
+        this.queues.event(remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId), event);
         this.changed(hostId, event);
       }
     }

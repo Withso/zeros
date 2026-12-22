@@ -1,0 +1,241 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { Square } from "lucide-react";
+import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
+import { copyToClipboard } from "@/renderer/shared/lib/clipboard";
+import { cn } from "@/renderer/shared/ui/cn";
+import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
+import { Button, IconButton, Textarea, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
+import { PromptInput, PromptInputSubmit, toast } from "@/renderer/shared/ui/primitives/elements";
+import type { RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
+import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
+import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../agent/composer-shell";
+import { QueuedMessagesCard, type QueuedRowAction } from "../agent/queued-messages-card";
+import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORTCUT } from "../agent/stop-turn-shortcut";
+import type { AgentTextMessage } from "../agent/use-agent-session";
+import { pausedLabel, PLACEHOLDER, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
+import { remotePromptFits } from "./remote-create";
+
+const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
+const NOTHING = () => {};
+
+const row = (operationId: string, text: string, state?: RemoteQueuedMessage["state"]): AgentTextMessage => ({
+  id: operationId, kind: "text", role: "user", text, createdAt: 0, queued: true,
+  ...(state === "uncertain" ? { queuedDelivery: "unconfirmed" as const } : {}),
+});
+
+/** Someone else's message is theirs to change. */
+function actionsFor({ sender, state, held }: RemoteQueuedMessage): readonly QueuedRowAction[] {
+  if (sender) return [];
+  if (state === "unsent") return held ? ["delete"] : ["edit", "delete"];
+  return state === "uncertain" ? ["delete", "send"] : ["delete"];
+}
+
+/**
+ * The composer of a chat on another computer, and above it what waits there.
+ * Every message is saved on this device first, so one can be written, changed
+ * or taken back without a connection.
+ */
+export function RemoteChatDock({ chatId, surfaceActive }: { chatId: string; surfaceActive: boolean }) {
+  const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
+  const queues = bridge?.queues;
+  const hostId = parseRemoteScopedId(chatId)?.hostId ?? "";
+  const connected = useSyncExternalStore(onRemoteRouterChange, () => bridge?.connected(chatId) ?? false, () => false);
+  const live = useSyncExternalStore(
+    useCallback(listener => surfaceActive && queues ? queues.subscribe(chatId, listener) : NOTHING, [chatId, queues, surfaceActive]),
+    () => queues?.view(chatId), () => undefined,
+  );
+  // While this chat is hidden nothing is read. It comes back as it was left.
+  const last = useRef<RemoteQueueView | undefined>(undefined);
+  if (live) last.current = live;
+  const view = live ?? last.current ?? EMPTY;
+  const host = bridge?.host(hostId)?.name ?? "that computer";
+
+  const [text, setText] = useState(() => queues?.drafts.get(chatId) ?? "");
+  const [editing, setEditing] = useState<{ id: string; draft: string } | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [returnedCollapsed, setReturnedCollapsed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const dock = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null);
+
+  const draft = editing ? editing.draft : text;
+  useEffect(() => {
+    if (draft) queues?.drafts.set(chatId, draft);
+    else queues?.drafts.delete(chatId);
+  }, [chatId, draft, queues]);
+
+  const { messages, failed, turnId } = view;
+  const rows = useMemo(() => messages.map(message => row(message.operationId, message.text, message.state)), [messages]);
+  const returned = useMemo(() => failed.map(message => row(message.operationId, message.text)), [failed]);
+  const named = (id: string) => messages.find(message => message.operationId === id);
+  const actionsOf = (id: string) => {
+    const message = named(id);
+    return message ? actionsFor(message) : [];
+  };
+
+  const editable = !editing || messages.some(message => message.operationId === editing.id && message.state === "unsent");
+  useEffect(() => {
+    if (!editing || editable || busy) return;
+    setText(editing.draft);
+    setEditing(null);
+    toast.info(refusalText("superseded"));
+  }, [busy, editable, editing]);
+  useEffect(() => {
+    if (selected && !messages.some(message => message.operationId === selected)) setSelected(null);
+  }, [messages, selected]);
+
+  const attempt = async (work: () => Promise<unknown> | undefined): Promise<boolean> => {
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined));
+      return false;
+    }
+  };
+
+  const submit = async () => {
+    if (!queues || busy || !text.trim()) return;
+    if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
+    setBusy(true);
+    const saved = await attempt(() => queues.act(chatId, { do: "save", operationId: editing?.id ?? crypto.randomUUID(), text }));
+    setBusy(false);
+    if (!saved) return;
+    setText(editing?.draft ?? "");
+    setEditing(null);
+  };
+  const edit = (id: string) => {
+    const message = named(id);
+    if (!message || !actionsFor(message).includes("edit")) return;
+    setEditing({ id, draft });
+    setText(message.text);
+    setSelected(null);
+    input.current?.focus();
+  };
+  const stopEditing = () => {
+    if (editing) setText(editing.draft);
+    setEditing(null);
+  };
+  const remove = (id: string) => {
+    const message = named(id);
+    if (!queues || !message || !actionsFor(message).includes("delete")) return;
+    if (editing?.id === id) stopEditing();
+    void attempt(() => queues.act(chatId, { do: message.state === "uncertain" ? "dismiss" : "cancel", operationId: id }));
+  };
+  const retry = (id: string) => void attempt(() => queues?.act(chatId, { do: "retry", operationId: id }));
+  /** One that came back is a new message: the host already settled the old one. */
+  const sendAgain = (id: string) => void attempt(async () => {
+    const message = failed.find(item => item.operationId === id);
+    if (!queues || !message) return;
+    await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text });
+    await queues.act(chatId, { do: "dismiss", operationId: id });
+  });
+  const editAgain = (id: string) => {
+    const message = failed.find(item => item.operationId === id);
+    if (!queues || !message || text.trim()) return;
+    setText(message.text);
+    input.current?.focus();
+    void attempt(() => queues.act(chatId, { do: "dismiss", operationId: id }));
+  };
+  const copy = (id: string) => {
+    const message = named(id) ?? failed.find(item => item.operationId === id);
+    if (!message) return;
+    copyToClipboard(message.text);
+    setCopied(id);
+  };
+  const stop = () => void attempt(() => queues?.stop(chatId));
+
+  const stopRef = useRef(NOTHING), running = useRef(false);
+  stopRef.current = stop;
+  running.current = turnId !== null;
+  useEffect(() => surfaceActive ? listenForStopTurnShortcut({
+    owner: () => dock.current?.closest("[data-zeros-root]") ?? null, canStop: () => running.current, stop: () => stopRef.current(),
+  }) : undefined, [surfaceActive]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const at = rows.findIndex(message => message.id === selected);
+    const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+    const take = (action?: () => void) => {
+      event.preventDefault();
+      action?.();
+    };
+    if (selected && at >= 0) {
+      if (event.key === "ArrowUp" && plain) return take(() => setSelected(rows[Math.max(0, at - 1)]!.id));
+      if (event.key === "ArrowDown" && plain) return take(() => setSelected(rows[at + 1]?.id ?? null));
+      if (event.key === "Escape") return take(() => setSelected(null));
+      if (event.key === "Backspace" && plain) return take(() => remove(selected));
+      if (event.key === "c" && (event.metaKey || event.ctrlKey)) return take(() => copy(selected));
+      if (event.key === "Enter" && plain) return take(() => edit(selected));
+      if (event.key.length === 1) setSelected(null);
+      return;
+    }
+    if (event.key === "Escape" && editing) return take(stopEditing);
+    if (event.key === "Enter" && plain) return take(() => void submit());
+    const { selectionStart, selectionEnd, value } = event.currentTarget;
+    if (event.key === "ArrowUp" && plain && !editing && !collapsed && rows.length && selectionStart === selectionEnd && !value.slice(0, selectionStart).includes("\n"))
+      take(() => setSelected(rows.at(-1)!.id));
+  };
+
+  const empty = !text.trim();
+  const sendLabel = editing ? "Save queued message" : "Send message";
+  return (
+    <TooltipProvider>
+      <div ref={dock} data-remote-chat-dock="" className="relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 px-7 pb-4">
+        <div aria-hidden="true" data-composer-dock-fade="" className={COMPOSER_DOCK_FADE} />
+        <QueuedMessagesCard
+          messages={returned} notSent selectedId={null} editingId={null} collapsed={returnedCollapsed} onToggleCollapsed={() => setReturnedCollapsed(value => !value)}
+          onEdit={editAgain} onSaveEdit={NOTHING} saveDisabled
+          onDelete={id => void attempt(() => queues?.act(chatId, { do: "dismiss", operationId: id }))}
+          onSendNow={sendAgain} onCopy={copy} copiedId={copied}
+          steeringSupported streaming={false} active={surfaceActive} agentName=""
+        />
+        <QueuedMessagesCard
+          messages={rows} selectedId={selected} editingId={editing?.id ?? null}
+          collapsed={collapsed} onToggleCollapsed={() => setCollapsed(value => !value)} onSelect={setSelected}
+          onEdit={edit} onSaveEdit={() => void submit()} saveDisabled={empty || busy}
+          onDelete={remove} onSendNow={retry} onCopy={copy} copiedId={copied}
+          steeringSupported streaming={false} active={surfaceActive} agentName=""
+          paused={view.paused !== null} pausedLabel={pausedLabel(view, host)}
+          onResume={view.paused && connected ? () => void attempt(() => queues?.resume(chatId)) : undefined}
+          senderOf={id => { const message = named(id); return message ? senderLabel(message) : ""; }}
+          actionsOf={actionsOf} statusMessage={waitingHere(view, host, connected)}
+        />
+        <div className={cn("relative flex w-full min-w-0 flex-col border px-3.5 py-3", COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS)}>
+          <PromptInput onSubmit={event => { event.preventDefault(); void submit(); }}>
+            {editing && (
+              <div className="bg-bg1-raised-hover text-fg1 -mx-2 mb-1 flex min-h-8 items-center justify-between gap-2 rounded-lg pr-1 pl-2 text-xs leading-4.5">
+                <span>Editing queued message</span>
+                <Button type="button" variant="ghost" size="compact" onClick={stopEditing}>Cancel</Button>
+              </div>
+            )}
+            <Textarea
+              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={PLACEHOLDER} aria-label="Message"
+              readOnly={busy} onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
+            />
+            <div className="flex items-center justify-end gap-1 pt-1">
+              {turnId !== null && (
+                <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
+                  <IconButton type="button" size="compact" label="Stop agent" aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS} disabled={!connected} onClick={stop}>
+                    <Square className="size-3" />
+                  </IconButton>
+                </Tooltip>
+              )}
+              <Tooltip label={sendLabel} shortcut="↵">
+                <PromptInputSubmit aria-label={sendLabel} aria-keyshortcuts="Enter" disabled={empty || busy} className={COMPOSER_SEND_CLS} />
+              </Tooltip>
+            </div>
+          </PromptInput>
+        </div>
+      </div>
+    </TooltipProvider>
+  );
+}

@@ -2,23 +2,24 @@ import { expect, it, vi } from "vitest";
 import type { RemoteChatQueue } from "@zeros/protocol/remote-authority";
 import { RemoteChatQueues, type RemotePromptAction } from "../remote-chat-queues";
 
-const HOST = "host-1", CHAT = "chat-1";
+const HOST = "host-1", CHAT = "chat-1", DEVICE = "device-1";
 const id = (n: number) => `55555555-5555-4555-8555-${String(n).padStart(12, "0")}`;
 const person = (n: number, name: string | null) => ({ accountId: id(100 + n), controllerId: id(200 + n), operationId: id(n), name });
 const own = (n: number, state: "unsent" | "uncertain" | "waiting") => ({ operationId: id(n), text: `mine ${n}`, state });
 
-type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"] };
+type There = { connected: boolean; prompts: ReturnType<typeof own>[]; waiting: RemoteChatQueue["waiting"]; paused: RemoteChatQueue["paused"]; turn: string | null };
 function setup(change: Partial<There> = {}, hasQueue = true) {
-  const at: There = { connected: true, prompts: [], waiting: [], paused: null, ...change };
-  const prompts = vi.fn(async (_chat: string, _action: RemotePromptAction): Promise<unknown> => ({ prompts: at.prompts, failed: [] }));
+  const at: There = { connected: true, prompts: [], waiting: [], paused: null, turn: null, ...change };
+  const prompts = vi.fn(async (_chat: string, _action: RemotePromptAction): Promise<unknown> => ({ prompts: at.prompts, failed: [], deviceId: DEVICE }));
   const waiting = vi.fn(async (): Promise<RemoteChatQueue | null> => !hasQueue ? Promise.reject(new Error("not-available")) : ({ chatId: id(300), waiting: [...at.waiting], paused: at.paused }));
   const resume = vi.fn(async (): Promise<unknown> => { at.paused = null; return { resumed: true }; });
-  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, resume });
+  const stop = vi.fn(async (_chat: string, _turn: string) => { at.paused = { reason: "stopped", by: { accountId: null, controllerId: DEVICE, name: null } }; });
+  const queues = new RemoteChatQueues({ hostOf: () => HOST, connected: () => at.connected, prompts, waiting, resume, turn: () => at.turn, stop });
   const listener = vi.fn();
   const leave = queues.subscribe(CHAT, listener);
   const shown = () => queues.view(CHAT)?.messages.map(message => `${message.text} (${message.sender ? message.sender.name : "me"}, ${message.state})`);
   const settled = () => vi.waitFor(() => expect(queues.view(CHAT)).toBeDefined());
-  return { at, prompts, waiting, resume, queues, listener, leave, shown, settled };
+  return { at, prompts, waiting, resume, stop, queues, listener, leave, shown, settled };
 }
 
 it("shows what waits there in its order, this device's own with its whole text, and what is still only here after it", async () => {
@@ -36,13 +37,14 @@ it("reads the host again on each event, and at most once more for a burst of the
   await w.settled();
   await vi.waitFor(() => expect(w.waiting).toHaveBeenCalledOnce());
   w.at.waiting = [{ sender: person(1, "Priya"), text: "next", cut: false }];
-  for (let n = 0; n < 20; n += 1) w.queues.event(CHAT, "message");
-  w.queues.event(CHAT, "text");
-  w.queues.event("another chat", "message");
+  for (let n = 0; n < 20; n += 1) w.queues.event(CHAT, { kind: "message", state: "queued", turnId: null });
+  w.queues.event(CHAT, { kind: "text", turnId: "t" });
+  w.queues.event("another chat", { kind: "message", state: "queued" });
   await vi.waitFor(() => expect(w.shown()).toEqual(["next (Priya, waiting)"]));
   expect(w.waiting.mock.calls.length).toBeLessThanOrEqual(3);
+  expect(w.queues.view(CHAT)!.turnId).toBe("t");
   const view = w.queues.view(CHAT), told = w.listener.mock.calls.length;
-  w.queues.event(CHAT, "queue");
+  w.queues.event(CHAT, { kind: "queue" });
   await w.queues["chats"].get(CHAT)!.reading;
   expect(w.queues.view(CHAT)).toBe(view);
   expect(w.listener).toHaveBeenCalledTimes(told);
@@ -65,7 +67,7 @@ it("keeps this device's own while the computer can't be reached, and nothing it 
   expect(w.shown()).toEqual(["mine 2 (me, waiting)"]);
   await w.queues.act(CHAT, { do: "save", operationId: id(5), text: "later" });
   expect(w.prompts).toHaveBeenLastCalledWith(CHAT, { do: "save", operationId: id(5), text: "later" });
-  w.queues.device(CHAT, { prompts: [own(2, "waiting"), own(5, "unsent")], failed: [{ operationId: id(6), text: "back" }], problem: "queue-full" });
+  w.queues.device(CHAT, { prompts: [own(2, "waiting"), own(5, "unsent")], failed: [{ operationId: id(6), text: "back" }], problem: "queue-full", deviceId: DEVICE });
   expect(w.queues.view(CHAT)).toMatchObject({ failed: [{ text: "back" }], problem: "queue-full" });
   w.at.connected = true;
   w.queues.changed(HOST);
@@ -77,6 +79,29 @@ it("shows only this device's own on a computer that keeps no queue, and nothing 
   await vi.waitFor(() => expect(w.shown()).toEqual(["mine 1 (me, unsent)"]));
   w.leave();
   expect(w.queues.view(CHAT)).toBeUndefined();
-  w.queues.event(CHAT, "message");
+  w.queues.event(CHAT, { kind: "message", state: "queued", turnId: null });
   expect(() => w.queues.device(CHAT, { prompts: "no" })).toThrow();
+});
+
+it("knows the running turn from its first event to its last, and stops that one", async () => {
+  const w = setup({ turn: "turn-0", waiting: [{ sender: person(1, "Priya"), text: "hers", cut: false }] });
+  await w.settled();
+  expect(w.queues.view(CHAT)!.turnId).toBe("turn-0");
+  w.queues.event(CHAT, { kind: "message", state: "running", turnId: "turn-1" });
+  w.queues.event(CHAT, { kind: "done", turnId: "turn-0" });
+  expect(w.queues.view(CHAT)!.turnId).toBe("turn-1");
+  await w.queues.stop(CHAT);
+  expect(w.stop).toHaveBeenCalledExactlyOnceWith(CHAT, "turn-1");
+  expect(w.queues.view(CHAT)!.turnId).toBeNull();
+  await vi.waitFor(() => expect(w.queues.view(CHAT)).toMatchObject({ paused: { reason: "stopped" }, pausedHere: true }));
+  await w.queues.stop(CHAT);
+  expect(w.stop).toHaveBeenCalledOnce();
+
+  w.queues.event(CHAT, { kind: "message", state: "running", turnId: "turn-2" });
+  w.stop.mockRejectedValueOnce(new Error("no answer"));
+  await expect(w.queues.stop(CHAT)).rejects.toThrow("no answer");
+  expect(w.queues.view(CHAT)!.turnId).toBe("turn-2");
+  w.at.connected = false;
+  w.queues.changed(HOST);
+  expect(w.queues.view(CHAT)!.turnId).toBeNull();
 });
