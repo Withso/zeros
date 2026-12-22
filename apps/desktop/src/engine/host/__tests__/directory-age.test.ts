@@ -17,14 +17,13 @@ function computer(start = 1_800_000_000_000) {
 }
 
 describe("a directory's age", () => {
-  it("starts at nothing when the host is answered, and ends at its limit", () => {
+  it("starts at nothing when the host asks, and ends at its limit", () => {
     const at = computer(), age = new DirectoryAge(at.clock);
     at.run(LIMIT - 1);
     expect(age.within(LIMIT)).toBe(true);
     at.run(1);
     expect(age.within(LIMIT)).toBe(false);
-    age.renew();
-    expect(age.within(LIMIT)).toBe(true);
+    expect(new DirectoryAge(at.clock).within(LIMIT)).toBe(true);
   });
 
   it("counts the time the computer slept, from its first check after waking", () => {
@@ -77,7 +76,7 @@ describe("a directory's age", () => {
     expect(at.restart(saved).now()).toBe(10 * HOUR);
   });
 
-  it("is over when the clock went back while it was off, until the host is answered again", () => {
+  it("is over when the clock went back while it was off", () => {
     const at = computer(), age = new DirectoryAge(at.clock);
     at.run(HOUR);
     const again = at.restart(age.save(), -2 * HOUR);
@@ -85,8 +84,6 @@ describe("a directory's age", () => {
     expect(again.within(LIMIT)).toBe(false);
     expect(again.within(null)).toBe(true);
     expect(at.restart(again.save()).within(LIMIT)).toBe(false);
-    again.renew();
-    expect(again.now()).toBe(0);
   });
 
   it("allows for a clock corrected by a moment while it was off", () => {

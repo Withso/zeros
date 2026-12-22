@@ -1,0 +1,188 @@
+import { createHash, randomBytes } from "node:crypto";
+import type Database from "better-sqlite3";
+import type { RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
+import {
+  REMOTE_DIRECTORY_CONTEXTS, REMOTE_DIRECTORY_FORMATS, RemoteDirectoryReplySchema,
+  type RemoteDirectory, type RemoteSignedText,
+} from "@zeros/protocol/remote-directory";
+import { canonicalRemoteJson, type RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
+import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
+import type { WorkspaceReservation } from "./bindings";
+import { DirectoryAge, type DirectoryClock } from "./directory-age";
+import { HostDirectoryStore } from "./directory-store";
+import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
+import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
+
+type Person = RemoteDirectory["members"][number];
+type AccessRow = {
+  creator_account: string; creator_controller: string | null; owner_account: string; visibility: HostWorkspaceSharing["visibility"];
+};
+
+export interface HostDirectoryDeps {
+  db: Database.Database;
+  identity: { hostId: string; profileId: string };
+  signer: RemoteDeviceSigner;
+  /** Paired devices that may still connect, and the key each one proves. */
+  devices: { activeControllerIds(): string[]; deviceKey(controllerId: string): string | undefined };
+  clock?: DirectoryClock;
+}
+/** `age` counts from when it was asked, so an answer held back on the way is as old as its question. */
+export interface DirectoryQuestion { nonce: string; age: DirectoryAge; signed: RemoteSignedText }
+export type DirectoryTaken = { ok: true; changed: boolean } | { ok: false; reason: DirectoryRefusal };
+
+const ownClock: DirectoryClock = { wall: Date.now, awake: () => performance.now() };
+
+/**
+ * Who may use this enrolled host, as its control plane last said, and for how
+ * long that still holds. Every check asks the directory held now, so taking a
+ * new one or passing its age limit changes what everyone may do before
+ * `onChange` tells anybody.
+ */
+export class HostDirectory implements HostAccessDirectory {
+  /** Devices whose own access changed, once the new state already decides. */
+  onChange: (controllerIds: readonly string[]) => void = () => undefined;
+  private people = new Map<string, Person>();
+  private seen = new Map<string, string>();
+
+  /** Null on a host nobody enrolled: grants alone decide there. */
+  static open(deps: HostDirectoryDeps): HostDirectory | null {
+    const store = new HostDirectoryStore(deps.db);
+    const saved = store.read();
+    if (!saved) return null;
+    const { machineId, trust, directory, age } = saved;
+    return new HostDirectory(deps, store, machineId, trust, directory, new DirectoryAge(deps.clock ?? ownClock, age));
+  }
+
+  private constructor(
+    private readonly deps: HostDirectoryDeps, private readonly store: HostDirectoryStore, private readonly machineId: string,
+    private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge,
+  ) {
+    this.index();
+    this.changed();
+  }
+
+  get machine(): HostAccessDirectory["machine"] {
+    return this.held ? { kind: this.held.machine.kind, id: this.held.machine.ownerId } : null;
+  }
+
+  /** `directory-required` and `directory-expired` are everyone's: nobody lost access, the host just can't tell who has it. */
+  refusal(controllerId: string): RemoteAuthorityRefusal | null {
+    if (!this.held) return "directory-required";
+    if (!this.age.within(this.held.maxAgeMs)) return "directory-expired";
+    return this.person(controllerId) ? null : "not-a-member";
+  }
+
+  member(controllerId: string, repositoryId: string): HostMember | undefined {
+    const person = this.person(controllerId);
+    const projectId = this.projectOf(repositoryId);
+    const project = projectId && person?.projects.find(row => row.projectId === projectId);
+    return person && project ? {
+      accountId: person.accountId, projectId, otherWorkspaces: project.otherWorkspaces,
+      trustedMachine: person.trusted, capabilities: project.capabilities,
+    } : undefined;
+  }
+
+  sharing(binding: RemoteWorkspaceBinding): HostWorkspaceSharing | undefined {
+    const projectId = this.projectOf(binding.repositoryId);
+    const row = projectId && this.deps.db.prepare("SELECT * FROM remote_workspace_access WHERE workspace_id = ?").get(binding.workspaceId) as AccessRow | undefined;
+    if (!projectId || !row) return undefined;
+    const sharedWith = row.visibility !== "shared" ? [] : (this.deps.db.prepare(
+      "SELECT account_id FROM remote_workspace_shares WHERE workspace_id = ?").all(binding.workspaceId) as { account_id: string }[]).map(share => share.account_id);
+    return { projectId, owner: row.owner_account, visibility: row.visibility, sharedWith,
+      creator: { accountId: row.creator_account, device: row.creator_controller } };
+  }
+
+  /** Records whose a new workspace is, private to them, with its reservation. */
+  reserved({ operationId, workspaceId, repositoryId }: Pick<WorkspaceReservation, "operationId" | "workspaceId" | "repositoryId">): void {
+    const receipt = this.deps.db.prepare("SELECT controller_id FROM remote_receipts WHERE operation_id = ?").get(operationId) as { controller_id: string } | undefined;
+    const creator = receipt && !this.refusal(receipt.controller_id) ? this.member(receipt.controller_id, repositoryId) : undefined;
+    if (!receipt || !creator) throw new Error("A workspace on an enrolled host needs the person who made it");
+    this.deps.db.prepare("INSERT INTO remote_workspace_access (workspace_id, creator_account, creator_controller, owner_account) VALUES (?, ?, ?, ?)")
+      .run(workspaceId, creator.accountId, receipt.controller_id, creator.accountId);
+  }
+
+  /** The question to put to the control plane, in this host's own name. `wait`: it may answer once it knows something newer. */
+  question(wait: boolean): DirectoryQuestion {
+    const clock = this.deps.clock ?? ownClock;
+    const nonce = randomBytes(32).toString("base64url");
+    const payload = canonicalRemoteJson({
+      ...this.deps.identity, nonce, at: clock.wall(), formats: { ...REMOTE_DIRECTORY_FORMATS },
+      keySequence: this.trust.sequence, after: wait ? this.held?.revision ?? null : null,
+    });
+    const { publicKey } = this.deps.signer;
+    return {
+      nonce, age: new DirectoryAge(clock),
+      signed: {
+        payload, keyId: createHash("sha256").update(publicKey).digest("base64url").slice(0, 16),
+        signature: this.deps.signer.sign(Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`, "utf8")),
+      },
+    };
+  }
+
+  /**
+   * Takes the answer to `question`. It decides from here on, even if it can't
+   * be saved: a full disk must not keep a person's access. That error is
+   * thrown after, so the host asks again. Then each device it changed
+   * something for is told, and what it may no longer run ends.
+   */
+  take(reply: unknown, { nonce, age }: Pick<DirectoryQuestion, "nonce" | "age">): DirectoryTaken {
+    const parsed = RemoteDirectoryReplySchema.safeParse(reply);
+    if (!parsed.success) return { ok: false, reason: "invalid" };
+    const trust = followKeys(this.trust, parsed.data.keys);
+    const answer = acceptDirectory({
+      signed: parsed.data.directory, trust, nonce, held: this.held,
+      audience: { ...this.deps.identity, hostKey: this.deps.signer.publicKey },
+    });
+    if (!answer.ok) return answer;
+    if (answer.directory.machine.machineId !== this.machineId) return { ok: false, reason: "wrong-host" };
+    this.trust = trust;
+    this.held = answer.directory;
+    this.age = age;
+    this.index();
+    try {
+      this.store.saveAnswer({ trust, directory: answer.directory, age: age.save() });
+    } finally {
+      this.tell();
+    }
+    return { ok: true, changed: answer.changed };
+  }
+
+  /** Looks at the clocks. When the limit has just passed, everyone is refused already, and is told here. */
+  look(): void {
+    this.tell();
+  }
+
+  /** Keeps the age for the next start. */
+  save(): void {
+    this.store.saveAge(this.age.save());
+  }
+
+  private tell(): void {
+    const changed = this.changed();
+    if (changed.length) this.onChange(changed);
+  }
+
+  /** Which devices' own access differs from the last time this was asked. */
+  private changed(): string[] {
+    const now = new Map(this.deps.devices.activeControllerIds().map(id => {
+      const person = this.person(id);
+      return [id, canonicalRemoteJson([this.refusal(id), this.machine, person ? { ...person, devices: [] } : null])];
+    }));
+    const before = this.seen;
+    this.seen = now;
+    return [...now].filter(([id, access]) => before.has(id) && before.get(id) !== access).map(([id]) => id);
+  }
+
+  private index(): void {
+    this.people = new Map(this.held?.members.flatMap(person => person.devices.map(key => [key, person] as const)));
+  }
+
+  private person(controllerId: string): Person | undefined {
+    const key = this.deps.devices.deviceKey(controllerId);
+    return key ? this.people.get(key) : undefined;
+  }
+
+  private projectOf(repositoryId: string): string | undefined {
+    return (this.deps.db.prepare("SELECT project_id FROM host_repository_projects WHERE repository_id = ?").get(repositoryId) as { project_id: string } | undefined)?.project_id;
+  }
+}

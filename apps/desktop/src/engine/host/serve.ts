@@ -7,6 +7,8 @@ import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
 import { DesktopAttachment } from "./desktop-attachment";
+import { DirectoryRequests, type AskDirectory, type DirectoryProblem } from "./directory-requests";
+import { HostDirectory } from "./host-directory";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
@@ -56,6 +58,8 @@ export interface HostServices {
   port?: HostEnginePort;
   adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
+  /** Present only on an enrolled host that was told where to ask. */
+  directoryRequests?: { start(): void; stop(): Promise<void> } | null;
 }
 
 export interface HostServeSteps<P extends HostServeProfile, S extends HostServices> {
@@ -124,6 +128,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // Admission stops and accepted work drains before anything the work uses
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
+    await services?.directoryRequests?.stop();
     services?.adapter.stopQueuedTurns?.();
     if (transportStarted && services) await services.transport.stop();
     await services?.port?.stopTurns?.();
@@ -147,6 +152,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     services = steps.composeServices(profile);
     step("reconcile-reservations");
     const reconciliation = await services.adapter.reconcileReservations();
+    services.directoryRequests?.start();
     step("admit-controllers");
     transportStarted = true;
     await services.transport.start();
@@ -265,6 +271,11 @@ export function resolveHostAdmission(
   return undefined;
 }
 
+export interface HostDirectoryOptions {
+  ask: AskDirectory;
+  problem?: (reason: DirectoryProblem) => void;
+}
+
 /** Builds the host's adapter and controller transport over an opened profile's host database. */
 export function composeHostServices(
   profile: HostServeProfile & { desktopRoots?: readonly string[] },
@@ -272,6 +283,8 @@ export function composeHostServices(
     hostId: string;
     profileId: string;
     access?: import("./workspace-access").HostAccessDirectory;
+    /** How an enrolled host asks its control plane. Without it, the directory it has holds until its age limit. */
+    directory?: HostDirectoryOptions;
     createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
       signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
     now?: () => number;
@@ -297,14 +310,18 @@ export function composeHostServices(
   }) : null;
   // Each device's sessions hear what it may do now, and its agents in a retired repository end: nobody could approve or stop them.
   repositories.onChange = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
-  const bindings = new HostWorkspaceBindings(db, now);
+  const directory = signer ? HostDirectory.open({ db, identity: { hostId: options.hostId, profileId: options.profileId }, signer, devices: controllers }) : null;
+  // Its grants alone would say more than its people may do.
+  if (!directory && db.prepare("SELECT 1 FROM host_directory").get()) throw new Error("An enrolled host serves only devices that prove their own key");
+  const access = options.access ?? directory ?? undefined;
+  const bindings = new HostWorkspaceBindings(db, now, reservation => directory?.reserved(reservation));
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
     repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );
   const adapter = sink.adapter = new HostAdapter({
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
-    ...(options.access ? { access: options.access } : {}),
+    ...(access ? { access } : {}),
     grant: controllerId => controllers.grant(controllerId),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
@@ -330,13 +347,16 @@ export function composeHostServices(
     } : {}),
   });
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
-  controllers.onChange(controllerId => void adapter.endTurnsWithoutAccess(controllerId).catch(() => undefined));
+  // Deferred, so every device a new directory changes is told before any of their turns ends.
+  controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
+  if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
   return {
     adapter, transport, controllers, repositories, port, pairings,
+    directoryRequests: directory && options.directory ? new DirectoryRequests(directory, options.directory.ask, options.directory) : null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment }),
   };
 }
@@ -356,6 +376,7 @@ export function hostServeSteps(options: {
       signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
+  directory?: HostDirectoryOptions;
   /** The host's own log of why operations failed (never sent to controllers). */
   diagnostic?: (entry: HostDiagnostic) => void;
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
@@ -387,6 +408,7 @@ export function hostServeSteps(options: {
       deviceAdmission: options.deviceAdmission
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
+      ...(options.directory ? { directory: options.directory } : {}),
       ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };

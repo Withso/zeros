@@ -1,0 +1,179 @@
+import type { RemoteSignedText } from "@zeros/protocol/remote-directory";
+import type { DirectoryRefusal } from "./directory-trust";
+import type { HostDirectory } from "./host-directory";
+import { RelayRetry } from "./relay-retry";
+
+/** Sends one signed question. It rejects with {@link DirectoryNotAnswered} when the control plane says no. */
+export type AskDirectory = (question: RemoteSignedText, signal: AbortSignal) => Promise<unknown>;
+
+export class DirectoryNotAnswered extends Error {
+  constructor(readonly status: number) { super(`The control plane answered ${status}`); }
+}
+
+/** Fixed words for the host's own log: never the answer, which names people. */
+export type DirectoryProblem = DirectoryRefusal | "not-answered" | "refused" | "not-saved";
+
+export const DIRECTORY_REQUEST_TIMEOUT_MS = 40_000;
+const REPLY_LIMIT = 2 * 1024 * 1024;
+const LOOK_MS = 5_000;
+/** The clocks are saved this often; what a crash loses is counted again from the wall clock. */
+const SAVE_MS = 30_000;
+/** More than a look can be late by without the computer having slept. */
+const SLEPT_MS = 15_000;
+/** An answer with nothing new that came sooner did not wait, so asking again at once would never stop. */
+const HELD_MS = 5_000;
+const SPACING_MS = 250;
+
+/** Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit and never follows a redirect. */
+export function askDirectoryAt(origin: string, fetcher: typeof fetch = fetch): AskDirectory {
+  const url = new URL("/host/v1/directory", origin);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
+    throw new Error("A directory is only asked for over HTTPS");
+  return async (question, signal) => {
+    const response = await fetcher(url, {
+      method: "POST", redirect: "error", signal, headers: { "content-type": "application/json" }, body: JSON.stringify(question),
+    });
+    if (response.status !== 200 || !response.body) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new DirectoryNotAnswered(response.status);
+    }
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for await (const part of response.body as unknown as AsyncIterable<Uint8Array>) {
+      if ((size += part.byteLength) > REPLY_LIMIT) throw new Error("The directory is too large");
+      parts.push(part);
+    }
+    return JSON.parse(Buffer.concat(parts).toString("utf8")) as unknown;
+  };
+}
+
+/**
+ * Keeps an enrolled host's directory current. One question is open at a time,
+ * and the control plane holds it until it has something newer, so a removal
+ * arrives as soon as it is known. After the computer slept, the open question
+ * is dropped and a new one asked at once.
+ */
+export class DirectoryRequests {
+  private readonly retry: RelayRetry;
+  private readonly timing: { look: number; held: number; timeout: number };
+  private stopped = false;
+  private running: Promise<void> | null = null;
+  private asking: AbortController | null = null;
+  private wake: (() => void) | null = null;
+  private looking: NodeJS.Timeout | null = null;
+  private lastLook = 0;
+  private lastSave = 0;
+  private hurry = false;
+
+  constructor(private readonly directory: Pick<HostDirectory, "question" | "take" | "look" | "save">, private readonly send: AskDirectory,
+    private readonly options: { problem?: (reason: DirectoryProblem) => void; now?: () => number; random?: () => number;
+      timing?: Partial<{ look: number; held: number; timeout: number }> } = {}) {
+    this.retry = new RelayRetry(options.random);
+    this.timing = { look: LOOK_MS, held: HELD_MS, timeout: DIRECTORY_REQUEST_TIMEOUT_MS, ...options.timing };
+  }
+
+  start(): void {
+    if (this.running || this.stopped) return;
+    this.lastLook = this.lastSave = this.now();
+    this.looking = setInterval(() => this.look(), this.timing.look);
+    this.looking.unref?.();
+    this.running = this.run();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.looking) clearInterval(this.looking);
+    this.askNow();
+    await this.running;
+    this.save();
+  }
+
+  /** Drops the open question or the wait, and asks again. */
+  askNow(): void {
+    this.hurry = true;
+    this.asking?.abort();
+    this.wake?.();
+  }
+
+  private now(): number { return (this.options.now ?? Date.now)(); }
+
+  private look(): void {
+    const now = this.now(), slept = now - this.lastLook > this.timing.look + SLEPT_MS;
+    this.lastLook = now;
+    this.directory.look();
+    if (slept || now < this.lastSave || now - this.lastSave >= SAVE_MS) this.save();
+    if (slept) this.askNow();
+  }
+
+  private save(): void {
+    this.lastSave = this.now();
+    try { this.directory.save(); } catch { this.options.problem?.("not-saved"); }
+  }
+
+  private async run(): Promise<void> {
+    // The first answer comes at once: until then nobody knows whether what was saved still holds.
+    let wait = false;
+    while (!this.stopped) {
+      this.hurry = false;
+      const started = performance.now();
+      let pause: number;
+      try {
+        const changed = await this.once(wait);
+        wait = true;
+        this.retry.next({ kind: "connected" });
+        pause = changed ? SPACING_MS : Math.max(SPACING_MS, this.timing.held - (performance.now() - started));
+      } catch (error) {
+        pause = this.hurry ? 0 : this.failed(error);
+        wait = false;
+      }
+      if (!this.stopped && !this.hurry && pause > 0) await this.sleep(pause);
+    }
+  }
+
+  private async once(wait: boolean): Promise<boolean> {
+    const question = this.directory.question(wait);
+    const asking = this.asking = new AbortController();
+    const timeout = setTimeout(() => asking.abort(), this.timing.timeout);
+    let reply: unknown;
+    try {
+      reply = await this.send(question.signed, asking.signal);
+    } finally {
+      clearTimeout(timeout);
+      this.asking = null;
+    }
+    let taken: ReturnType<HostDirectory["take"]>;
+    try { taken = this.directory.take(reply, question); } catch { throw new Unusable("not-saved"); }
+    if (!taken.ok) throw new Unusable(taken.reason);
+    return taken.changed;
+  }
+
+  private failed(error: unknown): number {
+    if (error instanceof Unusable) {
+      this.options.problem?.(error.reason);
+      return this.retry.next(error.reason === "not-saved" ? { kind: "failed" } : { kind: "refused", status: 422, notice: error.reason });
+    }
+    if (!(error instanceof DirectoryNotAnswered)) {
+      this.options.problem?.("not-answered");
+      return this.retry.next({ kind: "failed" });
+    }
+    this.options.problem?.("refused");
+    return this.retry.next({ kind: "refused", status: error.status });
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        this.wake = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      timer.unref?.();
+      this.wake = done;
+    });
+  }
+}
+
+class Unusable extends Error {
+  constructor(readonly reason: DirectoryRefusal | "not-saved") { super(reason); }
+}

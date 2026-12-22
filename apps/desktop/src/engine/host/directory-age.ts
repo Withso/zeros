@@ -8,7 +8,7 @@ const CORRECTION_MS = 2 * 60_000;
 const whole = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 /**
- * How long ago the control plane last answered this host. Each look adds
+ * How long ago this host asked the question its directory answers. Each look adds
  * whichever clock moved further since the last one: `awake` when someone set
  * the other back, `wall` across sleep and time switched off. The host looks
  * at least every minute, because a clock set back and a sleep between two
@@ -20,17 +20,11 @@ export class DirectoryAge {
   private wall: number;
   private awake: number;
 
-  /** With nothing saved, the host was answered just now. */
+  /** With nothing saved, it counts from now: the host is asking. */
   constructor(private readonly clock: DirectoryClock, saved?: SavedAge) {
     this.wall = clock.wall();
     this.awake = clock.awake();
     this.age = saved === undefined ? 0 : this.resumed(saved);
-  }
-
-  /** The control plane answered this host's own question. */
-  renew(): void {
-    this.now();
-    this.age = 0;
   }
 
   now(): number {
