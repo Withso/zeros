@@ -1,6 +1,8 @@
 import { NAME_MATCH_TIER, nameMatchTier } from "@zeros/protocol/workspace-paths";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { remoteWorkspaceRow } from "../platform/bridge/remote-panel-requests";
 import { isRemoteDestinationValue } from "../state/remote-destination";
 import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import type { OrganizationSummary } from "../features/team/control-plane";
@@ -701,6 +703,18 @@ export function paletteWorkspacesForOwner(
   return filterRowsForOrganization(rows, organization ?? PERSONAL_ORGANIZATION);
 }
 
+/** The sidebar's rows on other computers that the window hasn't opened yet: it knows only the opened ones as workspaces. */
+export function unopenedMachineWorkspaces(
+  rows: readonly { key: string; label: string; updatedAt: number | null; repository: { name: string } }[],
+  opened: readonly Pick<Workspace, "id">[],
+): { workspace: Workspace; repository: string }[] {
+  const known = new Set(opened.map((workspace) => workspace.id));
+  return rows.flatMap(({ key, label, updatedAt, repository }) => {
+    const target = known.has(key) ? null : parseRemoteWorkspaceKey(key);
+    return target ? [{ workspace: { ...remoteWorkspaceRow(target, { branch: "", title: label }), lastActiveAt: updatedAt }, repository: repository.name }] : [];
+  });
+}
+
 export interface WorkspacePaletteOptions {
   /** The sidebar's activity clock per workspace id (chat and metadata activity). */
   activeAt?: ReadonlyMap<string, number>;
@@ -708,6 +722,8 @@ export interface WorkspacePaletteOptions {
   islandOf?: (workspace: Workspace) => string | null;
   /** The name of the computer a workspace on another one runs on. */
   computerOf?: (workspace: Workspace) => string | undefined;
+  /** What that computer calls its repository, where the window has no project for it. */
+  repositoryOf?: (workspace: Workspace) => string | undefined;
   /** Whether ⌘Enter may unarchive this archived workspace. */
   canRestore?: (workspace: Workspace) => boolean;
 }
@@ -759,7 +775,7 @@ export function workspacePaletteEntries(
       const branch = branchDisplayName(workspace.branch);
       // Its ids name another computer, so none of them is a name to show.
       const remote = isRemoteDestinationValue(workspace.path)
-        ? { project: remoteProjectForFolder(workspace.path)?.name ?? "", computer: options.computerOf?.(workspace) ?? "Another computer" }
+        ? { project: remoteProjectForFolder(workspace.path)?.name ?? options.repositoryOf?.(workspace) ?? "", computer: options.computerOf?.(workspace) ?? "Another computer" }
         : null;
       const meta: PaletteWorkspaceMeta = {
         project,
