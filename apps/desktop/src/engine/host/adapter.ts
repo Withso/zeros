@@ -787,7 +787,8 @@ export class HostAdapter {
     }
     await this.deps.ledger.settle(request.operationId, outcome.error ? "failed" : "succeeded", this.now(), outcome);
     if (changed) return refuse(changed);
-    const after = this.standing(session, capability, target, workspaceId);
+    // Giving a workspace away can end the giver's own sight of it. They still hear that it worked.
+    const after = request.operation === "workspace.reassign" && !outcome.error ? this.answers(session) : this.standing(session, capability, target, workspaceId);
     if (!after.ok) return refuse(after.reason);
     return outcome.error ? { ok: false, reason: "failed", error: outcome.error } : { ok: true, result: outcome.result ?? null };
   }
