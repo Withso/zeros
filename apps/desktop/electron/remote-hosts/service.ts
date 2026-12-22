@@ -270,6 +270,7 @@ export interface RemoteHostsServiceDeps {
   registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop" | "organizationOf">;
   notices?: RemoteNotices;
   consent?: {
+    devices?: ReturnType<typeof import("./local-attachment").localDevicesAt>;
     unlocked(): boolean;
     watch(host: { hostId: string; profileId: string }, signal: AbortSignal,
       ask: (question: DeviceQuestion, pending: AbortSignal) => Promise<ConsentDecision>): Promise<void>;
@@ -281,6 +282,10 @@ export interface RemoteHostsServiceDeps {
 const EXPIRY_CHECK_MS = 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
 const RECONNECTS_AT_ONCE = 3;
+/** Before each try to connect again: about ten minutes in all. */
+const RECONNECT_WAITS_MS = [0, 2_000, 10_000, 30_000, 120_000, 120_000, 120_000, 120_000, 120_000] as const;
+/** A connection that ended sooner didn't hold, so the next try takes the next wait. */
+const HELD_MS = 60_000;
 
 /** One Add a Mac pairing in progress: bound to the document that started it and the generation it started under. */
 interface PairingRun {
@@ -579,6 +584,8 @@ export class RemoteHostsService {
       this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, { promptTarget: { chatId } }),
       this.accessRevision(caller, hostId, workspaceId),
     ]);
+    // Its list can pass the limit meanwhile. Then nothing it answered says that the person lost anything.
+    if (this.expired(hostId)) return refuse("directory-expired");
     if (!answer.ok) return answer;
     if ("ok" in access) return access;
     const account = this.owner?.account, host = this.current()?.paired().find(entry => entry.hostId === hostId);
@@ -762,25 +769,58 @@ export class RemoteHostsService {
     this.local = { stop, done: run().catch(() => undefined) };
   }
 
-  /** Tries each computer the person left connected once, a few at a time. */
-  private reconnect(): void {
+  /** The try each computer is at, and what ends its tries. */
+  private readonly tries = new Map<string, { turn: number; stop: AbortController }>();
+  private trying = 0;
+  private readonly line: (() => void)[] = [];
+
+  /** From the first try, for every computer the person left connected: when they are admitted, and when this Mac wakes or has its network back. */
+  reconnect(): void {
+    for (const session of this.sessions.values()) void session.prove();
+    for (const { hostId } of this.current()?.paired() ?? []) this.comeBack(hostId, 0);
+  }
+
+  /** Connects a computer the person left connected, a few at a time, from this try on. */
+  private comeBack(hostId: string, from: number): void {
     const { generation } = this, caller = this.ownerCaller(), controller = this.current();
-    if (!caller || !controller) return;
-    const listed = controller.reconnects.aliases();
-    const waiting = controller.paired().filter(host => listed.includes(host.pairingAlias))
-      .map(({ hostId }) => ({ hostId, ended: this.disconnects.get(hostId) }));
-    const next = async (): Promise<void> => {
-      for (let host = waiting.shift(); host; host = waiting.shift()) {
+    const alias = controller?.paired().find(host => host.hostId === hostId)?.pairingAlias;
+    if (!caller || !controller || alias === undefined || this.localOnly) return;
+    this.tries.get(hostId)?.stop.abort();
+    const stop = new AbortController(), { signal } = stop, state = { turn: from, stop };
+    this.tries.set(hostId, state);
+    const wanted = () => !signal.aborted && this.generation === generation && !this.sessions.has(hostId) &&
+      controller.paired().some(host => host.pairingAlias === alias) && controller.reconnects.aliases().includes(alias);
+    const pause = (ms: number) => new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    const run = async () => {
+      for (; state.turn < RECONNECT_WAITS_MS.length && wanted(); state.turn++) {
+        const wait = RECONNECT_WAITS_MS[state.turn]!;
+        if (wait) await pause(wait);
+        for (let until = 0; wanted() && (until = controller.status(hostId).reading?.retryAt ?? 0) > this.now();) {
+          state.turn = 0;
+          await pause(until - this.now());
+        }
         // A try the role's revalidation cut short proved nothing about the computer, so it isn't the one.
         for (let reason: string | undefined = "revalidating"; reason === "revalidating";) {
           await this.suspension?.settled;
-          if (this.generation !== generation) return;
-          if (this.disconnects.get(host.hostId) !== host.ended) break;
-          ({ reason } = await this.reach(caller, host.hostId).catch(() => refuse("not-connected")));
+          while (this.trying >= RECONNECTS_AT_ONCE) await new Promise<void>(resolve => this.line.push(resolve));
+          this.trying += 1;
+          try {
+            if (!wanted()) return;
+            const reply = await this.reach(caller, hostId).catch(() => refuse("not-connected"));
+            if (reply.ok) return;
+            ({ reason } = reply);
+          } finally {
+            this.trying -= 1;
+            this.line.shift()?.();
+          }
         }
       }
     };
-    for (let i = 0; i < RECONNECTS_AT_ONCE; i++) void next();
+    void run().catch(() => undefined);
   }
 
   private setReconnects(hostId: string, on: boolean): boolean {
@@ -823,6 +863,20 @@ export class RemoteHostsService {
       });
     }).catch(() => {});
     return stop;
+  }
+
+  async localDevices(caller: RemoteHostsCaller, change?: import("../../shared/local-devices").DeviceChange) {
+    const { consent } = this.deps, owner = this.owner;
+    if (this.localOnly || !owner || this.refusal(caller) || !consent?.devices || !consent.unlocked()) return [];
+    const controller = this.current(), id = controller?.localHost();
+    const host = controller?.paired().find(row => row.hostId === id && row.carrier === "local");
+    const session = id && this.sessions.get(id);
+    if (!host || !session) return [];
+    const current = () => this.owner === owner && !this.refusal(caller) && consent.unlocked() &&
+      !session.closed && this.sessions.get(host.hostId) === session && !this.expired(host.hostId);
+    if (!current()) return [];
+    const devices = await consent.devices(host, owner.account, current, change).catch(() => []);
+    return current() ? devices : [];
   }
 
   answerConsent(caller: RemoteHostsCaller, id: string, allow: boolean): boolean {
@@ -947,6 +1001,8 @@ export class RemoteHostsService {
     this.draftStreams.clear();
     this.organizations.clear();
     this.shown.clear();
+    for (const { stop } of this.tries.values()) stop.abort();
+    this.tries.clear();
     clearTimeout(this.expiry);
     // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
     const pairings = [...this.pairings.values()];
@@ -1068,7 +1124,11 @@ export class RemoteHostsService {
     if (refused) return refused;
     // At the press, not once connected: a Disconnect meanwhile has the last word.
     this.setReconnects(hostId, true);
-    return this.reach(caller, hostId);
+    this.tries.get(hostId)?.stop.abort();
+    this.tries.delete(hostId);
+    const { generation } = this, reply = await this.reach(caller, hostId);
+    if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
+    return reply;
   }
 
   /** Ends the connection and keeps the pairing and what is saved here. The app connects again only after a Connect. */
@@ -1081,6 +1141,7 @@ export class RemoteHostsService {
     if (!host) return refuse("not-paired");
     if (host.carrier === "local") return refuse("not-available");
     const kept = this.setReconnects(hostId, false);
+    this.tries.get(hostId)?.stop.abort();
     this.disconnects.set(hostId, (this.disconnects.get(hostId) ?? 0) + 1);
     this.sessions.delete(hostId);
     controller.disconnect(hostId);
@@ -1234,6 +1295,7 @@ export class RemoteHostsService {
         this.history.unenrolled(hostId);
       }
       this.draftStreams.set(hostId, stream);
+      const since = this.now();
       void session.ended.then(reading => {
         if (this.draftStreams.get(hostId) === stream && remoteHostStateBlocksExecution(reading.state))
           this.draftStreams.delete(hostId);
@@ -1246,6 +1308,7 @@ export class RemoteHostsService {
         // it would ask for a second connection, and refuse work sent meanwhile.
         controller.requireSnapshot(hostId);
         this.publish();
+        this.comeBack(hostId, this.now() - since < HELD_MS ? (this.tries.get(hostId)?.turn ?? -1) + 1 : 0);
       });
     }
     this.publish();
@@ -1582,18 +1645,22 @@ export class RemoteHostsService {
     this.sessions.delete(hostId);
     controller.requireSnapshot(hostId);
     await session.ended;
-    // The connection is made again only under the admission this request began with: a gate turned off and on,
-    // another account, a revalidation or a replacement pairing meanwhile needs a new explicit Connect.
+    // This request goes on only under the admission it began with: not after a gate turned off and on,
+    // another account, a revalidation or a replacement pairing meanwhile.
     if (this.generation !== generation || this.owner !== owner || this.current() !== controller) return refuse("feature-off");
     const changed = this.refusal(caller);
-    if (changed) return changed;
-    if (this.suspensions !== suspensions) return refuse("revalidating");
+    if (changed || this.suspensions !== suspensions) {
+      this.comeBack(hostId, 1);
+      return changed ?? refuse("revalidating");
+    }
     if (this.disconnects.get(hostId) !== ended) return refuse("not-connected");
     const now = controller.paired().find(entry => entry.hostId === hostId);
     if (pairing === undefined || now?.pairingAlias !== pairing) return refuse("not-paired");
     // A grant that lapsed while the old connection ended needs the owner's explicit Connect, which can find a renewed one.
     if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
-    return this.reach(caller, hostId);
+    const reply = await this.reach(caller, hostId);
+    if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
+    return reply;
   }
 
   // ── Sends that may have run ────────────────────────────
@@ -1773,10 +1840,13 @@ export class RemoteHostsService {
   private pairingEnded(pairingId: string, run: PairingRun, outcome: PairOutcome): void {
     if (this.pairings.get(pairingId) !== run || run.generation !== this.generation) return;
     if (outcome.ok) {
+      // Adding a computer counts as pressing Connect. The one on this computer has its own rule (keepLocal).
+      this.setReconnects(outcome.host.hostId, true);
       const view = this.views().find(host => host.hostId === outcome.host.hostId);
       this.progress(pairingId, run, view ? { step: "approved", host: view } : { step: "failed", reason: "not-paired" });
       this.publish();
       void this.registerDevice(outcome.host.hostId);
+      this.comeBack(outcome.host.hostId, 0);
     } else {
       this.progress(pairingId, run, {
         step: "failed", reason: outcome.reason,

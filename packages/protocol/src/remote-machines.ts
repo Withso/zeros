@@ -76,6 +76,8 @@ export const RemoteMachineSchema = z.strictObject({
   administer: z.boolean(),
   /** This person's own devices there. Null: they administer it without being one of its people. */
   devices: z.array(RemoteDeviceKeySchema).max(20).nullable(),
+  /** This person's own projects on an organization's machine, whatever they administer. Only in an answer to `?projects=1`. */
+  projects: z.array(uuid).max(200).optional(),
 });
 export type RemoteMachine = z.infer<typeof RemoteMachineSchema>;
 export const RemoteMachineListSchema = z.strictObject({ machines: z.array(RemoteMachineSchema).max(1000) });

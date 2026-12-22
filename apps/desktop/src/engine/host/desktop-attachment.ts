@@ -63,6 +63,12 @@ export class DesktopAttachment {
     inUse?: (controllerId: string) => boolean;
   }) {}
 
+  owns(account: string, controllerId: string): boolean {
+    const saved = this.read(), current = this.current();
+    return !!saved && saved !== "unreadable" && saved.account === account && (this.deps.enrolled ?? account) === account &&
+      current?.controllerId === controllerId && !current.revoked && !!this.deps.controllers.grant(controllerId);
+  }
+
   standing(account: string): DesktopStanding {
     const saved = this.read();
     if (saved === "unreadable" || (this.deps.enrolled ?? saved?.account ?? account) !== account) return "code-required";

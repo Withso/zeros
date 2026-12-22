@@ -28,7 +28,7 @@ vi.mock("../auth-session", () => ({
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
   remoteHostsForTests, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
-  remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
+  remoteHostsLocalDevices, remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
 import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
@@ -199,6 +199,9 @@ describe("remote_hosts_* arguments", () => {
         { do: "save", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, accessRevision: "1", bindingGeneration: 1 },
         { do: "save", hostId: HOST, workspaceId: WORKSPACE, chatId: CHAT, accessRevision: "1", bindingGeneration: 0, page: { rows: [], hasOlder: false } },
       ].map((args): [typeof remoteHostsRead, unknown] => [remoteHostsHistory, args]),
+      [remoteHostsLocalDevices, { hostId: HOST }],
+      [remoteHostsLocalDevices, { controllerId: HOST, consent: "full-terminal", allowed: true }],
+      [remoteHostsLocalDevices, { key: "a".repeat(64), consent: "untracked-files", allowed: true, account: "owner" }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: null }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: { prompt: 5 } }],

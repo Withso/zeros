@@ -71,9 +71,8 @@ async function world() {
   };
   const offline = async () => {
     const session = service["sessions"].get(HOST)!;
-    session.close();
+    service.disconnect(OWNER, HOST);
     await session.ended;
-    await expect.poll(() => service["sessions"].has(HOST)).toBe(false);
   };
   const running = () => [...h.port.turns].filter(([, turn]) => turn.running).map(([turnId]) => turnId);
   const finish = () => h.port.finish(running()[0]!);

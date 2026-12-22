@@ -318,6 +318,9 @@ export interface WorkspaceRepository {
 }
 
 export interface WorkspaceSetupInfo {
+  operationId?: string;
+  mayStop?: boolean;
+  blocked?: string;
   hasCommand: boolean;
   /** Prefer the most recent run's command over today's settings. */
   command: string | null;
@@ -1275,7 +1278,7 @@ export async function workspaceRerunSetup(args: {
 }
 
 /** A user stop is recorded as stopped, not failed. */
-export async function workspaceStopSetup(args: {
+export async function workspaceStopSetup(args: { operationId?: string;
   workspaceId: string;
   repoRoot?: string;
 }): Promise<{ ok: boolean }> {
@@ -1292,7 +1295,7 @@ export async function workspaceRunInfo(args: {
   workspaceId: string;
   repoRoot?: string;
   sessionIds: string[];
-}): Promise<{ actions: Record<string, WorkspaceRunActionStatus> }> {
+}): Promise<{ actions: Record<string, WorkspaceRunActionStatus> } & Partial<import("./bridge/remote-panel-scripts").RemoteRuns>> {
   return bridgeWorkspaceRunInfo(requireBridge("read run status"), args);
 }
 
@@ -1308,7 +1311,7 @@ export async function workspaceStartRun(args: {
 }
 
 /** A user stop is recorded as stopped, not failed. */
-export async function workspaceStopRun(args: {
+export async function workspaceStopRun(args: { operationId?: string; actionId?: string;
   workspaceId: string;
   sessionId: string;
 }): Promise<{ ok: boolean }> {
@@ -1316,7 +1319,7 @@ export async function workspaceStopRun(args: {
 }
 
 /** Replay the buffer when a run finishes before the terminal can attach. */
-export async function workspaceRunLog(args: {
+export async function workspaceRunLog(args: { operationId?: string; actionId?: string;
   workspaceId?: string;
   sessionId: string;
 }): Promise<{ log: string; truncated: boolean }> {
@@ -1404,6 +1407,7 @@ export async function dialogPickFolder(
 }
 
 export interface StatusResult {
+  indexFingerprint?: string;
   archiveOnMerge?: boolean;
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;

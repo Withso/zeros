@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   OperationCatalogSchema, REMOTE_BASE_OPERATIONS, REMOTE_EXCLUDED_OPERATIONS, REMOTE_OPERATION_REVISIONS,
 } from "@zeros/protocol/remote-operation-catalog";
+import { isWorkspaceRead } from "@zeros/protocol/workspace-operations";
 import { HostAdapter } from "../adapter";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../operation-params";
 import { HOST_FEATURE_OPERATIONS, HOST_OPERATION_REVISIONS, hostOperationCatalog, type HostFeature } from "../operation-catalog";
@@ -20,6 +21,11 @@ it("lists each operation it serves once, at a revision the contract knows, and s
   expect(operations.filter(row => row.state === "unavailable")).toEqual(REMOTE_EXCLUDED_OPERATIONS.map(operation =>
     ({ operation, revision: 1, state: "unavailable", reason: "not-on-this-placement" })));
   for (const { operation, revision } of operations) expect(revision, operation).toBe(HOST_OPERATION_REVISIONS[operation] ?? 1);
+});
+
+it("reads what the shared client reads, and changes what it changes", () => {
+  expect(Object.keys(HOST_READ_PARAMS).filter(name => isWorkspaceRead(name) === false)).toEqual([]);
+  expect(Object.keys(HOST_OPERATION_PARAMS).filter(name => isWorkspaceRead(name) === true)).toEqual([]);
 });
 
 it("serves the protocol revision of every implemented operation", () => {
@@ -48,4 +54,13 @@ it("still offers a sign-in's own terminal on a host that opens no other", () => 
   expect(["PTY_CREATE", "PTY_WRITE", "PTY_LIST", "AGENT_SIGN_IN"].map(name => login.get(name))).toEqual(["unavailable", "available", "available", "available"]);
   const neither = catalog({ terminal, signIn, terminalsEnabled: false, signInEnabled: false });
   expect(["PTY_CREATE", "PTY_WRITE", "PTY_LIST", "AGENT_SIGN_IN"].map(name => neither.get(name))).toEqual(Array(4).fill("unavailable"));
+});
+
+it("offers enrolled GitHub transfers without a legacy publishing binding", () => {
+  const state = (deps: object) => HostAdapter.prototype.operationCatalog.call({
+    deps: { port: { changeCheckout: async () => null }, ...deps }, offersPreparation: () => false,
+  } as unknown as HostAdapter).operations.find(row => row.operation === "git.push")?.state;
+  expect(state({ access: {} })).toBe("unavailable");
+  expect(state({ github: {} })).toBe("unavailable");
+  expect(state({ access: {}, github: {} })).toBe("available");
 });

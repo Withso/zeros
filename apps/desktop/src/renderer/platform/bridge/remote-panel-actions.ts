@@ -1,0 +1,148 @@
+import { scriptParams, scriptRequest, type ScriptOutput } from "./remote-panel-scripts";
+import { z } from "zod";
+import type { RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { checkoutReadResults, checkoutWriteResults, checkoutWrites } from "../../../../shared/remote-checkout-contract";
+import type { PanelHost } from "./remote-panel-requests";
+import type { RemoteWireRecord } from "./remote-router";
+import { panelFailure, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
+
+export interface PanelActions extends PanelHost {
+  access(): Promise<RemoteWorkspaceAccess>;
+  change(operation: string, params: Record<string, unknown>): Promise<unknown>;
+  publication: { project?: string; sha?: string | null };
+  logs: Map<string, ScriptOutput>;
+  checkPending(operation: string): Promise<void>;
+}
+
+const workspaceId = z.string();
+const disabled = z.literal(false).optional();
+const noRemote = z.undefined().optional();
+const requests = {
+  ...scriptParams,
+  "file.write": z.strictObject({ workspaceId, path: z.string(), content: z.string(), expectedContent: z.string().optional() }),
+  "git.push": z.strictObject({ workspaceId, setUpstream: disabled, force: disabled, remote: noRemote }),
+  "git.fetch": z.strictObject({ workspaceId, prune: disabled, remote: noRemote }),
+  "git.pull": z.strictObject({ workspaceId, strategy: noRemote, autoStash: disabled, remote: noRemote }),
+  "git.renameBranch": z.strictObject({ workspaceId, expectedBranch: z.string().min(1), newName: z.string().min(1) }),
+};
+type Operation = keyof typeof requests;
+
+async function head(host: PanelHost) {
+  const { commits } = await host.read<z.infer<typeof checkoutReadResults["git.log"]>>("git.log", { limit: 1 });
+  if (!commits[0]) throw new Error("This branch has no commits.");
+  return commits[0].sha;
+}
+
+async function transfer(host: PanelActions, op: string) {
+  const pull = op === "git.pull", push = op === "git.push";
+  const needed = push ? "git.push" : "git.fetch";
+  if (!await host.supports(needed, 2) || (pull && !await host.supports("git.merge", 2))) throw remoteUnsupportedError(op);
+  const { github: project, may } = await host.access();
+  if (!may.capabilities.includes("push-publish") || (pull && !may.capabilities.includes("commit-local")))
+    throw panelFailure("capability-not-granted");
+  if (!project) throw panelFailure("github-not-set");
+  const expectedHead = await head(host);
+  const branch = "zeros/" + host.target.workspaceId;
+  const publication = host.publication;
+  const fetch = async () => {
+    const result = checkoutWriteResults["git.fetch"].parse(await host.change("git.fetch", { project }));
+    if (result.project !== project || result.branch !== branch) throw panelFailure("invalid-response");
+    Object.assign(publication, { project, sha: result.sha });
+    return result;
+  };
+  if (push) {
+    let expectedRemote = publication.project === project ? publication.sha : undefined;
+    if (expectedRemote === undefined) {
+      if (!await host.supports("git.fetch", 2)) throw remoteUnsupportedError(op);
+      await host.checkPending("git.push");
+      expectedRemote = (await fetch()).sha;
+    }
+    const result = checkoutWriteResults["git.push"].parse(await host.change("git.push", { project, expectedHead, expectedRemote }));
+    if (result.project !== project || result.branch !== branch) throw panelFailure("invalid-response");
+    if (result.state !== "published") throw new Error("The branch wasn’t pushed. Fetch and review its changes first.");
+    if (result.sha !== expectedHead) throw panelFailure("invalid-response");
+    Object.assign(publication, { project, sha: result.sha });
+    return { remoteRef: branch, ahead: 0, behind: 0 };
+  }
+  const result = await fetch();
+  if (!pull) return { summary: result.state === "missing" ? "This branch hasn’t been published." : "Fetched" };
+  if (!result.sha) throw new Error("This branch hasn’t been published.");
+  if (result.sha === expectedHead) return { applied: 0, conflicts: [] };
+  const merged = checkoutWriteResults["git.merge"].parse(await host.change("git.merge", {
+    mode: "ff-only", expectedHead, expectedTarget: result.sha,
+  }));
+  if (merged.state !== "merged") throw new Error("Can’t fast-forward this branch. Review its changes first.");
+  return { applied: merged.sha === expectedHead ? 0 : 1, conflicts: [] };
+}
+
+export function remotePanelAction(message: RemoteWireRecord) {
+  const { op } = message;
+  if (message.type !== "WORKSPACE_REQUEST" || typeof op !== "string" || !Object.hasOwn(requests, op)) return;
+  const parsed = requests[op as Operation].safeParse(message.params);
+  if (!parsed.success) throw remoteUnsupportedError(op);
+  return async (host: PanelActions) => {
+    const params = parsed.data;
+    if (params.workspaceId !== remoteWorkspaceKey(host.target)) throw remoteUnavailableError();
+    const reply = (result: unknown) => ({ type: "WORKSPACE_RESPONSE", op, result });
+    if (Object.hasOwn(scriptParams, op)) return reply(await scriptRequest(host, op as keyof typeof scriptParams, params));
+    if ("content" in params) {
+      const { path, content: text, expectedContent } = params;
+      const op = expectedContent === undefined ? "checkout.create" : "checkout.write";
+      const input = checkoutWrites[op].safeParse({ path, text, ...(expectedContent !== undefined && { expectedDigest: await digest(expectedContent) }) });
+      if (!input.success) throw new Error("This file is too large or its path isn’t supported.");
+      if (!(await host.access()).may.capabilities.includes("edit")) throw panelFailure("capability-not-granted");
+      const result = checkoutWriteResults[op].parse(await host.change(op, input.data));
+      if (result.path !== path || result.digest !== await digest(text)) throw panelFailure("invalid-response");
+      return reply({ kind: "success", bytes: new TextEncoder().encode(text).length, path });
+    }
+    if ("newName" in params) {
+      if (!(await host.access()).may.capabilities.includes("commit-local")) throw panelFailure("capability-not-granted");
+      const row = await host.read<{ branch: string }>("workspace.get");
+      if (row.branch !== params.expectedBranch) throw new Error("The checked-out branch changed.");
+      const input = checkoutWrites["git.renameBranch"].parse({ name: row.branch, to: params.newName, expectedTarget: await head(host) });
+      const renamed = checkoutWriteResults["git.renameBranch"].parse(await host.change("git.renameBranch", input));
+      if (renamed.name !== params.newName || renamed.sha !== input.expectedTarget) throw panelFailure("invalid-response");
+      return reply({ branch: renamed.name });
+    }
+    return reply(await transfer(host, op));
+  };
+}
+
+async function digest(text: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, "0")).join("");
+}
+
+// Keep the index with the status the panel actually rendered, never the latest status of that folder.
+export const reviewedStatus = new WeakMap<object, PanelActions>();
+
+async function checkDiscard(host: PanelActions, kind: "tracked" | "staged" | "untracked") {
+  const { may } = await host.access();
+  if (!may.capabilities.includes("edit")) throw panelFailure("capability-not-granted");
+  if (kind !== "tracked" && !may.untrackedFiles) throw panelFailure("untracked-files-not-granted");
+  const operation = kind === "tracked" ? "git.discard" : "git.clean";
+  if (!await host.supports(operation, kind === "staged" ? 2 : 1)) throw remoteUnsupportedError(operation);
+}
+
+export function reviewUntracked(host: PanelActions, path: string, text: string, expectedIndexFingerprint: string) {
+  const observed = digest(text);
+  return async () => {
+    await checkDiscard(host, "untracked");
+    const params = checkoutWrites["git.clean"].parse({ paths: [path], expectedDigests: [await observed], expectedIndexFingerprint });
+    await host.change("git.clean", params);
+  };
+}
+
+export async function discardReviewed(host: PanelActions, path: string, patch: string, expectedIndexFingerprint: string, staged = false) {
+  if (!patch || !await host.supports("git.diff", 2)) throw remoteUnsupportedError("git.discard");
+  await checkDiscard(host, staged ? "staged" : "tracked");
+  const deleted = /^deleted file mode /m.test(patch);
+  const file = deleted ? null : await host.read<{ path: string; digest: string }>("checkout.read", { path, encoding: "base64", offset: 0, maxBytes: 1 });
+  const current = await host.read<{ files: { path: string }[]; patch: string; truncated: boolean }>("git.diff", { path });
+  if ((file && file.path !== path) || current.truncated || current.files.length !== 1 || current.files[0]?.path !== path || current.patch !== patch)
+    throw new Error("This file changed. Review it again before discarding.");
+  const op = staged ? "git.clean" : "git.discard";
+  const params = checkoutWrites[op].parse({ paths: [path], expectedDigests: [file?.digest ?? null], expectedIndexFingerprint, ...(staged && { staged }) });
+  await host.change(op, params);
+}

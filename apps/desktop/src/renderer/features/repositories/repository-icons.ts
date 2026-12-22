@@ -20,6 +20,9 @@ import {
   getActiveBridge,
   onActiveBridgeConnected,
 } from "../../platform/bridge/active-bridge";
+import { onRemoteRouterChange, remoteRouter } from "../../platform/bridge/remote-router";
+import { loadWorkspaceFiles } from "../../shell/workspace-files-cache";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import type { Project } from "../../state/projects-store";
 import { repositoryOriginKey } from "../../state/project-identity";
 import { isCloudOwnedSlug, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -327,26 +330,31 @@ function isSafeHttpsImageUrl(value: unknown): value is string {
   }
 }
 
+/** What to read, in turns. Asking another computer takes a round trip: only for files its list has, and in two turns at most. */
+async function iconTurns(repoRoot: string, files: (repoRoot: string) => Promise<readonly string[]>): Promise<string[][]> {
+  if (!isRemoteDestinationValue(repoRoot)) return AUTOMATIC_REPOSITORY_ICON_PATHS.map(path => [path]);
+  const listed = new Set(await files(repoRoot)), found = AUTOMATIC_REPOSITORY_ICON_PATHS.filter(path => listed.has(path));
+  return [found.slice(0, 1), found.slice(1)];
+}
+
 /** Resolve the first readable repository image in the documented lookup order,
- *  then the GitHub repository owner's avatar, then no image. Both readers are
+ *  then the GitHub repository owner's avatar, then no image. The readers are
  *  injectable so the complete priority and failure contract is unit-testable. */
 export async function detectAutomaticRepositoryIcon(
   repoRoot: string,
   reader: RepositoryIconReader = readWorkspaceFile,
   avatarReader: RepositoryOwnerAvatarReader = ghRepositoryOwnerAvatar,
+  files: (repoRoot: string) => Promise<readonly string[]> = loadWorkspaceFiles,
 ): Promise<AutomaticRepositoryIcon> {
-  for (const sourcePath of AUTOMATIC_REPOSITORY_ICON_PATHS) {
-    try {
-      const result = await reader(repoRoot, sourcePath);
-      if (result?.kind === "image" && isSafeDataImageUrl(result.dataUrl)) {
-        return {
-          imageUrl: result.dataUrl,
-          source: { kind: "repository-file", path: sourcePath },
-        };
-      }
-    } catch {
-      // A missing/unreadable candidate is expected; continue in priority order.
-    }
+  const read = async (path: string): Promise<AutomaticRepositoryIcon | null> => {
+    // A missing/unreadable candidate is expected; continue in priority order.
+    const result = await reader(repoRoot, path).catch(() => null);
+    return result?.kind === "image" && isSafeDataImageUrl(result.dataUrl)
+      ? { imageUrl: result.dataUrl, source: { kind: "repository-file", path } } : null;
+  };
+  for (const turn of await iconTurns(repoRoot, files)) {
+    const icon = (await Promise.all(turn.map(read))).find(found => found !== null);
+    if (icon) return icon;
   }
 
   try {
@@ -557,8 +565,8 @@ function sameAutomaticIcon(
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function bridgeIsConnected(): boolean {
-  return getActiveBridge()?.status === "connected";
+function sourceIsConnected(repoRoot: string): boolean {
+  return isRemoteDestinationValue(repoRoot) ? remoteRouter()?.connected(repoRoot) === true : getActiveBridge()?.status === "connected";
 }
 
 /** Run detection for `target` unless the cached result is already trustworthy.
@@ -568,6 +576,9 @@ function ensureAutomaticIcon(
   target: AutomaticIconTarget,
   options: { force?: boolean } = {},
 ): void {
+  const remote = isRemoteDestinationValue(target.repoRoot);
+  // Nothing can be found out without its computer. The connection asks again.
+  if (remote && !sourceIsConnected(target.repoRoot)) return;
   const state = automaticIconState(target.key);
   if (!options.force && state.validated) return;
 
@@ -584,7 +595,8 @@ function ensureAutomaticIcon(
     return;
   }
 
-  const bridgedAtStart = bridgeIsConnected();
+  const bridgedAtStart = sourceIsConnected(target.repoRoot);
+  let failed = false;
   if (!state.refreshing) {
     state.refreshing = true;
     notifyAutomaticIcon(target.key);
@@ -598,10 +610,11 @@ function ensureAutomaticIcon(
       const trustworthy = bridgedAtStart || !state.bridged;
       if (changed && trustworthy) state.icon = result;
       if (trustworthy) state.bridged = bridgedAtStart;
-      state.validated = bridgedAtStart;
+      state.validated = bridgedAtStart && (!remote || sourceIsConnected(target.repoRoot));
       state.refreshing = false;
       notifyAutomaticIcon(target.key);
-      if (bridgedAtStart) {
+      // What another computer sent is never saved here.
+      if (bridgedAtStart && !remote) {
         persistAutomaticIcon(target.key, {
           icon: state.icon ?? result,
           bridged: true,
@@ -610,6 +623,7 @@ function ensureAutomaticIcon(
       }
     })
     .catch(() => {
+      failed = true;
       state.refreshing = false;
       notifyAutomaticIcon(target.key);
     })
@@ -617,7 +631,7 @@ function ensureAutomaticIcon(
       automaticInflight.delete(target.key);
       // The bridge connected while a bridge-less scan was in flight: rerun so
       // an early miss cannot stick around as a cached fallback.
-      if (!state.validated && bridgeIsConnected()) {
+      if (!failed && !state.validated && sourceIsConnected(target.repoRoot)) {
         ensureAutomaticIcon(target);
       }
       pruneAutomaticIconStates(target.key);
@@ -636,7 +650,9 @@ function subscribeToBridgeForIcon(target: AutomaticIconTarget): () => void {
   } else {
     bridgeSubscriptions.set(target.key, {
       consumers: 1,
-      unsubscribe: onActiveBridgeConnected(() => ensureAutomaticIcon(target)),
+      unsubscribe: isRemoteDestinationValue(target.repoRoot)
+        ? onRemoteRouterChange(frame => { if (!frame) ensureAutomaticIcon(target); })
+        : onActiveBridgeConnected(() => ensureAutomaticIcon(target)),
     });
   }
 
@@ -848,6 +864,11 @@ export function resetAutomaticRepositoryIconsForTest(): void {
   }
   bridgeSubscriptions.clear();
   storedAutomaticIcons = null;
+}
+
+/** Test-only: what a mounted icon does. */
+export function subscribeAutomaticRepositoryIconForTests(repoRoot: string, originUrl?: string | null): () => void {
+  return subscribeToBridgeForIcon(automaticIconTarget(repoRoot, originUrl));
 }
 
 /** Test-only runtime bound assertion. */

@@ -2,6 +2,7 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { REMOTE_UNAVAILABLE_MESSAGE, namesRemote } from "../../platform/bridge/cloud-runtime-wire";
 import { remoteRouter } from "../../platform/bridge/remote-router";
 import { isRemoteChatRow, remoteFolderForChatId } from "../../state/remote-destination";
+import { isNewRemoteChat } from "../../state/remote-new-chats";
 import { useWorkspaceStore } from "../../state/workspace-store";
 
 /** A session owned by another machine. No host adapter exists yet, so every
@@ -23,9 +24,10 @@ export function isRemoteSession(chatId: string | undefined, ...values: Array<str
 }
 
 /** Whether a chat's saved messages can be read from its host. Only an id that
- * names the host does: one behind an ordinary id stays refused. */
+ * names the host does: one behind an ordinary id stays refused, and so does
+ * one the host doesn't have yet. */
 export function readsFromHost(chatId: string): boolean {
-  return remoteRouter() !== null && remoteFolderForChatId(chatId) !== null;
+  return remoteRouter() !== null && remoteFolderForChatId(chatId) !== null && !isNewRemoteChat(chatId);
 }
 
 /** The one refusal surface for remote sessions, keyed per chat so repeated

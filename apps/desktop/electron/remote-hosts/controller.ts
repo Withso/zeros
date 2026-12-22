@@ -297,6 +297,8 @@ interface UncertainSend {
 type Frame = Record<string, unknown> & { type?: unknown };
 
 const DEFAULT_TIMEOUT_MS = 20_000;
+/** A connection over which nothing comes back within this time is over. */
+const PROOF_MS = 5_000;
 // Access checks, scoped-token propagation and Git can consume separate waits on the host.
 const GIT_TRANSFER_TIMEOUT_MS = 100_000;
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
@@ -570,12 +572,15 @@ class FrameLink {
   private claimer: ((frame: Frame) => boolean) | null = null;
   private finish!: () => void;
   closed = false;
+  /** How often anything arrived. */
+  received = 0;
   readonly done: Promise<void>;
 
   constructor(readonly connection: CarrierConnection | AdmittedChannel) {
     this.done = new Promise(resolve => (this.finish = resolve));
     const end = () => this.end();
     const receive = (chunk: Buffer) => {
+      this.received += 1;
       let decoded: unknown[];
       try {
         decoded = this.decoder.push(chunk);
@@ -2193,6 +2198,22 @@ export class RemoteHostSession {
     this.link.close();
   }
 
+  private proving?: Promise<void>;
+
+  /**
+   * Asks the host something, and ends the connection when nothing at all comes
+   * back. One can die without closing, as while this Mac sleeps: Relay has no
+   * ping, and SSH's takes longer. The host on this computer has no such route.
+   */
+  prove(): Promise<void> {
+    if (this.closed || this.host.carrier === "local") return Promise.resolve();
+    return this.proving ??= (async () => {
+      const { received } = this.link;
+      await this.call("read", { request: { principal: this.principal, operation: REMOTE_OPERATION_CATALOG_READ, params: {} } }, Math.min(PROOF_MS, this.options.timeoutMs));
+      if (this.link.received === received) this.close();
+    })().finally(() => { this.proving = undefined; });
+  }
+
   /**
    * Asks the host for this pairing's Relay recovery pass, naming the one it
    * holds, when the pairing has a Relay route and the host accepted
@@ -2460,7 +2481,10 @@ export class RemoteHostSession {
     const id = `c${++this.ids}`;
     if (!this.link.send({ type, id, ...body })) return null;
     const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
-    if (!frame) return null;
+    if (!frame) {
+      void this.prove();
+      return null;
+    }
     const outer = ResultFrameSchema.safeParse(frame);
     const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
     if (!parsed?.success) {

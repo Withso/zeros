@@ -947,12 +947,28 @@ export class RealHostEnginePort implements HostEnginePort {
     return branch;
   }
 
-  async readCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces) {
+  /** A read never mixes two states of the index. When someone else stages or commits meanwhile, it starts again, a few times. */
+  async readCheckout(...read: [nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string]) {
+    for (let attempt = 1; ; attempt++) {
+      let indexMoved = false;
+      const result = await this.readCheckoutOnce(() => { indexMoved = true; }, ...read).catch(error => { if (!indexMoved) throw error; return null; });
+      if (result !== null || !indexMoved || attempt === 3) return result;
+    }
+  }
+
+  private async readCheckoutOnce(moved: () => void, nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     if (!proof) return null;
     const index = worktreeIndexIdentity(proof);
-    const current = () => !!index && this.stillInPlace(proof) && worktreeIndexIdentity(proof) === index;
+    const current = () => {
+      if (!index || !this.stillInPlace(proof)) return false;
+      if (worktreeIndexIdentity(proof) === index) return true;
+      moved();
+      return false;
+    };
     if (!current()) return null;
+    const untracked = () => !!controllerId && this.repositories.permitsUntracked(controllerId);
+    const allowed = untracked();
     const result = await readCheckout(proof.path, request, current, openedAt, async () => {
       const ws = getWorkspaceById(nativeWorkspaceId);
       if (!ws || !current()) throw new HostEnginePortError("Checkout changed.");
@@ -960,8 +976,8 @@ export class RealHostEnginePort implements HostEnginePort {
     }, () => {
       const workspaceId = hostWorkspaceId(nativeWorkspaceId);
       return workspaceId ? this.repositories.refs.stashes({ workspaceId, repositoryId }) : new Set<string>();
-    }, this.shown(proof.path, repositoryId, seen));
-    return this.stillOwned(proof) && current() ? result : null;
+    }, this.shown(proof.path, repositoryId, seen), allowed);
+    return this.stillOwned(proof) && current() && (!allowed || untracked()) ? result : null;
   }
 
   get publishingEnabled() { return !!this.publishing; }

@@ -58,6 +58,7 @@ export const RemoteMachineSchema = z.strictObject({
   hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema, lastAnsweredAt: nullableTime,
   administer: z.boolean(),
   devices: z.array(RemoteDeviceKeySchema).max(20).nullable(),
+  projects: z.array(uuid).max(200).optional(),
 });
 export type RemoteMachine = z.infer<typeof RemoteMachineSchema>;
 export const RemoteMachineListSchema = z.strictObject({ machines: z.array(RemoteMachineSchema).max(1000) });

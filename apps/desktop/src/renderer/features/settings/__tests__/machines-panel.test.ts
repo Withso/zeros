@@ -1,19 +1,27 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
+import { toast } from "../../../shared/ui/primitives/elements";
 import { MachinesPanel } from "../machines-panel";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
   machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true }[],
-  disconnect: vi.fn(), connect: vi.fn(),
+  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(),
 }));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
   activeRemotePairing: () => state.client, subscribeActiveRemotePairing: () => () => {},
   useRemoteMachines: () => state.machines, connectMachine: state.connect, disconnectMachine: state.disconnect,
+}));
+vi.mock("../../../platform/runtime", async original => ({
+  ...await original<typeof import("../../../platform/runtime")>(),
+  nativeInvoke: state.devices, nativeListen: async () => () => {},
+}));
+vi.mock("../internal-features", async original => ({
+  ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
 }));
 vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
 
@@ -69,6 +77,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.machines = [];
   state.disconnect.mockReset();
+  state.devices.mockReset().mockResolvedValue([]);
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -173,6 +182,22 @@ it.each([true, false])("places Disconnect above Forget for a reconnecting machin
   expect(state.disconnect).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  ["not-a-member", "Your account no longer has access to this computer. Ask its administrator."],
+  ["directory-expired", "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
+  ["access-revoked", "This Mac’s access to that computer has ended. Add it again."],
+  ["not-connected", "Couldn’t connect to this machine."],
+])("says why a computer refused Connect: %s", async (reason, words) => {
+  const error = vi.spyOn(toast, "error");
+  onTestFinished(() => error.mockRestore());
+  state.machines = [machine];
+  state.connect.mockResolvedValueOnce({ ok: false, reason });
+  mount();
+  await openMenu();
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Connect")!.click());
+  expect(error).toHaveBeenCalledExactlyOnceWith(words);
+});
+
 it("closes when the approved host already has saved history and reconnects", async () => {
   mount();
   await click("Add machine");
@@ -242,4 +267,39 @@ it("abandons a valid saved invitation if the person declines to continue", async
   await click("Cancel");
   expect(abandon).toHaveBeenCalledExactlyOnceWith(alias);
   expect(pair).not.toHaveBeenCalled();
+});
+
+
+it("shows a paired device’s two independent permissions, allowing through main and withdrawing directly", async () => {
+  const row = { key: "a".repeat(64), name: "Tablet", fullTerminal: true, untrackedFiles: false, canAllowFullTerminal: true };
+  state.devices.mockResolvedValue([row]);
+  mount();
+  await act(async () => {});
+  expect(document.body.textContent).toContain("Devices that may open it.");
+  expect(document.body.textContent).toContain("Full terminal · Tracked files");
+  const open = async () => {
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!;
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  };
+  const choose = async (name: string) => act(async () => {
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === name)!.click();
+  });
+  await open();
+  state.devices.mockResolvedValue([{ ...row, fullTerminal: false }]);
+  await choose("Take away full terminal");
+  expect(state.devices).toHaveBeenLastCalledWith("remote_hosts_local_devices", { key: row.key, consent: "full-terminal", allowed: false });
+  expect(document.body.textContent).toContain("Restricted terminal · Tracked files");
+  await open();
+  expect(document.body.textContent).toContain("Allow full terminal…");
+  let approve!: () => void;
+  state.devices.mockReturnValueOnce(new Promise(resolve => {
+    approve = () => resolve([{ ...row, fullTerminal: false, untrackedFiles: true }]);
+  }));
+  await choose("Show untracked files…");
+  expect(state.devices).toHaveBeenLastCalledWith("remote_hosts_local_devices", { key: row.key, consent: "untracked-files", allowed: true });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => approve());
+  expect(document.body.textContent).toContain("Restricted terminal · All files");
+  await open();
+  expect(document.body.textContent).toContain("Hide untracked files");
 });

@@ -257,9 +257,13 @@ export async function writeWorkspaceFile(
   },
 ): Promise<WriteFileResult | null> {
   if (!cwd || !relPath) return null;
-  // A remote workspace is never a native folder on this machine.
-  refuseRemoteFile(cwd, relPath);
   const expectedContent = options?.expectedContent;
+  if (expectedContent !== undefined && routesToRemote(cwd, relPath)) {
+    return bridgeFileWrite(requireBridge("save the file"), cwd, relPath, content, expectedContent)
+      .catch((error: unknown) => ({ kind: "error" as const, path: relPath, bytes: 0,
+        error: error instanceof Error ? error.message : "The other computer didn’t confirm the save." }));
+  }
+  refuseRemoteFile(cwd, relPath);
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(
       cwd,

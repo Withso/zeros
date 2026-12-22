@@ -11,7 +11,7 @@ import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
-import { remoteMachineDeviceProof, remoteMachineHostProof, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
+import { remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
@@ -398,6 +398,39 @@ suite("computers people control from another device", () => {
     expect((await w.as(w.priya, "PATCH", `/${machineId}`, { trustedPeople: false })).status).toBe(403);
     expect((await w.as(w.admin, "PATCH", `/${machineId}`, { trustedPeople: false })).status).toBe(204);
     expect(await directory(w)).toMatchObject({ machine: { trustedPeople: false, offlineHistory: "allowed" }, members: [{ trusted: false, fullTerminal: false }] });
+  });
+
+  it("tells a person which projects are theirs on a computer, only when asked, and never someone else's", async () => {
+    const w = await setup(), machineId = await w.enrolled();
+    const set = (...ids: string[]) => w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(...ids.map(id => project(id))));
+    const listed = async (who: string, query = "?projects=1") => (await w.as(who, "GET", query)).body!.machines as Record<string, unknown>[];
+    expect((await set(w.web, w.api)).status).toBe(204);
+    expect((await listed(w.priya))[0]!.projects).toEqual([w.web, w.api].sort());
+    RemoteMachineListSchema.parse({ machines: await listed(w.priya) });
+
+    // An app from before asks without it and reads the answer strictly.
+    for (const query of ["", "?projects=0", "?projects"]) {
+      const [machine] = await listed(w.priya, query);
+      expect(Object.keys(machine!)).toEqual(["machineId", "kind", "organizationId", "name", "hostId", "profileId", "hostKey", "lastAnsweredAt", "administer", "devices"]);
+    }
+    // They administer it without being one of its people.
+    for (const who of [w.owner, w.admin]) expect((await listed(who))[0]).toMatchObject({ administer: true, devices: null });
+    for (const who of [w.owner, w.admin]) expect((await listed(who))[0]).not.toHaveProperty("projects");
+
+    expect((await set(w.web)).status).toBe(204);
+    expect((await listed(w.priya))[0]!.projects).toEqual([w.web]);
+    await pool.query("DELETE FROM cloud_projects WHERE id = $1", [w.web]);
+    expect((await listed(w.priya))[0]!.projects).toEqual([]);
+    expect((await w.as(w.admin, "DELETE", `/${machineId}/people/${w.priya}`)).status).toBe(204);
+    expect(await listed(w.priya)).toEqual([]);
+  });
+
+  it("names no projects on a personal machine", async () => {
+    const w = await setup();
+    await w.enrolled(w.priya, null);
+    const [machine] = (await w.as(w.priya, "GET", "?projects=1")).body!.machines;
+    expect(machine).toMatchObject({ kind: "personal", devices: [] });
+    expect(machine).not.toHaveProperty("projects");
   });
 
   it("gives a personal machine its owner and nobody else", async () => {

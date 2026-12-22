@@ -4,6 +4,7 @@ import { useNativeRuntime } from "../../platform/runtime";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { selectedRepository } from "../../state/workspace-repositories";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
@@ -61,6 +62,12 @@ export function WorkspaceHeader({ folder, owner = null, ...props }: {
   const sessionFolder = useSessionFolder(folder, props.readOnly);
   const { ready: onHost } = useNativeRuntime();
   const managedLocalId = owner && !isLocalMainWorkspace(owner) ? owner.id : undefined;
+  if (isRemoteDestinationValue(folder)) return <WorkspaceHeaderView {...props} sessionFolder={sessionFolder} identity={
+    <div className="flex min-w-0 items-center gap-1">
+      <WorkspaceIdentityLabel name={props.name} title={props.title} placement="remote" />
+      {sessionFolder && <SessionSwitcher folder={sessionFolder} placement="remote" showPlacement={false} readOnly={props.readOnly} owner={owner} fallback={null} />}
+    </div>
+  } />;
   return folder && parseCloudWorkspaceKey(folder)
     ? <CloudHeader key={`${getOrganizationStoreGeneration()}:${cloudCatalogGeneration()}:${folder}`} {...props} folder={folder} owner={owner} />
     : <WorkspaceHeaderView {...props} sessionFolder={sessionFolder} identity={folder && sessionFolder
