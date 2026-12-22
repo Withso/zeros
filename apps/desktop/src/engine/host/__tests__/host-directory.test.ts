@@ -321,6 +321,8 @@ describe("what a device is told", () => {
     const host = await enrolledHost();
     await answered(host);
     const arun = await connect(host, "arun"), before = arun.frames().length;
+    // The first list may arrive after the devices were paired, and names them.
+    host.told.length = 0;
     host.at.sleep(2 * HOUR);
     await vi.waitFor(() => expect(arun.frames().length).toBeGreaterThan(before), { timeout: 5_000 });
     expect(arun.frames().at(-1)!.expiresInMs).toBeGreaterThan(DAY - 60_000);
