@@ -89,7 +89,7 @@ export type HostAdminRefusal =
   | "unknown-controller" | "invalid-request" | "failed"
   | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant"
   | "unknown-repository" | "repository-refused" | "not-available" | "pairing-refused"
-  | "code-required" | "no-repositories";
+  | Exclude<DesktopStanding, "ready">;
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const TOKEN = /^[0-9a-f]{64}$/;

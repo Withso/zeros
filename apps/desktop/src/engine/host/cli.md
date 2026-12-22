@@ -96,7 +96,8 @@ On macOS and Linux a host, direct or through Relay, also opens a private control
 
 - **Account:** a Relay host accepts the account that enrolled it. Otherwise the first account that attaches is recorded. Any other account needs a code.
 - **Access:** every approved repository, including ones approved later, whatever `--own-workspaces` says. Its grant epoch does not change when repositories do.
-- **One app at a time:** a reinstalled app, or one that lost its device key, attaches again and ends the grant it replaces.
+- **One app at a time:** a second app of the account waits while the first is connected. Once it is closed, a reinstalled app, or one that lost its device key, attaches and ends the grant it replaces.
+- **Missing folders:** the app attaches with the repositories whose folders are there. The others return with their folders.
 - **Ending it:** after `zeros disconnect`, attaching again needs a code. Forget in the app is remembered by that app until it is paired again.
 - **Stopped host:** the app shows it as stopped and reconnects when it runs. It never starts one.
 

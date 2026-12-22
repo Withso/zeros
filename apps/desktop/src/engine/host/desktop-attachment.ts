@@ -14,11 +14,13 @@ export interface AttachDesktopInput {
 }
 
 /** `ready` when this account's app may attach now; anything else names what is missing. */
-export type DesktopStanding = "ready" | "code-required" | "no-repositories";
+export type DesktopStanding = "ready" | "code-required" | "no-repositories" | "in-use";
 export type AttachDesktopResult =
   | Extract<PairingApproval, { ok: true }>
   | { ok: false; reason: Extract<PairingApproval, { ok: false }>["reason"] | Exclude<DesktopStanding, "ready">; message?: string };
 
+const everything = (ids: readonly string[]): RemoteGrant["repositories"] =>
+  Object.fromEntries(ids.map(id => [id, [...RemoteCapabilitySchema.options]]));
 const FILE = "desktop-attachment";
 const ACCOUNT_FILE = "enrolled-account";
 const record = z.strictObject({
@@ -52,18 +54,22 @@ export class DesktopAttachment {
   constructor(private readonly deps: {
     root: string;
     controllers: Pick<HostControllers, "device" | "grant">;
-    repositories: Pick<HostRepositories, "approvedIds">;
-    pairings: Pick<HostPairings, "pending" | "approve">;
-    /** The account a Relay host is enrolled to, when it recorded one. */
+    repositories: Pick<HostRepositories, "approvedIds" | "list">;
+    /** Null where nothing can attach: a stopped host's grants are only read. */
+    pairings: Pick<HostPairings, "pending" | "approve"> | null;
+    /** The account a Relay host is enrolled to, when it recorded one. It decides over the one recorded here. */
     enrolled?: string | null;
+    connected?: (controllerId: string) => boolean;
   }) {}
 
   standing(account: string): DesktopStanding {
     const saved = this.read();
-    if (saved === "unreadable") return "code-required";
-    if ((this.deps.enrolled ?? account) !== account || (saved?.account ?? account) !== account) return "code-required";
-    if (this.current()?.revoked) return "code-required";
-    return this.deps.repositories.approvedIds().length ? "ready" : "no-repositories";
+    if (saved === "unreadable" || (this.deps.enrolled ?? saved?.account ?? account) !== account) return "code-required";
+    const current = this.current();
+    if (current?.revoked && saved?.account === account) return "code-required";
+    // Taking over ends the other app's turns, so it waits until that app is closed.
+    if (current && !current.revoked && this.deps.connected?.(current.controllerId)) return "in-use";
+    return Object.keys(this.usable()).length ? "ready" : "no-repositories";
   }
 
   attach({ pairingId, controllerKey, account }: AttachDesktopInput): AttachDesktopResult {
@@ -75,14 +81,14 @@ export class DesktopAttachment {
       const grant = controllers.grant(current.controllerId);
       return grant ? { ok: true, controllerId: grant.controllerId, grant } : { ok: false, reason: "code-required" };
     }
-    const pairing = pairings.pending().find(entry => entry.pairingId === pairingId && entry.controllerKey === controllerKey);
-    if (!pairing) return { ok: false, reason: "unknown" };
+    const pairing = pairings?.pending().find(entry => entry.pairingId === pairingId && entry.controllerKey === controllerKey);
+    if (!pairings || !pairing) return { ok: false, reason: "unknown" };
     if (pairing.state !== "confirmed") return { ok: false, reason: "not-confirmed" };
     if (standing !== "ready") return { ok: false, reason: standing };
     const before = this.read() as Attached | null;
     // Written before the grant commits: whichever of the two keys the database then knows is the attached app.
     this.write({ version: 1, account, controllerKey, ...(current ? { previousKey: current.deviceKey } : {}) });
-    const approved = pairings.approve(pairingId, { repositories: this.repositories(), ...(current ? { replaces: current.controllerId } : {}) });
+    const approved = pairings.approve(pairingId, { repositories: this.usable(), ...(current && !current.revoked ? { replaces: current.controllerId } : {}) });
     if (!approved.ok) this.write(before);
     return approved;
   }
@@ -94,11 +100,12 @@ export class DesktopAttachment {
    */
   derived(controllerId: string): RemoteGrant["repositories"] | undefined {
     const current = this.current();
-    return current && !current.revoked && current.controllerId === controllerId ? this.repositories() : undefined;
+    return current && !current.revoked && current.controllerId === controllerId ? everything(this.deps.repositories.approvedIds()) : undefined;
   }
 
-  private repositories(): RemoteGrant["repositories"] {
-    return Object.fromEntries(this.deps.repositories.approvedIds().map(id => [id, [...RemoteCapabilitySchema.options]]));
+  /** A stored grant may only name folders that are there now. {@link derived} adds the others while they are missing. */
+  private usable(): RemoteGrant["repositories"] {
+    return everything(this.deps.repositories.list().filter(row => row.state === "approved").map(row => row.repositoryId));
   }
 
   private current() {

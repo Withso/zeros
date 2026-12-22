@@ -195,8 +195,6 @@ const LOCAL_GRANT_MS = 10_000;
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
 const LOCAL_FINAL: ReadonlySet<string> = new Set(["code-required", "declined"]);
-/** The host's owner must act: connecting again on its own would only repeat the refusal. */
-const LOCAL_ENDED: ReadonlySet<string> = new Set(["access-revoked", "access-expired", "device-key-changed", "not-paired", "feature-off", "not-authorized"]);
 
 const identityKey = (identity: RemoteHostsIdentity) => JSON.stringify([identity.account, identity.session]);
 
@@ -321,6 +319,8 @@ export class RemoteHostsService {
   private readonly connecting = new Map<string, { generation: number; suspensions: number; done: Promise<void> }>();
   /** The host on this computer under the current admission: its attachment, and the connection main keeps to it. */
   private local: { stop: AbortController; done: Promise<void> } | null = null;
+  /** Accounts whose app already took over from a key the host refused, in this launch. */
+  private readonly reattached = new Set<string>();
   /** The role could not be read (offline): only a host on this computer that this account already paired is reachable. */
   private localOnly = false;
   /** Add a Mac pairings in progress under the current generation, by the id main gave each. */
@@ -388,6 +388,7 @@ export class RemoteHostsService {
       if (!this.localOnly || identity === null) return { enabled: true };
       if (this.deps.authorizer.entitled(identity)) {
         this.localOnly = false;
+        this.keepLocal();
         return { enabled: true };
       }
       if (this.deps.authorizer.decided?.(identity) === false) return { enabled: true, reason: "entitlement-unknown" };
@@ -431,48 +432,57 @@ export class RemoteHostsService {
     const owner = this.owner;
     const controller = this.current();
     if (!owner || !controller?.attachesLocal) return;
+    this.local?.stop.abort();
     const { generation } = this;
     const caller: RemoteHostsCaller = { contents: owner.contents, document: owner.document, appWindow: true };
     const stop = new AbortController();
     const { signal } = stop;
     const live = () => !signal.aborted && this.generation === generation;
     const pause = (attempt: number) => delay(LOCAL_RETRY_MS[Math.min(attempt, LOCAL_RETRY_MS.length - 1)]!, undefined, { signal, ref: false }).catch(() => undefined);
-    // A host can start, or approve its first repository, while the app is open.
-    const find = async () => {
-      for (let attempt = 0; live(); attempt++) {
-        await this.suspension?.settled;
-        if (!live()) return undefined;
-        if (this.localOnly) return controller.paired().find(host => host.carrier === "local")?.hostId;
-        const attached = await controller.attachLocal({
-          account: owner.account, controllerName: LOCAL_CONTROLLER_NAME, signal, mayAct: this.mayActFor(caller, generation),
-        });
-        if (attached.ok) return attached.hostId;
-        if (LOCAL_FINAL.has(attached.reason)) return undefined;
-        await pause(attempt);
+    /** Until this app's session with the host ends, or the admission does. */
+    const hold = async (hostId: string, session: RemoteHostSession) => {
+      while (live()) {
+        const ended = await Promise.race([session.ended, delay(LOCAL_GRANT_MS, undefined, { signal, ref: false }).catch(() => undefined)]);
+        if (ended) return;
+        if (live() && await controller.refreshLocalGrant(hostId).catch(() => false)) this.publish();
       }
     };
+    // A host can start, or approve its first repository, while the app is open.
     const run = async () => {
-      const hostId = await find();
-      if (!hostId || !live()) return;
-      this.publish();
+      let refused: string | undefined;
       for (let attempt = 0; live(); attempt++) {
         await this.suspension?.settled;
-        // Forgotten, or paired over another route: only an explicit Connect reaches it.
-        if (!live() || controller.paired().find(host => host.hostId === hostId)?.carrier !== "local") return;
-        const connected = await this.connect(caller, hostId);
-        const session = this.sessions.get(hostId);
-        if (connected.ok && session) {
-          for (;;) {
-            const reading = await Promise.race([session.ended, delay(LOCAL_GRANT_MS, undefined, { signal, ref: false }).catch(() => undefined)]);
-            if (!live()) return;
-            if (reading) {
-              if (LOCAL_ENDED.has(reading.state)) return;
-              break;
-            }
-            if (await controller.refreshLocalGrant(hostId).catch(() => false)) this.publish();
+        if (!live()) return;
+        let hostId = controller.localHost();
+        if (!this.localOnly && (hostId === undefined || hostId === refused)) {
+          const attached = await controller.attachLocal({
+            account: owner.account, controllerName: LOCAL_CONTROLLER_NAME, signal, mayAct: this.mayActFor(caller, generation),
+            ...(refused === undefined ? {} : { replace: refused }),
+          });
+          if (!live() || (!attached.ok && LOCAL_FINAL.has(attached.reason))) return;
+          hostId = attached.ok ? attached.hostId : undefined;
+          if (attached.ok) {
+            if (refused !== undefined) this.reattached.add(owner.account);
+            refused = undefined;
+            this.publish();
           }
-          attempt = 0;
-        } else if (connected.reason && LOCAL_ENDED.has(connected.reason)) return;
+        }
+        // Paired over another route: only an explicit Connect reaches it.
+        if (hostId !== undefined && controller.paired().find(host => host.hostId === hostId)?.carrier !== "local") return;
+        if (hostId !== undefined) {
+          const connected = await this.connect(caller, hostId);
+          const session = this.sessions.get(hostId);
+          if (connected.ok && session) {
+            await hold(hostId, session);
+            attempt = 0;
+          }
+          if (!live()) return;
+          if (await controller.localKeyRefused(hostId)) {
+            // Once for each launch: two apps of one account wait for each other and never take turns.
+            if (this.localOnly || this.reattached.has(owner.account)) return;
+            refused = hostId;
+          }
+        }
         await pause(attempt);
       }
     };
@@ -1143,6 +1153,7 @@ export class RemoteHostsService {
   async scanSshHost(caller: RemoteHostsCaller, target: { host: string; port: number }): Promise<RemoteCallResult> {
     const refused = this.refusal(caller);
     if (refused) return refused;
+    if (this.localOnly) return refuse("entitlement-unknown");
     if (!this.current() || !this.deps.scanSshHost) return refuse("not-available");
     const generation = this.generation;
     let scanned: SshScanResult;
@@ -1269,6 +1280,7 @@ export class RemoteHostsService {
   async recoverPairing(caller: RemoteHostsCaller, alias: string, controllerId: string): Promise<RemoteCallResult> {
     const refused = this.refusal(caller);
     if (refused) return refused;
+    if (this.localOnly) return refuse("entitlement-unknown");
     const controller = this.current();
     if (!controller) return refuse("not-available");
     const generation = this.generation;

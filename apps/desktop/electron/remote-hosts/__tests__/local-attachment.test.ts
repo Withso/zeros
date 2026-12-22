@@ -1,0 +1,213 @@
+// This computer's app attaching to a real in-process host: the service keeps
+// it attached, and the host decides. Signed packages are covered by
+// installed-local.test.ts.
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { callHostAdmin, type HostAdminOp } from "../../../src/engine/host/admin-channel";
+import { runHostCli } from "../../../src/engine/host/cli";
+import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
+import { onWindows } from "../../../src/engine/host/__tests__/profile-fixtures";
+import { RemoteHostController } from "../controller";
+import { controllerResources } from "../direct-controller";
+import { RemoteHostsEntitlements } from "../entitlement";
+import { localHostOwner } from "../local-attachment";
+import { openHostAt } from "../local-carrier";
+import { RemoteHostsService, type RemoteHostsCaller } from "../service";
+import { fixtureSealing } from "./controller-fixtures";
+import { startServedHost } from "./journey";
+
+const caller: RemoteHostsCaller = { contents: 1, document: 1, appWindow: true };
+const cleanups: Array<() => unknown> = [];
+beforeEach(() => { vi.stubEnv("ZEROS_HOST_DEVICE_ADMISSION", "1"); });
+afterEach(async () => {
+  for (const step of cleanups.splice(0).reverse()) await step();
+  await cleanUpHostProcesses();
+  vi.unstubAllEnvs();
+});
+
+async function setup() {
+  const host = provisioned();
+  const homes = tempDir("zla-");
+  const sealing = fixtureSealing();
+  const state = { profile: host.profile, found: true };
+  let served: Awaited<ReturnType<typeof startServedHost>> | undefined;
+  const start = async () => { served = await startServedHost(state.profile); };
+  const stop = async () => { await served?.end(); served = undefined; };
+  cleanups.push(stop);
+  await start();
+  const profileId = () => served?.status.profileId ?? null;
+  const scan = vi.fn(async () => ({ ok: false as const, reason: "unreachable" }));
+  const dial = vi.fn(() => ({ ok: false as const, evidence: { kind: "ssh-unreachable" as const, cause: "test" } }));
+  const open = (name: string, options: { account?: string; offline?: boolean } = {}) => {
+    const account = options.account ?? "owner";
+    const controller = new RemoteHostController({
+      ...controllerResources(path.join(homes, name), account, sealing), open: dial as never,
+      discoverLocalProfile: () => state.found ? profileId() : null,
+      openLocal: id => id === profileId() ? openHostAt(state.profile) : null,
+      localOwner: localHostOwner(id => id === profileId() ? state.profile : null),
+    });
+    const identity = { account, session: randomUUID() };
+    const authorizer = new RemoteHostsEntitlements({
+      api: () => "https://example.invalid",
+      lookup: async () => { if (options.offline) throw new Error("offline"); return { accountId: account, staffRole: "developer" }; },
+    });
+    const service = new RemoteHostsService({ controller: () => controller, authorizer, identity: () => identity, emit: () => {}, scanSshHost: scan as never });
+    const close = () => service.contentsEnded(caller.contents);
+    cleanups.push(close);
+    const shown = () => service.hosts(caller).hosts;
+    return {
+      service, controller, close, shown,
+      enable: async () => { await authorizer.ensure(identity); return service.setEnabled(caller, true); },
+      connected: () => expect.poll(() => shown().find(row => row.connected)?.hostId, { timeout: 10_000 }).toBe(host.identity.hostId),
+      settled: () => (service as unknown as { local: { done: Promise<void> } }).local.done,
+    };
+  };
+  const admin = async (op: HostAdminOp) => {
+    const result = await callHostAdmin(state.profile, op);
+    if (!result.ok) throw new Error(result.reason);
+    return result;
+  };
+  const live = async () => ((await admin({ op: "grants.list" })) as { grants: { controllerId: string; revokedAt?: number; repositories: object }[] })
+    .grants.filter(grant => grant.revokedAt === undefined && Object.values(grant.repositories).flat().includes("terminal"));
+  return { ...host, homes, state, start, stop, open, admin, live, scan, dial };
+}
+
+describe.skipIf(onWindows)("this computer's app and its host", () => {
+  it("attaches while one approved folder is missing, and opens the others", async () => {
+    const h = await setup();
+    const gone = path.join(h.t, "gone");
+    execFileSync("git", ["clone", "-q", h.repo, gone]);
+    await h.admin({ op: "repositories.approve", repositoryId: "gone", root: gone });
+    fs.renameSync(gone, gone + "-moved");
+    const app = h.open("app");
+    expect(await app.enable()).toEqual({ enabled: true });
+    await app.connected();
+    expect(await app.service.operate(caller, h.identity.hostId, "workspace.create", { kind: "repository", hostId: h.identity.hostId, repositoryId: "web" }, {}))
+      .toMatchObject({ ok: true });
+  });
+
+  it("leaves a connected app alone, and lets each app back in once the other is closed", async () => {
+    const h = await setup();
+    const one = h.open("one");
+    await one.enable();
+    await one.connected();
+    const [first] = await h.live();
+    const two = h.open("two");
+    await two.enable();
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect(two.shown()).toEqual([]);
+    expect(one.shown()[0]?.connected).toBe(true);
+    expect(await h.live()).toEqual([first]);
+    one.close();
+    await two.connected();
+    expect(await h.live()).toHaveLength(1);
+    two.close();
+    const again = h.open("one");
+    await again.enable();
+    await again.connected();
+    expect(await h.live()).toHaveLength(1);
+  }, 40_000);
+
+  it("attaches again after the host's data was restored from before it", async () => {
+    const h = await setup();
+    await h.stop();
+    const data = path.join(h.profile, "data"), copy = path.join(h.t, "data-copy");
+    fs.cpSync(data, copy, { recursive: true });
+    await h.start();
+    const app = h.open("app");
+    await app.enable();
+    await app.connected();
+    app.close();
+    await h.stop();
+    fs.rmSync(data, { recursive: true });
+    fs.cpSync(copy, data, { recursive: true });
+    await h.start();
+    const back = h.open("app");
+    await back.enable();
+    await back.connected();
+    expect(await h.live()).toHaveLength(1);
+  }, 40_000);
+
+  it("stays out after the owner revoked it, however often it opens", async () => {
+    const h = await setup();
+    const app = h.open("app");
+    await app.enable();
+    await app.connected();
+    await h.admin({ op: "grants.revoke", controllerId: (await h.live())[0]!.controllerId });
+    await app.settled();
+    expect(app.shown()).toMatchObject([{ connected: false, state: "access-revoked" }]);
+    app.close();
+    for (const name of ["app", "new"]) {
+      const next = h.open(name);
+      await next.enable();
+      await next.settled();
+      expect(next.shown().some(row => row.connected)).toBe(false);
+      next.close();
+    }
+    expect(await h.live()).toEqual([]);
+  });
+
+  it("reaches nothing but this computer's host while the role is unread", async () => {
+    const h = await setup();
+    const app = h.open("app");
+    await app.enable();
+    await app.connected();
+    app.close();
+    const offline = h.open("app", { offline: true });
+    expect(await offline.enable()).toEqual({ enabled: true, reason: "entitlement-unknown" });
+    await offline.connected();
+    const pending = {
+      hostId: randomUUID(), profileId: randomUUID(), hostKey: "k", controllerKey: "k", pairingId: randomUUID(), pairingAlias: "zeros-" + randomUUID(),
+      startedAt: 1, expiresAt: 2, label: "studio", carrier: "ssh",
+    };
+    vi.spyOn((offline.controller as unknown as { deps: { store: { getPending(alias: string): unknown } } }).deps.store, "getPending").mockReturnValue(pending);
+    expect(await offline.service.recoverPairing(caller, pending.pairingAlias, randomUUID())).toEqual({ ok: false, reason: "entitlement-unknown" });
+    expect(await offline.service.scanSshHost(caller, { host: "studio", port: 22 })).toEqual({ ok: false, reason: "entitlement-unknown" });
+    expect(h.scan).not.toHaveBeenCalled();
+    expect(h.dial).not.toHaveBeenCalled();
+  });
+
+  it("opens the running host offline, not a deleted one paired before it", async () => {
+    const h = await setup();
+    const first = h.open("app");
+    await first.enable();
+    await first.connected();
+    first.close();
+    await h.stop();
+    const other = provisioned();
+    h.state.profile = other.profile;
+    await h.start();
+    const second = h.open("app");
+    await second.enable();
+    await expect.poll(() => second.shown().find(row => row.connected)?.hostId, { timeout: 10_000 }).toBe(other.identity.hostId);
+    second.close();
+    const offline = h.open("app", { offline: true });
+    await offline.enable();
+    await expect.poll(() => offline.shown().find(row => row.connected)?.hostId, { timeout: 10_000 }).toBe(other.identity.hostId);
+  }, 40_000);
+
+  it("shows a stopped host as stopped, and lists what it allows then too", async () => {
+    const h = await setup();
+    const app = h.open("app");
+    await app.enable();
+    await app.connected();
+    const docs = path.join(h.t, "docs");
+    execFileSync("git", ["clone", "-q", h.repo, docs]);
+    await h.admin({ op: "repositories.approve", repositoryId: "docs", root: docs });
+    app.close();
+    await h.stop();
+    const out: string[] = [];
+    expect(await runHostCli(["grants", "list", "--profile", h.profile, "--json"], { io: { out: line => out.push(line), err: () => {} } })).toBe(0);
+    const { grants } = JSON.parse(out[0]!) as { grants: { repositories: Record<string, string[]> }[] };
+    expect(grants.map(grant => Object.keys(grant.repositories).sort())).toContainEqual(["docs", "web"]);
+    const later = h.open("app");
+    await later.enable();
+    await expect.poll(() => later.shown()[0]?.state, { timeout: 5000 }).toBe("host-not-running");
+    await h.start();
+    await later.connected();
+    expect(Object.keys(later.shown()[0]!.grant.repositories).sort()).toEqual(["docs", "web"]);
+  }, 40_000);
+});

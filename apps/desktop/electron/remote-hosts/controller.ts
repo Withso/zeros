@@ -623,6 +623,7 @@ export function pairingInstruction(code: string): string {
   return `On the host Mac, run "zeros host pairing review" and type ${code}. Its owner then chooses what this Mac may do there.`;
 }
 
+const LOST_KEY: ReadonlySet<string> = new Set(["controller-key-unverifiable", "controller-key-sealed-key-rejected", "controller-key-mismatch"]);
 const DECLINED_FILE = "local-forgotten.json";
 const FORGOTTEN: RemoteHostStateReading = { state: "not-set-up", cause: "forgotten" };
 /** The owner held this controller back (an entitlement being read again): says nothing about the host. */
@@ -799,17 +800,18 @@ export class RemoteHostController {
   /**
    * Pairs with the one host running on this computer, with the host's admin
    * channel in place of a typed code. A host this account already paired
-   * keeps the grant it has. Main calls this; no window request reaches it.
+   * keeps the grant it has, unless that is `replace`: one whose saved key
+   * can no longer connect. Main calls this; no window request reaches it.
    */
-  async attachLocal(input: { account: string; controllerName: string; signal: AbortSignal; mayAct: () => boolean }): Promise<
+  async attachLocal(input: { account: string; controllerName: string; signal: AbortSignal; mayAct: () => boolean; replace?: string }): Promise<
     { ok: true; hostId: string } | { ok: false; reason: string }
   > {
     const profileId = this.discoverLocalProfile();
     const owner = this.deps.localOwner;
     if (!profileId || !owner) return { ok: false, reason: "not-found" };
-    const { account, controllerName, signal, mayAct } = input;
+    const { account, controllerName, signal, mayAct, replace } = input;
     const paired = this.paired().find(host => host.profileId === profileId);
-    if (paired && (paired.carrier !== "local" || !await this.keyLost(paired))) return { ok: true, hostId: paired.hostId };
+    if (paired && (paired.carrier !== "local" || paired.hostId !== replace)) return { ok: true, hostId: paired.hostId };
     if (!paired && this.declinedLocal().includes(profileId)) return { ok: false, reason: "declined" };
     for (const pending of this.deps.store.pending()) {
       if (pending.carrier !== "local" || pending.profileId !== profileId) continue;
@@ -826,7 +828,7 @@ export class RemoteHostController {
     const standing = await owner.standing(profileId, account);
     if (signal.aborted || !mayAct()) return { ok: false, reason: "revalidating" };
     if (standing !== "ready") return { ok: false, reason: standing };
-    // Its device key cannot be read again, so nothing can use this record. The host ends that grant as it attaches the new key.
+    // Nothing can use this record again. The host ends whatever grant it had as it attaches the new key.
     if (paired) this.forgetRecord(paired.hostId);
     const stop = new AbortController();
     const abort = () => stop.abort();
@@ -867,13 +869,23 @@ export class RemoteHostController {
     return true;
   }
 
-  /** Whether a pairing's device key is gone for good. A locked keychain is not: it opens later. */
-  private async keyLost(host: PairedHost): Promise<boolean> {
-    try {
-      return (await this.deps.keys.load(host.pairingAlias)).publicKey !== host.controllerKey;
-    } catch (error) {
-      return error instanceof ControllerIdentityError && (error.code === "unverifiable" || error.code === "sealed-key-rejected");
-    }
+  /**
+   * After a failed connection: whether this app's saved key for a host on this
+   * computer is of no more use, because it cannot be read again or the host's
+   * own list no longer allows it. A locked keychain or a stopped host is not that.
+   */
+  async localKeyRefused(hostId: string): Promise<boolean> {
+    const host = this.deps.store.get(hostId);
+    if (host?.carrier !== "local") return false;
+    if (LOST_KEY.has(this.readings.get(hostId)?.cause ?? "")) return true;
+    return await this.deps.localOwner?.grant(host.profileId, host.controllerId) === null;
+  }
+
+  /** The record to connect for this computer: the running host's, or the only one there is, so it can be shown as stopped. */
+  localHost(): string | undefined {
+    const local = this.paired().filter(host => host.carrier === "local");
+    const running = this.discoverLocalProfile();
+    return (local.find(host => host.profileId === running) ?? (running === null && local.length === 1 ? local[0] : undefined))?.hostId;
   }
 
   /** Hosts on this computer the person chose to forget. An unreadable list counts as one that names every host. */

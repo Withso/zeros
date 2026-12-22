@@ -15,8 +15,8 @@ export interface LocalHostOwner {
   /** `ready`, or why this account's app cannot attach now. Opens no pairing. */
   standing(profileId: string, account: string): Promise<string>;
   attach(profileId: string, request: LocalAttachRequest): Promise<LocalAttachResult>;
-  /** What the host allows this controller now; undefined when it did not say. */
-  grant(profileId: string, controllerId: string): Promise<RemoteGrantSummary | undefined>;
+  /** What the host allows this controller now; null when it allows nothing, undefined when it did not answer. */
+  grant(profileId: string, controllerId: string): Promise<RemoteGrantSummary | null | undefined>;
 }
 
 const CONFIRM_WAIT_MS = 5_000;
@@ -44,10 +44,11 @@ export function localHostOwner(find: (profileId: string) => string | null = loca
       if (!root) return undefined;
       try {
         const listed = await callHostAdmin(root, { op: "grants.list" });
-        const grant = listed.ok && "grants" in listed ? listed.grants.find(entry => entry.controllerId === controllerId) : undefined;
+        if (!listed.ok || !("grants" in listed)) return undefined;
+        const grant = listed.grants.find(entry => entry.controllerId === controllerId);
         return grant && grant.revokedAt === undefined ? {
           grantEpoch: grant.epoch, repositories: grant.repositories, ...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }),
-        } : undefined;
+        } : null;
       } catch { return undefined; }
     },
   };

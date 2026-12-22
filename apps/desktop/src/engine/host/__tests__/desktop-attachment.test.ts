@@ -24,13 +24,20 @@ function setup(options: { enrolled?: string; repositories?: string[] } = {}) {
   const db: Database.Database = openHostStateDb(path.join(root, "host.db"), { bootId: "00000000-0000-4000-8000-000000000009" });
   cleanup.push(() => db.close());
   const approved = new Set(options.repositories ?? ["web", "api"]);
-  const repositories = { approvedIds: () => [...approved].sort() };
+  const missing = new Set<string>();
+  const connected = new Set<string>();
+  const repositories = {
+    approvedIds: () => [...approved].sort(),
+    list: () => [...approved].sort().map(repositoryId => ({
+      repositoryId, root: "/r/" + repositoryId, retired: false, state: missing.has(repositoryId) ? "unavailable" as const : "approved" as const,
+    })),
+  };
   const start = () => {
     const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, {
-      repositoryActive: id => approved.has(id), derived: id => attachment.derived(id),
+      repositoryActive: id => approved.has(id) && !missing.has(id), derived: id => attachment.derived(id),
     });
     const pairings = new HostPairings({ controllers, hostKey: generateDeviceKey().signer.publicKey });
-    const attachment: DesktopAttachment = new DesktopAttachment({ root, controllers, repositories, pairings, enrolled: options.enrolled });
+    const attachment: DesktopAttachment = new DesktopAttachment({ root, controllers, repositories, pairings, enrolled: options.enrolled, connected: id => connected.has(id) });
     const request = (account = OWNER, confirm = true) => {
       const controllerKey = generateDeviceKey().signer.publicKey;
       const opened = pairings.open({ controllerKey, controllerName: "Desktop", comparisonCode: () => "ABC123" }, () => undefined);
@@ -47,7 +54,7 @@ function setup(options: { enrolled?: string; repositories?: string[] } = {}) {
     const live = () => controllers.list().filter(grant => grant.revokedAt === undefined).map(grant => grant.controllerId);
     return { controllers, pairings, attachment, request, attached, live };
   };
-  return { root, approved, start, ...start() };
+  return { root, db, approved, missing, connected, start, ...start() };
 }
 
 const device = (repositories: Record<string, "read"[]> = { web: ["read"] }) =>
@@ -143,6 +150,45 @@ describe.skipIf(onWindows)("desktop attachment", () => {
     expect(changed).toEqual([]);
     controllers.revoke(controllerId);
     expect(attachment.derived(controllerId)).toBeUndefined();
+  });
+
+  it("attaches with the folders it can use, and waits while none can be", () => {
+    const { missing, attachment, controllers, attached } = setup();
+    for (const id of ["web", "api"]) missing.add(id);
+    expect(attachment.standing(OWNER)).toBe("no-repositories");
+    missing.delete("web");
+    const { controllerId } = attached();
+    // The missing one is part of its access again as soon as its folder is back.
+    expect(controllers.grant(controllerId)?.repositories).toEqual({ web: ALL, api: ALL });
+  });
+
+  it("never takes over from an app that is connected", () => {
+    const { attachment, connected, attached, request, pairings, live } = setup();
+    const first = attached();
+    connected.add(first.controllerId);
+    expect(attachment.standing(OWNER)).toBe("in-use");
+    const next = request();
+    expect(attachment.attach(next)).toEqual({ ok: false, reason: "in-use" });
+    expect(attachment.attach(first.input).ok).toBe(true);
+    expect(live()).toEqual([first.controllerId]);
+    connected.clear();
+    expect(attachment.attach(next).ok).toBe(true);
+    expect(pairings.pending()).toEqual([]);
+  });
+
+  it("follows a later enrollment over the account recorded before it", () => {
+    const host = setup();
+    const first = host.attached(OWNER);
+    host.pairings.close();
+    const controllers = new HostControllers(host.db, { hostId: HOST, profileId: PROFILE });
+    const enrolled = new DesktopAttachment({
+      root: host.root, controllers, repositories: { approvedIds: () => ["web"], list: () => [] }, pairings: null, enrolled: OTHER,
+    });
+    expect(enrolled.standing(OWNER)).toBe("code-required");
+    expect(enrolled.standing(OTHER)).toBe("no-repositories");
+    // A revocation of someone else's app says nothing about this account's.
+    controllers.revoke(first.controllerId);
+    expect(enrolled.standing(OTHER)).toBe("no-repositories");
   });
 
   it("recovers from a crash on either side of the registration", () => {

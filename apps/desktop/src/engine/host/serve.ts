@@ -282,6 +282,7 @@ export function composeHostServices(
   const now = options.now ?? Date.now;
   const db = profile.hostDb;
   const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
+  const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
     derived: controllerId => attachment?.derived(controllerId),
@@ -291,10 +292,10 @@ export function composeHostServices(
   const pairings = signer ? new HostPairings({ controllers, hostKey: signer.publicKey, now }) : null;
   const attachment = pairings ? new DesktopAttachment({
     root: profile.layout.root, controllers, repositories, pairings, enrolled: options.deviceAdmission?.enrolled ?? null,
+    connected: controllerId => (sink.transport?.connected(controllerId) ?? 0) > 0,
   }) : null;
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
-  const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
   const port = (options.createPort ?? ((repos, emit) => new RealHostEnginePort(repos, emit, now)))(
     repositories, event => sink.adapter?.onAgentEvent(event), signer,
   );

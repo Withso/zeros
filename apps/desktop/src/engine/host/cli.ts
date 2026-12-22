@@ -14,6 +14,7 @@ import { HostRepositories, type RepositoryState } from "./repositories";
 import { holdPower, type PowerAssertion } from "../power-assertion";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { openHostProfile } from "./start";
+import { DesktopAttachment } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
 
 declare const __ZEROS_HOST_PACKAGE__: boolean;
@@ -332,7 +333,10 @@ async function withGrants<T>(
   try {
     const identity = ensureHostIdentity(opened.hostDb);
     const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
-    const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
+    const controllers: HostControllers = new HostControllers(opened.hostDb, identity, {
+      repositoryActive: id => repositories.isActive(id), derived: id => attachment.derived(id),
+    });
+    const attachment = new DesktopAttachment({ root: opened.layout.root, controllers, repositories, pairings: null });
     return { offline: offline(controllers) };
   } finally {
     opened.release();
