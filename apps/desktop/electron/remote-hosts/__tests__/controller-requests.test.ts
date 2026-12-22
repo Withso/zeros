@@ -145,7 +145,7 @@ describe("a request leaves only in a shape the host admits", () => {
       [session.operate("workspace.create", repo, { agentId: "cursor" }), "invalid-params", "agent the host does not run"],
       [session.operate("chats.upsert", ws, { chat: { chatId: chatId.toUpperCase() } }), "invalid-params", "uppercase chat id"],
       [session.read("messages.window", ws, { chatId, limit: 500 }), "invalid-params", "window too large"],
-      [session.read("git.diff", ws, { path: "README.md" }), "invalid-params", "diff params"],
+      [session.read("git.diff", ws, { path: "../README.md" }), "invalid-params", "diff params"],
       [session.read("workspace.list", undefined, { all: true }), "invalid-params", "list params"],
     ];
     for (const [work, reason, what] of cases) expect(await work, what).toEqual({ ok: false, reason });
