@@ -63,13 +63,13 @@ export class HostDirectory implements HostAccessDirectory {
     const store = new HostDirectoryStore(deps.db);
     const saved = store.read();
     if (!saved) return null;
-    const { machineId, trust, directory, age } = saved;
-    return new HostDirectory(deps, store, machineId, trust, directory, new DirectoryAge(deps.clock ?? ownClock, age));
+    const { machineId, origin, trust, directory, age } = saved;
+    return new HostDirectory(deps, store, machineId, origin, trust, directory, new DirectoryAge(deps.clock ?? ownClock, age));
   }
 
   private constructor(
     private readonly deps: HostDirectoryDeps, private readonly store: HostDirectoryStore, private readonly machineId: string,
-    private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge,
+    readonly origin: string, private trust: DirectoryTrust, private held: RemoteDirectory | null, private age: DirectoryAge,
   ) {
     this.index();
     this.changed();

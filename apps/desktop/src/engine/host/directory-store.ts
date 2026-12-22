@@ -4,8 +4,9 @@ import type { SavedAge } from "./directory-age";
 import type { DirectoryTrust } from "./directory-trust";
 import { withImmediate } from "./host-db";
 
-export interface HostEnrollment { machineId: string; trust: DirectoryTrust; directory: RemoteDirectory | null; age: SavedAge }
-type Row = { machine_id: string; key_sequence: number; key: string; document: string | null; age_ms: number | null; age_at: number | null };
+/** `origin`: the control plane this host was enrolled with, and the only one it asks. */
+export interface HostEnrollment { machineId: string; origin: string; trust: DirectoryTrust; directory: RemoteDirectory | null; age: SavedAge }
+type Row = { machine_id: string; origin: string; key_sequence: number; key: string; document: string | null; age_ms: number | null; age_at: number | null };
 
 function readable(document: string | null): RemoteDirectory | null {
   if (document === null) return null;
@@ -20,7 +21,7 @@ export class HostDirectoryStore {
   read(): HostEnrollment | null {
     const row = this.db.prepare("SELECT * FROM host_directory").get() as Row | undefined;
     return row ? {
-      machineId: row.machine_id, trust: { sequence: row.key_sequence, key: row.key },
+      machineId: row.machine_id, origin: row.origin, trust: { sequence: row.key_sequence, key: row.key },
       directory: readable(row.document), age: { ageMs: row.age_ms, at: row.age_at },
     } : null;
   }
@@ -31,18 +32,52 @@ export class HostDirectoryStore {
    * so none is lost to them. On an organization's machine nobody sees those
    * until its administrator says whose each one is.
    */
-  enroll({ machineId, trust, personalOwner }: { machineId: string; trust: DirectoryTrust; personalOwner: string | null }, at: number): void {
+  enroll({ machineId, origin, trust, personalOwner }: {
+    machineId: string; origin: string; trust: DirectoryTrust; personalOwner: string | null;
+  }, at: number): void {
     withImmediate(this.db, () => {
-      this.db.prepare("INSERT INTO host_directory (singleton, machine_id, key_sequence, key, enrolled_at) VALUES (1, ?, ?, ?, ?)")
-        .run(machineId, trust.sequence, trust.key, at);
-      if (personalOwner) this.db.prepare(`INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account)
+      this.db.prepare("INSERT INTO host_directory (singleton, machine_id, origin, key_sequence, key, enrolled_at) VALUES (1, ?, ?, ?, ?, ?)")
+        .run(machineId, origin, trust.sequence, trust.key, at);
+      if (!personalOwner) return;
+      this.db.prepare(`INSERT INTO remote_workspace_access (workspace_id, creator_account, owner_account)
         SELECT workspace_id, ?, ? FROM (SELECT workspace_id FROM remote_workspace_bindings
-          UNION SELECT workspace_id FROM remote_workspace_reservations WHERE abandoned_at IS NULL)`).run(personalOwner, personalOwner);
+          UNION SELECT workspace_id FROM remote_workspace_reservations WHERE abandoned_at IS NULL)
+        WHERE workspace_id NOT IN (SELECT workspace_id FROM remote_workspace_access)`).run(personalOwner, personalOwner);
+      // Left from an earlier enrollment, for someone else or shared.
+      this.db.prepare(`UPDATE remote_workspace_access SET owner_account = @owner, owner_revision = owner_revision + (owner_account <> @owner),
+        visibility = 'private', revision = revision + 1 WHERE owner_account <> @owner OR visibility <> 'private'`).run({ owner: personalOwner });
     });
   }
 
+  /**
+   * This host belongs to nobody again. Every paired device's access ends with
+   * it: without a directory each grant would reach every workspace in its
+   * repositories. Who owned each workspace stays recorded.
+   */
+  release(at: number): number {
+    return withImmediate(this.db, () => {
+      const ended = this.db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = ? WHERE revoked_at IS NULL").run(at).changes;
+      this.db.prepare("DELETE FROM host_repository_projects").run();
+      this.db.prepare("DELETE FROM host_directory").run();
+      return ended;
+    });
+  }
+
+  /** The project a repository's workspaces belong to. Null takes it out: nobody but the machine's owner sees them then. */
+  place(repositoryId: string, projectId: string | null, at: number): void {
+    if (projectId === null) this.db.prepare("DELETE FROM host_repository_projects WHERE repository_id = ?").run(repositoryId);
+    else this.db.prepare(`INSERT INTO host_repository_projects (repository_id, project_id, placed_at) VALUES (?, ?, ?)
+      ON CONFLICT (repository_id) DO UPDATE SET project_id = excluded.project_id, placed_at = excluded.placed_at WHERE project_id <> excluded.project_id`)
+      .run(repositoryId, projectId, at);
+  }
+
+  placed(): Map<string, string> {
+    return new Map((this.db.prepare("SELECT repository_id, project_id FROM host_repository_projects").all() as { repository_id: string; project_id: string }[])
+      .map(row => [row.repository_id, row.project_id]));
+  }
+
   /** The key, the directory it signed, the names in it and the answer's age, together or not at all. */
-  saveAnswer({ trust, directory, age }: Omit<HostEnrollment, "machineId"> & { directory: RemoteDirectory }): void {
+  saveAnswer({ trust, directory, age }: Omit<HostEnrollment, "machineId" | "origin"> & { directory: RemoteDirectory }): void {
     withImmediate(this.db, () => {
       this.db.prepare("UPDATE host_directory SET key_sequence = ?, key = ?, revision = ?, document = ?, age_ms = ?, age_at = ?")
         .run(trust.sequence, trust.key, directory.revision, JSON.stringify(directory), age.ageMs, age.at);

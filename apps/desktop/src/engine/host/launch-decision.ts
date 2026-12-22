@@ -86,11 +86,12 @@ export interface WorkspaceSharing {
 export function untrustedCanEdit(directory: { machine: Pick<RemoteDirectory["machine"], "kind">; members: RemoteDirectory["members"] },
   workspace: WorkspaceSharing | null): boolean {
   if (directory.machine.kind === "personal") return false;
-  if (!workspace) return true;
-  return directory.members.some(person => !person.trusted && person.projects.some(project =>
-    project.projectId === workspace.projectId && project.capabilities.includes("edit") &&
-    (person.accountId === workspace.owner || (project.otherWorkspaces && sharedWith(workspace, person.accountId)))));
+  return !workspace || directory.members.some(person => !person.trusted && canEdit(person, workspace));
 }
+
+export const canEdit = (person: RemoteDirectory["members"][number], workspace: WorkspaceSharing): boolean =>
+  person.projects.some(project => project.projectId === workspace.projectId && project.capabilities.includes("edit") &&
+    (person.accountId === workspace.owner || (project.otherWorkspaces && sharedWith(workspace, person.accountId))));
 
 export const sharedWith = (workspace: WorkspaceSharing, accountId: string): boolean =>
   workspace.visibility === "project" || (workspace.visibility === "shared" && workspace.sharedWith.includes(accountId));

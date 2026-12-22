@@ -8,7 +8,8 @@ import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
 import { DesktopAttachment } from "./desktop-attachment";
 import type { DirectoryClock } from "./directory-age";
-import { DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
+import { askDirectoryAt, DirectoryRequests, type AskDirectory, type DirectoryProblem, type DirectoryRequestOptions } from "./directory-requests";
+import { HostEnrollments } from "./enrollment";
 import { HostDirectory } from "./host-directory";
 import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
@@ -59,7 +60,7 @@ export interface HostServices {
   port?: HostEnginePort;
   adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
-  /** Present only on an enrolled host that was told where to ask. */
+  /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
 }
 
@@ -273,7 +274,8 @@ export function resolveHostAdmission(
 }
 
 export interface HostDirectoryOptions {
-  ask: AskDirectory;
+  /** How it asks. By default over HTTPS, the control plane it was enrolled with. */
+  ask?: AskDirectory;
   problem?: (reason: DirectoryProblem) => void;
   clock?: DirectoryClock;
   timing?: DirectoryRequestOptions["timing"];
@@ -286,7 +288,6 @@ export function composeHostServices(
     hostId: string;
     profileId: string;
     access?: import("./workspace-access").HostAccessDirectory;
-    /** How an enrolled host asks its control plane. Without it, the directory it has holds until its age limit. */
     directory?: HostDirectoryOptions;
     createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void,
       signer: import("@zeros/protocol/remote-pairing").RemoteDeviceSigner | null) => HostEnginePort;
@@ -358,10 +359,12 @@ export function composeHostServices(
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
+  const enrollment = new HostEnrollments(db, now);
+  enrollment.onPlaced = () => { for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
     adapter, transport, controllers, repositories, port, pairings,
-    directoryRequests: directory && options.directory ? new DirectoryRequests(directory, options.directory.ask, options.directory) : null,
-    admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment }),
+    directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
+    admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
   };
 }
 

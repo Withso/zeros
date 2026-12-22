@@ -59,7 +59,7 @@ async function enrolledHost(options: { kind?: "organization" | "personal"; befor
   });
   cleanups.push(() => plane.close());
   options.before?.(setup);
-  new HostDirectoryStore(setup).enroll({ machineId: MACHINE, trust: plane.trust, personalOwner: kind === "personal" ? ARUN : null }, Date.now());
+  new HostDirectoryStore(setup).enroll({ machineId: MACHINE, origin: plane.origin, trust: plane.trust, personalOwner: kind === "personal" ? ARUN : null }, Date.now());
   setup.close();
 
   const problems: DirectoryProblem[] = [], told: string[] = [];
@@ -312,7 +312,7 @@ describe("an answer", () => {
     cleanups.push(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
     const issuer = directorySigner([{ sequence: 1, secret: randomBytes(32) }]);
     const signer = generateDeviceKey().signer, phone = generateDeviceKey().signer.publicKey, at = computer();
-    new HostDirectoryStore(db).enroll({ machineId, trust: { sequence: 1, key: issuer.publicKey }, personalOwner: null }, 0);
+    new HostDirectoryStore(db).enroll({ machineId, origin: "https://zeros.example", trust: { sequence: 1, key: issuer.publicKey }, personalOwner: null }, 0);
     const directory = HostDirectory.open({
       db, signer, identity: { hostId: HOST, profileId: PROFILE }, clock: at.clock,
       devices: { activeControllerIds: () => ["phone"], deviceKey: () => phone, pairedAt: () => 0 },
