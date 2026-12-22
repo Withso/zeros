@@ -93,7 +93,7 @@ export async function localModel() {
     provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
       options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
   };
-  return { prompt, reply, local, again, openCode: openCodeState(), count: () => seen,
+  return { prompt, reply, local, again, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
     env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }

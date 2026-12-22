@@ -118,14 +118,18 @@ export function soleWriter(listing: string, owner: number) {
   return found;
 }
 
-export function localChatStored(data: string, root: string, chatId: string) {
+/** Each thing the stored chat needs on its own, so a failure names the one that differs. */
+export function localChatConditions(data: string, root: string, chatId: string) {
   const db = new Database(join(data, "zeros.db"), { readonly: true, fileMustExist: true });
   try {
-    const row = db.prepare(`SELECT w.id FROM workspaces w
-      JOIN chats c ON c.folder = w.path JOIN repos r ON r.root_path = w.repo_root
-      WHERE c.id = ? AND w.repo_root = ? AND w.organization_id IS NULL AND w.placement = 'local'
-        AND w.archived_at IS NULL AND r.hidden = 0`).get(chatId, realpathSync(join(root, "local-proof")));
-    return !!row;
+    const row = db.prepare(`SELECT w.id IS NOT NULL AS workspace, r.root_path IS NOT NULL AS repository,
+        w.repo_root = ? AS root, w.organization_id IS NULL AS personal, w.placement = 'local' AS local,
+        w.archived_at IS NULL AS active, r.hidden = 0 AS visible
+      FROM chats c LEFT JOIN workspaces w ON w.path = c.folder LEFT JOIN repos r ON r.root_path = w.repo_root
+      WHERE c.id = ?`).get(realpathSync(join(root, "local-proof")), chatId) as Record<string, number | null> | undefined;
+    const met = (name: string) => row?.[name] === 1;
+    return { chat: !!row, workspace: met("workspace"), repository: met("repository"), root: met("root"),
+      personal: met("workspace") && met("personal"), local: met("local"), active: met("workspace") && met("active"), visible: met("visible") };
   } finally { db.close(); }
 }
 

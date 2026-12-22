@@ -1,6 +1,6 @@
 import { lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { OpenCodeState } from "./installed-own-mac";
+import type { Model } from "./own-mac-proof";
 import type { Page } from "@playwright/test";
 
 const labels = new Set([
@@ -61,7 +61,7 @@ export async function saveWindow(page: Page, folder?: string) {
   } catch { return false; }
 }
 
-export async function reportOwnMacFailure(error: unknown, page: Page | undefined, folder?: string, openCode?: OpenCodeState) {
+export async function reportOwnMacFailure(error: unknown, page: Page | undefined, folder?: string, state?: Pick<Model, "openCode" | "storedChat">) {
   const names = async (selector: string) => page?.locator(selector).evaluateAll(nodes => nodes.map(node => {
     const label = node.getAttribute("aria-labelledby");
     return (node.getAttribute("aria-label") || (label && node.ownerDocument.getElementById(label)?.textContent) ||
@@ -73,6 +73,6 @@ export async function reportOwnMacFailure(error: unknown, page: Page | undefined
   const detail = describeFailure(error, buttons, dialogs);
   const saved = page && await saveWindow(page, folder);
   const picture = saved ? "own-mac-window.png saved privately for the operator to inspect and delete" : "unavailable";
-  process.stderr.write("\nzeros-own-mac-failure " + JSON.stringify({ ...detail, picture, openCode }) + "\n");
+  process.stderr.write("\nzeros-own-mac-failure " + JSON.stringify({ ...detail, picture, openCode: state?.openCode, storedChat: state?.storedChat }) + "\n");
   return new Error([detail.type, detail.message, detail.source, detail.control].join(" | "));
 }

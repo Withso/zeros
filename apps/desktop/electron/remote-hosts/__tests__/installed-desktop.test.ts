@@ -24,7 +24,7 @@ import type { RemoteCallResult } from "../controller";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
-import { assignedLaunch, createPersonalChat, localChatStored, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
+import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
@@ -358,7 +358,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
-    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder, model?.openCode);
+    if (ownMac) throw await reportOwnMacFailure(error, app.window, pictureFolder, model);
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
     step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
     throw error;
@@ -401,7 +401,8 @@ it.runIf(ownMac)("sends once through the installed Mac window and keeps Local af
       await chooseModel(app.window, model.openCode);
       stage("chat");
       const chatId = await createPersonalChat(app.window, root, stage, model.openCode);
-      await expect.poll(() => localChatStored(data, root, chatId), { timeout: 60_000 }).toBe(true);
+      await expect.poll(() => Object.values(Object.assign(model.storedChat, localChatConditions(data, root, chatId))).every(Boolean),
+        { timeout: 60_000 }).toBe(true);
       stage("chat-stored");
       const localWorkspace = await storedWorkspace(data, chatId);
       await runOwnMacProof({ page: app.window, data, app: bundle, owner, login, chatId, localWorkspace, model, stage });
