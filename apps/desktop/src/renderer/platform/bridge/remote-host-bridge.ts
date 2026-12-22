@@ -358,7 +358,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly revisions = new Map<string, number>();
   /** Likewise for one workspace, by its key, when the host says who may see it changed. */
   private readonly workspaceRevisions = new Map<string, number>();
-  private readonly publications = new WeakMap<RemoteWorkspaceConnection, PanelActions["publication"]>();
+  private readonly panelState = new WeakMap<RemoteWorkspaceConnection, Pick<PanelActions, "publication" | "logs">>();
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -793,8 +793,8 @@ export class RemoteHostBridge implements RemoteRouter {
       this.dispatchable(target.hostId);
       if (connection.ended || this.revision(target.hostId, target.workspaceId) !== revision) throw remoteUnavailableError();
     };
-    const publication = this.publications.get(connection) ?? {};
-    this.publications.set(connection, publication);
+    const state = this.panelState.get(connection) ?? { publication: {}, logs: new Map() };
+    this.panelState.set(connection, state);
     const pending = (operationId: string) => new PendingPanelChange(operationId, async () => {
       current();
       const result = await this.checkStatus(target.hostId, operationId);
@@ -805,22 +805,24 @@ export class RemoteHostBridge implements RemoteRouter {
       if (!(await this.dismiss(target.hostId, operationId)).ok) throw remoteUnavailableError();
     });
     const panel: PanelActions = {
-      target, publication,
+      target, ...state,
       access: async () => {
         current();
         const access = (await this.prepareRead("workspace.access", target.hostId, destination))();
         if (access.workspaceId !== target.workspaceId) throw remoteUnavailableError();
         return access;
       },
-      change: async (operation, params) => {
+      checkPending: async operation => {
         current();
-        if (operation === "git.push" || operation === "git.discard" || operation === "git.clean") {
-          const { sends } = await this.uncertain(target.hostId);
-          current();
-          const previous = sends.find(send => send.operation === operation && send.destination?.kind === "workspace" &&
-            send.destination.hostId === target.hostId && send.destination.workspaceId === target.workspaceId);
-          if (previous) throw pending(previous.operationId);
-        }
+        const { sends } = await this.uncertain(target.hostId);
+        current();
+        const previous = sends.find(send => send.operation === operation && send.destination?.kind === "workspace" &&
+          send.destination.hostId === target.hostId && send.destination.workspaceId === target.workspaceId);
+        if (previous) throw pending(previous.operationId);
+      },
+      change: async (operation, params) => {
+        if (operation === "git.push" || operation === "git.discard" || operation === "git.clean") await panel.checkPending(operation);
+        current();
         const result = await this.operate(destination, operation, params);
         if (!result.ok && result.operationId && (result.reason === "uncertain" || result.reason === "outcome-unknown")) {
           current();
