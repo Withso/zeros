@@ -1032,3 +1032,55 @@ it.each(["personal", "organization"] as const)("allows agent choices and the log
   expect(await run(host, principal, "PTY_WRITE", destination, { terminalId: randomUUID(), data: "x" })).toMatchObject({ ok: false });
   expect(await run(host, principal, "PTY_CREATE", destination, size)).toMatchObject({ ok: false, reason: "isolation-unavailable" });
 });
+
+it("does not look up every placed repository for every text fragment on a directory-only device", async () => {
+  const host = await enrolledHost();
+  await answered(host);
+  const { controllers } = host.services, db = host.profile.hostDb;
+  const workspace = await workspaceOf(host, host.people.arun);
+  const { turnId } = await turnOf(host, host.people.arun, workspace);
+  const members = Array.from({ length: 10 }, () => ({ ...host.priya, accountId: randomUUID(), devices: [generateDeviceKey().signer.publicKey] }));
+  host.plane.publish({ members: [host.arun, ...members] });
+  await answered(host);
+  const devices = members.map(person => controllers.register({ organizationMachine: MACHINE, takesEmptyGrant: true,
+    deviceKey: person.devices[0]!, displayName: "Mac", repositories: {} }));
+  const add = db.prepare("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES (?, ?, ?, '1', ?, 1)");
+  const store = new HostDirectoryStore(db);
+  for (let n = 1; n < 20; n++) {
+    const id = "repo-" + n;
+    add.run(id, "/" + id, "/" + id + "/.git", String(n));
+    store.place(id, WEB, Date.now());
+  }
+  const sql = vi.spyOn(db, "prepare");
+  try {
+    const reads = () => sql.mock.calls.filter(([text]) => /FROM host_repositor(?:ies|y_projects)/i.test(text)).length;
+    expect(controllers.activeControllerIds()).toContain(devices[0]!.controllerId);
+    const enumerated = reads();
+    sql.mockClear();
+    expect(Object.keys(controllers.grant(devices[0]!.controllerId)!.repositories)).toHaveLength(20);
+    const single = reads();
+    sql.mockClear();
+    host.port.text(turnId, "one piece");
+    expect({ enumerated, single }).toEqual({ enumerated: 0, single: 1 });
+    expect(reads()).toBeGreaterThanOrEqual(devices.length);
+    expect(reads()).toBeLessThan(100);
+  } finally { sql.mockRestore(); }
+  db.prepare("UPDATE host_repositories SET retired_at = 2 WHERE repository_id = 'repo-1'").run();
+  expect(controllers.grant(devices[0]!.controllerId)!.repositories).not.toHaveProperty("repo-1");
+});
+
+it("refuses a clone permission without turning off a device's organization projects", async () => {
+  const host = await enrolledHost();
+  await answered(host);
+  const key = generateDeviceKey().signer.publicKey;
+  host.plane.publish({ members: [{ ...host.arun, devices: [...host.arun.devices, key] }] });
+  await answered(host);
+  const { controllers } = host.services;
+  const { controllerId } = controllers.register({ organizationMachine: MACHINE, takesEmptyGrant: true, deviceKey: key, displayName: "Mac", repositories: {} });
+  const original = controllers.grant(controllerId);
+  expect(original?.repositories).toEqual({ web: ALL });
+  expect(() => controllers.allowPreparation(controllerId, { sources: ["https://example.test/web"], capabilities: ["read", "create-workspace"] }))
+    .toThrow(/organization/);
+  expect(controllers.withdrawPreparation(controllerId)).toEqual(original);
+  expect(controllers.grant(controllerId)).toEqual(original);
+});

@@ -11,7 +11,7 @@ import {
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
-import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema } from "@zeros/protocol/remote-authority";
+import { RemoteChatQueueSchema, RemoteWorkspaceAccessSchema, type RemoteWorkspaceAccess } from "@zeros/protocol/remote-authority";
 import { terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
@@ -932,6 +932,23 @@ export class RemoteHostBridge implements RemoteRouter {
     const row = deliver();
     if (row.workspaceId !== target.workspaceId) throw new RemoteRefusedError("invalid-response");
     return workspaceView(target.hostId, row);
+  }
+
+  /** Who sees this workspace, and who its owner could share it with. Anyone else is refused `owner-required`. */
+  async sharing(key: string): Promise<RemoteWorkspaceAccess> {
+    const target = workspaceTarget(key);
+    this.dispatchable(target.hostId);
+    const asked = await this.connection(target).supports("workspace.access", 2);
+    if ("reason" in asked) throw new RemoteRefusedError(asked.reason);
+    if (!asked.supported) throw remoteUnsupportedError("workspace.access");
+    const access = (await this.prepareRead("workspace.access", target.hostId, { kind: "workspace", ...target }, { candidates: true }))();
+    if (access.workspaceId !== target.workspaceId || !access.candidates || !access.sharing) throw new RemoteRefusedError("invalid-response");
+    return access;
+  }
+
+  async share(key: string, change: { visibility: "private" | "shared" | "project"; accounts: readonly string[]; expectedRevision: number }): Promise<void> {
+    const answer = await this.operate({ kind: "workspace", ...workspaceTarget(key) }, "workspace.share", { ...change, accounts: [...change.accounts] });
+    if (!answer.ok) throw refusedBy(answer);
   }
 
   async diff(key: string): Promise<RemoteDiffView> {

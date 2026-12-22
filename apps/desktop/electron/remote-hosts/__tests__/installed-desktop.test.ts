@@ -5,6 +5,8 @@
 // over the service its main process uses, so only the window is Mac-only.
 // With ZEROS_TEST_RELAY_HOSTS the same app works instead on hosts on other
 // machines through Relay; relay-journey.test.ts rehearses that without a Mac.
+// With ZEROS_TEST_LIVE_SHARED it is the owner of a computer two people share;
+// live-shared.test.ts rehearses that.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -26,6 +28,7 @@ import { assignedLaunch, createPersonalChat, localChatStored, packagedWriter, sh
 import { installOpenCode } from "./installed-opencode";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { handover } from "./relay-journey-handover";
+import { ownerJourney, type Questions } from "./live-shared-desktop";
 
 /** The repository's own untyped scripts. */
 const script = <T>(name: string) => import(pathToFileURL(resolve("scripts", name)).href) as Promise<T>;
@@ -40,6 +43,7 @@ const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
 const ownMac = process.env.ZEROS_TEST_OWN_MAC === "1";
 /** The names the hosts were started with, such as `linux,windows`. */
 const relayHosts = process.env.ZEROS_TEST_RELAY_HOSTS?.split(",") ?? [];
+const liveShared = process.env.ZEROS_TEST_LIVE_SHARED === "1";
 const step = (name: string) => console.log(`[installed-desktop] ${name}`);
 const caller: RemoteHostsCaller = { contents: 1, document: 1, appWindow: true };
 const HOSTED_SIGN_IN = ["dev-app.zeros.build", "api.workos.com", "forwarder.workos.com", ".authkit.app"];
@@ -71,7 +75,16 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
     get application() { return app!; },
     async launch(assigned = false) {
       app = await _electron.launch({ executablePath, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
-      if (!assigned) await app.evaluate(({ shell }) => {
+      if (!assigned) await app.evaluate(({ dialog, shell }) => {
+        const real = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<{ response: number; checkboxChecked: boolean }>;
+        const asked = (globalThis as { githubQuestions?: unknown[] }).githubQuestions ??= [];
+        dialog.showMessageBox = (async (...args: unknown[]) => {
+          const { message, detail, buttons } = args.at(-1) as { message: string; detail: string; buttons: string[] };
+          if (!message.startsWith("Use GitHub on ")) return real(...args);
+          // macOS draws this one, and a person answers it.
+          asked.push({ message, detail, buttons });
+          return real(...args);
+        }) as typeof dialog.showMessageBox;
         shell.openExternal = async url => { (globalThis as { openedUrl?: string }).openedUrl = url; };
       });
       win = await app.firstWindow({ timeout: 60_000 });
@@ -375,7 +388,7 @@ it.runIf(ownMac)("prepares an existing personal chat through the installed Mac w
   step(JSON.stringify({ localChat: true, singleWriter: true, loginItemOff: true, remoteSend: "not available" }));
 }, 35 * 60_000);
 
-it.runIf(!ownMac && !!bundle && !relayHosts.length)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
+it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });
   // The host keeps its own HOME so its provider settings stay disposable. The
   // app looks in the real one, where a host of this user would have listed itself.
@@ -395,7 +408,8 @@ it.runIf(!ownMac && !!bundle && !relayHosts.length)("opens a headless host's ear
   }
 }), 45 * 60_000);
 
-it.runIf(!ownMac && !!bundle && relayHosts.length > 0)("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async ({ app, root, data, project, workspaces, owned, open }) => {
+/** Opens the app, and says afterwards whether anything of `secrets` reached this Mac outside its own profile. */
+async function watched({ root, data, project, workspaces, owned, open }: Parameters<Parameters<typeof installedApp>[0]>[0]) {
   // What an app that confused machines would edit: the same repository, here.
   const lookalike = join(root, "repo");
   mkdirSync(lookalike);
@@ -408,21 +422,68 @@ it.runIf(!ownMac && !!bundle && relayHosts.length > 0)("works on hosts on other 
   // Its own engine puts workspaces in the first and would work in `project`.
   const local = [workspaces, lookalike];
   const before = local.map(contentsOf), engine = engineRows(data), since = Date.now();
+  return (secrets: readonly string[]) => {
+    step("nothing landed on this Mac");
+    expect(local.map(contentsOf)).toEqual(before);
+    const now = engineRows(data);
+    expect(now.workspaces).toEqual(engine.workspaces);
+    expect(now.chats.filter(id => secrets.includes(id))).toEqual([]);
+    const outside = [root, project, ...inHome("", name => !personal.has(name)),
+      ...["Library/Application Support", "Library/Logs", "Library/Caches", "Library/Preferences"].flatMap(folder => inHome(folder, name => /zeros/i.test(name)))]
+      .filter(path => !owned.includes(path) && path !== checkout);
+    expect(filesHolding(outside, since, secrets)).toEqual([]);
+  };
+}
+
+it.runIf(!ownMac && !!bundle && relayHosts.length > 0)("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async fixture => {
+  const { app } = fixture, nothingLanded = await watched(fixture);
   step(`ready for ${relayHosts.join(" and ")}`);
   const { hosts, secrets } = await relayJourney({
     events: app.events, invoke: app.invoke, wire: input => app.application!.evaluate(relayWire, input),
   }, relayHosts, { handover: process.env.ZEROS_TEST_HANDOVER!, waitMs: 40 * 60_000, say: step });
   for (const host of hosts) console.log(`[relay-journey] ${JSON.stringify(host)}`);
   await app.quit();
-  step("nothing landed on this Mac");
-  expect(local.map(contentsOf)).toEqual(before);
-  const now = engineRows(data);
-  expect(now.workspaces).toEqual(engine.workspaces);
-  expect(now.chats.filter(id => secrets.includes(id))).toEqual([]);
-  const outside = [root, project, ...inHome("", name => !personal.has(name)),
-    ...["Library/Application Support", "Library/Logs", "Library/Caches", "Library/Preferences"].flatMap(folder => inHome(folder, name => /zeros/i.test(name)))]
-    .filter(path => !owned.includes(path) && path !== checkout);
-  expect(filesHolding(outside, since, secrets)).toEqual([]);
+  nothingLanded(secrets);
   expect(hosts.map(({ name, ok, step, reason }) => ({ name, ok, step, reason }))).toEqual(relayHosts.map(name => ({ name, ok: true, step: "done", reason: undefined })));
   step("PASS");
 }), 90 * 60_000);
+
+/**
+ * Presses a button of the question macOS shows. Without this account's
+ * permission to press for it, whoever sits at this Mac presses it when told.
+ */
+function macQuestions(app: InstalledApp, shots: string): Questions & { refresh(): Promise<void>; pressed: string[] } {
+  let asked: ReturnType<Questions["asked"]> = [];
+  const pressed: string[] = [];
+  const refresh = async () => { asked = await app.application!.evaluate(() => (globalThis as { githubQuestions?: unknown[] }).githubQuestions ?? []) as typeof asked; };
+  return {
+    pressed, refresh, asked: () => asked,
+    answer(choice) {
+      const from = asked.length;
+      void (async () => {
+        while (asked.length === from) { await new Promise(resolve => setTimeout(resolve, 200)); await refresh(); }
+        await new Promise(resolve => setTimeout(resolve, 700));
+        try { execFileSync("/usr/sbin/screencapture", ["-x", join(shots, `question-${from + 1}.png`)], { timeout: 10_000, stdio: "ignore" }); } catch { /* not allowed to look */ }
+        try {
+          execFileSync("/usr/bin/osascript", ["-e", `tell application "System Events" to tell process "Zeros Dev" to click button "${choice}" of sheet 1 of window 1`], { timeout: 10_000, stdio: "ignore" });
+          pressed.push(`${choice}: pressed by the test`);
+        } catch {
+          pressed.push(`${choice}: pressed by the person`);
+          step(`PRESS ${choice} in the question on screen now`);
+        }
+      })().catch(() => {});
+    },
+  };
+}
+
+it.runIf(!ownMac && !!bundle && liveShared)("owns a computer two people share, in the signed-in installed app", () => installedApp(async fixture => {
+  const { app } = fixture, folder = process.env.ZEROS_TEST_HANDOVER!, nothingLanded = await watched(fixture);
+  const questions = macQuestions(app, folder);
+  step("ready for the shared computer");
+  const { planted, ...result } = await ownerJourney({ events: app.events, invoke: app.invoke }, { handover: folder, waitMs: 60 * 60_000, questions, say: step });
+  console.log(`[live-shared] ${JSON.stringify({ ...result, pressed: questions.pressed })}`);
+  await app.quit();
+  if (planted) nothingLanded([planted]);
+  expect(result).toMatchObject({ ok: true, step: "done" });
+  step("PASS");
+}), 120 * 60_000);

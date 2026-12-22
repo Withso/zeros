@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, vi } from "vitest";
@@ -129,3 +129,30 @@ itDirectHost.each([false, true])("opens the account shell only with both approva
   }
   expect(isolated).not.toHaveBeenCalled();
 }, 60_000);
+
+itDirectHost.each(["close", "withdraw", "ignored hangup"])("ends an account terminal and its ordinary jobs on %s", async action => {
+  const terminals = new HostTerminals();
+  const host = await peopleOnOneHost(["arun"], clean => cleanups.push(clean), false, {
+    createPort: (repos, emit) => new RealHostEnginePort(repos, emit, Date.now, null, terminals),
+  });
+  const id = await host.workspace("arun"), controller = host.principals.arun.controllerId;
+  host.plane.publish({ members: [host.member("arun", { fullTerminal: true })] });
+  await host.heard();
+  host.services.admin.setFullTerminal(controller, true);
+  const shell = join(host.parent, "login-shell");
+  writeFileSync(shell, "#!/bin/sh\nexec /bin/bash --noprofile --norc -i\n", { mode: 0o700 });
+  vi.stubEnv("HOME", host.parent);
+  vi.stubEnv("SHELL", shell);
+  cleanups.push(() => vi.unstubAllEnvs());
+  const { terminalId } = await host.must<{ terminalId: string }>(host.operate("arun", "PTY_CREATE", id, { cols: 80, rows: 24 }));
+  const data = action === "ignored hangup" ? `trap '' HUP; touch "$HOME/started"; exec sleep 10\r`
+    : `(trap 'touch "$HOME/hung-up"; exit' HUP; touch "$HOME/started"; sleep 8) &\r`;
+  await host.must(host.operate("arun", "PTY_WRITE", id, { terminalId, data }));
+  const marker = (name: string) => vi.waitFor(() => expect(existsSync(join(host.parent, name)), name).toBe(true), { timeout: 5000 });
+  await marker("started");
+  if (action !== "withdraw") await host.must(host.operate("arun", "PTY_KILL", id, { terminalId }));
+  else host.services.admin.setFullTerminal(controller, false);
+  expect((await host.read("arun", "PTY_LIST", id, { terminalId })).ok).toBe(false);
+  if (action !== "ignored hangup") await marker("hung-up");
+  await vi.waitFor(() => expect(terminals.activeForUpdate).toBe(false), { timeout: 5000 });
+}, 30_000);

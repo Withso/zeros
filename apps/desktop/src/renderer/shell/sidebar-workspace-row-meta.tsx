@@ -326,15 +326,16 @@ export function SidebarWorkspaceRowMeta({
   status: SidebarRowStatus | null;
   cloud: boolean;
   cloudStatus: string | null;
-  updatedAt: number;
+  /** Null: a computer that doesn't say when. */
+  updatedAt: number | null;
   /** The sidebar is shown: only then does the time age on the display clock. */
   active?: boolean;
 }) {
   const [ref, width] = useWidth<HTMLSpanElement>();
   const groups = prMarkGroups(pulls);
   const offline = machine?.connected === false;
-  const age = useSidebarRowAge(updatedAt, active && !offline);
-  const time = offline ? "Offline" : age;
+  const age = useSidebarRowAge(updatedAt ?? 0, active && !offline && updatedAt !== null);
+  const time = offline ? "Offline" : updatedAt === null ? "" : age;
   const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);
@@ -346,7 +347,7 @@ export function SidebarWorkspaceRowMeta({
           ? <Server strokeWidth={1.5} className="size-3 shrink-0" aria-hidden />
           : <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />}
       </span>
-      {machine && <><span className="truncate">{machine.name}</span><span aria-hidden>·</span></>}
+      {machine && <><span className="truncate">{machine.name}</span>{(time || (status && !offline)) && <span aria-hidden>·</span>}</>}
       {status && !offline
         ? <span className={cn("shrink-0 whitespace-nowrap", STATUS_TONE_CLS[status.tone])} data-sidebar-status-word>{status.label}</span>
         : <span className="shrink-0 tabular-nums" data-sidebar-row-time>{time}</span>}

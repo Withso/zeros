@@ -367,6 +367,12 @@ export function composeHostServices(
       },
     } : {}),
   });
+  if (directory) bindings.onChange = workspaceId => {
+    try {
+      const binding = bindings.get(workspaceId);
+      transport.workspaceChanged(workspaceId, binding && bindings.creator(binding));
+    } catch { /* A failed notification cannot undo a committed workspace change. */ }
+  };
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
   // Deferred, so every device a new directory changes is told before any of their turns ends.
   controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
@@ -376,7 +382,7 @@ export function composeHostServices(
     bindings, identity: { hostId: options.hostId, profileId: options.profileId }, port,
     inUse: native => adapter.hasTurnIn(native) || port.terminalsIn(native),
   }) : null;
-  const enrollment = new HostEnrollments(db, now);
+  const enrollment = new HostEnrollments(db, now, directory);
   enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
     adapter, transport, controllers, repositories, port, pairings,

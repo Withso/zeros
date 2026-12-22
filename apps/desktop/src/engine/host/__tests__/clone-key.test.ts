@@ -7,6 +7,7 @@ import { holdLoopbackSshd, loopbackSshdAvailability, startLoopbackSshd } from ".
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
 import { HostAdminChannel } from "../admin-channel";
 import { runHostCli } from "../cli";
+import { cloneSshEnvironment } from "../clone-key";
 import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
 import { git, peopleOnOneHost } from "./people-fixtures";
@@ -33,6 +34,23 @@ async function world(personal: boolean) {
   };
   return { ...w, cli, root };
 }
+
+it("gives Windows OpenSSH ProgramData without replacing the clone's isolated Git home", () => {
+  const { platform } = process;
+  vi.stubEnv("SystemRoot", "C:\\Windows");
+  vi.stubEnv("ProgramData", "D:\\System Data");
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const env = cloneSshEnvironment("C:\\Keys\\client");
+    expect(env).toMatchObject({ ProgramData: "D:\\System Data", GIT_CONFIG_GLOBAL: "NUL" });
+    expect(env.GIT_SSH_COMMAND).toContain("C:/Windows/System32/OpenSSH/ssh.exe");
+    expect(env.GIT_SSH_COMMAND).toContain("StrictHostKeyChecking=yes");
+    expect(env).not.toHaveProperty("USERPROFILE");
+    expect(env).not.toHaveProperty("HOME");
+    Object.defineProperty(process, "platform", { value: "linux" });
+    expect(cloneSshEnvironment("/keys/client")).not.toHaveProperty("ProgramData");
+  } finally { Object.defineProperty(process, "platform", { value: platform }); }
+});
 
 itDirectHost("keeps the key off organization machines and outside the operation registry", async () => {
   const w = await world(false);

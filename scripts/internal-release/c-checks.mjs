@@ -4,7 +4,7 @@ export const phases = [
   "terminal", "setup", "run", "accessLost", "hostKilled", "noSurvivors", "restart",
 ];
 
-const steps = new Set([...phases, "runner", "cleanup", "enroll", "resume", "reconnect", "access", "worktree", "open-chat",
+const steps = new Set([...phases, "runner", "cleanup", "enroll", "resume", "reconnect", "access", "worktree", "open-chat", "terminal-job", "terminal-close",
   "ssh-keygen", "ssh-key-acl", "ssh-config", "ssh-listen", "ssh-select", "ssh-grant", "ssh-session", "ssh-unknown", "ssh-clone", "ssh-clear"]);
 const commands = new Set(["resolve-conflict", "create-branch", "rename-branch", "switch-branch", "unexpected"]);
 const tools = new Set(["entered", "not-found", "refused", "shell-error", "exit", "empty", "other", "no-result"]);

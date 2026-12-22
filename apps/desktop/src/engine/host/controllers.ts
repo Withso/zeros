@@ -81,7 +81,7 @@ export interface DeviceRegistration extends DeviceApproval {
 export type WorkspaceScope = "repository" | "created";
 export type DeviceConsent = "full-terminal" | "untracked-files";
 /** `prepared`: the repositories it may use only because it brought them. */
-export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; allPersonalProjects?: RemoteGrant["repositories"][string] };
+export type ListedController = RemoteGrant & { wanted?: DeviceConsent; ownWorkspaces?: true; prepared?: string[]; fullTerminal?: true; untrackedFiles?: true; deviceName?: string; organizationProjects?: true; allPersonalProjects?: RemoteGrant["repositories"][string] };
 
 export interface IssuedController {
   controllerId: string;
@@ -265,6 +265,8 @@ export class HostControllers implements ControllerAuthority {
    */
   allowPreparation(controllerId: string, input: RemotePreparation): RemoteGrant {
     const current = this.changeable(controllerId);
+    if (!current.preparation && !Object.keys(current.repositories).length)
+      throw new HostControllerError("This device follows its organization's projects, and nothing is cloned on an organization's computer.");
     const preparation = this.checkedPreparation(input);
     if (current.preparation && sameTerms(current.preparation, preparation)) return this.record(controllerId)!;
     this.changePreparation(current, preparation);
@@ -416,9 +418,12 @@ export class HostControllers implements ControllerAuthority {
 
   activeControllerIds(): string[] {
     const now = this.now();
-    return this.list()
-      .filter(grant => grant.revokedAt === undefined && remoteGrantStanding(grant, principalOf(grant), now).ok)
-      .map(grant => grant.controllerId);
+    const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? AND revoked_at IS NULL ORDER BY issued_at, controller_id")
+      .all(this.identity.hostId, this.identity.profileId) as Row[];
+    return rows.flatMap(row => {
+      const grant = this.fromRow(row, false);
+      return grant && remoteGrantStanding(grant, principalOf(grant), now).ok ? [grant.controllerId] : [];
+    });
   }
 
   authenticate(controllerId: string, secret: string): RemoteGrant | undefined {
@@ -516,6 +521,7 @@ export class HostControllers implements ControllerAuthority {
         if (derived === "list") Object.assign(parsed.data, { allPersonalProjects: extra.capabilities });
       }
     }
+    if (organization) return derived === "list" && row.revoked_at === null ? { ...parsed.data, organizationProjects: true } : parsed.data;
     // Retiring a repository is final and ends everyone's access. The stored grant keeps naming it, under the same
     // epoch, and stands even when it names nothing else.
     return derived ? { ...parsed.data, repositories: Object.fromEntries(Object.entries(parsed.data.repositories).filter(([id]) => !this.retired(id))) } : parsed.data;

@@ -90,24 +90,29 @@ export class HostDirectory implements HostAccessDirectory {
     return this.held ? { kind: this.held.machine.kind, id: this.held.machine.ownerId } : null;
   }
 
+  get expired(): boolean {
+    return !!this.held && !this.age.within(this.held.maxAgeMs);
+  }
+
   /** `directory-required` and `directory-expired` are everyone's: nobody lost access, the host just can't tell who has it. */
   refusal(controllerId: string): RemoteAuthorityRefusal | null {
     if (!this.held) return "directory-required";
-    if (!this.age.within(this.held.maxAgeMs)) return "directory-expired";
+    if (this.expired) return "directory-expired";
     if (this.person(controllerId)) return null;
     // An app deletes what it saved at `not-a-member`, so only a device that was listed and no longer is hears it.
     return this.listed.has(this.deps.devices.deviceKey(controllerId) ?? "") ? "not-a-member" : "device-not-listed";
   }
 
   acceptsOrganization(machineId: string): boolean {
-    return this.held?.machine.kind === "organization" && this.machineId === machineId && this.age.within(this.held.maxAgeMs);
+    return this.held?.machine.kind === "organization" && this.machineId === machineId && !this.expired;
   }
 
   organizationProjects(controllerId: string) {
     if (this.held?.machine.kind !== "organization" || this.refusal(controllerId)) return {};
-    return Object.fromEntries([...this.store.placed().keys()].flatMap(id => {
-      const member = this.member(controllerId, id);
-      return member ? [[id, [...member.capabilities]]] : [];
+    const allowed = new Map(this.person(controllerId)!.projects.map(row => [row.projectId, row.capabilities]));
+    return Object.fromEntries([...this.store.placed(true)].flatMap(([id, project]) => {
+      const capabilities = allowed.get(project);
+      return capabilities ? [[id, [...capabilities]]] : [];
     }));
   }
 
