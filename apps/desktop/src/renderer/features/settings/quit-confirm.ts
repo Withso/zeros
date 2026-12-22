@@ -25,7 +25,10 @@ export function startQuitConfirmReporter(): () => void {
   };
 }
 
+export type EngineChoice = "ask" | "keep" | "stop";
+
 interface QuitConfirmSnapshot {
+  engine?: EngineChoice;
   enabled: boolean | null;
   saving: boolean;
 }
@@ -41,18 +44,22 @@ function publish(next: QuitConfirmSnapshot): void {
 }
 
 export function loadQuitConfirmPreference(): Promise<void> {
-  const atRevision = revision;
-  return nativeInvoke<{ enabled: boolean }>("quit_confirm_get").then(({ enabled }) => {
-    if (revision === atRevision) publish({ enabled, saving: false });
+  if (snapshot.saving) return Promise.resolve();
+  const atRevision = ++revision;
+  return nativeInvoke<{ enabled: boolean; engine?: EngineChoice }>("quit_confirm_get").then(({ enabled, engine }) => {
+    if (revision === atRevision) publish({ enabled, engine, saving: false });
   });
 }
 
-export async function setQuitConfirmEnabled(enabled: boolean): Promise<void> {
+export const setQuitConfirmEnabled = (enabled: boolean) => save({ enabled });
+export const setEngineAfterQuit = (engine: EngineChoice) => save({ engine });
+
+async function save(change: { enabled: boolean } | { engine: EngineChoice }): Promise<void> {
   const atRevision = ++revision;
   publish({ ...snapshot, saving: true });
   try {
-    const result = await nativeInvoke<{ enabled: boolean }>("quit_confirm_set", { enabled });
-    if (revision === atRevision) publish({ enabled: result.enabled, saving: false });
+    const result = await nativeInvoke<{ enabled: boolean; engine?: EngineChoice }>("quit_confirm_set", change);
+    if (revision === atRevision) publish({ ...result, saving: false });
   } catch (error) {
     if (revision === atRevision) publish({ ...snapshot, saving: false });
     throw error;

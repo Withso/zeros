@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
 import { HostDirectory } from "../../../src/engine/host/host-directory";
 import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
@@ -16,6 +17,7 @@ import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
+import { RemoteNotices, type RemoteNotice } from "../notices";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import type { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
@@ -49,7 +51,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
   const identity = enrolled ? { ...A, account: uuid(34) } : A;
-  let register: ((controllerKey: string, caps: typeof permissions) => Promise<void>) | undefined;
+  let register: ((controllerKey: string | null, caps: typeof permissions) => Promise<void>) | undefined;
   const h = await startHarness(dir, { device: {}, sharedTurns: !!options.shared,
     directory: !enrolled ? undefined : async deps => {
       const repo = tempDir();
@@ -59,7 +61,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
       const plane = await enroll(deps.db, { ...deps.identity, hostKey: deps.signer.publicKey }, []);
       const directory = HostDirectory.open(deps)!;
       register = async (controllerKey, caps) => {
-        plane.publish({ members: [{
+        plane.publish({ members: controllerKey === null ? [] : [{
           accountId: identity.account, name: "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
           projects: [{ projectId: plane.facts.projects[0]!.projectId, revision: plane.facts.revision, capabilities: caps, otherWorkspaces: true, workspaceLimit: null }],
           devices: [controllerKey],
@@ -93,8 +95,12 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   const paired = await pairWithHarness(h, c, { web: options.shared ? permissions : FULL }, options.expiresIn === undefined ? undefined : h.clock.now + options.expiresIn);
   const update = async (caps: typeof permissions) => register?.(paired.controllerKey, caps);
   await update(permissions);
-  const emitted: RemoteHostsEvent[] = [];
+  const emitted: RemoteHostsEvent[] = [], alerts: RemoteNotice[] = [], open = new Set<string>();
   const service = new RemoteHostsService({
+    notices: new RemoteNotices({
+      show: notice => { alerts.push(notice); open.add(notice.chatId); },
+      close: prefix => { for (const id of open) if (id.startsWith(prefix)) open.delete(id); },
+    }, () => h.clock.now),
     controller: account => (account === identity.account ? c.controller : null),
     authorizer: { entitled: () => true },
     identity: () => identity,
@@ -104,7 +110,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
   expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   const delivered = () => emitted.filter((event): event is Delivered => event.kind === "event" || event.kind === "sync");
-  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, update };
+  return { h, c, service, emitted, delivered, sent, hold, gate, carrier, alerts, open, update, leave: async () => { await register!(null, permissions); for (const id of h.controllers.activeControllerIds()) h.controllers.accessChanged(id); } };
 }
 
 async function startTurn(service: RemoteHostsService) {
@@ -115,6 +121,38 @@ async function startTurn(service: RemoteHostsService) {
   const started = await service.operate(OWNER, HOST, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" });
   return { workspaceId, chatId, turnId: (started.result as { turnId: string }).turnId };
 }
+
+describe("alerts for work on another computer", () => {
+  it.each(["enrolled", "unenrolled"] as const)("come from what the host sends, close once answered, and name nothing from the chat (%s)", async shared => {
+    const { service, h, alerts, open, delivered } = await connected({ shared });
+    const { workspaceId, chatId, turnId } = await startTurn(service);
+    await until(() => h.port.turns.has(turnId), "the provider start");
+    h.port.permission(turnId);
+    await until(() => alerts.length === 1, "the alert");
+    const asked = delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[0]!;
+    expect(alerts).toEqual([{ chatId: `remote:${HOST}:${workspaceId}:${chatId}`, workspaceName: "Untitled", kind: "approval", about: asked.requestId }]);
+    const { requestId, resolverEpoch } = asked;
+    expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" })).toMatchObject({ ok: true });
+    expect(open.size).toBe(0);
+    h.port.text(turnId, "planted text");
+    h.port.finish(turnId, "end_turn");
+    await until(() => alerts.length === 2, "the end");
+    expect(alerts[1]).toMatchObject({ kind: "finished", about: turnId });
+    expect(JSON.stringify(alerts)).not.toMatch(/planted|fix it/);
+  });
+
+  it("close when the person is taken off the computer, and none follows", async () => {
+    const { service, h, alerts, open, leave } = await connected({ shared: "enrolled" });
+    const { turnId } = await startTurn(service);
+    await until(() => h.port.turns.has(turnId), "the provider start");
+    h.port.permission(turnId);
+    await until(() => open.size === 1, "the alert");
+    await leave();
+    await until(() => open.size === 0, "the alert to close");
+    await settle(50);
+    expect(alerts).toHaveLength(1);
+  });
+});
 
 describe("the window's stream of a host's content", () => {
   it.each(["enrolled", "unenrolled"] as const)("applies every shared stream frame and reconnects with a permission open (%s)", async shared => {
@@ -132,7 +170,7 @@ describe("the window's stream of a host's content", () => {
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
       list: async () => service.hosts(OWNER), connect: unused, operate: unused, answer: unused, pending: unused,
-      read: (...args) => service.read(OWNER, ...args), resync: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
     let snapshots = 0;
@@ -208,8 +246,8 @@ describe("the window's stream of a host's content", () => {
     const resync = vi.fn(async () => ({ ok: true }));
     const unused = async () => { throw new Error("The window sent this by itself."); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, read: unused, operate: unused, answer: unused, pending: unused,
-      resync, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      list: async () => service.hosts(OWNER), connect: unused, open: unused, operations: unused, read: unused, operate: unused, answer: unused, pending: unused,
+      resync, prompts: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     const show = () => { for (const event of emitted.splice(0)) view.apply(event as RemoteHostsMessage); };
     show();

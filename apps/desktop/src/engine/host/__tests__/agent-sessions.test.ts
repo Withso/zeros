@@ -248,7 +248,9 @@ describe("host agent sessions", () => {
       // Only Ask and Read-Only; each turn then names that mode's host profile (host-codex-sandbox: live switch).
       | "setMode"
       // A model and the provider's model list: neither reaches the sandbox, the profile or network.
-      | "setModel" | "currentAgentInitialize";
+      | "setModel" | "currentAgentInitialize"
+      // Compact uses the open thread. Stop terminates an existing process. Output reads its cached tail.
+      | "compactContext" | "stopBackgroundTask" | "readBackgroundTaskOutput";
     const decided: [Exclude<keyof HostSessionGateway, Decided>] extends [never] ? true : false = true;
     expect(decided).toBe(true);
     expect(codexHostProfile("ask")).toBe(CODEX_HOST_PROFILES.ask);
@@ -1624,5 +1626,113 @@ describe("host session modes and models", () => {
       { id: "claude-haiku", name: "claude-haiku" },
     ]);
     expect(await h.sessions.models("opencode")).toBeNull();
+  });
+});
+
+describe("commands on an observed provider session", () => {
+  it("does not extend the idle deadline on an unauthorized compact request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const h = harness();
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    await vi.advanceTimersByTimeAsync(HOST_IDLE_SESSION_MS - 1000);
+    await expect(h.sessions.command("ws-1", "claude", "other",
+      { operation: "AGENT_COMPACT", params: { chatId: "chat-1", turnId } }, () => true)).resolves.toBeNull();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.gateway.calls).toContain("end:" + sessionId);
+    await h.sessions.stop();
+  });
+
+  it("only starts compact for the last turn's sender, once, without launching or racing a turn", async () => {
+    const h = harness();
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    const params = { chatId: "chat-1", turnId };
+    const compact = (controllerId = "mine", id = turnId) => h.sessions.command(
+      "ws-1", "claude", controllerId, { operation: "AGENT_COMPACT", params: { ...params, turnId: id } }, () => true);
+    let release!: () => void;
+    const compactContext = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+    Object.assign(h.gateway, { compactContext });
+    await expect(compact()).resolves.toBeNull();
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    await expect(compact("other")).resolves.toBeNull();
+    await expect(compact("mine", randomUUID())).resolves.toBeNull();
+    const first = compact();
+    expect(h.start().started).toBe(false);
+    await expect(compact()).resolves.toBeNull();
+    release();
+    await expect(first).resolves.toEqual({ ...params, started: true });
+    await expect(compact()).resolves.toBeNull();
+    expect(compactContext).toHaveBeenCalledExactlyOnceWith("claude", sessionId);
+    await h.sessions.stop();
+  });
+
+  it("keeps tasks with their turn through reuse, drops late output and never adopts a replacement", async () => {
+    const h = harness();
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    const params = { chatId: "chat-1", turnId, taskId: "job" };
+    const tasks = (startedAt: number) => h.gateway.update(sessionId, { sessionUpdate: "background_tasks_update",
+      tasks: startedAt ? [{ taskId: "job", name: "build", startedAt, updatedAt: startedAt }] : [], waiting: false });
+    const output = (id = "mine", change = {}) => h.sessions.command("ws-1", "claude", id,
+      { operation: "AGENT_BACKGROUND_TASK_OUTPUT", params: { ...params, ...change } }, () => true);
+    const stop = () => h.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_STOP_BACKGROUND_TASK", params }, () => true);
+    const reply = { taskId: "job", output: "x".repeat(12000) + " token=private-value", totalBytes: 12020, truncated: false };
+    const readBackgroundTaskOutput = vi.fn(async () => reply);
+    const stopBackgroundTask = vi.fn(async () => {});
+    Object.assign(h.gateway, { readBackgroundTaskOutput, stopBackgroundTask });
+    await expect(output()).resolves.toBeNull();
+    tasks(1);
+    await expect(output("other")).resolves.toBeNull();
+    await expect(output("mine", { chatId: "chat-2" })).resolves.toBeNull();
+    await expect(output("mine", { taskId: "missing" })).resolves.toBeNull();
+    expect(readBackgroundTaskOutput).not.toHaveBeenCalled();
+    const result = await output();
+    expect(result).toMatchObject({ ...params, truncated: true, output: expect.stringMatching(/token=\[redacted\]$/) });
+    expect(JSON.stringify(result).length).toBeLessThan(9000);
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    const next = h.start({ controllerId: "other" });
+    await vi.waitFor(() => expect(h.gateway.calls.filter(call => call.startsWith("prompt:"))).toHaveLength(2));
+    h.gateway.update(sessionId, { sessionUpdate: "background_tasks_update", waiting: false,
+      tasks: ["job", "late"].map(taskId => ({ taskId, name: "build", startedAt: 1, updatedAt: 2 })) });
+    await expect(output("other", { turnId: next.turnId, taskId: "late" })).resolves.toBeNull();
+    await expect(output("other", { turnId: next.turnId })).resolves.toBeNull();
+    const pending = output();
+    tasks(2);
+    await expect(pending).resolves.toBeNull();
+    expect(readBackgroundTaskOutput).toHaveBeenCalledTimes(2);
+    await expect(stop()).resolves.toBeNull();
+    tasks(0);
+    await expect(stop()).resolves.toBeNull();
+    expect(stopBackgroundTask).not.toHaveBeenCalled();
+    await h.sessions.stop();
+  });
+
+  it("stops only the observed task once, checks the tripwire and loses access with the original sender", async () => {
+    const tripwire = { refresh() {}, zero() {}, scan: () => "login", matched: vi.fn(), stream: vi.fn() };
+    const h = harness({ tripwire });
+    const { turnId } = h.start({ controllerId: "mine" });
+    const sessionId = await h.session();
+    const stopBackgroundTask = vi.fn(async () => {});
+    Object.assign(h.gateway, { stopBackgroundTask, readBackgroundTaskOutput: async () =>
+      ({ taskId: "one", output: "hidden", totalBytes: 6, truncated: false }) });
+    h.gateway.update(sessionId, { sessionUpdate: "background_tasks_update", waiting: false,
+      tasks: ["one", "two"].map(taskId => ({ taskId, name: "job", startedAt: 1, updatedAt: 2 })) });
+    const params = { chatId: "chat-1", turnId, taskId: "one" };
+    const stop = (taskId: string, id = "mine") => h.sessions.command("ws-1", "claude", id,
+      { operation: "AGENT_STOP_BACKGROUND_TASK", params: { ...params, taskId } }, () => true);
+    expect(await h.sessions.command("ws-1", "claude", "mine", { operation: "AGENT_BACKGROUND_TASK_OUTPUT", params }, () => true)).toBeNull();
+    expect(tripwire.matched).toHaveBeenCalledWith("login", turnId);
+    expect(await stop("one", "other")).toBeNull();
+    expect(await Promise.all([stop("one"), stop("one")])).toEqual([{ ...params, stopped: true }, null]);
+    h.revoke();
+    expect(await stop("two")).toBeNull();
+    expect(stopBackgroundTask).toHaveBeenCalledExactlyOnceWith("claude", sessionId, "one");
+    await h.sessions.stop();
   });
 });

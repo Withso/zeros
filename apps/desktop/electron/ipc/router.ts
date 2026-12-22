@@ -211,6 +211,8 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_connect: notImpl("remote_hosts_connect", 1),
   remote_hosts_operate: notImpl("remote_hosts_operate", 1),
   remote_hosts_read: notImpl("remote_hosts_read", 1),
+  remote_hosts_open_workspace: notImpl("remote_hosts_open_workspace", 1),
+  remote_hosts_prompts: notImpl("remote_hosts_prompts", 1),
   remote_hosts_answer: notImpl("remote_hosts_answer", 1),
   remote_hosts_pending: notImpl("remote_hosts_pending", 1),
   remote_hosts_ssh_identity: notImpl("remote_hosts_ssh_identity", 1),

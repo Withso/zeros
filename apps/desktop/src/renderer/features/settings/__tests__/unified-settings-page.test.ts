@@ -10,6 +10,8 @@ const state = vi.hoisted(() => ({
   githubLevels: null as null | { solo: boolean },
   cloudProjects: undefined as CloudProjects | undefined,
   unified: true,
+  machines: false,
+  paired: true,
   sharedDesktopApp: true,
   cloudRead: "ready",
   organization: null as OrganizationSummary | null,
@@ -71,7 +73,14 @@ vi.mock("../experimental-features", async (original) => ({
 }));
 vi.mock("../internal-features", async (original) => ({
   ...(await original<typeof import("../internal-features")>()),
-  useIsInternalUser: () => false,
+  useIsInternalUser: () => state.machines,
+  useInternalFeatureActive: (feature: string) => feature === "remoteWorkspaces" && state.machines,
+}));
+vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
+  useRemoteMachines: () => !state.machines || !state.paired ? [] : [
+    { name: "studio-linux", hostId: "a", pairing: "first", connected: true },
+    { name: "build-pc", hostId: "b", pairing: "second", connected: false },
+  ],
 }));
 vi.mock("../../team/organization-switcher", () => ({ OrganizationSwitcher: () => null }));
 vi.mock("../../team/join-team-dialog", () => ({ JoinTeamDialog: () => null }));
@@ -206,6 +215,8 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   state.unified = true;
+  state.machines = false;
+  state.paired = true;
   state.organization = null;
   state.saved.clear();
   state.writes = [];
@@ -223,6 +234,28 @@ afterEach(() => {
 });
 
 describe("unified Settings rail", () => {
+  it("keeps the rail unchanged with no paired machine", () => {
+    state.machines = true;
+    state.paired = false;
+    render();
+    expect(container.querySelector('nav[aria-label="Settings sections"]')?.textContent).not.toContain("Machines");
+  });
+
+  it("shows current machine states under the Remote gate and drops the page when disabled", () => {
+    state.machines = true;
+    render();
+    const tab = [...container.querySelectorAll<HTMLButtonElement>('nav [role="tab"]')].find(el => el.textContent === "Machines");
+    expect(tab).toBeDefined();
+    act(() => tab!.click());
+    expect(heading()).toBe("Machines");
+    expect(container.textContent).toContain("studio-linuxOnline");
+    expect(container.textContent).toContain("build-pcOffline");
+    state.machines = false;
+    render();
+    expect(heading()).not.toBe("Machines");
+    expect(container.textContent).not.toContain("studio-linux");
+  });
+
   it("returns Back to the page that opened Settings", () => {
     render();
     const back = [...container.querySelectorAll<HTMLButtonElement>("button")]

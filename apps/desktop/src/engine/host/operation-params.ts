@@ -1,8 +1,9 @@
+import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { z } from "zod";
 import { RemoteResumeQueueParamsSchema, RemoteUnqueueParamsSchema, RemoteWorkspaceReassignParamsSchema, RemoteWorkspaceShareParamsSchema } from "@zeros/protocol/remote-authority";
-import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareParamsSchema } from "@zeros/protocol/remote-repositories";
+import { RepositoryCancelPrepareParamsSchema, RepositoryPrepareV2ParamsSchema } from "@zeros/protocol/remote-repositories";
 import {
   REMOTE_HISTORY_CHAT_LIMIT, RemoteAgentSignInCancelParamsSchema, RemoteAgentSignInLinkParamsSchema, RemoteAgentSignInReadParamsSchema,
   RemoteAgentsListParamsSchema, RemoteMessageSearchParamsSchema, RemoteTranscriptTextSchema, type RemoteAgentLinkProvider, type RemoteAgentProvider,
@@ -65,9 +66,27 @@ const promptParams = z.strictObject({
 });
 const EmptyParams = z.object({}).strict();
 
+const turn = z.strictObject({ chatId: uuid, turnId: uuid });
+const task = turn.extend({ taskId: z.string().min(1).max(256).regex(/^[!-~]+$/) });
+export const sessionResponses = {
+  AGENT_COMPACT: turn.extend({ started: z.literal(true) }),
+  AGENT_STOP_BACKGROUND_TASK: task.extend({ stopped: z.literal(true) }),
+  AGENT_BACKGROUND_TASK_OUTPUT: task.extend({ output: text(8192), totalBytes: z.int().nonnegative(), truncated: z.boolean() }),
+};
+export type SessionCommand =
+  | { operation: "AGENT_COMPACT"; params: z.infer<typeof turn> }
+  | { operation: "AGENT_STOP_BACKGROUND_TASK" | "AGENT_BACKGROUND_TASK_OUTPUT"; params: z.infer<typeof task> };
+
 export const HOST_OPERATION_PARAMS = {
+  "workspace.rerunSetup": REMOTE_SCRIPT_CHANGES["workspace.rerunSetup"].params,
+  "workspace.startRun": REMOTE_SCRIPT_CHANGES["workspace.startRun"].params,
+  "workspace.stopSetup": REMOTE_SCRIPT_CHANGES["workspace.stopSetup"].params,
+  "workspace.stopRun": REMOTE_SCRIPT_CHANGES["workspace.stopRun"].params,
   ...checkoutWrites,
   ...terminalChanges,
+  "workspace.createFromBranch": z.strictObject({ branch: branchName, expectedTarget: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/) }),
+  "chats.createChild": z.strictObject({ chatId: uuid, parentChatId: uuid, title: text(512).optional() })
+    .refine(input => input.chatId !== input.parentChatId),
   "workspace.share": RemoteWorkspaceShareParamsSchema,
   "workspace.reassign": RemoteWorkspaceReassignParamsSchema,
   "workspace.create": z.object({
@@ -82,7 +101,9 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
   AGENT_STEER: promptParams.extend({ turnId: uuid }),
-  AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
+  AGENT_CANCEL: turn,
+  AGENT_COMPACT: turn,
+  AGENT_STOP_BACKGROUND_TASK: task,
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),
   /** The chat's model from its next turn: one its provider lists on this host, or null for the provider's default. */
@@ -93,7 +114,7 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkParamsSchema,
   AGENT_SIGN_IN_CANCEL: RemoteAgentSignInCancelParamsSchema,
   /** On the host itself, under its own permission: finds or clones the repository a workspace then starts in. */
-  "repository.prepare": RepositoryPrepareParamsSchema,
+  "repository.prepare": RepositoryPrepareV2ParamsSchema,
   "repository.cancelPrepare": RepositoryCancelPrepareParamsSchema,
 } as const;
 
@@ -101,8 +122,14 @@ export const TRANSCRIPT_WINDOW_LIMIT = 200;
 
 const historyChatIds = z.array(uuid).max(REMOTE_HISTORY_CHAT_LIMIT).refine(ids => new Set(ids).size === ids.length);
 export const HOST_READ_PARAMS = {
+  "workspace.setupInfo": REMOTE_SCRIPT_READS["workspace.setupInfo"].params,
+  "workspace.runInfo": REMOTE_SCRIPT_READS["workspace.runInfo"].params,
+  "workspace.runLog": REMOTE_SCRIPT_READS["workspace.runLog"].params,
+  "mcp.resolveComposed": REMOTE_SCRIPT_READS["mcp.resolveComposed"].params,
+  "mcp.gateway.status": REMOTE_SCRIPT_READS["mcp.gateway.status"].params,
   ...checkoutReads,
   PTY_LIST: terminalQuery,
+  AGENT_BACKGROUND_TASK_OUTPUT: task,
   "workspace.get": z.strictObject({
     promptTarget: z.strictObject({ chatId: uuid, bindingGeneration: z.int().positive().optional() }).optional(),
     historyTarget: z.strictObject({ bindingGeneration: z.int().positive(), chatIds: historyChatIds }).optional(),

@@ -1,4 +1,5 @@
 import { isAttentionUpdate } from "@zeros/protocol/agent-events";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
   type AgentNotificationKind, type NotifyUserChat } from "../../../shared/notify-user";
 import { chatInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
@@ -94,6 +95,7 @@ async function documentFor(workspaceId: string) {
 /** A clicked notification opens its chat through the app's own link route,
  * with that route's access checks and organization switch. */
 export async function openNotifiedChat(target: NotifyUserChat, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
+  if (isRemoteDestinationValue(target.chatId)) { open({ kind: "remote", destination: target.chatId }); return; }
   const scheme = await resolveLocalLinkScheme();
   if (!target.workspaceId) {
     open({ scheme, kind: "chat", id: target.chatId, source: "notification" });
@@ -142,6 +144,8 @@ export function backgroundChatToast<T extends BackgroundChatToast>(chatId: strin
 }
 
 function notifyAgent(chatId: string, cwd: string | null | undefined, kind: AgentNotificationKind): void {
+  // Main alerts for these itself, from what the other computer sends it.
+  if (isRemoteDestinationValue(chatId) || isRemoteDestinationValue(cwd)) return;
   const previous = alertedTurns.get(chatId);
   if (previous?.pending) {
     // State can advance while main is checking focus or macOS permission.

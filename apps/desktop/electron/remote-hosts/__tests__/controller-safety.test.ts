@@ -506,7 +506,8 @@ describe("local checks before anything is sent", () => {
       operation: "AGENT_PROMPT", destination: inWorkspace, now: 0, repositoryOf: () => "web",
     })).toBe("capability-not-granted");
     // A provider sign-in, by terminal or by link, and a chat's mode and model take every grant a real agent turn does.
-    for (const operation of ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL"]) {
+    for (const operation of ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+      "AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT"]) {
       for (const missing of ["read", "edit", "terminal", "run-agent"] as const) {
         expect(remoteLocalRefusal({
           grant: { grantEpoch: 1, repositories: { web: (["read", "edit", "terminal", "run-agent"] as const).filter(capability => capability !== missing) } },

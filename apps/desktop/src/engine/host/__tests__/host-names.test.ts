@@ -60,6 +60,37 @@ describe("names other people's work left in the shared repository", () => {
     expect((await w.names("priya", w.hers)).branches).toEqual({ names: ["main", w.own(w.hers)].sort(), truncated: false });
   }, 90_000);
 
+  itDirectHost("shows only the published target and cannot open a newer private tip of that name", async () => {
+    const w = await world(), name = "secret-merger";
+    const cwd = w.at;
+    git(cwd, "update-ref", "refs/remotes/origin/" + name, w.head);
+    fs.writeFileSync(path.join(cwd, "unpublished.md"), "private");
+    git(cwd, "add", "unpublished.md");
+    git(cwd, "commit", "-qm", "private");
+    const tip = git(cwd, "rev-parse", "HEAD");
+    git(cwd, "update-ref", "refs/heads/" + name, tip);
+    const refs = await w.must<{ names: string[]; targets: string[] }>(w.read("priya", "git.branches", w.hers, { includeTargets: true }));
+    expect.soft(refs.targets[refs.names.indexOf(name)]).toBe(w.head);
+    const create = (branch: string) => w.operate("priya", "workspace.createFromBranch", null, { branch, expectedTarget: tip });
+    expect(await create(name)).toEqual(await create("missing"));
+  }, 60_000);
+
+  itDirectHost("cannot open a private branch tip remembered from a withdrawn share", async () => {
+    const w = await world();
+    const create = (branch: string) => w.operate("priya", "workspace.createFromBranch", null, { branch, expectedTarget: w.head });
+    await w.share("arun", w.his, "shared", ["priya"]);
+    expect((await w.names("priya", w.hers)).branches.names).toContain("secret-merger");
+    await w.share("arun", w.his, "private");
+    const missing = await create("missing");
+    expect(missing).toMatchObject({ ok: false });
+    const before = git(w.repo, "worktree", "list", "--porcelain");
+    expect(await create("secret-merger")).toEqual(missing);
+    expect(await create("secret-by-agent")).toEqual(missing);
+    expect(git(w.repo, "worktree", "list", "--porcelain")).toBe(before);
+    await w.share("arun", w.his, "shared", ["priya"]);
+    expect(await create("secret-merger")).toMatchObject({ ok: true });
+  }, 60_000);
+
   itDirectHost("can't be opened by guessing, and answer as a branch that does not exist", async () => {
     const w = await world();
     const open = (name: string) => w.operate("priya", "git.checkoutBranch", w.hers, { name, expectedHead: w.head, expectedTarget: w.head });
@@ -116,5 +147,20 @@ describe("a new workspace's base on a computer several people share", () => {
     expect(await files(w, await create(w, "released"))).toEqual(["README.md"]);
     expect(await files(w, await create(w, "main"))).toEqual(["README.md"]);
     expect(await files(w, await create(w))).toEqual(["README.md"]);
+  }, 90_000);
+
+  itDirectHost("is no hidden branch when it is opened as it is, even by someone who knows its commit", async () => {
+    const w = await world();
+    const open = (branch: string, expectedTarget: string) => w.operate("priya", "workspace.createFromBranch", null, { branch, expectedTarget });
+    git(w.at, "switch", "-q", "secret-by-agent");
+    commit(w.at, "private.md");
+    const tip = git(w.at, "rev-parse", "HEAD");
+    git(w.at, "switch", "-q", "secret-merger");
+    expect(await open("secret-by-agent", tip)).toMatchObject({ ok: false, reason: "failed" });
+    expect(await open("secret-merger", w.head)).toMatchObject({ ok: false });
+    git(w.at, "push", "-q", "origin", `${w.head}:refs/heads/secret-by-agent`);
+    expect(await open("secret-by-agent", tip)).toMatchObject({ ok: false });
+    git(w.at, "push", "-q", "origin", "secret-by-agent");
+    expect(await files(w, await open("secret-by-agent", tip))).toEqual(["README.md", "private.md"]);
   }, 90_000);
 });

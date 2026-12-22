@@ -25,6 +25,8 @@
 
 import type { Project } from "./projects-store";
 import { cloudProjectForFolder } from "./cloud-workspace-catalog";
+import { isRemoteDestinationValue } from "./remote-destination";
+import { remoteProjectForFolder } from "./remote-workspace-catalog";
 import { isCloudWorkspace, parseCloudWorkspaceKey, cloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import {
   findAdoptedWorktree,
@@ -308,6 +310,7 @@ export function findProjectForFolder(
 ): Project | null {
   if (!folder) return null;
   if (isCloudWorkspace(folder)) return cloudProjectForFolder(folder);
+  if (isRemoteDestinationValue(folder)) return remoteProjectForFolder(folder);
   // Normalize the /private symlink on BOTH sides, matching
   // findWorkspaceForFolder — Finder/Electron hands us `/private/var/…`
   // while a stored repoRoot may be `/var/…` (or vice versa); a raw string

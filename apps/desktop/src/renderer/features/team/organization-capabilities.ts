@@ -157,7 +157,7 @@ type OrganizationOwned = {
   /** Missing and null are the durable compatibility representation for
    * device-local Personal workspaces, including pre-ownership workspaces. */
   organizationId?: string | null;
-  placement?: WorkspacePlacement;
+  placement?: WorkspacePlacement | "remote";
 };
 
 /** Select rows for the active semantic owner without allocating when every row

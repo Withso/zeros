@@ -10,7 +10,9 @@ import { userNamespaceFilter } from "./linux-userns-filter";
 
 // A new session has no controlling terminal on the host. The inner PTY
 // therefore needs a resize signal when the outer terminal's size changes.
-// This constant helper runs inside the sandbox in isolated Python mode.
+// This constant helper runs inside the sandbox in isolated Python mode, and
+// ends with it. It is forked twice because util-linux script never exits, and
+// keeps a processor busy, while it has a child besides the shell.
 const bootstrap = `
 import os, signal, sys, time
 st = os.stat(".")
@@ -18,14 +20,17 @@ if str(st.st_dev) + ":" + str(st.st_ino) != sys.argv[1]:
     sys.exit(1)
 parent = os.getpid()
 size = os.get_terminal_size(0)
-if os.fork() == 0:
-    while os.getppid() == parent:
+helper = os.fork()
+if helper == 0:
+    if os.fork():
+        os._exit(0)
+    while True:
         time.sleep(0.15)
         changed = os.get_terminal_size(0)
         if changed != size:
             os.kill(parent, signal.SIGWINCH)
             size = changed
-    os._exit(0)
+os.waitpid(helper, 0)
 os.execl("/usr/bin/script", "script", "-qefc", "printf ZEROS_READY; exec /bin/bash --noprofile --norc -i", "/dev/null")
 `;
 

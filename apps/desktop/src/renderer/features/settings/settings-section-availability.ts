@@ -6,6 +6,7 @@ export interface SettingsSectionAvailability {
   computerUseSectionActive: boolean;
   simulatorsActive: boolean;
   internalUser: boolean;
+  remoteWorkspaces?: boolean;
   /** Local Storage describes this Mac: every owner, macOS app only. */
   localStorageSupported: boolean;
   /** `unified-workspaces`: Personal pages under every owner, organization pages in their own group. */
@@ -35,6 +36,7 @@ export const UNIFIED_PERSONAL_SECTIONS = [
   "environment",
   "computer-use",
   "browser-use",
+  "machines",
   "simulators",
   "account",
   "experimental",
@@ -91,6 +93,7 @@ export function isSettingsSectionAvailable(
   id: string,
   context: SettingsSectionAvailability,
 ): boolean {
+  if (id === "machines") return context.internalUser && context.remoteWorkspaces === true;
   if (!context.unified) return legacySectionAvailable(id, context);
   switch (id) {
     case "cloud-computer":

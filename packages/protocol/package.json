@@ -16,6 +16,7 @@
     "./remote-host": "./src/remote-host.ts",
     "./remote-pairing": "./src/remote-pairing.ts",
     "./remote-agents": "./src/remote-agents.ts",
+    "./remote-scripts": "./src/remote-scripts.ts",
     "./remote-repositories": "./src/remote-repositories.ts",
     "./remote-authority": "./src/remote-authority.ts",
     "./remote-directory": "./src/remote-directory.ts",
@@ -123,6 +124,7 @@
     "./cloud-design": "./src/cloud-design.ts",
     "./cloud-design-engine": "./src/cloud-design-engine.ts",
     "./workspace-client": "./src/workspace-client.ts",
+    "./workspace-operations": "./src/workspace-operations.ts",
     "./workspace-tools": "./src/workspace-tools.ts",
     "./workspace-read-tools": "./src/workspace-read-tools.ts"
   },

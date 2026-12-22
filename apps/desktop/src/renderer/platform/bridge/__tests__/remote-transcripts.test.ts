@@ -1,0 +1,370 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
+import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
+import { setRemoteRouter } from "../remote-router";
+import { bridgeMessageWindowOlder, bridgeMessageWindowSnapshot } from "../workspace-bridge";
+import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
+
+const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const WS = "22222222-2222-4222-8222-222222222222";
+const BOOT = "77777777-7777-4777-8777-777777777777";
+const id = (kind: number, n: number) => `${String(kind).repeat(8)}-${String(kind).repeat(4)}-4${String(kind).repeat(3)}-8${String(kind).repeat(3)}-${String(n).padStart(12, "0")}`;
+const CHAT = id(4, 1), TURN = (n: number) => id(5, n), STREAM = (n: number) => id(8, n);
+const target = { hostId: HOST, workspaceId: WS };
+const chatKey = (chatId: string) => remoteScopedId(target, chatId);
+const prefix = remoteTranscriptPrefix(HOST, WS, 3, CHAT);
+const PAGE_BYTES = 256 * 1024;
+
+const view = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
+  hostId: HOST, name: "studio", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected: true, state: null,
+  grant: { repositories: { web: ["read"] } }, pairing: "a".repeat(32), ...change,
+});
+type Entry = { seq: number; turnId: string; recordedAt: number; kind: string; [field: string]: unknown };
+
+let runtime: WorkspaceRuntimeClient | undefined;
+afterEach(() => {
+  setRemoteRouter(null);
+  runtime?.dispose();
+  vi.useRealTimers();
+});
+
+/** A host that records each entry in the step that publishes it, as the real one does, and pages its history the same way. */
+function setup() {
+  const chats = new Map<string, Entry[]>();
+  let stream = 1, sent = 0, hold: Promise<void> | undefined;
+  const entriesOf = (chatId: string) => chats.get(chatId) ?? chats.set(chatId, []).get(chatId)!;
+  const window = ({ chatId, before = Infinity, limit = 200 }: { chatId: string; before?: number; limit?: number }) => {
+    const older = entriesOf(chatId).filter(entry => entry.seq < before);
+    const picked: Entry[] = [];
+    let bytes = 0;
+    for (const entry of older.slice(-limit).reverse()) {
+      bytes += JSON.stringify(entry).length;
+      if (picked.length && bytes > PAGE_BYTES) break;
+      picked.unshift(entry);
+    }
+    return { chatId, entries: picked, hasOlder: older.length > picked.length };
+  };
+  const read = vi.fn(async (_host: string, operation: string, _destination: unknown, params: never) => {
+    expect(operation).toBe("messages.window");
+    const result = structuredClone(window(params));
+    if (hold) await hold;
+    return { ok: true, result };
+  });
+  const scope = {
+    placement: "remote", accountId: "acct_1", owner: "personal", ownerId: "acct_1", projectId: "web", repositoryId: "web", workspaceId: WS, chatId: WS,
+    hostId: HOST, profileId: id(6, 1), deviceId: id(6, 2), grantEpoch: 1, pairingId: "alias", bindingGeneration: 3, accessRevision: "grant-1",
+  };
+  const refused = async () => ({ ok: false, reason: "not-available" });
+  const resync = vi.fn(refused);
+  const commands = {
+    open: async () => ({ ok: true, result: { scope: { ...scope } } }), operations: refused, read, resync, list: async () => ({ enabled: true, hosts: [view()] }), connect: refused,
+    operate: refused, answer: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
+  } as unknown as RemoteHostCommands;
+  const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000_000 });
+  bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+  setRemoteRouter(bridge);
+  const client = runtime = new WorkspaceRuntimeClient({ open: (async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>, workspaces: () => [] });
+
+  const sync = (mode: "resynced" | "replayed" = "resynced") => {
+    stream += 1;
+    sent = 0;
+    bridge.apply({ kind: "sync", hostId: HOST, stream: STREAM(stream), seq: 0, mode, requests: [], snapshot: mode === "replayed" ? null : {
+      order: { bootId: BOOT, sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+    } });
+  };
+  sync();
+  /** Recorded without an event: a prompt, or an entry whose event never arrives. */
+  const record = (turn: number, body: { kind: string; [field: string]: unknown }, chatId = CHAT) => {
+    const entries = entriesOf(chatId);
+    entries.push({ seq: (entries.at(-1)?.seq ?? 0) + 1, turnId: TURN(turn), recordedAt: 1_000 + entries.length, ...body });
+  };
+  const deliver = (event: Record<string, unknown>) => {
+    sent += 1;
+    bridge.apply({ kind: "event", hostId: HOST, stream: STREAM(stream), seq: sent, order: { bootId: BOOT, sequence: sent + 1 },
+      event: { workspaceId: WS, chatId: CHAT, ...event } });
+  };
+  const say = (turn: number, body: { kind: string; [field: string]: unknown }, chatId = CHAT) => {
+    record(turn, body, chatId);
+    deliver({ chatId, turnId: TURN(turn), ...body });
+  };
+  /** What a host with `authority` says of a person's message. It records the prompt in the step that gives it to an agent. */
+  const message = (turn: number | null, value: string, state: "queued" | "running" | "dropped") => {
+    const sender = { accountId: null, controllerId: id(6, 3), operationId: id(7, 1), name: null };
+    if (state === "running") record(turn!, { kind: "user", text: value, sender });
+    deliver({ kind: "message", operationId: sender.operationId, turnId: turn === null ? null : TURN(turn), sender, text: value, state });
+  };
+  const paused = (value: unknown) => deliver({ kind: "queue", paused: value });
+  /** Holds every answer back until the returned function is called; the host has read it already. */
+  const slow = () => {
+    let release!: () => void;
+    hold = new Promise(resolve => { release = resolve; });
+    return () => { hold = undefined; release(); };
+  };
+  const show = async (chatId = CHAT) => (await bridgeMessageWindowSnapshot(client, chatKey(chatId), 200)).messages
+    .map(({ msgId, payload }) => ({ msgId, ...JSON.parse(payload) as { id: string; kind: string; role?: string; text?: string; status?: string; createdAt: number } }));
+  /** What opening the chat for the first time would show. */
+  const afresh = async (chatId = CHAT) => {
+    sync();
+    return show(chatId);
+  };
+  return { bridge, client, read, resync, sync, record, say, message, paused, slow, show, afresh };
+}
+const text = (value: string) => ({ kind: "text", text: value });
+const chunk = (messageId: string, value: string) => ({ kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId, text: value } });
+const tool = (toolCallId: string, status: string) => ({ kind: "update", update: status === "pending"
+  ? { sessionUpdate: "tool_call", toolCallId, title: "Run", kind: "execute", status } : { sessionUpdate: "tool_call_update", toolCallId, status } });
+const prompt = (value: string) => ({ kind: "user", text: value });
+const done = { kind: "done", stopReason: "end_turn" };
+const content = (rows: { id: string; text?: string; status?: string }[]) => rows.map(({ id, text, status }) => ({ id, text, status }));
+
+it("follows a turn of 2,500 entries without reading it again", async () => {
+  const host = setup();
+  host.record(1, prompt("Fix the build"));
+  const opened = await host.show();
+  expect(opened).toMatchObject([{ msgId: `${prefix}1`, role: "user", text: "Fix the build" }]);
+  const reads = host.read.mock.calls.length;
+  expect(reads).toBe(1);
+  for (let n = 1; n <= 2_500; n += 1) {
+    host.say(1, n % 50 === 0 ? tool(`t${n}`, "pending") : n % 50 === 1 && n > 1 ? tool(`t${n - 1}`, "completed") : chunk(`m${Math.floor(n / 50)}`, `${n} `));
+    if (n % 100) continue;
+    // The window asks once a second while the turn runs.
+    const rows = await host.show();
+    expect(rows[0]).toMatchObject({ msgId: `${prefix}1`, role: "user", text: "Fix the build" });
+    expect(rows.some(row => row.text?.includes(`${n - 1} `))).toBe(true);
+  }
+  host.say(1, done);
+  const live = await host.show();
+  // The first reads of the turn found the prompt's id; nothing was asked for after that.
+  expect(host.read).toHaveBeenCalledTimes(reads);
+  expect(content(live)).toEqual(content(await host.afresh()));
+}, 30_000);
+
+it("opens a turn of 2,500 entries at its prompt, and then follows it", async () => {
+  const host = setup();
+  host.record(1, prompt("earlier"));
+  for (let n = 0; n < 300; n += 1) host.record(1, chunk("m", "."));
+  host.record(1, done);
+  host.record(2, prompt("Fix the build"));
+  for (let n = 1; n <= 2_500; n += 1) host.record(2, chunk(`m${Math.floor(n / 50)}`, `${n} `));
+  expect((await host.show())[0]).toMatchObject({ msgId: `${prefix}303`, text: "Fix the build" });
+  const reads = host.read.mock.calls.length;
+  expect(reads).toBeLessThanOrEqual(17);
+  host.say(2, chunk("last", "more"));
+  const rows = await host.show();
+  expect(rows[0]!.msgId).toBe(`${prefix}303`);
+  expect(rows.at(-1)).toMatchObject({ msgId: `${prefix}2804`, text: "more" });
+  expect(host.read).toHaveBeenCalledTimes(reads);
+  expect((await bridgeMessageWindowOlder(host.client, chatKey(CHAT), 1, rows[0]!.msgId)).map(row => row.msgId)).toEqual([`${prefix}1`, `${prefix}2`]);
+});
+
+it("opens at a prompt when no page begins on one, without reading the whole chat", async () => {
+  const host = setup();
+  for (let turn = 1; turn <= 40; turn += 1) {
+    host.record(turn, prompt(`p${turn}`));
+    for (let n = 0; n < 147; n += 1) host.record(turn, chunk(`m${turn}`, "."));
+    host.record(turn, done);
+  }
+  expect((await host.show())[0]).toMatchObject({ role: "user" });
+  expect(host.read).toHaveBeenCalledOnce();
+});
+
+it("loses and repeats nothing that arrives while the history is being read", async () => {
+  for (const answered of [0, 1, 3]) {
+    const host = setup();
+    host.record(1, prompt("go"));
+    host.say(1, chunk("m1", "a"));
+    const release = host.slow();
+    const early = host.show();
+    await vi.waitFor(() => expect(host.read).toHaveBeenCalled());
+    for (let n = 0; n < answered; n += 1) host.say(1, chunk("m1", `${n}`));
+    release();
+    await early;
+    expect(content(await host.show())).toEqual([{ id: `${prefix}1`, text: "go" }, { id: `${prefix}2`, text: `a${"012".slice(0, answered)}` }]);
+    host.say(1, tool("t1", "pending"));
+    const reads = host.read.mock.calls.length;
+    expect((await host.show()).at(-1)!.id).toBe(`${prefix}${3 + answered}`);
+    expect(host.read).toHaveBeenCalledTimes(reads);
+    runtime!.dispose();
+  }
+});
+
+it("tells apart what the history already holds from what came after it", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  // Published before the answer was made, delivered while it was on its way.
+  const release = host.slow();
+  const original = host.read.getMockImplementation()!;
+  host.read.mockImplementationOnce(async (...call) => {
+    host.say(1, chunk("m1", "one "));
+    host.say(1, chunk("m1", "two "));
+    return original(...call);
+  });
+  const early = host.show();
+  await vi.waitFor(() => expect(host.read).toHaveBeenCalled());
+  host.say(1, chunk("m1", "three "));
+  release();
+  await early;
+  host.say(1, tool("t1", "pending"));
+  expect(content(await host.show())).toEqual([
+    { id: `${prefix}1`, text: "go" }, { id: `${prefix}2`, text: "one two three " }, { id: `${prefix}5`, status: "pending" },
+  ]);
+});
+
+it("never guesses when it can't tell, and reads again instead", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  const release = host.slow();
+  const original = host.read.getMockImplementation()!;
+  host.read.mockImplementationOnce(async (...call) => {
+    host.say(1, chunk("m1", "."));
+    host.say(1, chunk("m1", "."));
+    return original(...call);
+  });
+  const early = host.show();
+  await vi.waitFor(() => expect(host.read).toHaveBeenCalled());
+  host.say(1, chunk("m1", "."));
+  release();
+  await early;
+  expect((await host.show()).at(-1)).toMatchObject({ id: `${prefix}2`, text: "..." });
+  expect(host.read).toHaveBeenCalledTimes(2);
+  host.say(1, chunk("m1", "."));
+  expect((await host.show()).at(-1)).toMatchObject({ text: "...." });
+  expect(host.read).toHaveBeenCalledTimes(2);
+});
+
+it("shows the prompt of a turn another device started, from one read of what is new", async () => {
+  const host = setup();
+  host.record(1, prompt("first"));
+  for (let n = 0; n < 500; n += 1) host.record(1, chunk("m1", "."));
+  host.record(1, done);
+  await host.show();
+  host.read.mockClear();
+  host.record(2, prompt("second"));
+  host.say(2, text("Sure"));
+  expect(content(await host.show()).filter(row => row.id !== `${prefix}2`)).toEqual([
+    { id: `${prefix}1`, text: "first" }, { id: `${prefix}503`, text: "second" }, { id: `${prefix}504`, text: "Sure" },
+  ]);
+  expect(host.read).toHaveBeenCalledOnce();
+  host.say(2, text(", done"));
+  host.say(2, done);
+  expect((await host.show()).at(-1)).toMatchObject({ text: "Sure, done" });
+  expect(host.read).toHaveBeenCalledOnce();
+});
+
+it("shows a message as it starts, without a read, and nothing for one that waits", async () => {
+  const host = setup();
+  host.message(1, "first", "running");
+  host.say(1, text("Sure"));
+  await host.show();
+  host.message(null, "second", "queued");
+  host.message(null, "third", "queued");
+  host.paused({ reason: "away" });
+  host.paused(null);
+  host.message(null, "third", "dropped");
+  expect(content(await host.show())).toEqual([{ id: `${prefix}1`, text: "first" }, { id: `${prefix}2`, text: "Sure" }]);
+  host.message(1, "and quickly", "running");
+  host.say(1, text("On it"));
+  host.say(1, done);
+  host.message(2, "second", "running");
+  expect((await host.show()).at(-1)).toMatchObject({ role: "user", id: `${prefix}6`, text: "second" });
+  host.say(2, text("Done"));
+  const live = await host.show();
+  expect(host.read).toHaveBeenCalledOnce();
+  expect(content(live)).toEqual(content(await host.afresh()));
+  expect(content(live).map(row => row.text)).toEqual(["first", "Sure", "and quickly", "On it", "second", "Done"]);
+});
+
+it("places a message that starts while the history is being read", async () => {
+  const host = setup();
+  host.message(1, "first", "running");
+  const release = host.slow();
+  const early = host.show();
+  await vi.waitFor(() => expect(host.read).toHaveBeenCalled());
+  host.message(null, "second", "queued");
+  host.say(1, text("Sure"));
+  host.message(1, "and quickly", "running");
+  host.say(1, done);
+  host.message(2, "second", "running");
+  host.say(2, text("Done"));
+  release();
+  await early;
+  const live = await host.show();
+  expect(host.read).toHaveBeenCalledOnce();
+  expect(content(live)).toEqual(content(await host.afresh()));
+});
+
+it("reads the history when a turn ended without saying so", async () => {
+  const host = setup();
+  host.message(1, "first", "running");
+  await host.show();
+  host.record(1, { kind: "done", stopReason: "interrupted" });
+  host.message(2, "second", "running");
+  host.say(2, text("Done"));
+  expect(content(await host.show())).toEqual([{ id: `${prefix}1`, text: "first" }, { id: `${prefix}3`, text: "second" }, { id: `${prefix}4`, text: "Done" }]);
+  expect(host.read).toHaveBeenCalledTimes(2);
+});
+
+it("reads the history again after a gap, a new snapshot or a change of access, but not after a replay", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, text("a"));
+  await host.show();
+  const reads = () => { const count = host.read.mock.calls.length; host.read.mockClear(); return count; };
+  reads();
+
+  host.sync("replayed");
+  host.say(1, text("b"));
+  expect((await host.show()).at(-1)).toMatchObject({ text: "ab" });
+  expect(reads()).toBe(0);
+
+  // Lost on the way here: the next event's number doesn't follow.
+  host.record(1, text("c"));
+  host.bridge.apply({ kind: "event", hostId: HOST, stream: STREAM(3), seq: 9, order: { bootId: BOOT, sequence: 9 }, event: { workspaceId: WS, chatId: CHAT, turnId: TURN(1), ...text("d") } });
+  expect(host.resync).toHaveBeenCalledOnce();
+  expect((await host.show()).at(-1)).toMatchObject({ text: "abc" });
+  expect(reads()).toBe(1);
+  // Nothing is followed until the new snapshot arrives.
+  await host.show();
+  expect(reads()).toBe(1);
+  host.sync();
+  await host.show();
+  await host.show();
+  expect(reads()).toBe(1);
+
+  host.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ grant: { repositories: { web: ["read", "edit"] } } })] });
+  host.sync();
+  await host.show();
+  expect(reads()).toBe(1);
+  host.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+  await expect(host.show()).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+});
+
+it("asks once for two readers, and again after a read that failed", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.read.mockResolvedValueOnce({ ok: false, reason: "failed" } as never);
+  const failed = await Promise.allSettled([host.show(), host.show()]);
+  expect(failed.map(result => result.status)).toEqual(["rejected", "rejected"]);
+  expect(host.read).toHaveBeenCalledOnce();
+  expect(await host.show()).toHaveLength(1);
+});
+
+it("keeps a bounded number of chats and of unread events", async () => {
+  const host = setup();
+  const chats = Array.from({ length: 40 }, (_, n) => id(4, n + 1));
+  for (const chatId of chats) {
+    host.record(1, prompt("go"), chatId);
+    await host.show(chatId);
+  }
+  host.read.mockClear();
+  await host.show(chats.at(-1));
+  expect(host.read).not.toHaveBeenCalled();
+  await host.show(chats[0]);
+  expect(host.read).toHaveBeenCalledOnce();
+  // A turn nobody is looking at: its events are let go, and the chat is read when it is opened.
+  host.record(1, done);
+  host.record(2, prompt("next"));
+  for (let n = 0; n < 3_000; n += 1) host.say(2, chunk("m2", "."));
+  expect((await host.show()).at(-1)!.text).toHaveLength(3_000);
+});

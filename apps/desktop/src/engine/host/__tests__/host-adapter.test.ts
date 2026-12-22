@@ -276,13 +276,18 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_UNQUEUE", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
-      "agents.list", "agents.signIn", "chats.list", "chats.queue", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
-      "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
-      "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
-      "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
-      "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
-      "workspace.access", "workspace.create", "workspace.get", "workspace.list", "workspace.reassign", "workspace.share",
+      "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL",
+      "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STEER", "AGENT_STOP_BACKGROUND_TASK", "AGENT_UNQUEUE", "PTY_CREATE",
+      "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE", "agents.list", "agents.signIn", "chats.createChild", "chats.list", "chats.queue",
+      "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read",
+      "checkout.rename", "checkout.upload", "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts",
+      "git.checkoutBranch", "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff",
+      "git.discard", "git.discardHunk", "git.fetch", "git.hasChanges", "git.listAllBranches", "git.log", "git.merge", "git.push", "git.rebase",
+      "git.remoteBranches", "git.renameBranch", "git.reset", "git.restore", "git.revert", "git.show", "git.stage", "git.stageHunk", "git.stashApply",
+      "git.stashDrop", "git.stashList", "git.stashPop", "git.stashSave", "git.status", "git.tagCreate", "git.tagDelete", "git.tagList", "git.unstage",
+      "git.unstageHunk", "mcp.gateway.status", "mcp.resolveComposed", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare", "workspace.access", "workspace.create",
+      "workspace.createFromBranch", "workspace.get", "workspace.list", "workspace.reassign", "workspace.rerunSetup",
+      "workspace.runInfo", "workspace.runLog", "workspace.setupInfo", "workspace.share", "workspace.startRun", "workspace.stopRun", "workspace.stopSetup",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -2475,6 +2480,46 @@ describe("account-bound host access", () => {
   });
 });
 
+it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK"])("never repeats %s after a crash between dispatch and settlement", async operation => {
+  const host = setup();
+  const workspaceId = await createWorkspace(host);
+  const chatId = await createChat(host, workspaceId);
+  const params = { chatId, turnId: randomUUID(), ...(operation === "AGENT_COMPACT" ? {} : { taskId: "job" }) };
+  const sessionCommand = vi.fn(async () => ({ ...params, ...(operation === "AGENT_COMPACT" ? { started: true } : { stopped: true }) }));
+  Object.assign(host.port, { sessionCommand });
+  const send = request(operation, ws(workspaceId), params);
+  expect(await host.adapter.operate(me, send.input, params)).toMatchObject({ ok: false });
+  expect(sessionCommand).not.toHaveBeenCalled();
+  host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "terminal"] });
+  const next = request(operation, ws(workspaceId), params);
+  vi.spyOn(host.ledger, "settle").mockImplementationOnce(() => { throw new Error("cut"); });
+  await expect(host.adapter.operate(me, next.input, params)).rejects.toThrow("cut");
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+  const restarted = setup(host.grants, host);
+  expect(await restarted.adapter.operate(me, next.input, params)).toMatchObject({ ok: false, reason: "outcome-unknown" });
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+});
+
+it("drops pending background output on revocation and never reads for a foreign chat", async () => {
+  const host = setup();
+  const workspaceId = await createWorkspace(host);
+  const chatId = await createChat(host, workspaceId);
+  const params = { chatId, turnId: randomUUID(), taskId: "job" };
+  const read = (id = chatId) => host.adapter.read(me, { operation: "AGENT_BACKGROUND_TASK_OUTPUT",
+    destination: ws(workspaceId), principal: me, params: { ...params, chatId: id } });
+  const sessionCommand = vi.fn(async () => {
+    host.grants[ME] = undefined;
+    return { ...params, output: "late", totalBytes: 4, truncated: false };
+  });
+  Object.assign(host.port, { sessionCommand });
+  expect(await read()).toMatchObject({ ok: false });
+  host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "terminal"] });
+  expect(await read(randomUUID())).toMatchObject({ ok: false });
+  expect(sessionCommand).not.toHaveBeenCalled();
+  expect(await read()).toMatchObject({ ok: false });
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+});
+
 describe("shared host turns", () => {
   const second = { ...me, controllerId: uuid(5), grantEpoch: 3 };
   const teammate = { ...me, controllerId: uuid(6) };
@@ -2528,6 +2573,57 @@ describe("shared host turns", () => {
     return { ...host, accounts, directory, workspaceId, chatId, destination, first, result, turnId,
       run, send, stop, steer, start, prompts, finish, answer };
   }
+
+  it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK", "AGENT_BACKGROUND_TASK_OUTPUT"])(
+    "uses Run agent for enrolled agent commands without an interactive terminal (%s)", async operation => {
+      const host = await sharedChat();
+      host.finish();
+      await flush();
+      const params = { chatId: host.chatId, turnId: host.turnId, ...(operation === "AGENT_COMPACT" ? {} : { taskId: "job" }) };
+      const result = operation === "AGENT_COMPACT" ? { ...params, started: true } :
+        operation === "AGENT_STOP_BACKGROUND_TASK" ? { ...params, stopped: true } : { ...params, output: "ok", totalBytes: 2, truncated: false };
+      const command = vi.fn(async (_native, _id, _command, authorize) => authorize() ? result : null);
+      Object.assign(host.port, { sessionCommand: command });
+      const send = () => operation === "AGENT_BACKGROUND_TASK_OUTPUT"
+        ? host.adapter.read(me, { principal: me, operation, destination: host.destination, params })
+        : host.run(request(operation, host.destination, params));
+      expect(await send()).toMatchObject({ ok: true, result });
+      const member = host.directory.member;
+      for (const missing of ["read", "edit", "terminal", "run-agent"]) {
+        host.directory.member = (id, repo) => ({ ...member(id, repo)!, capabilities: COMMAND.filter(capability => capability !== missing) });
+        expect((await send()).ok, missing).toBe(false);
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])("starts the waiting message immediately after compaction, failure=%s", async failure => {
+    const host = await sharedChat(undefined, false);
+    host.finish();
+    await flush();
+    const gate = deferred();
+    const params = { chatId: host.chatId, turnId: host.turnId };
+    let compacting = false;
+    Object.assign(host.port, { sessionCommand: async () => {
+      compacting = true;
+      await gate.promise;
+      compacting = false;
+      if (failure) throw new Error("interrupted");
+      return { ...params, started: true };
+    } });
+    const compact = host.run(request("AGENT_COMPACT", host.destination, params));
+    await flush();
+    expect(compacting).toBe(true);
+    host.start.mockResolvedValueOnce(false);
+    await host.run(host.send(me, "after"));
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+    gate.release();
+    expect((await compact).ok).toBe(!failure);
+    await flush();
+    expect(host.port.provider.running(host.chatId)).toBe(true);
+    expect(host.port.provider.invocations).toBe(2);
+  });
 
   it.each([true, false])("pauses before Stop and keeps follow-ups behind the stopper's send, enrolled=%s", async enrolled => {
     const host = await sharedChat(undefined, enrolled);

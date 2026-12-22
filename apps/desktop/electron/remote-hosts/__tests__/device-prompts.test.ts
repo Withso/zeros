@@ -1,0 +1,219 @@
+import { rmSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  FULL, HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination, type Harness,
+} from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import type { DevicePromptAction, DevicePromptsView } from "../device-prompts";
+import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
+import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
+
+type Frame = Record<string, unknown>;
+const OWNER: RemoteHostsCaller = { contents: 1, document: 1, appWindow: true };
+const ACCOUNT: RemoteHostsIdentity = { account: "acct_a", session: "s1" };
+const roots: string[] = [], harnesses: Harness[] = [];
+afterEach(async () => {
+  for (const h of harnesses.splice(0)) await h.transport.stop();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const id = (n: number) => uuid(400 + n);
+
+async function world() {
+  const dir = tempDir();
+  roots.push(dir);
+  const h = await startHarness(dir, { device: {}, sharedTurns: true });
+  harnesses.push(h);
+  const sent: Frame[] = [];
+  /** Loses the reply to the next prompt, and everything the host says after it got it. */
+  const lose = { on: false, id: null as string | null };
+  const script: CarrierScript = {
+    outbound: frame => {
+      sent.push(frame);
+      if (lose.on && frame.type === "operate" && (frame.request as Frame).operation === "AGENT_PROMPT") { lose.on = false; lose.id = String(frame.id); }
+    },
+    inbound: () => lose.id !== null ? "hold" : "pass",
+  };
+  const carrier = socketCarrier(() => h.socketPath, undefined, script);
+  const c = await testController(carrier, { now: () => h.clock.now, account: ACCOUNT.account });
+  roots.push(c.dir);
+  await pairWithHarness(h, c, { web: FULL });
+  const emitted: RemoteHostsEvent[] = [];
+  const account = { key: ACCOUNT as RemoteHostsIdentity | null };
+  const start = (controller = c.controller) => {
+    const started = new RemoteHostsService({
+      controller: () => controller, authorizer: { entitled: () => true }, identity: () => account.key,
+      emit: (_owner, event) => emitted.push(event), now: () => h.clock.now,
+    });
+    started.setEnabled(OWNER, true);
+    return started;
+  };
+  const service = start();
+  /** The app was quit, and opened again. */
+  const relaunch = async () => {
+    service.setEnabled(OWNER, false);
+    const again = await testController(carrier, { dir: c.dir, sealing: c.sealing, now: () => h.clock.now, account: ACCOUNT.account });
+    return start(again.controller);
+  };
+  const connect = async () => expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+  await connect();
+  const created = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+  const { workspaceId } = created.result as { workspaceId: string };
+  const chatId = uuid(313), at = workspaceDestination(workspaceId);
+  expect(await service.operate(OWNER, HOST, "chats.upsert", at, { chat: { chatId } })).toMatchObject({ ok: true });
+  expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
+  const ask = (action: DevicePromptAction, caller = OWNER) => service.devicePrompts(caller, { hostId: HOST, workspaceId, chatId }, action);
+  const save = (n: number, text = `prompt ${n}`) => ask({ do: "save", operationId: id(n), text });
+  const view = async () => {
+    await service["prompts"].idle();
+    const reply = await ask({ do: "list" });
+    if (!reply.ok) throw new Error(reply.reason);
+    const { prompts, failed, problem } = reply.result as DevicePromptsView;
+    return { here: prompts.map(item => `${item.text}: ${item.state}`), failed: failed.map(item => item.text), ...(problem && { problem }) };
+  };
+  const offline = async () => {
+    const session = service["sessions"].get(HOST)!;
+    session.close();
+    await session.ended;
+    await expect.poll(() => service["sessions"].has(HOST)).toBe(false);
+  };
+  const running = () => [...h.port.turns].filter(([, turn]) => turn.running).map(([turnId]) => turnId);
+  const finish = () => h.port.finish(running()[0]!);
+  const prompts = () => (h.db.prepare("SELECT body FROM host_transcript WHERE kind = 'user' ORDER BY seq").pluck().all() as string[]);
+  const sends = () => sent.filter(frame => frame.type === "operate" && (frame.request as Frame).operation === "AGENT_PROMPT").map(frame => (frame.request as Frame).operationId);
+  const waiting = async () => ((await service.read(OWNER, HOST, "chats.queue", at, { chatId })).result as { waiting: { text: string }[] }).waiting.map(item => item.text);
+  return { h, c, service, relaunch, account, emitted, ask, save, view, connect, offline, running, finish, prompts, sends, waiting, lose, carrier, at, chatId };
+}
+
+describe("prompts this device keeps for a chat on another computer", () => {
+  it("are saved, edited and taken back without a connection, then sent once each and in order", async () => {
+    const w = await world();
+    await w.offline();
+    for (const n of [1, 2, 3, 4]) expect(await w.save(n)).toMatchObject({ ok: true });
+    expect(await w.save(2, "prompt 2, edited")).toMatchObject({ ok: true });
+    expect(await w.ask({ do: "cancel", operationId: id(3) })).toMatchObject({ ok: true });
+    expect(await w.view()).toEqual({ here: ["prompt 1: unsent", "prompt 2, edited: unsent", "prompt 4: unsent"], failed: [] });
+    expect(w.sends()).toEqual([]);
+
+    await w.connect();
+    expect(await w.view()).toEqual({ here: ["prompt 2, edited: waiting", "prompt 4: waiting"], failed: [] });
+    expect(await w.waiting()).toEqual(["prompt 2, edited", "prompt 4"]);
+    for (const left of [["prompt 4: waiting"], []]) {
+      w.finish();
+      await expect.poll(w.view).toEqual({ here: left, failed: [] });
+    }
+    expect(w.prompts()).toEqual(["prompt 1", "prompt 2, edited", "prompt 4"]);
+    expect(w.sends()).toEqual([id(1), id(2), id(4)]);
+    expect(w.emitted.filter(event => event.kind === "prompts").at(-1)).toMatchObject({ hostId: HOST, chatId: w.chatId, prompts: [], failed: [] });
+  });
+
+  it("are asked about again after a connection that missed how they ended", async () => {
+    const w = await world();
+    for (const n of [1, 2, 3]) await w.save(n);
+    expect(await w.view()).toEqual({ here: ["prompt 2: waiting", "prompt 3: waiting"], failed: [] });
+    await w.offline();
+    w.finish();
+    await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2"]);
+    expect(await w.view()).toEqual({ here: ["prompt 2: waiting", "prompt 3: waiting"], failed: [] });
+    await w.connect();
+    expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
+  });
+
+  it("are not sent twice when the reply was lost, whatever else waits", async () => {
+    const w = await world();
+    w.lose.on = true;
+    await w.save(1);
+    await w.save(2);
+    await expect.poll(w.running).toHaveLength(1);
+    await w.offline();
+    expect(await w.view()).toMatchObject({ here: ["prompt 1: uncertain", "prompt 2: unsent"] });
+    w.lose.id = null;
+    w.carrier.release();
+    await w.connect();
+    expect(await w.view()).toEqual({ here: ["prompt 2: waiting"], failed: [] });
+    expect(w.sends()).toEqual([id(1), id(2)]);
+    expect(w.prompts()).toEqual(["prompt 1"]);
+  });
+
+  it("can be taken back while they wait there, and not once they started", async () => {
+    const w = await world();
+    for (const n of [1, 2, 3]) await w.save(n);
+    await w.view();
+    expect(await w.ask({ do: "cancel", operationId: id(2) })).toMatchObject({ ok: true });
+    expect(await w.waiting()).toEqual(["prompt 3"]);
+    expect(await w.ask({ do: "cancel", operationId: id(1) })).toEqual({ ok: false, reason: "superseded" });
+    expect(await w.view()).toEqual({ here: ["prompt 3: waiting"], failed: [] });
+    // Taken back from the host by someone else: the text comes back here.
+    expect(await w.service.operate(OWNER, HOST, "AGENT_UNQUEUE", w.at, { chatId: w.chatId, operationId: id(3) })).toMatchObject({ result: { removed: true } });
+    await expect.poll(w.view).toEqual({ here: [], failed: ["prompt 3"] });
+    expect(await w.ask({ do: "dismiss", operationId: id(3) })).toMatchObject({ ok: true });
+    expect(await w.view()).toEqual({ here: [], failed: [] });
+  });
+
+  it("wait behind a stopped turn until someone resumes", async () => {
+    const w = await world();
+    for (const n of [1, 2]) await w.save(n);
+    await w.view();
+    expect(await w.service.operate(OWNER, HOST, "AGENT_CANCEL", w.at, { chatId: w.chatId, turnId: w.running()[0] })).toMatchObject({ ok: true });
+    await expect.poll(w.running).toEqual([]);
+    expect(await w.view()).toEqual({ here: ["prompt 2: waiting"], failed: [] });
+    expect(await w.service.operate(OWNER, HOST, "AGENT_RESUME_QUEUE", w.at, { chatId: w.chatId })).toMatchObject({ result: { resumed: true } });
+    await expect.poll(w.view).toEqual({ here: [], failed: [] });
+  });
+
+  it("stop at a full chat, which hands one back, and follow once there is room", async () => {
+    const w = await world();
+    await w.offline();
+    for (let n = 1; n <= 35; n += 1) expect(await w.save(n)).toMatchObject({ ok: true });
+    await w.connect();
+    const full = await w.view();
+    expect(full).toMatchObject({ failed: ["prompt 34"], problem: "queue-full" });
+    expect(full.here.slice(-2)).toEqual(["prompt 33: waiting", "prompt 35: unsent"]);
+    w.finish();
+    await expect.poll(async () => (await w.view()).here.at(-1), { timeout: 5_000 }).toBe("prompt 35: waiting");
+    expect(await w.view()).not.toHaveProperty("problem");
+    expect(w.prompts()).toEqual(["prompt 1", "prompt 2"]);
+  });
+
+  it("go out once the account was checked again", async () => {
+    const w = await world();
+    let token: number | null = null;
+    vi.spyOn(w.service, "openPromptQueue").mockImplementationOnce(async () => { token = w.service.suspend(); return null; });
+    await w.save(1);
+    await w.service["prompts"].idle();
+    expect(w.sends()).toEqual([]);
+    w.service.resume(token!);
+    await expect.poll(w.running).toHaveLength(1);
+    expect(await w.view()).toEqual({ here: [], failed: [] });
+  });
+
+  it("go out after the app was opened again, once its computer connects and with no workspace open", async () => {
+    const w = await world();
+    for (const n of [1, 2]) await w.save(n);
+    await w.view();
+    await w.offline();
+    await w.save(3);
+    expect(w.prompts()).toEqual(["prompt 1"]);
+    const again = await w.relaunch();
+    expect(await again.connect(OWNER, HOST)).toEqual({ ok: true });
+    await expect.poll(w.sends).toEqual([id(1), id(2), id(3)]);
+    await expect.poll(() => again.read(OWNER, HOST, "chats.queue", w.at, { chatId: w.chatId })).toMatchObject({ result: { waiting: [{ text: "prompt 2" }, { text: "prompt 3" }] } });
+    w.finish();
+    await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2"]);
+    await expect.poll(() => w.emitted.filter(event => event.kind === "prompts").at(-1)).toMatchObject({ prompts: [{ text: "prompt 3", state: "waiting" }] });
+    expect(w.sends()).toEqual([id(1), id(2), id(3)]);
+  });
+
+  it("belong to the app's own window and account, and to a workspace it opened", async () => {
+    const w = await world();
+    await w.offline();
+    await w.save(1);
+    expect(await w.ask({ do: "list" }, { ...OWNER, contents: 2 })).toEqual({ ok: false, reason: "not-authorized" });
+    const elsewhere = { hostId: HOST, workspaceId: uuid(999), chatId: w.chatId };
+    expect(await w.service.devicePrompts(OWNER, elsewhere, { do: "list" })).toEqual({ ok: false, reason: "not-connected" });
+    w.account.key = { account: "acct_b", session: "s2" };
+    expect(await w.ask({ do: "list" })).toEqual({ ok: false, reason: "not-authorized" });
+    w.account.key = { ...ACCOUNT, session: "s3" };
+    w.service.accountChanged();
+    w.service.setEnabled(OWNER, true);
+    expect(await w.view()).toEqual({ here: ["prompt 1: unsent"], failed: [] });
+  });
+});

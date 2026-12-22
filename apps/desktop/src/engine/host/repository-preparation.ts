@@ -7,6 +7,7 @@ import type Database from "better-sqlite3";
 import { REPOSITORY_PREPARE_FAILURES, type RepositoryPrepareFailure } from "@zeros/protocol/remote-repositories";
 import type { RemotePreparation } from "@zeros/protocol/remote-host";
 import { hostGitEnvironment } from "../git/host-git-environment";
+import { cloneSshEnvironment, manageCloneKey, personalHost, selectedCloneKey } from "./clone-key";
 import { withImmediate } from "./host-db";
 import { groupWriteIsTrusted } from "./private-group";
 import { canonicalHostPath, within } from "./profile";
@@ -28,12 +29,14 @@ export interface PrepareRepositoryRequest {
   grantEpoch: number;
   source: string;
   repositoryId?: string;
+  cloneAgain?: true;
   /** The controller's permission as it stands now, or undefined once it has none. Read throughout the clone. */
   permission(): RemotePreparation | undefined;
   /** Whether this controller may start workspaces in an approved repository. */
   usable(repositoryId: string): boolean;
-  /** Only checkouts the administrator approved: nothing is cloned. */
+  /** Enrolled hosts reuse checkouts except for an explicitly granted SSH source on a personal host. */
   reuseOnly: boolean;
+  personal?: boolean;
 }
 
 export type PreparedRepository =
@@ -45,7 +48,7 @@ type Row = {
   state: "cloning" | "publishing" | "approved" | "removed"; staging: string | null; checkout: string | null;
 };
 type Ending = "cancelled" | "access" | "timeout";
-type Running = { controllerId: string; stop: AbortController; ending?: Ending };
+type Running = { sshKey?: string; controllerId: string; stop: AbortController; ending?: Ending };
 
 const MAX_CLONES = 4;
 const MAX_CHOICES = 64;
@@ -102,6 +105,12 @@ export class HostRepositoryPreparations {
     private readonly suffix: () => string = () => randomBytes(3).toString("hex"),
   ) {}
 
+  cloneKey(file?: string | null): boolean {
+    const selected = manageCloneKey(this.db, this.now(), file);
+    if (file !== undefined) for (const run of this.running.values()) if (run.sshKey) this.end(run, "access");
+    return selected;
+  }
+
   /** The owner's clone folder while it is still usable, or null. `privately`: also that only this account can write to it, on Windows. */
   folder(privately = false): string | null {
     const row = this.db.prepare("SELECT folder FROM host_preparation_folder").get() as { folder: string } | undefined;
@@ -156,11 +165,11 @@ export class HostRepositoryPreparations {
 
   async prepare(request: PrepareRepositoryRequest): Promise<PreparedRepository> {
     const source = parseRepositorySource(request.source);
-    if (source?.kind === "ssh") throw new RepositoryPrepareRefused("repository-ssh-not-supported");
+    if (source?.kind === "ssh" && (!request.personal || !personalHost(this.db))) throw new RepositoryPrepareRefused("repository-ssh-not-supported");
     if (!source || !allowedNow(request, source)) throw new RepositoryPrepareRefused("repository-source-not-allowed");
 
     const key = sourceKey(source);
-    const matches = this.repositories.approvedIds().filter(id => request.usable(id) && this.cameFrom(id, key));
+    const matches = request.cloneAgain ? [] : this.repositories.approvedIds().filter(id => request.usable(id) && this.cameFrom(id, key, source.kind === "ssh"));
     if (request.repositoryId !== undefined) {
       if (!matches.includes(request.repositoryId)) throw new RepositoryPrepareRefused("repository-not-available");
       withImmediate(this.db, () => this.db.prepare(`INSERT INTO host_repository_choices (controller_id, source, repository_id) VALUES (?, ?, ?)
@@ -175,13 +184,13 @@ export class HostRepositoryPreparations {
       if (chosen && matches.includes(chosen.repository_id)) return { repositoryId: chosen.repository_id, origin: "existing" };
       return { choices: matches.slice(0, MAX_CHOICES) };
     }
-    if (request.reuseOnly) throw new RepositoryPrepareRefused("repository-source-not-allowed");
+    if (request.reuseOnly && source.kind !== "ssh") throw new RepositoryPrepareRefused("repository-source-not-allowed");
     return { repositoryId: await this.clone(request, source), origin: "cloned" };
   }
 
-  private cameFrom(repositoryId: string, key: string): boolean {
+  private cameFrom(repositoryId: string, key: string, ssh: boolean): boolean {
     const origin = this.repositories.origin(repositoryId);
-    const source = origin && originSource(origin);
+    const source = origin && (ssh ? parseRepositorySource(origin) : originSource(origin));
     return !!source && sourceKey(source) === key;
   }
 
@@ -217,6 +226,10 @@ export class HostRepositoryPreparations {
       url = pathToFileURL(real).href;
     }
     const run: Running = { controllerId: request.controllerId, stop: new AbortController() };
+    if (source.kind === "ssh") {
+      try { run.sshKey = selectedCloneKey(this.db) ?? undefined; } catch { /* The previous key is no longer usable. */ }
+      if (!run.sshKey) throw new RepositoryPrepareRefused("repository-ssh-key-missing");
+    }
     this.running.set(request.operationId, run);
     const check = () => {
       if (!run.ending && !allowedNow(request, source)) this.end(run, "access");
@@ -347,16 +360,12 @@ export class HostRepositoryPreparations {
     return counts;
   }
 
-  /**
-   * One clone under the host profile's own Git configuration: whatever
-   * credential its owner put there, and no other. The environment is built
-   * from nothing, so no token, helper setting, proxy or agent of the account
-   * running the host reaches Git.
-   */
+  /** Only SSH gets the selected identity and host agent socket. HTTPS uses the host profile's Git configuration. */
   private async fetch(url: string, source: RepositorySource, checkout: string, run: Running): Promise<string> {
     const own = hostGitEnvironment();
     if (!own) throw new HostRepositoryError("Cloning needs a host profile's Git configuration.");
     const env = cloneEnvironment(own, source.kind === "file" ? "file" : source.scheme);
+    if (run.sshKey) Object.assign(env, cloneSshEnvironment(run.sshKey));
     const clone = (from: string) => gitChild([
       "-c", `core.hooksPath=${nullDevice}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
       "-c", "http.followRedirects=false", "-c", "fetch.uriprotocols=", "-c", "transfer.bundleURI=false",
@@ -466,6 +475,9 @@ export function cloneFailure(stderr: string): RepositoryPrepareFailure {
   if (/no space left on device|disk quota exceeded|not enough space on the disk/i.test(stderr)) return "repository-not-enough-space";
   if (/source repository is shallow/i.test(stderr)) return "repository-incomplete";
   if (/transport '.*' not allowed/i.test(stderr)) return "repository-source-not-allowed";
+  if (/host key verification failed|remote host identification has changed|host key is known for .*strict checking/i.test(stderr))
+    return "repository-ssh-host-unknown";
+  if (/permission denied \(publickey|sign_and_send_pubkey|load key .*passphrase/i.test(stderr)) return "repository-credentials-required";
   if (/terminal prompts disabled|could not read (?:Username|Password)|Authentication failed|Access denied|Invalid username or|returned error: 40[13]/i.test(stderr))
     return "repository-credentials-required";
   if (/could not resolve|failed to connect|couldn't connect|connection (?:refused|timed out|reset)|timed out|too slow|certificate|SSL|TLS|returned error: 5\d\d|remote end hung up|early EOF/i.test(stderr))

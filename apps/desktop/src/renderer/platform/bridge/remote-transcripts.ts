@@ -1,0 +1,232 @@
+import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import type { SessionNotification } from "@zeros/protocol/agent-events";
+import { remoteTranscriptPrefix, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
+import type { PanelHost } from "./remote-panel-requests";
+import { RemoteTranscriptEntrySchema, type RemoteTranscriptEntry } from "./remote-host-stream";
+import { RemoteRefusedError } from "./remote-unavailable";
+
+const PAGE = 200;
+/** Pages asked for at once. */
+const PAGES = 4;
+/** How far back one transcript page goes to find a prompt to begin with. */
+const TURN_PAGES = 60;
+const MAX_CHATS = 16;
+const MAX_WAITING = 1_000;
+const MAX_MESSAGES = 5_000;
+
+type Window = { chatId: string; entries: RemoteTranscriptEntry[]; hasOlder: boolean };
+type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
+/** Already checked by the stream. A message that waits, and a queue, have no turn. */
+export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string };
+
+interface Chat {
+  prefix: string;
+  messages: AgentMessage[];
+  /** The host's number for the last entry `messages` holds. */
+  last: number;
+  at: number;
+  /** The turn whose next event continues `messages`. */
+  turn: string | null;
+  /** Events `messages` doesn't hold: they began, or may have begun, with a prompt only the history has. */
+  waiting: TurnEvent[];
+  unread: boolean;
+  reading?: Promise<void>;
+}
+
+/**
+ * The chats this window has read, kept current by the events of the host's
+ * stream. A host records one entry for each event as it publishes it, so an
+ * event continues what is held, under the number the host gave it. Where a
+ * prompt had no event, or a turn ended without one, a new turn takes one read
+ * of what came after the last entry.
+ */
+export class RemoteTranscripts {
+  private readonly chats = new Map<string, Chat>();
+
+  constructor(private readonly deps: {
+    /** The window has the host's stream, so it would hear of anything it missed. */
+    follows: (hostId: string) => boolean;
+    now: () => number;
+  }) {}
+
+  async latest(host: PanelHost, chatId: string): Promise<AgentMessage[]> {
+    const { target } = host;
+    const prefix = await transcriptPrefix(host, chatId);
+    const key = remoteScopedId(target, chatId);
+    const known = this.chats.get(key);
+    const current = known?.prefix === prefix && (!known.unread || !!known.reading || known.messages.length <= MAX_MESSAGES);
+    const held: Chat = current ? known! : { prefix, messages: [], last: 0, at: 0, turn: null, waiting: [], unread: true };
+    this.chats.delete(key);
+    // Set again last, so the chat asked for longest ago is the first let go.
+    if (current || this.deps.follows(target.hostId)) this.chats.set(key, held);
+    for (const oldest of this.chats.keys()) if (this.chats.size > MAX_CHATS) this.chats.delete(oldest);
+    const drop = () => { if (this.chats.get(key) === held) this.chats.delete(key); };
+    // Again only when yet another turn began meanwhile.
+    for (let attempt = 0; held.unread && attempt < 3; attempt += 1) {
+      held.reading ??= this.catchUp(host, chatId, held, drop).catch(error => { drop(); throw error; }).finally(() => { held.reading = undefined; });
+      await held.reading;
+    }
+    return held.messages;
+  }
+
+  receive(hostId: string, received: RemoteChatEvent): void {
+    const key = remoteScopedId({ hostId, workspaceId: received.workspaceId }, received.chatId);
+    const chat = this.chats.get(key);
+    const event = recordedEvent(received);
+    if (!chat || !event) return;
+    if (!chat.unread && continues(chat, event)) return this.append(chat, event);
+    chat.unread = true;
+    chat.waiting.push(event);
+    if (chat.waiting.length > MAX_WAITING) this.chats.delete(key);
+  }
+
+  /** What the window holds of this host may no longer be all of it. */
+  forget(hostId?: string): void {
+    for (const key of this.chats.keys()) if (hostId === undefined || key.startsWith(`remote:${hostId}:`)) this.chats.delete(key);
+  }
+
+  private async catchUp(host: PanelHost, chatId: string, chat: Chat, drop: () => void): Promise<void> {
+    const before = chat.waiting.length;
+    const newest = await readWindow(host, chatId);
+    const arrived = chat.waiting.length;
+    const entries = chat.last ? await entriesAfter(host, chatId, newest, chat.last) : await entriesFromPrompt(host, chatId, newest);
+    const recorded = countRecorded(entries, chat.waiting, before, arrived);
+    for (const entry of entries) this.add(chat, entry);
+    chat.unread = false;
+    // Without the exact place the events continue from, the next request reads again.
+    if (recorded === undefined) return drop();
+    const rest = chat.waiting.splice(0).slice(recorded);
+    let next = 0;
+    for (; next < rest.length && continues(chat, rest[next]!); next += 1) this.append(chat, rest[next]!);
+    chat.waiting = rest.slice(next);
+    chat.unread = chat.waiting.length > 0;
+  }
+
+  private append(chat: Chat, event: TurnEvent): void {
+    this.add(chat, entryOf(event, chat.last + 1, Math.max(chat.at, this.deps.now())));
+  }
+
+  private add(chat: Chat, entry: RemoteTranscriptEntry): void {
+    // This computer's clock dates what arrives live, so the host's may be behind it.
+    chat.at = Math.max(chat.at, entry.recordedAt);
+    chat.messages = foldEntry(chat.messages, { ...entry, recordedAt: chat.at }, chat.prefix);
+    chat.last = entry.seq;
+    chat.turn = entry.kind === "done" ? null : entry.turnId;
+  }
+}
+
+/** The event as the host recorded it, or undefined for one it keeps no entry for. */
+function recordedEvent(event: RemoteChatEvent): TurnEvent | undefined {
+  const { workspaceId, chatId, turnId, kind, text } = event;
+  if (!turnId || kind === "permission" || kind === "question" || kind === "queue") return undefined;
+  if (kind !== "message") return { ...event, turnId };
+  // Recorded as it is given to an agent, whether it starts a turn or joins one.
+  return event.state === "running" ? { workspaceId, chatId, turnId, kind: "user", text } as TurnEvent : undefined;
+}
+
+const continues = (chat: Chat, event: TurnEvent) => event.turnId === chat.turn || (chat.turn === null && event.kind === "user");
+
+function entryOf({ workspaceId: _, chatId: _chat, ...event }: TurnEvent, seq: number, recordedAt: number): RemoteTranscriptEntry {
+  return RemoteTranscriptEntrySchema.parse({ ...event, seq, recordedAt });
+}
+
+/**
+ * How many of the waiting events the history already holds: at least those
+ * here before it was asked for, at most those here when it answered. It ends
+ * with exactly that many of them. Undefined when no number fits, or several.
+ */
+function countRecorded(entries: readonly RemoteTranscriptEntry[], events: readonly TurnEvent[], least: number, most: number): number | undefined {
+  const same = (value: RemoteTranscriptEntry) => JSON.stringify({ ...value, seq: 0, recordedAt: 0, sender: undefined });
+  const expected = events.slice(0, most).map(event => same(entryOf(event, 0, 0)));
+  const held = entries.slice(Math.max(0, entries.length - most)).map(same);
+  const fits: number[] = [];
+  for (let count = least; count <= Math.min(most, held.length); count += 1)
+    if (expected.slice(0, count).every((event, index) => event === held[held.length - count + index])) fits.push(count);
+  return fits.length === 1 ? fits[0] : undefined;
+}
+
+export async function transcriptPrefix({ target, bindingGeneration }: PanelHost, chatId: string): Promise<string> {
+  return remoteTranscriptPrefix(target.hostId, target.workspaceId, await bindingGeneration(), chatId);
+}
+
+async function readWindow(host: PanelHost, chatId: string, before?: number): Promise<Window> {
+  const window = await host.read<Window>("messages.window", { chatId, limit: PAGE, ...(before === undefined ? {} : { before }) });
+  if (window.chatId !== chatId) throw new RemoteRefusedError("invalid-response");
+  return window;
+}
+
+/** Goes back from `newest` until `enough`. A host numbers a chat's entries in order, so several pages can be asked for at once. */
+async function readBack(host: PanelHost, chatId: string, newest: Window, enough: (entries: RemoteTranscriptEntry[]) => boolean) {
+  let { entries, hasOlder } = newest;
+  let full = entries.length === PAGE;
+  for (let pages = 1; pages < TURN_PAGES && hasOlder && entries.length && !enough(entries);) {
+    const first = entries[0]!.seq;
+    const starts = Array.from({ length: full ? PAGES : 1 }, (_, n) => first - n * PAGE).filter(before => before > 1);
+    if (!starts.length) break;
+    pages += starts.length;
+    for (const window of await Promise.all(starts.map(before => readWindow(host, chatId, before)))) {
+      // A page of long entries ends early, and the one asked for after it doesn't meet it.
+      if (!hasOlder || (window.entries.length && window.entries.at(-1)!.seq !== entries[0]!.seq - 1)) break;
+      hasOlder = window.hasOlder && window.entries.length > 0;
+      full = window.entries.length === PAGE;
+      entries = [...window.entries, ...entries];
+    }
+  }
+  return entries;
+}
+
+/** Begins with a prompt, so a row keeps its id and its whole content on every page. */
+async function entriesFromPrompt(host: PanelHost, chatId: string, newest: Window) {
+  const promptIn = (entries: RemoteTranscriptEntry[]) => entries.findIndex(entry => entry.kind === "user");
+  const entries = await readBack(host, chatId, newest, list => promptIn(list) >= 0);
+  return entries.slice(Math.max(0, promptIn(entries)));
+}
+
+async function entriesAfter(host: PanelHost, chatId: string, newest: Window, last: number) {
+  const entries = await readBack(host, chatId, newest, list => list[0]!.seq <= last + 1);
+  if (entries.length && entries[0]!.seq > last + 1) throw new RemoteRefusedError("invalid-response");
+  return entries.filter(entry => entry.seq > last);
+}
+
+export async function olderMessages(host: PanelHost, chatId: string, beforeMsgId: string): Promise<AgentMessage[]> {
+  const prefix = await transcriptPrefix(host, chatId);
+  const seq = beforeMsgId.startsWith(prefix) ? beforeMsgId.slice(prefix.length) : "";
+  if (!/^[1-9]\d{0,15}$/.test(seq)) throw new RemoteRefusedError("stale-cursor");
+  if (seq === "1") return [];
+  const entries = await entriesFromPrompt(host, chatId, await readWindow(host, chatId, Number(seq)));
+  return entries.reduce<AgentMessage[]>((messages, entry) => foldEntry(messages, entry, prefix), []);
+}
+
+/** By the same code as a Local chat's updates. */
+function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefix: string): AgentMessage[] {
+  const at = entry.recordedAt;
+  const row = { id: prefix + entry.seq, turnId: entry.turnId, createdAt: at };
+  if (entry.kind === "user") return [...messages, { ...row, kind: "text", role: "user", text: entry.text }];
+  if (entry.kind === "gap") return [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
+  if (entry.kind !== "text" && entry.kind !== "update") return messages;
+  const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
+  return applyUpdate(messages, { turnId: entry.turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
+    if (message === messages[index]) return message;
+    return index < messages.length ? { ...message, updatedAt: at } : { ...message, ...row };
+  });
+}
+
+function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
+  switch (update.sessionUpdate) {
+    case "agent_message_chunk":
+    case "agent_thought_chunk": {
+      const { text, ...rest } = update;
+      return { ...rest, content: { type: "text", text } };
+    }
+    case "tool_call":
+    case "tool_call_update": {
+      const { todos, content, ...rest } = update;
+      return {
+        ...rest, at, ...(todos && { rawInput: { todos } }),
+        ...(content && { content: content.map(item => item.type === "text" ? { type: "content", content: item } : item) }),
+      };
+    }
+    default: return update;
+  }
+}

@@ -4,6 +4,7 @@ import { applicationController } from "../../remote-hosts/application-controller
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
+import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { CommandHandler } from "../router";
 import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
@@ -20,6 +21,7 @@ import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
+import { RemoteNotices, type RemoteNoticeSink } from "../../remote-hosts/notices";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
 import {
   readSshIdentity, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
@@ -82,8 +84,13 @@ const registrations = new DeviceRegistrations({
   identity: signedInIdentity, request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
 });
 
+let noticeSink: RemoteNoticeSink | null = null;
+/** Where alerts are shown, once the app has a notification center. */
+export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
+const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
+
 service = new RemoteHostsService({
-  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, ...systemSsh,
+  controller: applicationController, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, registrations, notices, ...systemSsh,
 });
 
 let authWired = false;
@@ -276,6 +283,8 @@ const OperateArgs = z.object({
   if (args.destination.kind !== remoteOperationDestination(args.operation)) context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_OPERATION_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
+/** Of the host itself, which answers it outside its table of reads. */
+const CatalogArgs = z.strictObject({ hostId: uuid, operation: z.literal(REMOTE_OPERATION_CATALOG_READ), params: z.strictObject({}) });
 const ReadArgs = z.object({
   hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
 }).strict().superRefine((args, context) => {
@@ -283,6 +292,13 @@ const ReadArgs = z.object({
   if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
+const WorkspaceArgs = z.object({ hostId: uuid, workspaceId: uuid }).strict();
+const PromptParams = HOST_OPERATION_PARAMS.AGENT_PROMPT.shape;
+const PromptsArgs = z.strictObject({ ...WorkspaceArgs.shape, chatId: uuid, action: z.discriminatedUnion("do", [
+  z.strictObject({ do: z.literal("list") }),
+  z.strictObject({ do: z.literal("save"), operationId: uuid, text: PromptParams.prompt, modeId: PromptParams.modeId, modelId: PromptParams.modelId }),
+  z.strictObject({ do: z.enum(["cancel", "retry", "dismiss"]), operationId: uuid }),
+]) });
 const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
 const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
@@ -365,8 +381,18 @@ export const remoteHostsOperate: CommandHandler = (args, event) => {
     operation === "git.push" || operation === "git.fetch" ? githubQuestion(caller) : undefined);
 };
 export const remoteHostsRead: CommandHandler = (args, event) => {
+  const catalog = CatalogArgs.safeParse(args);
+  if (catalog.success) return service.read(callerOf(event), catalog.data.hostId, catalog.data.operation, undefined, {});
   const { hostId, operation, destination, params } = parsed(ReadArgs, args);
   return service.read(callerOf(event), hostId, operation, destination, params);
+};
+export const remoteHostsOpenWorkspace: CommandHandler = (args, event) => {
+  const { hostId, workspaceId } = parsed(WorkspaceArgs, args);
+  return service.openWorkspace(callerOf(event), hostId, workspaceId);
+};
+export const remoteHostsPrompts: CommandHandler = (args, event) => {
+  const { action, ...chat } = parsed(PromptsArgs, args);
+  return service.devicePrompts(callerOf(event), chat, action);
 };
 export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);

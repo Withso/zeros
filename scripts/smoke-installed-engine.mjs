@@ -296,7 +296,7 @@ async function smoke(bundle) {
     ]));
     assert.deepEqual(await windowOwner(next), live);
     console.log("[installed] first quit asks, then quit and reattach");
-    await answerQuit("Keep Running");
+    await answerQuit("Keep in Background");
     await quit();
     assert.deepEqual(await owner(live.port), live);
     assert.deepEqual(await windowOwner(await launch()), live);
@@ -323,14 +323,14 @@ async function smoke(bundle) {
       assert.equal(command("status"), "Engine stopped");
       assert.deepEqual(storedWorkspace(fixture), snapshot);
     };
-    await quitWhileWorking("Stop and Quit");
+    await quitWhileWorking("Quit Completely");
     stoppedWithApp();
     // Nothing is running, so this quit follows that answer without asking.
     await windowOwner(await launch());
     await answerQuit(null);
     await quit();
     stoppedWithApp();
-    const kept = await quitWhileWorking("Keep Running");
+    const kept = await quitWhileWorking("Keep in Background");
     assert.deepEqual(await owner(kept.port), kept);
     await stop();
     console.log("[installed] start with CLI and attach the signed app");

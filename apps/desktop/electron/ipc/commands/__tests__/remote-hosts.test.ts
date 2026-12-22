@@ -27,7 +27,7 @@ vi.mock("../auth-session", () => ({
 
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature,
-  remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
@@ -182,6 +182,12 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsRead, { hostId: HOST, operation: "workspace.list", destination, params: {} }],
       [remoteHostsRead, { hostId: HOST, operation: "messages.window", destination, params: { chatId: CHAT, limit: 1_000 } }],
       [remoteHostsRead, { hostId: HOST, operation: "messages.window", destination, params: {} }],
+      ...[
+        { do: "send" }, { do: "list", operationId: CHAT }, { do: "cancel" }, { do: "retry", operationId: "../x" },
+        { do: "save", operationId: CHAT }, { do: "save", operationId: CHAT, text: "" }, { do: "save", operationId: CHAT, text: "go", modeId: "any" },
+        { do: "save", operationId: CHAT, text: "go", sender: { accountId: CHAT } },
+      ].map((action): [typeof remoteHostsRead, unknown] => [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action }]),
+      [remoteHostsPrompts, { hostId: HOST, workspaceId: "/etc", chatId: CHAT, action: { do: "list" } }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: null }],
       [remoteHostsOperate, { hostId: HOST, operation: "workspace.create", destination: repository, params: { prompt: 5 } }],
@@ -210,6 +216,13 @@ describe("remote_hosts_* arguments", () => {
     const read = { hostId: HOST, operation: "agents.list", params: { refresh: true, models: true } };
     expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });
     await expect(async () => remoteHostsRead({ ...read, destination }, from(app))).rejects.toThrow("Invalid remote host request");
+  });
+
+  it("asks a host what it supports only of the host itself, with admission still required", async () => {
+    const read = { hostId: HOST, operation: "session.operations", params: {} };
+    expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    for (const other of [{ ...read, destination }, { ...read, params: { all: true } }, { ...read, hostId: "x" }])
+      await expect(async () => remoteHostsRead(other, from(app))).rejects.toThrow("Invalid remote host request");
   });
 
   it("accepts preparing a repository only on the host itself, with admission still required", async () => {

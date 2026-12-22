@@ -167,6 +167,22 @@ it.skipIf(!stock || process.platform !== "linux")("runs a shell and an agent com
   expect(readFileSync(join(root, ".git"), "utf8")).toBe("gitdir: private");
 }, 20_000);
 
+it.skipIf(!(binary || stock) || process.platform !== "linux")("ends the terminal once its shell exits", async () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), "zs-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, ".git"), "gitdir: private");
+  for (const bwrap of [binary, stock]) {
+    if (!bwrap) continue;
+    const pool = new HostTerminals(linuxWorkspaceShell(bwrap));
+    onTestFinished(() => pool.stop());
+    const owner = scope();
+    const { terminalId } = await pool.open(owner, root, { cols: 80, rows: 24 }, () => true);
+    pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data: "exit\r" } });
+    await expect.poll(() => pool.activeForUpdate, { timeout: 5_000 }).toBe(false);
+    expect(pool.list(owner, {})).toEqual({ terminals: [] });
+  }
+}, 15_000);
+
 it("does not hand out a terminal before isolation succeeds or if it closes during launch", async () => {
   let exited!: () => void;
   let fail!: () => void;

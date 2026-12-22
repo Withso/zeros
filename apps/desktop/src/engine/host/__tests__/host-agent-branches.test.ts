@@ -64,6 +64,12 @@ describe("a name used again after its branch was deleted", () => {
     expect(await w.operate("arun", "workspace.create", null, { baseBranch: "fix-login" })).toMatchObject({ ok: false });
     expect(await w.names("arun")).not.toContain("fix-login");
     expect(await w.names("priya")).toContain("fix-login");
+    const expectedTarget = w.as("priya", "rev-parse", "fix-login");
+    expect(await w.operate("arun", "workspace.createFromBranch", null, { branch: "fix-login", expectedTarget })).toMatchObject({ ok: false });
+    expect(await w.operate("arun", "git.renameBranch", w.ids.arun, { name: "fix-login", expectedTarget, to: "taken" })).toMatchObject({ ok: false });
+    expect(await w.operate("arun", "git.deleteBranch", w.ids.arun, { name: "fix-login", expectedTarget })).toMatchObject({ ok: false });
+    expect(w.as("priya", "rev-parse", "fix-login")).toBe(expectedTarget);
+    expect(await w.operate("priya", "git.renameBranch", w.ids.priya, { name: "fix-login", expectedTarget, to: "fix-login-2" })).toMatchObject({ ok: true });
   }, 60_000);
 
   /** Every way Git's logs can stop saying who made a branch. */

@@ -59,6 +59,7 @@ import {
   RemoteSessionCapabilitiesParamsSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
+import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
 import { groupWriteIsPrivate } from "../host/private-group";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
@@ -76,7 +77,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -140,6 +141,9 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
 ]);
 type ControllerFrame = z.infer<typeof ControllerFrameSchema>;
 
+const samePrincipal = (a: RemotePrincipal, b: RemotePrincipal) =>
+  a.hostId === b.hostId && a.profileId === b.profileId && a.controllerId === b.controllerId && a.grantEpoch === b.grantEpoch;
+
 /** The read a session negotiates with (`REMOTE_SESSION_CAPABILITIES_READ`); it names no destination. */
 const CapabilitiesReadSchema = z.object({
   principal: RemotePrincipalSchema,
@@ -156,6 +160,12 @@ const RecoveryPassReadSchema = z.object({
 }).strict();
 const isRecoveryPassRead = (request: unknown) =>
   (request as { operation?: unknown } | null)?.operation === REMOTE_RELAY_RECOVERY_PASS_READ;
+
+/** The read of what the host can do (`REMOTE_OPERATION_CATALOG_READ`); it names no destination. */
+const CatalogReadSchema = z.strictObject({
+  principal: RemotePrincipalSchema, operation: z.literal(REMOTE_OPERATION_CATALOG_READ), params: z.strictObject({}).optional(),
+});
+const isCatalogRead = (request: unknown) => (request as { operation?: unknown } | null)?.operation === REMOTE_OPERATION_CATALOG_READ;
 
 // ── Private socket directory ────────────────────────────
 
@@ -247,7 +257,7 @@ export interface RemoteHostTransportDeps {
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "workspaceRevision">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -362,6 +372,7 @@ type Session = {
   repositoryPreparation?: boolean;
   /** Negotiated `grant-updates`: told of every change that keeps the grant's epoch. */
   grantUpdates?: boolean;
+  operationCatalog?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -939,6 +950,7 @@ export class RemoteHostTransport {
       }
       case "read": {
         if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
+        if (isCatalogRead(request.request)) return Promise.resolve(this.catalog(session, request.request));
         const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         if (request.includeTranscriptBinding && !session.transcriptBinding)
           return Promise.resolve({ ok: false, reason: "not-available" });
@@ -1030,8 +1042,7 @@ export class RemoteHostTransport {
     if (!parsed.success) return { ok: false, reason: "invalid-request" };
     const { principal, params } = parsed.data;
     const own = session.principal;
-    if (principal.hostId !== own.hostId || principal.profileId !== own.profileId ||
-        principal.controllerId !== own.controllerId || principal.grantEpoch !== own.grantEpoch)
+    if (!samePrincipal(principal, own))
       return { ok: false, reason: "identity-changed" };
     if (session.negotiated || session.live || session.snapshotting) return { ok: false, reason: "invalid-request" };
     const announced = RemoteSessionCapabilitiesParamsSchema.safeParse(params);
@@ -1042,6 +1053,7 @@ export class RemoteHostTransport {
     const offered = this.deps.sessionCapabilities ?? HOST_SESSION_CAPABILITIES;
     const implemented = (this.deps.adapter.supportsAuthority && this.deps.sessionCapabilities === undefined ? [...offered, "authority" as const] : offered)
       .filter(name => name !== "relay-recovery" || recovers)
+      .filter(name => name !== "operation-catalog" || !!this.deps.adapter.operationCatalog)
       .filter(name => name !== "repository-preparation" || this.deps.adapter.mayPrepareRepositories?.(own) === true);
     const accepted = acceptedSessionCapabilities(announced.data.announce, implemented);
     session.authority = accepted.includes("authority");
@@ -1050,7 +1062,17 @@ export class RemoteHostTransport {
     session.relayRecovery = accepted.includes("relay-recovery");
     session.repositoryPreparation = announced.data.announce.includes("repository-preparation") && offered.includes("repository-preparation");
     session.grantUpdates = accepted.includes("grant-updates");
+    session.operationCatalog = accepted.includes("operation-catalog");
     return { ok: true, result: { accepted } };
+  }
+
+  private catalog(session: Session, request: unknown): HostResult {
+    const parsed = CatalogReadSchema.safeParse(request);
+    if (!parsed.success) return { ok: false, reason: "invalid-request" };
+    if (!samePrincipal(parsed.data.principal, session.principal)) return { ok: false, reason: "identity-changed" };
+    const { adapter } = this.deps;
+    if (!session.operationCatalog || !adapter.operationCatalog) return { ok: false, reason: "not-available" };
+    return { ok: true, result: adapter.operationCatalog() };
   }
 
   /**
@@ -1063,8 +1085,7 @@ export class RemoteHostTransport {
     const parsed = RecoveryPassReadSchema.safeParse(request);
     if (!parsed.success) return { ok: false, reason: "invalid-request" };
     const { principal, params: { held } } = parsed.data, own = session.principal;
-    if (principal.hostId !== own.hostId || principal.profileId !== own.profileId ||
-        principal.controllerId !== own.controllerId || principal.grantEpoch !== own.grantEpoch)
+    if (!samePrincipal(principal, own))
       return { ok: false, reason: "identity-changed" };
     const { admission } = this.deps;
     const relay = admission?.kind === "device" ? admission.relay : undefined;

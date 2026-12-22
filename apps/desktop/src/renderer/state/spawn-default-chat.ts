@@ -32,6 +32,8 @@ import { pickAgentForNewChat } from "../features/settings/default-agent";
 import { newChatBornDefaults } from "../features/agent/new-chat-defaults";
 import { newChatId } from "./chat-id";
 import type { ChatThread } from "./store";
+import { isRemoteDestinationValue } from "./remote-destination";
+import { remoteUnsupportedError } from "../platform/bridge/remote-unavailable";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import { useWorkspaceDispatch, useWorkspaceStore } from "./workspace-store";
 
@@ -87,6 +89,7 @@ export async function spawnNewChatTab(args: {
   const { folder, dispatch } = args;
   // Team sharing: a teammate's workspace gets no new chats from this account.
   if (cloudFolderIsReader(folder)) throw new Error("This workspace is read only.");
+  if (isRemoteDestinationValue(folder)) throw remoteUnsupportedError("AGENT_NEW_SESSION");
   // Never put tab creation behind a native registry read. A cold cache creates
   // an agentless tab synchronously; AutoBindAgent fills it on first render.
   const chat = bornChatThread(cachedDefaultAgent(folder), folder);
@@ -150,6 +153,8 @@ export async function spawnDefaultChatForWorkspace(args: {
   const { folder, dispatch } = args;
   // Team sharing: a teammate's workspace gets no new chats from this account.
   if (cloudFolderIsReader(folder)) return false;
+  // Its chats belong to its host: one made here would exist only on this computer.
+  if (isRemoteDestinationValue(folder)) return false;
   // Coalesce concurrent calls for the same folder. The second caller
   // just activates the in-flight scope so the user still sees the
   // workspace switch immediately; the first caller's dispatch will

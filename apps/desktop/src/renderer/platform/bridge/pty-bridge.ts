@@ -12,7 +12,8 @@ import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
 import { isCloudWorkspace } from "./cloud-workspace-key";
 import { directPtyCreate, directPtySend, forgetRelayPty, subscribeDirectPtyData, subscribeDirectPtyExit } from "./direct-terminals";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { refuseRemoteValues } from "./cloud-runtime-wire";
+import { remoteRouter } from "./remote-router";
+import { remoteUnavailableError } from "./remote-unavailable";
 
 interface PtyCreatedLike {
   type: "PTY_CREATED";
@@ -49,6 +50,19 @@ interface PtyExitLike {
   reason?: PtyExitReason;
 }
 
+/** Undefined for a Local or Cloud terminal. One on a paired computer never falls back to either. */
+function remoteTerminals(sessionId: string) {
+  if (!isRemoteDestinationValue(sessionId)) return undefined;
+  const router = remoteRouter();
+  if (!router) throw remoteUnavailableError();
+  return router.terminals;
+}
+
+/** Output of a paired computer's terminal is read only while a view shows it. */
+export function watchRemoteTerminalView(sessionId: string, shown: boolean): () => void {
+  return shown && isRemoteDestinationValue(sessionId) && remoteRouter()?.terminals.watch(sessionId) || (() => {});
+}
+
 /** Remote creation and reattach authorization are enforced by the engine, not the renderer. */
 export async function bridgePtyCreate(
   bridge: RuntimeClient,
@@ -65,7 +79,11 @@ export async function bridgePtyCreate(
   },
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
-  if (isRemoteDestinationValue(args.cwd) || isRemoteDestinationValue(args.sessionId)) return null;
+  if (isRemoteDestinationValue(args.cwd) || isRemoteDestinationValue(args.sessionId)) {
+    if (!remoteRouter() || args.ephemeral || args.loginProvider || !isRemoteDestinationValue(args.sessionId)) return null;
+    const { cols, rows } = args;
+    return { ...await remoteRouter()!.terminals.create(args.sessionId, args.cwd, { cols, rows }) as unknown as PtySessionInfo, shell: "" };
+  }
   try {
     const direct = isCloudWorkspace(args.cwd) ? await directPtyCreate(bridge, args, timeoutMs) : "relay";
     const resp = direct !== "relay" ? direct as unknown as PtyCreatedLike | null : (await bridge.request(
@@ -118,7 +136,8 @@ export function bridgePtyWrite(
     data: args.data,
     ...(args.inputSource === undefined ? {} : { inputSource: args.inputSource }),
   };
-  refuseRemoteValues(args.sessionId);
+  const remote = remoteTerminals(args.sessionId);
+  if (remote) return remote.write(args.sessionId, args.data);
   if (!directPtySend(message)) bridge.send(message);
 }
 
@@ -127,7 +146,8 @@ export function bridgePtyResize(
   args: { sessionId: string; cols: number; rows: number },
 ): void {
   const message = { type: "PTY_RESIZE" as const, sessionId: args.sessionId, cols: args.cols, rows: args.rows };
-  refuseRemoteValues(args.sessionId);
+  const remote = remoteTerminals(args.sessionId);
+  if (remote) return remote.resize(args.sessionId, { cols: args.cols, rows: args.rows });
   if (!directPtySend(message)) bridge.send(message as Partial<BridgeMessage> & { type: string });
 }
 
@@ -136,7 +156,8 @@ export function bridgePtyKill(
   args: { sessionId: string },
 ): void {
   const message = { type: "PTY_KILL" as const, sessionId: args.sessionId };
-  refuseRemoteValues(args.sessionId);
+  const remote = remoteTerminals(args.sessionId);
+  if (remote) return remote.kill(args.sessionId);
   if (directPtySend(message)) return;
   forgetRelayPty(args.sessionId);
   bridge.send(message as Partial<BridgeMessage> & { type: string });

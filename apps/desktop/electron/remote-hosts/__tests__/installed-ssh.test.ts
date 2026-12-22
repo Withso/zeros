@@ -101,9 +101,8 @@ it.runIf(process.env.ZEROS_TEST_INSTALLED_SSH === "1" && (!binary || process.pla
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "stash", "push", "-m", "review");
     const stash = git("rev-parse", "refs/stash").trim();
     const page = await read("git.stashList", { limit: 1 });
-    expect(page).toMatchObject({ ok: true, result: { stashes: [
-      { index: 0, ref: "stash@{0}", sha: stash, date: expect.any(Number), message: "On main: review" },
-    ], truncated: false } });
+    expect(page).toMatchObject({ ok: true, result: { stashes: [], truncated: false } });
+    expect(JSON.stringify(page)).not.toContain(stash);
     expect(JSON.stringify(page)).not.toContain("private body");
     expect(git("rev-parse", "refs/stash").trim()).toBe(stash);
     for (const operation of ["git.createBranch", "git.tagCreate"]) {

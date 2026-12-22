@@ -7,7 +7,7 @@ import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../
 import { activeRemoteHostBridge, RemoteHostBridge, RemoteRefusedError, remoteRequestTarget, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { bridgeChatSummaries, bridgeChatTitleSeeds, bridgeChatTitleSeedsByOwner, bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
 import { remoteRouter, setRemoteRouter } from "../remote-router";
-import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
+import { remoteMachines, connectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import type { BridgeMessage } from "../messages";
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -21,6 +21,11 @@ const CHAT = "44444444-4444-4444-8444-444444444444";
 const chatKey = remoteScopedId({ hostId: HOST_A, workspaceId: WS }, CHAT);
 const destination = { kind: "workspace", hostId: HOST_A, workspaceId: WS } as const;
 const PAIRING = "a".repeat(32);
+
+const scopeOf = (hostId: string, workspaceId: string) => ({
+  placement: "remote", accountId: "acct_1", owner: "personal", ownerId: "acct_1", projectId: "web", repositoryId: "web", workspaceId, chatId: workspaceId,
+  hostId, profileId: CHAT, deviceId: CHAT, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
+});
 
 const WINDOW_ENTRIES = [
   { seq: 1, turnId: CHAT, recordedAt: 1, kind: "user", text: "fix it" },
@@ -56,6 +61,8 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
   const fake = {
     list: vi.fn(async () => ({ enabled: true, hosts: [hostView()] })),
     connect: vi.fn(async () => ({ ok: true })),
+    open: vi.fn(async (hostId: string, workspaceId: string) => ({ ok: true, result: { scope: scopeOf(hostId, workspaceId) } })),
+    operations: async () => ({ ok: false, reason: "not-available" }),
     // A new object each time, as main hands back what the host just said.
     read: vi.fn(async (_hostId: string, op: string, _destination?: unknown, params: Record<string, unknown> = {}) =>
       ({ ok: true, result: hostRead(op, (reads += 1), params) })),
@@ -67,6 +74,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
     checkStatus: vi.fn(async () => ({ ok: true })),
     retry: vi.fn(async () => ({ ok: true })),
     dismiss: vi.fn(async () => ({ ok: true })),
+    prompts: vi.fn(async () => ({ ok: true, result: { prompts: [], failed: [] } })),
     ...change,
   };
   return fake;
@@ -150,20 +158,19 @@ describe("a typed remote call dispatches only for a paired, connected and grante
     for (const call of [fake.read, fake.operate, fake.answer, fake.pending, fake.connect]) expect(call).not.toHaveBeenCalled();
   });
 
-  it("refuses generic requests without a supported remote shape", async () => {
+  it("refuses generic requests no host answers, without asking one", async () => {
     const { instance, fake } = bridge();
     for (const message of [
-      { type: "WORKSPACE_REQUEST", op: "git.status", params: { workspaceId: remoteKey } },
       { type: "WORKSPACE_REQUEST", op: "workspace.archive", params: { workspaceId: remoteKey } },
       { type: "WORKSPACE_REQUEST", op: "files.read", params: { cwd: remoteKey, path: "a.ts" } },
-      { type: "WORKSPACE_REQUEST", op: "workspace.get", params: { workspaceId: `${remoteKey}/src` } },
       { type: "WORKSPACE_REQUEST", op: "workspace.get", params: { workspaceId: remoteKey, limit: 5 } },
       { type: "WORKSPACE_REQUEST", op: "constructor", params: { workspaceId: remoteKey } },
       { type: "AGENT_PROMPT", sessionId: remoteKey },
-      getWorkspace,
       { type: "WORKSPACE_REQUEST", op: "git.diff", params: { workspaceId: remoteKey } },
       { type: "WORKSPACE_REQUEST", op: "messages.window", params: { workspaceId: remoteKey, chatId: chatKey } },
-    ]) await expect(instance.request(message)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    ]) await expect(instance.request(message)).rejects.toMatchObject({ code: "REMOTE_UNSUPPORTED" });
+    await expect(instance.request({ type: "WORKSPACE_REQUEST", op: "workspace.get", params: { workspaceId: `${remoteKey}/src` } }))
+      .rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
     expect(fake.read).not.toHaveBeenCalled();
   });
 
@@ -176,24 +183,6 @@ describe("a typed remote call dispatches only for a paired, connected and grante
     await expect(instance.messages(remoteKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
     expect(fake.read).not.toHaveBeenCalled();
     expect(fake.answer).not.toHaveBeenCalled();
-  });
-});
-
-describe("generic workspace requests stay refused for remote ids", () => {
-  it("bridgeWorkspaceGet and bridgeGitDiff refuse a remote workspace with zero Local, Cloud or host dispatch", async () => {
-    const { runtime, untouched } = client();
-    const { instance, fake } = bridge();
-    setRemoteRouter(instance);
-    try {
-      await expect(bridgeWorkspaceGet(runtime, remoteKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
-      // The Local diff call's extra (and undefined) props change nothing.
-      await expect(bridgeGitDiff(runtime, { workspaceId: remoteKey, filePath: "a.ts", against: "HEAD", mode: undefined, fullContext: true }))
-        .rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
-      await expect(bridgeGitDiff(runtime, { workspaceId: remoteKey })).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
-      await expect(runtime.requestConnected(getWorkspace as never)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
-      untouched();
-      for (const call of [fake.read, fake.operate, fake.answer, fake.pending, fake.connect]) expect(call).not.toHaveBeenCalled();
-    } finally { runtime.dispose(); }
   });
 });
 
@@ -275,13 +264,28 @@ describe("typed remote reads", () => {
 
   it("keeps only the operation outcome if a new pairing wins the race with reply delivery", async () => {
     const response = { ok: false, reason: "uncertain", operationId: WS2, result: { detail: "old pairing" } };
+    let reply!: () => void;
+    const operate = vi.fn(() => new Promise<typeof response>(resolve => { reply = () => resolve(response); }));
     const { instance } = bridge({ commands: commands({
-      operate: async () => response,
-      list: async () => ({ enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] }),
+      operate,
+      list: async () => {
+        reply();
+        return { enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] };
+      },
     }) });
     const writing = instance.operate(destination, "AGENT_CANCEL", {});
+    await vi.waitFor(() => expect(operate).toHaveBeenCalledOnce());
     await instance.refresh();
     expect(await writing).toEqual({ ok: false, reason: "uncertain", operationId: WS2 });
+  });
+
+  it("sends no change to a host whose access changed before it could leave", async () => {
+    const operate = vi.fn(async () => ({ ok: true }));
+    const { instance } = bridge({ commands: commands({ operate }) });
+    const writing = instance.operate(destination, "AGENT_CANCEL", {});
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] });
+    expect(await writing).toEqual({ ok: false, reason: "host-changed" });
+    expect(operate).not.toHaveBeenCalled();
   });
 
   it("hand back the host's refusal, and a reply in another shape or for another workspace, as a remote refusal", async () => {
@@ -313,7 +317,7 @@ describe("typed remote reads", () => {
         instance.answer(HOST_A, { destination: { hostId: HOST_A } }, {}),
         instance.pending(HOST_A),
       ];
-      await Promise.resolve();
+      await vi.waitFor(() => expect(releases).toHaveLength(5));
       if (invalidate === "inactive") active = false;
       else if (invalidate === "main-off") instance.apply({ kind: "hosts", enabled: false, hosts: [] });
       else instance.close();
@@ -351,7 +355,7 @@ describe("typed remote reads", () => {
       const pending = instance.pending(HOST_A);
       const operated = instance.operate(destination, "AGENT_CANCEL", {});
       const answered = instance.answer(HOST_A, { destination: { hostId: HOST_A } }, {});
-      await Promise.resolve();
+      await vi.waitFor(() => expect(releases).toHaveLength(4));
       instance.apply({ kind: "hosts", enabled: true, hosts });
       // Even when the host is back as it was before the reply lands.
       instance.apply({ kind: "hosts", enabled: true, hosts: [hostView()] });
@@ -370,12 +374,25 @@ describe("typed remote reads", () => {
     expect(await instance.operate({ kind: "repository", hostId: HOST_A, repositoryId: "web" }, "workspace.create", {})).toEqual(created);
     type Reply = { ok: boolean; reason?: string; operationId?: string; result?: unknown };
     let release: (value: Reply) => void = () => {};
-    const held = bridge({ commands: commands({ operate: vi.fn(() => new Promise<Reply>(resolve => { release = resolve; })) }) });
+    const operate = vi.fn(() => new Promise<Reply>(resolve => { release = resolve; }));
+    const held = bridge({ commands: commands({ operate }) });
     const operated = held.instance.operate(destination, "AGENT_CANCEL", {});
-    await Promise.resolve();
+    await vi.waitFor(() => expect(operate).toHaveBeenCalledOnce());
     held.instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ connected: false, state: "unreachable" })] });
     release({ ok: false, reason: "uncertain", operationId: CHAT, result: { detail: "host text" } });
     expect(await operated).toEqual({ ok: false, reason: "uncertain", operationId: CHAT });
+  });
+
+  it.each([true, false])("say that a refused operation never started, host still connected: %s", async stays => {
+    const refused = { ok: false, started: false as const, reason: "capability-not-granted", operationId: CHAT };
+    let release: (value: typeof refused) => void = () => {};
+    const operate = vi.fn(() => new Promise<typeof refused>(resolve => { release = resolve; }));
+    const held = bridge({ commands: commands({ operate }) });
+    const operated = held.instance.operate(destination, "AGENT_CANCEL", {});
+    await vi.waitFor(() => expect(operate).toHaveBeenCalledOnce());
+    if (!stays) held.instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ connected: false, state: "unreachable" })] });
+    release(refused);
+    expect(await operated).toEqual(refused);
   });
 
   it("refuse a read or pending reply whose grant lapsed while it was out, with no newer host report", async () => {
@@ -387,8 +404,8 @@ describe("typed remote reads", () => {
     });
     instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ grant: { repositories: { web: ["read"] }, expiresAt: 5_000 } })] });
     const read = instance.workspace(remoteKey);
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
     const pending = instance.pending(HOST_A);
-    await Promise.resolve();
     now = 6_000;
     releases[0]!({ ok: true, result: hostRead("workspace.get", 1) });
     releases[1]!({ ok: true, result: { requests: [] } });
@@ -407,7 +424,7 @@ describe("typed remote reads", () => {
     instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ grant: { repositories: { web: ["read", "write"] }, expiresAt: 5_000 } })] });
     const created = instance.operate({ kind: "repository", hostId: HOST_A, repositoryId: "web" }, "workspace.create", {});
     const uncertain = instance.operate(destination, "AGENT_CANCEL", {});
-    await Promise.resolve();
+    await vi.waitFor(() => expect(releases).toHaveLength(2));
     now = 6_000;
     releases[0]!({ ok: true, result: { workspaceId: WS }, operationId: CHAT });
     releases[1]!({ ok: false, reason: "uncertain", operationId: CHAT, result: { detail: "host text" } });
@@ -507,7 +524,9 @@ describe("typed remote reads", () => {
       instance.apply({ kind: "hosts", enabled: true, hosts: [a, b] });
       await refreshing;
       const oldRead = instance.workspace(remoteKey);
+      await vi.waitFor(() => expect(fake.read).toHaveBeenCalledTimes(1));
       const write = instance.operate(destination, "AGENT_PROMPT", params);
+      await vi.waitFor(() => expect(fake.operate).toHaveBeenCalled());
       expect(fake.operate).toHaveBeenCalledExactlyOnceWith(HOST_A, "AGENT_PROMPT", destination, params);
 
       const readB = instance.workspace(keyB);
@@ -522,12 +541,13 @@ describe("typed remote reads", () => {
       await connecting;
       expect(instance.host(HOST_A)).toEqual(pairedAgain);
       expect(instance.host(HOST_B)).toEqual(b);
-      await expect(bridgeWorkspaceGet(runtime, remoteKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      expect(await bridgeWorkspaceGet(runtime, remoteKey)).toMatchObject({ id: remoteKey, branch: "zeros/3" });
       expect(fake.connect).toHaveBeenCalledExactlyOnceWith(HOST_A);
       expect(fake.list).toHaveBeenCalledTimes(1);
       expect(vi.mocked(fake.read).mock.calls).toEqual([
         [HOST_A, "workspace.get", destination, {}],
         [HOST_B, "workspace.get", destinationB, {}],
+        [HOST_A, "workspace.get", destination, {}],
         [HOST_A, "workspace.get", destination, {}],
       ]);
       expect(fake.operate).toHaveBeenCalledTimes(1);
@@ -537,13 +557,13 @@ describe("typed remote reads", () => {
   });
 
   it("keeps a read whose host report did not change, while another host's did", async () => {
-    let release: (value: { ok: boolean; result?: unknown }) => void = () => {};
+    let release!: (value: { ok: boolean; result?: unknown }) => void;
     const { instance } = bridge({
       hosts: [hostView(), hostView({ hostId: HOST_B })],
       commands: commands({ read: vi.fn(() => new Promise<{ ok: boolean; result?: unknown }>(resolve => { release = resolve; })) }),
     });
     const read = instance.workspace(remoteKey);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(release).toBeDefined());
     instance.apply({ kind: "hosts", enabled: true, hosts: [hostView(), hostView({ hostId: HOST_B, connected: false, state: "unreachable" })] });
     release({ ok: true, result: hostRead("workspace.get", 1) });
     expect((await read).key).toBe(remoteKey);
@@ -685,6 +705,28 @@ describe("routing follows the effective gate", () => {
     return { value, fake, report, unlisten, emit: (message: unknown) => listeners.forEach(listener => listener(message as never)) };
   }
 
+  it("shows only current paired machines and never connects a replacement from an old menu", async () => {
+    const rt = runtime();
+    const stop = startRemoteWorkspaces(rt.value);
+    try {
+      await vi.waitFor(() => expect(remoteMachines()).toHaveLength(1));
+      expect(rt.fake.connect).not.toHaveBeenCalled();
+      const offline = hostView({ connected: false });
+      rt.emit({ kind: "hosts", enabled: true, hosts: [offline, hostView({ hostId: HOST_B, carrier: "local" })] });
+      expect(remoteMachines()).toEqual([{ hostId: HOST_A, name: offline.name, pairing: offline.pairing, connected: false }]);
+      const first = remoteMachines()[0]!;
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...offline, pairing: "different" }] });
+      await connectMachine(first);
+      expect(rt.fake.connect).not.toHaveBeenCalled();
+      await connectMachine(remoteMachines()[0]!);
+      expect(rt.fake.connect).toHaveBeenCalledExactlyOnceWith(HOST_A);
+      expect(remoteMachines()[0]?.connected).toBe(true);
+      rt.emit({ kind: "hosts", enabled: false, hosts: [offline] });
+      expect(remoteMachines()).toEqual([]);
+    } finally { stop(); }
+    expect(remoteMachines()).toEqual([]);
+  });
+
   it("requests the selected host inventory without a workspace and rejects extra account data", async () => {
     const read = vi.fn().mockResolvedValueOnce({ ok: true, result: { agents: [], checkedAt: 100 } })
       .mockResolvedValueOnce({ ok: true, result: { agents: [], checkedAt: 101, account: "private" } });
@@ -754,8 +796,9 @@ describe("routing follows the effective gate", () => {
     const routed = remoteRouter() as RemoteHostBridge;
     await vi.waitFor(() => expect(routed.host(HOST_A)).toBeDefined());
     expect((await routed.workspace(remoteKey)).key).toBe(remoteKey);
-    await expect(routed.request(getWorkspace)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    expect(await routed.request(getWorkspace)).toMatchObject({ result: { id: remoteKey, placement: "remote" } });
     stop();
+    await expect(routed.request(getWorkspace)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
     expect(remoteRouter()).toBeNull();
     expect(rt.report.mock.calls).toEqual([[true], [false]]);
     expect(rt.unlisten).toHaveBeenCalled();
@@ -893,6 +936,7 @@ describe("remote host list while main revalidates", () => {
     });
     const { instance } = bridge({ commands: fake });
     const read = instance.workspace(remoteKey);
+    await vi.waitFor(() => expect(release).toBeDefined());
     await instance.refresh();
     expect(instance.host(HOST_A)).toEqual(hostView());
     // A reply main held for the decision still lands: the epoch did not move.

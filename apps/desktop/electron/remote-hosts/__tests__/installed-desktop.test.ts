@@ -72,7 +72,7 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       // The first quit asks about the app's own engine. The person keeps it.
       await app.evaluate(({ dialog, shell }) => {
         dialog.showMessageBox = (async (...args: unknown[]) => ({
-          response: Math.max(0, (args.at(-1) as { buttons: string[] }).buttons.indexOf("Keep Running")), checkboxChecked: false,
+          response: Math.max(0, (args.at(-1) as { buttons: string[] }).buttons.indexOf("Keep in Background")), checkboxChecked: false,
         })) as typeof dialog.showMessageBox;
         shell.openExternal = async url => { (globalThis as { openedUrl?: string }).openedUrl = url; };
       });

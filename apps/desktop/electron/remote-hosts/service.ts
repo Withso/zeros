@@ -1,8 +1,9 @@
 import type { GithubDialog } from "./github-dialog";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import type { DeviceRegistrations } from "./device-registration";
-import { workspaceScopeKey } from "@zeros/protocol/workspace-client";
+import { WorkspaceScopeSchema, workspaceScopeKey } from "@zeros/protocol/workspace-client";
 import { openHostReader } from "./workspace-reader";
+import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
 import { selectedSsh } from "./paired-hosts";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
@@ -13,7 +14,8 @@ import type {
   PairCodeView, PairOutcome, RelayConfirmation, RelayPairInput, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
   RemoteHostSnapshot, RemoteScope, RemoteWorkspaceList, UncertainStatus,
 } from "./controller";
-import type { StoredPromptQueue } from "./workspace-storage";
+import type { RemoteNoticeReader, RemoteNotices } from "./notices";
+import { WorkspaceStorageError, type StoredPromptQueue } from "./workspace-storage";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
@@ -123,6 +125,8 @@ export interface RemoteHostSnapshotView {
 export type RemoteHostsEvent =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
   | { kind: "pairing"; pairingId: string; progress: RemotePairingProgress }
+  /** What this device keeps for one chat, after every change of it. */
+  | ({ kind: "prompts" } & DevicePromptChat & DevicePromptsView)
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
@@ -202,6 +206,20 @@ const identityKey = (identity: RemoteHostsIdentity) => JSON.stringify([identity.
 /** Entitles nobody. */
 export const denyRemoteHosts: RemoteHostsAuthorizer = { entitled: () => false };
 
+/** A person's own scope for a workspace on a host: its repository stands for the project. */
+function remoteScope(
+  account: string,
+  host: { hostId: string; profileId: string; controllerId: string; pairingAlias: string; grant: { grantEpoch: number } },
+  workspaceId: string, chatId: string, repositoryId: string, bindingGeneration: number,
+): RemoteScope | null {
+  const { hostId, profileId, controllerId: deviceId, pairingAlias: pairingId, grant: { grantEpoch } } = host;
+  const scope = WorkspaceScopeSchema.safeParse({
+    placement: "remote", accountId: account, owner: "personal", ownerId: account, projectId: repositoryId, repositoryId,
+    workspaceId, chatId, hostId, profileId, deviceId, grantEpoch, pairingId, bindingGeneration, accessRevision: `grant-${grantEpoch}`,
+  });
+  return scope.success ? scope.data as RemoteScope : null;
+}
+
 type ChatAttachment = Pick<RemoteScope,
   "hostId" | "workspaceId" | "chatId" | "accountId" | "owner" | "ownerId" | "projectId" | "repositoryId" | "accessRevision">;
 
@@ -229,6 +247,7 @@ export interface RemoteHostsServiceDeps {
   readSshIdentity?: (file: string) => SshIdentityResult;
   /** Absent where there is no Zeros account to register a device with. */
   registrations?: Pick<DeviceRegistrations, "start" | "forget" | "stop">;
+  notices?: RemoteNotices;
 }
 
 /** How long a Connect waits, each time, for the host to hear that Zeros lists this device. */
@@ -333,7 +352,52 @@ export class RemoteHostsService {
   /** Add a Mac pairings in progress under the current generation, by the id main gave each. */
   private readonly pairings = new Map<string, PairingRun>();
 
+  /** The binding each workspace had when it was last opened: a prompt can be saved for it without a connection. */
+  private readonly opened = new Map<string, { account: string; repositoryId: string; bindingGeneration: number }>();
+  private readonly prompts = new DevicePrompts({
+    admission: () => this.suspension ?? (this.owner && this.ownerCurrent() ? this.generation : null),
+    scope: chat => this.promptScope(chat),
+    queue: () => this.current()?.openPromptQueue(),
+    saved: async hostId => {
+      const account = this.owner?.account, caller = this.ownerCaller();
+      const host = this.current()?.paired().find(entry => entry.hostId === hostId);
+      const queue = this.current()?.openPromptQueue();
+      if (!account || !caller || !host || !queue) return [];
+      const chats = await queue.chats({ accountId: account, hostId, profileId: host.profileId });
+      for (const workspaceId of new Set(chats.map(chat => chat.workspaceId)))
+        if (!this.opened.has(`${hostId}/${workspaceId}`)) await this.openWorkspace(caller, hostId, workspaceId);
+      return chats.map(chat => ({ hostId, ...chat }));
+    },
+    connected: hostId => !!this.sessions.get(hostId) && !this.sessions.get(hostId)!.closed && !this.suspension,
+    attach: async chat => {
+      const caller = this.ownerCaller(), scope = this.promptScope(chat), { generation } = this;
+      if (!caller || !scope) return null;
+      const { placement: _, profileId: _profile, deviceId: _device, grantEpoch: _epoch, pairingId: _pairing, bindingGeneration: _binding, ...attachment } = scope;
+      return this.openPromptQueue(caller, () => this.generation === generation ? attachment : undefined);
+    },
+    unqueue: async ({ hostId, workspaceId, chatId }, operationId) => {
+      const caller = this.ownerCaller();
+      return caller ? this.operate(caller, hostId, "AGENT_UNQUEUE", { kind: "workspace", hostId, workspaceId }, { chatId, operationId }) : refuse("feature-off");
+    },
+    changed: (chat, view) => { this.emitFrom(this.generation, { kind: "prompts", ...chat, ...view }); },
+  });
+
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
+
+  private ownerCaller(): RemoteHostsCaller | null {
+    return this.owner && { contents: this.owner.contents, document: this.owner.document, appWindow: true };
+  }
+
+  private promptScope({ hostId, workspaceId, chatId }: DevicePromptChat): RemoteScope | null {
+    const account = this.owner?.account, known = this.opened.get(`${hostId}/${workspaceId}`);
+    const host = this.current()?.paired().find(entry => entry.hostId === hostId);
+    return account && known?.account === account && host ? remoteScope(account, host, workspaceId, chatId, known.repositoryId, known.bindingGeneration) : null;
+  }
+
+  /** What this device keeps for one chat. Needs no connection, except to take back what already waits on the host. */
+  async devicePrompts(caller: RemoteHostsCaller, chat: DevicePromptChat, action: DevicePromptAction): Promise<RemoteCallResult> {
+    return this.refusal(caller) ?? this.prompts.act(chat, action);
+  }
 
   get active(): boolean {
     return this.owner !== null;
@@ -543,6 +607,7 @@ export class RemoteHostsService {
       // Released even when the host list can't be published: each waiter checks the generation and owner itself.
       suspension.release();
     }
+    for (const hostId of this.sessions.keys()) void this.prompts.connected(hostId);
   }
 
   /** Whether the revalidation started with `token` is still the one main is waiting on. */
@@ -611,6 +676,7 @@ export class RemoteHostsService {
     }
     controller?.shutdown();
     this.deps.registrations?.stop();
+    this.deps.notices?.clear();
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
   }
@@ -619,6 +685,10 @@ export class RemoteHostsService {
     if (!this.owner) return null;
     this.controller ??= this.deps.controller(this.owner.account);
     return this.controller;
+  }
+
+  private reader(hostId: string): RemoteNoticeReader {
+    return { account: this.owner?.account ?? "", controllerId: this.current()?.paired().find(host => host.hostId === hostId)?.controllerId };
   }
 
   private now(): number {
@@ -774,14 +844,18 @@ export class RemoteHostsService {
     let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates"],
+        announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog"],
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
           const seq = delivered + 1;
           const order = { bootId: cursor.bootId, sequence: cursor.sequence };
           // Numbered only once emitted: nothing dropped here leaves a gap the window would read as lost.
-          if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) delivered = seq;
+          if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) {
+            delivered = seq;
+            this.deps.notices?.event(hostId, this.reader(hostId), event);
+          }
+          void this.prompts.receive(hostId, event);
         },
         // The list names what the host allows now. A revalidation publishes it again when it ends.
         onGrant: () => { if (this.generation === generation) this.publish(); },
@@ -790,10 +864,11 @@ export class RemoteHostsService {
           // A revalidation that started and already ended while the snapshot was held still invalidates it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
           delivered = 0;
-          this.emitFrom(generation, {
+          if (this.emitFrom(generation, {
             kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
-          });
+          })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
         },
+        onRemoved: workspaceIds => { if (this.generation === generation) this.deps.notices?.lost(hostId, workspaceIds); },
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
         // and before each step of the admission itself: the challenge's answer and the catch-up requests.
         mayDispatch: valid,
@@ -807,7 +882,10 @@ export class RemoteHostsService {
       if (outcome.ok) outcome.session.close();
       return refuse("feature-off");
     }
-    if (!outcome.ok && remoteHostStateBlocksExecution(outcome.reading.state)) this.draftStreams.delete(hostId);
+    if (!outcome.ok && remoteHostStateBlocksExecution(outcome.reading.state)) {
+      this.draftStreams.delete(hostId);
+      this.deps.notices?.lost(hostId);
+    }
     if (this.suspensions !== suspensions) {
       // A revalidation started while it connected: its sync may have been dropped, so this session is never handed out.
       if (outcome.ok) outcome.session.close();
@@ -829,6 +907,7 @@ export class RemoteHostsService {
           this.draftStreams.delete(hostId);
         // Only this generation's current session for the host is removed, and the window hears the state it ended in.
         if (this.generation !== generation || this.sessions.get(hostId) !== session) return;
+        if (remoteHostStateBlocksExecution(reading.state)) this.deps.notices?.lost(hostId);
         this.sessions.delete(hostId);
         // On this the window drops the host's content, so a replay would have nothing to continue:
         // it would ask for a second connection, and refuse work sent meanwhile.
@@ -837,6 +916,7 @@ export class RemoteHostsService {
       });
     }
     this.publish();
+    void this.prompts.connected(hostId);
     return { ok: true };
   }
 
@@ -935,6 +1015,39 @@ export class RemoteHostsService {
     catch { return null; }
   }
 
+  /**
+   * The scope a window's panels attach to one workspace under. Its access and binding come from the host and this
+   * session, never from the window. It names no chat, so its chat id is the workspace's own.
+   */
+  async openWorkspace(caller: RemoteHostsCaller, hostId: string, workspaceId: string): Promise<RemoteCallResult> {
+    const destination = { kind: "workspace" as const, hostId, workspaceId };
+    const read = (operation: string, params: Record<string, unknown> = {}) => this.read(caller, hostId, operation, destination, params);
+    const session = this.sessions.get(hostId);
+    const listed = await read("chats.list");
+    if (!listed.ok) return listed;
+    const [chat] = (listed.result as { chats: { chatId: string }[] }).chats;
+    // Only these two reads name the binding's generation; the second also answers for a workspace with no chat.
+    const row = await read("workspace.get", chat ? { promptTarget: { chatId: chat.chatId } } : {});
+    if (!row.ok) return row;
+    const workspace = row.result as { repository: { repositoryId: string }; promptTarget?: { bindingGeneration: number } };
+    let generation = workspace.promptTarget?.bindingGeneration;
+    if (generation === undefined) {
+      const history = await read("chats.summariesForFolder");
+      if (!history.ok) return history;
+      generation = (history.result as { bindingGeneration: number }).bindingGeneration;
+    }
+    const account = this.owner?.account;
+    if (!session || this.sessions.get(hostId) !== session || !account) return refuse("host-changed");
+    const { repositoryId } = workspace.repository;
+    const { profileId, controllerId, grantEpoch } = session.principal;
+    const scope = remoteScope(account, { hostId, profileId, controllerId, grant: { grantEpoch }, pairingAlias: session.host.pairingAlias },
+      workspaceId, workspaceId, repositoryId, generation);
+    if (!scope) return refuse("not-available");
+    this.opened.set(`${hostId}/${workspaceId}`, { account, repositoryId, bindingGeneration: generation });
+    const { promptTarget: _, ...view } = workspace;
+    return { ok: true, result: { scope, workspace: view } };
+  }
+
   async openChatReader(caller: RemoteHostsCaller, current: () => ChatAttachment | undefined) {
     const suspensions = this.suspensions;
     const attachment = await this.attachChat(caller, current, "read");
@@ -980,12 +1093,21 @@ export class RemoteHostsService {
       }
       return {
         list: () => guard(() => queue.list(scope), null),
-        putUnsent: (draft: { operationId: string; text: string }) =>
-          guard(async () => { await queue.putUnsent(scope, draft, writable); return true; }, false),
+        putUnsent: (draft: { operationId: string; text: string }) => guard(async (): Promise<RemoteCallResult> => {
+          try {
+            await queue.putUnsent(scope, draft, writable);
+            return { ok: true };
+          } catch (error) {
+            const code = error instanceof WorkspaceStorageError ? error.code : "unavailable";
+            return refuse(code === "locked" ? "storage-locked" : code);
+          }
+        }, refuse("superseded")),
         cancelUnsent: (id: string) => guard(() => queue.cancelUnsent(scope, id, writable), false),
+        dismissUncertain: (id: string) => guard(() => queue.dismissUncertain(scope, id, writable), false),
         failedDrafts: () => guard(() => queue.failedDrafts(scope), null),
         dismissFailedDraft: (id: string) => guard(() => queue.dismissFailedDraft(scope, id, writable), false),
         deliver: (retryId?: string) => this.deliverQueuedPrompt(caller, queue, scope, active, retryId),
+        follow: () => this.onPrompts(caller, scope, active, (session, current) => session.followQueuedPrompts(queue, scope, current)),
       };
     } catch { return null; }
   }
@@ -994,12 +1116,18 @@ export class RemoteHostsService {
     caller: RemoteHostsCaller, queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined,
     retryId?: string,
   ): Promise<RemoteCallResult> {
-    const { hostId, workspaceId } = scope;
+    return this.onPrompts(caller, scope, current, (session, active) => session.deliverQueuedPrompt(queue, scope, active, retryId));
+  }
+
+  private async onPrompts(
+    caller: RemoteHostsCaller, { hostId, workspaceId }: RemoteScope, current: () => RemoteScope | undefined,
+    work: (session: RemoteHostSession, current: () => RemoteScope | undefined) => Promise<RemoteCallResult>,
+  ): Promise<RemoteCallResult> {
     const generation = this.generation;
     return this.on(caller, hostId, { kind: "workspace", hostId, workspaceId }, "change", async session => {
       const active = () => this.generation === generation && !this.refusal(caller) && this.sessions.get(hostId) === session
         ? current() : undefined;
-      try { return await session.deliverQueuedPrompt(queue, scope, active, retryId); }
+      try { return await work(session, active); }
       catch { return refuse("notice-unavailable"); }
     });
   }
@@ -1020,7 +1148,10 @@ export class RemoteHostsService {
 
   async answer(caller: RemoteHostsCaller, hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<RemoteCallResult> {
     if (answer.destination.hostId !== hostId) return this.refusal(caller) ?? refuse("wrong-host");
-    return this.on(caller, hostId, undefined, "change", session => session.answer(answer, response));
+    const result = await this.on(caller, hostId, undefined, "change", session => session.answer(answer, response));
+    const { requestId } = answer as { requestId?: unknown };
+    if (result.ok && typeof requestId === "string") this.deps.notices?.answered(hostId, requestId);
+    return result;
   }
 
   async pending(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
@@ -1347,6 +1478,7 @@ export class RemoteHostsService {
     const forgotten = controller.paired().find(host => host.hostId === hostId);
     if (forgotten && this.owner) this.deps.registrations?.forget(forgotten, { account: this.owner.account, session: this.owner.session });
     controller.forget(hostId);
+    this.deps.notices?.lost(hostId);
     this.publish();
     return { ok: true };
   }
