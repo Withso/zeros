@@ -97,6 +97,7 @@ export interface RemoteHostCommands {
 
 export interface RemoteHostBridgeDeps {
   commands: RemoteHostCommands;
+  hostsChanged?(hosts: Iterable<RemoteHostView>): void;
   /** The effective internal gate, read at every dispatch. */
   active: () => boolean;
   now?: () => number;
@@ -317,6 +318,7 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     this.enabled = message.enabled;
     this.hosts = next;
+    this.deps.hostsChanged?.(next.values());
   }
 
   /** This gate-on period ended: nothing more is sent or handed back. */
@@ -325,6 +327,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.epoch += 1;
     this.enabled = false;
     this.hosts = new Map();
+    this.deps.hostsChanged?.([]);
     this.streams.clear();
     this.recovering.clear();
   }

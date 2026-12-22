@@ -5,6 +5,7 @@ import {
   UNIFIED_PERSONAL_SECTIONS,
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
+import { MachinesPanel } from "./machines-panel";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -58,6 +59,7 @@ import {
   Lock,
   Globe2,
   HardDrive,
+  Server,
   Smartphone,
   Trash2,
   Building2,
@@ -120,7 +122,7 @@ import {
   setShowHiddenWorkspaces,
   useShowHiddenWorkspaces,
 } from "./dashboard-settings";
-import { useInternalFeature, useIsInternalUser } from "./internal-features";
+import { useInternalFeature, useInternalFeatureActive, useIsInternalUser } from "./internal-features";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
 import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
@@ -218,6 +220,7 @@ type SectionId =
   | "local-storage"
   | "providers"
   | "browser-use"
+  | "machines"
   | "simulators"
   | "terminal-agents"
   | "environment"
@@ -291,6 +294,7 @@ const SECTIONS: SectionDef[] = [
     icon: Globe2,
     Panel: BrowserUsePanel,
   },
+  { id: "machines", label: "Machines", icon: Server, Panel: MachinesPanel },
   {
     id: "simulators",
     label: "Simulators",
@@ -367,7 +371,7 @@ const SECTION_GROUPS: Array<{ label: string; ids: SectionId[] }> = [
   },
   {
     label: "Agents",
-    ids: ["models", "providers", "browser-use", "simulators", "terminal-agents"],
+    ids: ["models", "providers", "browser-use", "machines", "simulators", "terminal-agents"],
   },
   { label: "Workspace", ids: ["cloud-computer", "environment", "git"] },
 ];
@@ -598,6 +602,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   }, [active, dispatch, setActive]);
   const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
   const internalUser = useIsInternalUser();
+  const remoteWorkspaces = useInternalFeatureActive("remoteWorkspaces");
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -645,11 +650,11 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     () =>
       SECTIONS.filter((section) => isSettingsSectionAvailable(section.id, {
         local, cloudEnabled, terminalAgentsEnabled, computerUseSectionActive,
-        simulatorsActive, internalUser, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
+        simulatorsActive, internalUser, remoteWorkspaces, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
         organizationMembers,
       })),
     [
-      terminalAgentsEnabled, internalUser, local, cloudEnabled,
+      terminalAgentsEnabled, internalUser, remoteWorkspaces, local, cloudEnabled,
       computerUseSectionActive, simulatorsActive, localStorageSupported, unified, organizationGeneral, organizationGithub, organizationCloud,
       organizationMembers,
     ],

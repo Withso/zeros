@@ -59,3 +59,20 @@ describe("Ask before quitting setting", () => {
     expect(native.invoke).toHaveBeenCalledWith("quit_confirm_set", { enabled: false });
   });
 });
+
+it("reads the engine choice and ignores an older load after a Machines change", async () => {
+  const { loadQuitConfirmPreference, setEngineAfterQuit, useQuitConfirmPreference } = await import("../quit-confirm");
+  let release!: (value: unknown) => void;
+  native.invoke.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+  const stale = loadQuitConfirmPreference();
+  native.invoke.mockResolvedValueOnce({ enabled: false, engine: "keep" });
+  await setEngineAfterQuit("keep");
+  expect(native.invoke).toHaveBeenLastCalledWith("quit_confirm_set", { engine: "keep" });
+  release({ enabled: true, engine: "ask" });
+  await stale;
+  function Choice() { return useQuitConfirmPreference(true).engine ?? "ordinary"; }
+  expect(renderToStaticMarkup(createElement(Choice))).toBe("keep");
+  native.invoke.mockResolvedValueOnce({ enabled: true });
+  await loadQuitConfirmPreference();
+  expect(renderToStaticMarkup(createElement(Choice))).toBe("ordinary");
+});
