@@ -1,3 +1,7 @@
+import { closeZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db";
+import { upsertChatMessagesBulk } from "../../../src/engine/db/messages";
+import { StoredChatHistory } from "../../../src/engine/host/stored-history";
+import { CredentialTripwire } from "../../../src/engine/host/credential-tripwire";
 // What the controller sends and accepts, checked against review 11: a
 // request leaves only in a shape the host admits, a reply settles only what
 // was asked, a replay restores the prompts still waiting, and the cursor
@@ -990,4 +994,52 @@ describe("account-bound queued delivery", () => {
     expect(h.db.prepare("SELECT state FROM remote_receipts WHERE operation_id = ?").get(draft.operationId))
       .toEqual({ state: "succeeded" });
   });
+});
+
+it("streams stored history only to the connection that read the chat, stopping after a move", async () => {
+  const h = await deviceHarness();
+  setZerosDbPathForTesting(join(h.dir, "local.db"));
+  try {
+    const c = await testController(socketCarrier(() => h.socketPath));
+    const older = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    await pairWithHarness(h, older, { web: FULL });
+    const events: RemoteHostEventView[] = [], other: RemoteHostEventView[] = [];
+    const stream = await connected(c, { announce: ["operation-catalog"], onEvent: event => events.push(event) });
+    const previous = await connected(older, { onEvent: event => other.push(event) });
+    const { workspaceId, chatId } = await workspace(stream);
+    const dest = workspaceDestination(workspaceId);
+    const available = () => h.adapter.operationCatalog().operations.find(entry => entry.operation === "chats.history");
+    expect(available()).toMatchObject({ state: "unavailable", reason: "not-on-this-placement" });
+    let visible = true;
+    Object.assign(h.port, { openHistory: (notify: (event: RemoteHostEventView) => void) => new StoredChatHistory({
+      tripwire: new CredentialTripwire(), notify,
+      resolve: (native, chat) => visible && chat === chatId && h.port.chats.get(chat)?.native === native ?
+        { localId: "existing", checkout: "/project", home: "/home/user" } : null,
+    }) });
+    expect(available()).toMatchObject({ state: "available", revision: 1 });
+    const save = (text: string) => upsertChatMessagesBulk("existing", [{ kind: "text", msgId: "one", createdAt: 1,
+      payload: JSON.stringify({ kind: "text", id: "one", role: "agent", text, createdAt: 1 }) }]);
+    save("existing message");
+    const page = await stream.read("chats.history", dest, { chatId, limit: 20 });
+    expect(page).toMatchObject({ ok: true, result: { chatId, rows: [{ msgId: "one", message: { text: "existing message" } }] } });
+    const since = (page.result as { cursor: string }).cursor;
+    save("changed on the Mac");
+    await until(() => events.some(event => event.kind === "history"), "the history change");
+    expect(await stream.read("chats.historyChanges", dest, { chatId, since })).toMatchObject({
+      ok: true, result: { rows: [{ msgId: "one", message: { text: "changed on the Mac" } }], more: false },
+    });
+    expect(await stream.read("chats.history", dest, { chatId, limit: 20, beforeMsgId: "missing" }))
+      .toMatchObject({ ok: true, result: { chatId, reset: true } });
+    visible = false;
+    save("now private");
+    await settle(1150);
+    expect(events.filter(event => event.kind === "history")).toHaveLength(1);
+    expect(other.some(event => event.kind === "history")).toBe(false);
+    expect((await previous.read("workspace.list")).ok).toBe(true);
+    expect((await stream.read("chats.historyChanges", dest, { chatId, since })).ok).toBe(false);
+  } finally {
+    closeZerosDb();
+    setZerosDbPathForTesting(null);
+  }
 });

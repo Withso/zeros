@@ -1,3 +1,7 @@
+import {
+  answersHistoryPage, RemoteHistoryEventSchema, RemoteHistoryResultSchema, RemoteHistoryChangesResultSchema,
+  type RemoteHistoryParams, type RemoteChatHistory,
+} from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS, type RemoteScriptLog } from "@zeros/protocol/remote-scripts";
 import { githubDeclined } from "../../shared/remote-github-confirmation";
 import type { GithubDialog } from "./github-dialog";
@@ -398,14 +402,14 @@ const textEvent = z.object({ ...eventBase, kind: z.literal("text"), text: z.stri
 const refusedEvent = z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict();
 /** What a controller may see of agent activity on the host (`RemoteHostEvent`). */
 export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
   refusedEvent,
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -482,6 +486,8 @@ const READ_RESULTS = {
   "mcp.resolveComposed": REMOTE_SCRIPT_READS["mcp.resolveComposed"].result,
   "mcp.gateway.status": REMOTE_SCRIPT_READS["mcp.gateway.status"].result,
   ...remoteHistoryResults,
+  "chats.history": RemoteHistoryResultSchema,
+  "chats.historyChanges": RemoteHistoryChangesResultSchema,
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   AGENT_BACKGROUND_TASK_OUTPUT: sessionResponses.AGENT_BACKGROUND_TASK_OUTPUT,
@@ -1900,6 +1906,9 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "workspace.access":
     case "workspace.share":
       return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId;
+    case "chats.history":
+      return answersHistoryPage(params as RemoteHistoryParams, result as RemoteChatHistory);
+    case "chats.historyChanges":
     case "chats.queue":
       return asked.chatId === (result as { chatId: string }).chatId;
     case "PTY_LIST":

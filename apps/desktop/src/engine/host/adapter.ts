@@ -1,3 +1,5 @@
+import type { StoredChatHistory } from "./stored-history";
+import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParams } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
 import type { HostGithubAccess } from "./github-access";
@@ -107,6 +109,7 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
   scriptCheckout?(native: string, repository: string, start: boolean): Promise<{ cwd: string; current(): boolean } | null>;
   /** Whom its workspace terminals may serve. Absent: it has none. */
   readonly terminalIsolation?: TerminalIsolation;
@@ -953,7 +956,11 @@ export class HostAdapter {
   }
 
   /** A read. Reads claim no receipt; each is authorized against the current grant and binding. */
-  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false): Promise<HostResult> {
+  openHistory(notify: (event: RemoteHistoryEvent) => void) {
+    return this.deps.port.openHistory?.(notify);
+  }
+
+  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory): Promise<HostResult> {
     const parsed = ReadEnvelopeSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const { principal, operation, destination, params } = parsed.data;
@@ -966,7 +973,7 @@ export class HostAdapter {
     const refused = this.refusedDevice(session);
     if (refused) return refuse(refused);
     try {
-      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding);
+      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history);
     } catch {
       return hostFailed();
     }
@@ -1546,7 +1553,7 @@ export class HostAdapter {
     return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).some(id => this.permits(session, id, "run-agent")) ? null : "capability-not-granted";
   }
 
-  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean): Promise<HostResult> {
+  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean, history?: StoredChatHistory): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
       const standing = this.answers(session);
@@ -1756,6 +1763,16 @@ export class HostAdapter {
       if (!delivering.ok) return refuse(delivering.reason);
       return unchanged ? { ok: true, result } : refuse("invalid-request");
     }
+    if (operation === "chats.history" || operation === "chats.historyChanges") {
+      if (!history || !this.deps.port.openHistory) return refuse("not-available");
+      const scope = { workspaceId: binding.workspaceId, nativeWorkspaceId: binding.nativeWorkspaceId, bindingGeneration: binding.generation };
+      const current = () => this.recheck(session, "read", target, binding.workspaceId).ok;
+      const result = operation === "chats.history" ? history.page(scope, params as RemoteHistoryParams, current)
+        : history.changes(scope, params as RemoteHistoryChangesParams, current);
+      const after = this.finalCheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      return result ? { ok: true, result } : refuse("invalid-request");
+    }
     if (operation === "chats.queue") {
       if (!this.prompts) return refuse("not-available");
       const { chatId, includeChoice } = params as z.infer<(typeof HOST_READ_PARAMS)["chats.queue"]>;
@@ -1836,7 +1853,7 @@ export class HostAdapter {
       scripts: !!this.deps.scripts, publishing: !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
-      history: !!transcript, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
+      storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     return hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
   }

@@ -1,3 +1,4 @@
+import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
 import { checkoutPath, checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
@@ -140,6 +141,7 @@ export const HOST_READ_PARAMS = {
   "agents.list": RemoteAgentsListParamsSchema,
   /** One link sign-in this controller started from this workspace: its link while it waits, then how it ended. */
   "agents.signIn": RemoteAgentSignInReadParamsSchema,
+  ...REMOTE_HISTORY_READS,
   "chats.list": EmptyParams,
   "chats.queue": z.strictObject({ chatId: uuid, includeChoice: z.literal(true).optional() }),
   "chats.titleSeeds": z.strictObject({ chatIds: historyChatIds.refine(ids => ids.length > 0) }),

@@ -1,0 +1,76 @@
+import { decodeStoredAgentMessage, readQuestionStamp, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES, RemoteToolKindSchema } from "@zeros/protocol/remote-agents";
+import { RemoteHistoryRowSchema, type RemoteHistoryMessage, type RemoteHistoryRow } from "@zeros/protocol/remote-history";
+import type { PersistedMessageRow } from "../db/messages";
+import { clipped, remoteToolUpdate, type HostPathRoots } from "./agent-updates";
+import type { CredentialTripwire } from "./credential-tripwire";
+
+export type HistoryProtection = Pick<CredentialTripwire, "refresh" | "scan">;
+
+function display(m: AgentMessage, roots: HostPathRoots): RemoteHistoryMessage {
+  const turnId = m.turnId;
+  switch (m.kind) {
+    case "text":
+      return { kind: m.kind, turnId, role: m.role, text: m.redacted || m.retracted ? "" : m.text,
+        attachments: m.redacted || m.retracted ? undefined : m.attachments?.map(({ name, kind }) => ({
+          kind, name: name.split(/[\\/]/).at(-1) || "Attachment",
+        })),
+        phase: m.phase, display: m.display, updatedAt: m.updatedAt, durationMs: m.durationMs,
+        steeredTurnId: m.steeredTurnId, redacted: m.redacted, retracted: m.retracted, parentToolId: m.parentToolId };
+    case "thinking":
+      return { kind: m.kind, turnId, text: m.redacted ? "" : m.text, redacted: m.redacted, durationMs: m.durationMs };
+    case "tool": {
+      const live = remoteToolUpdate({ sessionUpdate: "tool_call", toolCallId: m.toolCallId, title: m.title,
+        kind: RemoteToolKindSchema.safeParse(m.toolKind).data, status: m.status,
+        locations: m.locations, content: m.resultRetracted ? undefined : m.content, rawInput: m.rawInput,
+      }, roots, { running: m.status === "pending" || m.status === "in_progress" });
+      if (live?.sessionUpdate !== "tool_call") return { kind: "omitted", turnId };
+      const stamp = m.resultRetracted ? null : readQuestionStamp(m.rawOutput);
+      return { kind: m.kind, turnId, title: live.title, toolCallId: live.toolCallId, toolKind: live.kind,
+        status: m.status, display: m.display, parentToolId: m.parentToolId, updatedAt: m.updatedAt, settledAt: m.settledAt,
+        locations: live.locations?.filter(item => !item.path.startsWith("~/") && !/^[a-z][a-z0-9+.-]*:/i.test(item.path)),
+        content: live.content?.filter(item => item.type === "text" || (!item.path.startsWith("~/") && !/^[a-z][a-z0-9+.-]*:/i.test(item.path))), todos: live.todos,
+        questionStamp: stamp ? { outcome: stamp.outcome, summary: stamp.summary,
+          answers: stamp.answers?.map(({ prompt, value }) => ({ prompt, value })) } : undefined };
+    }
+    case "mode_switch":
+      return { kind: m.kind, turnId, axis: m.axis, from: m.from, to: m.to, source: m.source, reason: m.reason };
+    case "subagent":
+      return { kind: m.kind, turnId, marker: m.marker, subagentId: m.subagentId, parentToolId: m.parentToolId,
+        description: m.description, summary: m.summary };
+    case "error_notice":
+      return { kind: m.kind, turnId, severity: m.severity, message: m.message, recoverable: m.recoverable };
+    default: return { kind: "omitted", turnId };
+  }
+}
+
+function matched(value: unknown, wire: HistoryProtection): boolean {
+  if (typeof value === "string") return !!wire.scan(value);
+  return !!value && typeof value === "object" && Object.values(value).some(child => matched(child, wire));
+}
+
+export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots, wire: HistoryProtection): RemoteHistoryRow {
+  const { msgId, ord, createdAt } = row;
+  if (wire.scan(msgId)) throw new Error("Unsafe message id");
+  const m = decodeStoredAgentMessage(row, "local");
+  const message = display(m, roots);
+  if (message.kind === "text" || message.kind === "thinking") {
+    // The limit counts encoded bytes, including JSON escaping, while clipped counts UTF-16 units.
+    const text = message.text;
+    const available = REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES - Buffer.byteLength(JSON.stringify({
+      msgId, ord, createdAt, message: { ...message, text: "" },
+    }));
+    let limit = Math.max(0, Math.min(text.length, available));
+    while (limit > 64 && Buffer.byteLength(JSON.stringify(message.text)) - 2 > available) {
+      message.text = clipped(text, limit);
+      limit = Math.floor(limit * 0.8);
+    }
+  }
+  const parsed = RemoteHistoryRowSchema.safeParse({ msgId, ord, createdAt, message });
+  if (parsed.success && !matched(parsed.data.message, wire)) return parsed.data;
+  const user = m.kind === "text" && m.role === "user" ? m : m.kind === "unknown" ? m.userTurn : undefined;
+  const omitted = { kind: "omitted" as const, ...(user && { userTurn: true as const }) };
+  const fallback = RemoteHistoryRowSchema.safeParse({ msgId, ord, createdAt,
+    message: { ...omitted, turnId: m.turnId, steeredTurnId: user?.steeredTurnId } });
+  return fallback.success && !matched(fallback.data.message, wire) ? fallback.data : { msgId, ord, createdAt, message: omitted };
+}
