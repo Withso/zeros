@@ -455,6 +455,9 @@ type Pending = RemotePendingAnswer & {
   event: Extract<RemoteHostEvent, { kind: "permission" | "question" }>;
 };
 
+/** What a chat says of a request nobody answered before it ran out. */
+const UNANSWERED = "Nobody answered in time, so the agent stopped";
+
 const ReadEnvelopeSchema = z.object({
   principal: RemotePrincipalSchema,
   operation: z.string().min(1).max(128),
@@ -1337,6 +1340,10 @@ export class HostAdapter {
   private async expire(pending: Pending): Promise<void> {
     if (this.pending.get(pending.requestId) !== pending) return;
     this.pending.delete(pending.requestId);
+    // Kept in the chat, for whoever asks for it later: a device that was away never saw the request.
+    this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: {
+      sessionUpdate: "tool_call", toolCallId: `unanswered-${pending.requestId}`, title: UNANSWERED, kind: "other", status: "failed",
+    } });
     await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
     // Acceptance of cancellation only starts the provider's abort. A queued
     // successor must wait for its predecessor's actual completion.
