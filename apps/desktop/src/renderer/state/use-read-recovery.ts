@@ -1,5 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { isCloudUnavailable, workbenchSourcesFor } from "../shell/workbench/tab-status-model";
+import { isUnavailableHere, workbenchSourcesFor } from "../shell/workbench/tab-status-model";
 import { useDocumentActive } from "./use-document-active";
 
 interface ReadRecoveryInput {
@@ -61,7 +61,7 @@ export function useReadRecovery(key: string, read: ReadRecoveryInput) {
     // surfaces have no frame to render that notice, so preserve the definitive
     // response instead of leaving a cold read pending forever. It is not retried.
     error: visible && connected
-      ? isCloudUnavailable(error) ? error : status.failure as Error | null
+      ? isUnavailableHere(error) ? error : status.failure as Error | null
       : null,
     readError: observed.error,
     pending: pending || status.pending,
