@@ -263,7 +263,7 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
+      "AGENT_BACKGROUND_TASK_OUTPUT", "AGENT_CANCEL", "AGENT_COMPACT", "AGENT_PROMPT", "AGENT_SET_MODE", "AGENT_SET_MODEL", "AGENT_SIGN_IN", "AGENT_SIGN_IN_CANCEL", "AGENT_SIGN_IN_LINK", "AGENT_STOP_BACKGROUND_TASK", "PTY_CREATE", "PTY_KILL", "PTY_LIST", "PTY_RESIZE", "PTY_WRITE",
       "agents.list", "agents.signIn", "chats.createChild", "chats.list", "chats.summariesForFolder", "chats.titleSeeds", "chats.upsert", "checkout.create", "checkout.delete", "checkout.list", "checkout.read", "checkout.rename", "checkout.upload",
       "checkout.write", "git.abort", "git.blame", "git.branches", "git.changeCounts", "git.changeLineCounts", "git.checkoutBranch",
       "git.cherryPick", "git.clean", "git.commit", "git.continue", "git.createBranch", "git.deleteBranch", "git.diff", "git.discard", "git.discardHunk",
@@ -2455,4 +2455,44 @@ describe("account-bound host access", () => {
     expect(await second).toMatchObject({ ok: false });
     expect(host.port.calls.filter(call => call === "startTurn")).toHaveLength(1);
   });
+});
+
+it.each(["AGENT_COMPACT", "AGENT_STOP_BACKGROUND_TASK"])("never repeats %s after a crash between dispatch and settlement", async operation => {
+  const host = setup();
+  const workspaceId = await createWorkspace(host);
+  const chatId = await createChat(host, workspaceId);
+  const params = { chatId, turnId: randomUUID(), ...(operation === "AGENT_COMPACT" ? {} : { taskId: "job" }) };
+  const sessionCommand = vi.fn(async () => ({ ...params, ...(operation === "AGENT_COMPACT" ? { started: true } : { stopped: true }) }));
+  Object.assign(host.port, { sessionCommand });
+  const send = request(operation, ws(workspaceId), params);
+  expect(await host.adapter.operate(me, send.input, params)).toMatchObject({ ok: false });
+  expect(sessionCommand).not.toHaveBeenCalled();
+  host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "terminal"] });
+  const next = request(operation, ws(workspaceId), params);
+  vi.spyOn(host.ledger, "settle").mockImplementationOnce(() => { throw new Error("cut"); });
+  await expect(host.adapter.operate(me, next.input, params)).rejects.toThrow("cut");
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+  const restarted = setup(host.grants, host);
+  expect(await restarted.adapter.operate(me, next.input, params)).toMatchObject({ ok: false, reason: "outcome-unknown" });
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
+});
+
+it("drops pending background output on revocation and never reads for a foreign chat", async () => {
+  const host = setup();
+  const workspaceId = await createWorkspace(host);
+  const chatId = await createChat(host, workspaceId);
+  const params = { chatId, turnId: randomUUID(), taskId: "job" };
+  const read = (id = chatId) => host.adapter.read(me, { operation: "AGENT_BACKGROUND_TASK_OUTPUT",
+    destination: ws(workspaceId), principal: me, params: { ...params, chatId: id } });
+  const sessionCommand = vi.fn(async () => {
+    host.grants[ME] = undefined;
+    return { ...params, output: "late", totalBytes: 4, truncated: false };
+  });
+  Object.assign(host.port, { sessionCommand });
+  expect(await read()).toMatchObject({ ok: false });
+  host.grants[ME] = grantFor(ME, { web: [...ALL, "edit", "terminal"] });
+  expect(await read(randomUUID())).toMatchObject({ ok: false });
+  expect(sessionCommand).not.toHaveBeenCalled();
+  expect(await read()).toMatchObject({ ok: false });
+  expect(sessionCommand).toHaveBeenCalledTimes(1);
 });

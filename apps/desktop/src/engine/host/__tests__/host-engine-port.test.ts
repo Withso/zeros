@@ -1890,7 +1890,7 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       async dispose() {},
     };
     const factory: HostGatewayFactory = ({ events }) => { state.events = events; return gateway; };
-    return { state, factory };
+    return { state, factory, gateway };
   }
 
   async function served(w: ReturnType<typeof world>, tripwire = new CredentialTripwire(() => {}), fake = fakeGateway(), rows: RemoteAgentRow[] = [],
@@ -1952,6 +1952,59 @@ describeDirectHost("a served host runs the providers' own sessions", () => {
       db.prepare("UPDATE chats SET archived = 1 WHERE id = ?").run(newer);
       expect(await summaries(zero)).toEqual([older]);
       await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+
+  it("keeps a live session's commands with the sender and its original managed worktree", async () => {
+    const { running, fake } = await served(world());
+    try {
+      const connect = async () => {
+        const issued = running.services.admin.issueController({ repositories: { "repo-1": AGENT } });
+        const client = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+        expect(await client.client.call("read", { request: { principal: client.principal, operation: "session.capabilities",
+          params: { announce: ["agent-sessions"] } } })).toMatchObject({ ok: true, result: { accepted: ["agent-sessions"] } });
+        await client.client.call("snapshot", {});
+        return client;
+      };
+      const a = await connect();
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const b = await connect();
+      const destination = workspaceDestination(workspaceId);
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", destination, { chat: { chatId, agentId: "claude" } });
+      const { turnId } = await a.operate("AGENT_PROMPT", destination, { chatId, prompt: "work" }) as { turnId: string };
+      await vi.waitFor(() => expect(fake.state.finish.size).toBe(1));
+      const task = { chatId, turnId, taskId: "job" };
+      const output = { output: "tail", totalBytes: 4, truncated: false };
+      fake.gateway.readBackgroundTaskOutput = vi.fn(async () => ({ taskId: task.taskId, ...output }));
+      fake.gateway.stopBackgroundTask = vi.fn(async () => {});
+      fake.gateway.compactContext = vi.fn(async () => {});
+      fake.state.events!.onSessionUpdate("claude", { sessionId: "session-1", update: { sessionUpdate: "background_tasks_update",
+        tasks: [{ taskId: task.taskId, startedAt: 1, updatedAt: 1, name: "job" }], waiting: false } });
+      const read = () => a.read("AGENT_BACKGROUND_TASK_OUTPUT", workspaceId, task);
+      expect(await b.read("AGENT_BACKGROUND_TASK_OUTPUT", workspaceId, task)).toMatchObject({ ok: false });
+      await expect(b.operate("AGENT_STOP_BACKGROUND_TASK", destination, task)).rejects.toThrow();
+      expect(await read()).toEqual({ ok: true, result: { ...task, ...output } });
+      const root = fake.state.opened[0]!.cwd;
+      const link = path.join(root, ".git");
+      fs.renameSync(link, link + ".held");
+      try {
+        expect(await read()).toMatchObject({ ok: false });
+        await expect(a.operate("AGENT_STOP_BACKGROUND_TASK", destination, task)).rejects.toThrow();
+      } finally {
+        fs.renameSync(link + ".held", link);
+      }
+      expect(fake.gateway.readBackgroundTaskOutput).toHaveBeenCalledExactlyOnceWith("claude", "session-1", task.taskId);
+      expect(await a.operate("AGENT_STOP_BACKGROUND_TASK", destination, task)).toEqual({ ...task, stopped: true });
+      expect(fake.gateway.stopBackgroundTask).toHaveBeenCalledExactlyOnceWith("claude", "session-1", task.taskId);
+      fake.state.finish.get("session-1")!("end_turn");
+      await a.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+      await expect(b.operate("AGENT_COMPACT", destination, { chatId, turnId })).rejects.toThrow();
+      expect(await a.operate("AGENT_COMPACT", destination, { chatId, turnId })).toEqual({ chatId, turnId, started: true });
+      expect(fake.gateway.compactContext).toHaveBeenCalledExactlyOnceWith("claude", "session-1");
+      await Promise.all([a.client.close(), b.client.close()]);
     } finally {
       await running.stop();
     }

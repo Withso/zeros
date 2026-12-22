@@ -60,6 +60,17 @@ export type HostLinkSignInProvider = RemoteAgentLinkProvider;
 
 const EmptyParams = z.object({}).strict();
 
+const turn = z.strictObject({ chatId: uuid, turnId: uuid });
+const task = turn.extend({ taskId: z.string().min(1).max(256).regex(/^[!-~]+$/) });
+export const sessionResponses = {
+  AGENT_COMPACT: turn.extend({ started: z.literal(true) }),
+  AGENT_STOP_BACKGROUND_TASK: task.extend({ stopped: z.literal(true) }),
+  AGENT_BACKGROUND_TASK_OUTPUT: task.extend({ output: text(8192), totalBytes: z.int().nonnegative(), truncated: z.boolean() }),
+};
+export type SessionCommand =
+  | { operation: "AGENT_COMPACT"; params: z.infer<typeof turn> }
+  | { operation: "AGENT_STOP_BACKGROUND_TASK" | "AGENT_BACKGROUND_TASK_OUTPUT"; params: z.infer<typeof task> };
+
 export const HOST_OPERATION_PARAMS = {
   ...checkoutWrites,
   ...terminalChanges,
@@ -75,7 +86,9 @@ export const HOST_OPERATION_PARAMS = {
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
   AGENT_PROMPT: z.object({ chatId: uuid, prompt: RemoteTranscriptTextSchema.min(1) }).strict(),
-  AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
+  AGENT_CANCEL: turn,
+  AGENT_COMPACT: turn,
+  AGENT_STOP_BACKGROUND_TASK: task,
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */
   AGENT_SET_MODE: z.object({ chatId: uuid, modeId: z.enum(HOST_MODE_IDS) }).strict(),
   /** The chat's model from its next turn: one its provider lists on this host, or null for the provider's default. */
@@ -96,6 +109,7 @@ const historyChatIds = z.array(uuid).max(REMOTE_HISTORY_CHAT_LIMIT).refine(ids =
 export const HOST_READ_PARAMS = {
   ...checkoutReads,
   PTY_LIST: terminalQuery,
+  AGENT_BACKGROUND_TASK_OUTPUT: task,
   "workspace.get": z.strictObject({
     promptTarget: z.strictObject({ chatId: uuid, bindingGeneration: z.int().positive().optional() }).optional(),
     historyTarget: z.strictObject({ bindingGeneration: z.int().positive(), chatIds: historyChatIds }).optional(),

@@ -152,6 +152,7 @@ export class RealHostEnginePort implements HostEnginePort {
   /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
   private readonly sessions: HostAgentSessions | null;
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
+  readonly sessionCommand?: HostEnginePort["sessionCommand"];
   readonly setChatMode?: (nativeWorkspaceId: string, chatId: string, modeId: string, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   readonly setChatModel?: (nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean) => Promise<"saved" | "invalid" | "not-available">;
   /**
@@ -185,6 +186,15 @@ export class RealHostEnginePort implements HostEnginePort {
       : null;
     const chooser = this.sessions;
     if (chooser) {
+      this.sessionCommand = async (native, controllerId, command, authorize) => {
+        const { chatId } = command.params;
+        const provider = await this.sessionChatProvider(native, chatId);
+        if (!provider) return null;
+        return chooser.command(native, provider, controllerId, command, () => {
+          const chat = getChat(chatId);
+          return !!chat && !chat.archived && chat.agentId === provider && chat.folder === getWorkspaceById(native)?.path && authorize();
+        });
+      };
       this.setChatMode = async (native, chatId, modeId, authorize) => {
         const provider = await this.sessionChatProvider(native, chatId);
         return provider ? chooser.chooseMode(chatId, provider, modeId, authorize) : "not-available";

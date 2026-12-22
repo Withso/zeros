@@ -43,7 +43,7 @@ import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/consta
 import { permitsHostAccess, type HostAccessDirectory } from "./workspace-access";
 import type { WorkspaceReservation } from "./bindings";
 import {
-  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
+  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, sessionResponses, type SessionCommand, type HostLinkSignInProvider, type HostSignInProvider, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
 } from "./operation-params";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
@@ -167,6 +167,7 @@ export interface HostEnginePort {
   setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available">;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
+  sessionCommand?(native: string, controllerId: string, command: SessionCommand, authorize: () => boolean): Promise<unknown>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
   /**
@@ -594,6 +595,7 @@ export class HostAdapter {
         !this.deps.port.publishingEnabled) return refuse("not-available");
     if ((request.operation === "workspace.createFromBranch" && !this.deps.port.createFromBranch) ||
         (request.operation === "chats.createChild" && !this.deps.port.createChild)) return refuse("not-available");
+    if (Object.hasOwn(sessionResponses, request.operation) && !this.deps.port.sessionCommand) return refuse("not-available");
     if ((request.operation === "AGENT_SET_MODE" && !this.deps.port.setChatMode) ||
         (request.operation === "AGENT_SET_MODEL" && !this.deps.port.setChatModel)) return refuse("not-available");
     if (request.operation === "repository.prepare" && !this.offersPreparation()) return refuse("not-available");
@@ -1311,6 +1313,21 @@ export class HostAdapter {
     const before = this.recheck(session, "read", target, binding.workspaceId);
     if (!before.ok) return refuse(before.reason);
 
+    if (operation === "AGENT_BACKGROUND_TASK_OUTPUT") {
+      const port = this.deps.port;
+      if (!port.sessionCommand) return refuse("not-available");
+      const asked = params as z.infer<(typeof HOST_READ_PARAMS)[typeof operation]>;
+      const allowed = () => this.terminalAllowed(session, target, binding.workspaceId) &&
+        this.finalCheck(session, "run-agent", target, binding.workspaceId).ok;
+      if (!allowed()) return refuse("capability-not-granted");
+      await this.requireChatIn(asked.chatId, binding.nativeWorkspaceId);
+      if (!allowed()) return refuse("capability-not-granted");
+      const value = await port.sessionCommand(binding.nativeWorkspaceId, session.controllerId, { operation, params: asked }, allowed);
+      const result = sessionResponses[operation].safeParse(value);
+      if (!result.success || result.data.chatId !== asked.chatId || result.data.turnId !== asked.turnId ||
+          result.data.taskId !== asked.taskId || !allowed()) return refuse("not-available");
+      return { ok: true, result: result.data };
+    }
     if (operation === "PTY_LIST") {
       if (!this.deps.port.terminal || target.kind !== "workspace") return refuse("not-available");
       const allowed = () => this.terminalAllowed(session, target, binding.workspaceId);
@@ -1854,8 +1871,8 @@ export class HostAdapter {
       }
       return { turnId };
     }
-    if (operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
-      // A choice for the chat's real agent turns, under every grant such a turn takes.
+    if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK" ||
+        operation === "AGENT_SET_MODE" || operation === "AGENT_SET_MODEL") {
       this.assertAccess(session, "read", target, workspaceId);
       this.assertAccess(session, "edit", target, workspaceId);
       this.assertAccess(session, "terminal", target, workspaceId);
@@ -1864,6 +1881,15 @@ export class HostAdapter {
       const authorize = () => this.terminalAllowed(session, target, workspaceId) &&
         this.finalCheck(session, "run-agent", target, workspaceId).ok;
       if (!authorize()) throw new HostFailure("access-changed");
+      if (operation === "AGENT_COMPACT" || operation === "AGENT_STOP_BACKGROUND_TASK") {
+        const command = { operation, params } as SessionCommand;
+        const value = await this.deps.port.sessionCommand!(native, session.controllerId, command, authorize)
+          .catch(() => { throw new OutcomeUnknown(); });
+        if (!value) throw new HostFailure("turn-not-owned");
+        const response = sessionResponses[operation].safeParse(value);
+        if (!response.success) throw new OutcomeUnknown();
+        return response.data;
+      }
       let saved: "saved" | "invalid" | "not-available" | undefined;
       let result: { modeId: string; appliesTo: "next-turn" } | { modelId: string | null; appliesTo: "next-turn" };
       if (operation === "AGENT_SET_MODE") {
