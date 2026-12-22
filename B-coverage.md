@@ -11,7 +11,7 @@ Read against `e92f7d6b6`. Every row is **open** until it names a commit and a ru
 | F1 | No installed path passes `access`. A paired device with Read sees every workspace, chat and diff in the repository, including ones other people make later | `serve.ts:274`, `hostServeSteps`; the pairing notice says it |
 | F2 | The host never learns which account a device belongs to. The app sends a name | `pairing.ts`, `RemotePairRequestSchema` |
 | F3 | `permitsHostAccess` needs `member.epoch` to equal the grant's epoch, so each directory edit would cut devices off from their running work | `workspace-access.ts` |
-| F4 | `git.branches` and `git.listAllBranches` list every workspace's branch, whoever owns it. Workspace branches can carry words from the prompt | `checkout.ts` `refs()`; reproduced with real Git across two worktrees |
+| F4 | `git.branches` and `git.listAllBranches` list every workspace's branch, whoever owns it. New ones are only numbered (`zeros/w-310`), but a branch a person or agent created or renamed says what the work is | `checkout.ts` `refs()`; reproduced with real Git across two worktrees |
 | F5 | `git.stashList` shows stashes made in any worktree, with their messages | Reproduced the same way |
 | F6 | `git.checkoutBranch` can open another person's branch once their worktree is gone, then `checkout.read` returns their files. While the worktree exists, only Git's own refusal prevents it | `engine-port.ts:838`; Git behavior reproduced |
 | F7 | Without a directory, a second prompt to a busy chat fails as "could not complete". With one, the request is held open until the running turn ends, so the app reports a send that is safely waiting as unknown | `agent-sessions.ts:362`, `adapter.ts` `takeSlot` |
