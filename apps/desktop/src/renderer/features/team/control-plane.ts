@@ -11,6 +11,10 @@
 // local-only legacy behavior remains usable).
 // ──────────────────────────────────────────────────────────
 
+import type { z } from "zod";
+import {
+  RemoteMachineDetailSchema, RemoteMachineListSchema, type RemoteMachinePersonSchema, type RemoteMachineSettingsSchema,
+} from "@zeros/protocol/remote-machines";
 import { getSession, type AuthUser } from "../auth/auth-store";
 import { controlPlaneFetch } from "../update/control-plane-fetch";
 import { cloudRequestCensus } from "../../platform/cloud-request-census";
@@ -199,8 +203,10 @@ async function request<T>(
       parsed?.error?.message ?? `Request failed (${res.status})`,
     );
   }
-  return (await res.json()) as T;
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
+
+const MACHINES = "/v1/remote-hosts/machines";
 
 export const controlPlane = {
   listAccountSessions: (key: string) =>
@@ -304,6 +310,15 @@ export const controlPlane = {
       "DELETE",
       `/v1/teams/${teamId}/invitations/${invitationId}`,
     ),
+
+  /** Computers people control from another device, and who may use each. */
+  listMachines: async () => RemoteMachineListSchema.parse(await request<unknown>("GET", MACHINES)).machines,
+  machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}`)),
+  setMachineRules: (machineId: string, change: z.input<typeof RemoteMachineSettingsSchema>) =>
+    request<void>("PATCH", `${MACHINES}/${machineId}`, change),
+  setMachinePerson: (machineId: string, accountId: string, person: z.input<typeof RemoteMachinePersonSchema>) =>
+    request<void>("PUT", `${MACHINES}/${machineId}/people/${accountId}`, person),
+  removeMachinePerson: (machineId: string, accountId: string) => request<void>("DELETE", `${MACHINES}/${machineId}/people/${accountId}`),
 
   acceptInvitation: (token: string) =>
     request<{ team: { id: string; slug: string; name: string } }>(
