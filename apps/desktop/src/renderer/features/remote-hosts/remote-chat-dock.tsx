@@ -11,9 +11,8 @@ import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { resolveComposerPlaceholder } from "../agent/composer-placeholder";
-import { fallbackChatTitle } from "../agent/chat-title";
 import { PlanModeFrame } from "../agent/composer-pills";
-import { isNewRemoteChat, useIsNewRemoteChat } from "../../state/remote-new-chats";
+import { chooseForNewRemoteChat, isNewRemoteChat, useIsNewRemoteChat, useNewRemoteChoice } from "../../state/remote-new-chats";
 import type { ChatThread } from "../../state/store";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { COMPOSER_SEND_CLS, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS } from "../agent/composer-shell";
@@ -24,7 +23,7 @@ import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS, STOP_TURN_SHORT
 import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import { useSessionsStore } from "../agent/sessions-store";
 import type { AgentTextMessage } from "../agent/use-agent-session";
-import { agentForNewChat, createRemoteChat, readyAgents } from "./new-remote-chat";
+import { agentForNewChat, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { RemoteApprovals } from "./remote-approvals";
 import { currentRemoteMode, RemoteAgentPill, RemoteChatControls, useRemoteAgents } from "./remote-chat-controls";
 import { noAgentReady, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
@@ -33,7 +32,6 @@ import { remotePromptFits } from "./remote-create";
 type Chat = Pick<ChatThread, "id" | "folder" | "agentId" | "title" | "sessionId" | "providerBinding">;
 
 const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedHere: false, turnId: null };
-const DEFAULTS: RemoteChatChoice = { modeId: null, modelId: null };
 const NOTHING = () => {};
 
 const row = (operationId: string, text: string, state?: RemoteQueuedMessage["state"]): AgentTextMessage => ({
@@ -105,7 +103,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   const agents = useRemoteAgents(surfaceActive && (isNew || view.choice) ? hostId : null);
   const ready = useMemo(() => readyAgents(agents), [agents]);
   const agent = isNew ? agentForNewChat(ready, agentId) : agents?.agents.find(row => row.provider === agentId) ?? null;
-  const [firstChoice, setFirstChoice] = useState(DEFAULTS);
+  const firstChoice = useNewRemoteChoice(chatId);
   const choice = isNew ? firstChoice : view.choice;
   const choose = useCallback((change: Partial<RemoteChatChoice>) => void queues?.choose(chatId, change)
     .catch(error => toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined))), [chatId, queues]);
@@ -139,10 +137,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
     setBusy(true);
     const saved = await attempt(async () => {
       if (agent && isNewRemoteChat(chatId)) {
-        dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: agent.provider } });
-        const title = fallbackChatTitle(text);
-        await createRemoteChat(chatId, agent.provider, title, firstChoice);
-        if (title) dispatch({ type: "UPDATE_CHAT_TITLE_IF", id: chatId, title, expectedTitle: chat.title });
+        await startRemoteChat(chat, agent.provider, text, dispatch);
         void sessions?.hydrateChat(chatId).catch(NOTHING);
       }
       await queues.act(chatId, {
@@ -288,14 +283,14 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
                   onChoose={provider => {
                     dispatch({ type: "UPDATE_CHAT_SETTINGS", id: chatId, updates: { agentId: provider } });
                     // Another agent has other modes and models.
-                    if (provider !== agent.provider) setFirstChoice(DEFAULTS);
+                    if (provider !== agent.provider) chooseForNewRemoteChat(chatId, null);
                   }}
                 />
               )}
               {choice && agent && (
                 <RemoteChatControls
                   agent={agent} choice={choice} named={isNew} disabled={!connected || (isNew && busy)} cycleRef={cycle}
-                  onChoose={isNew ? change => setFirstChoice(value => ({ ...value, ...change })) : choose}
+                  onChoose={isNew ? change => chooseForNewRemoteChat(chatId, change) : choose}
                   onOpen={() => void bridge?.agentLists.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
                 />
               )}

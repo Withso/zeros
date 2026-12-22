@@ -6,15 +6,16 @@ import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { setRemoteChatsKnown } from "../../../state/remote-workspace-catalog";
-import { RemoteComputerExpired, useRemoteChatsOffline, useRemoteComputerExpired } from "../remote-computer-expired";
+import { RemoteComputerExpired, useRemoteChatsOffline, useRemoteComputerExpired, useRemoteComputerOffline } from "../remote-computer-expired";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const key = remoteWorkspaceKey({ hostId: HOST, workspaceId: "22222222-2222-4222-8222-222222222222" });
 
 function Workspace({ folder }: { folder: string }) {
   const name = useRemoteComputerExpired(folder), offline = useRemoteChatsOffline(folder);
-  if (offline) return createElement("p", null, "offline");
-  return name ? createElement(RemoteComputerExpired, { name }) : createElement("p", null, "private work");
+  const files = useRemoteComputerOffline(folder) ? " without files" : "";
+  if (offline) return createElement("p", null, `offline${files}`);
+  return name ? createElement(RemoteComputerExpired, { name }) : createElement("p", null, `private work${files}`);
 }
 
 it("takes the place of that computer's workspace until it answers, and of no other", () => {
@@ -37,9 +38,9 @@ it("takes the place of that computer's workspace until it answers, and of no oth
   expect(parent.textContent).toMatch(/^private workWork on studio is hidden/);
   expect(parent.textContent).toContain("Connect it to the internet");
   report({});
-  expect(parent.textContent).toBe("private workprivate work");
+  expect(parent.textContent).toBe("private workprivate work without files");
   act(() => setRemoteChatsKnown(key, false));
-  expect(parent.textContent).toBe("private workoffline");
+  expect(parent.textContent).toBe("private workoffline without files");
   report({ connected: true });
   expect(parent.textContent).toBe("private workprivate work");
   act(() => setRemoteChatsKnown(key, true));

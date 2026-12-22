@@ -131,6 +131,14 @@ describe("Home's first workspace", () => {
     expect(renderEmpty({ archive: "all" })).toContain("Create workspace");
   });
 
+  it("doesn't say there are no workspaces while a paired computer may have some", () => {
+    const markup = renderEmpty({ paired: true });
+    expect(markup).not.toContain("No workspaces yet");
+    expect(markup).toContain("Create workspace");
+    expect(renderEmpty({ paired: true, query: "w-310" })).toContain("No matching workspaces");
+    expect(renderEmpty({ paired: true, archive: "archived" })).toContain("No archived workspaces");
+  });
+
   it("keeps Clear filters, and no Create, when a search or repository filter is applied", () => {
     for (const overrides of [{ query: "w-310" }, { repoFilter: "studio" }]) {
       const markup = renderEmpty(overrides);

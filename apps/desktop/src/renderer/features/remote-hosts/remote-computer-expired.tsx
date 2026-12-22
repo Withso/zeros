@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { ServerOff } from "lucide-react";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
-import { remoteTargetForValue } from "@zeros/protocol/remote-host";
+import { isRemoteDestinationValue, remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { useRemoteChatsKnown } from "../../state/remote-workspace-catalog";
@@ -23,11 +23,16 @@ export function useRemoteComputerExpired(folder: string | null | undefined): str
   return useSyncExternalStore(onRemoteRouterChange, read, read);
 }
 
+/** The folder is on another computer, which isn't connected. */
+export function useRemoteComputerOffline(folder: string | null | undefined): boolean {
+  return useSyncExternalStore(onRemoteRouterChange,
+    () => !!folder && isRemoteDestinationValue(folder) && !activeRemoteHostBridge()?.connected(folder), () => false);
+}
+
 /** Nothing of the folder's chats is on this device, and its computer isn't connected. */
 export function useRemoteChatsOffline(folder: string | null | undefined): boolean {
-  const known = useRemoteChatsKnown(folder);
-  const connected = useSyncExternalStore(onRemoteRouterChange, () => !!folder && !!activeRemoteHostBridge()?.connected(folder), () => false);
-  return !known && !connected;
+  const offline = useRemoteComputerOffline(folder);
+  return !useRemoteChatsKnown(folder) && offline;
 }
 
 /** In place of the workspace's chats and tools. */

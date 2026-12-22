@@ -1,6 +1,6 @@
 // What the machines of the Relay journey hand each other: private files in one
 // folder, written whole and removed as they are read.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
@@ -14,12 +14,20 @@ export const CUES = { restart: "journey-restart", revoke: "journey-revoke" } as 
 
 /** Written by the host. `until`: when its window closes, by its own clock. */
 export interface Invited { invitation: z.infer<typeof RelayInvitationSchema>; platform: NodeJS.Platform; until: number }
+/** By clicks: the line `zeros host invite` printed, for a person to paste. */
+export interface Pasted { text: string; platform: NodeJS.Platform; until: number }
+/** By clicks these are typed in the workspace's own terminal. */
+export const TYPED = { note: "in-terminal.txt", away: "journey-away", finish: "journey-finish" } as const;
+
 /** Written by the app's machine once the app shows the comparison code. */
 export interface Confirmed { code: string }
 
 const windows = process.platform === "win32";
 /** This account's own, with none of `others` allowed to anyone else. */
 const isOwn = (stat: { uid: number; mode: number }, others: number) => windows || (stat.uid === process.getuid!() && (stat.mode & others) === 0);
+
+/** One text's print, however a shell wrote it: PowerShell writes UTF-16. */
+export const printOf = (text: string) => createHash("sha256").update(text.replace(/[^\x21-\x7e]/g, "")).digest("hex");
 
 /** Waits, or fails with the signal's own reason once it ends. */
 export function pause(ms: number, signal: AbortSignal): Promise<void> {
