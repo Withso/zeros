@@ -10,11 +10,18 @@ import { MachinesPanel } from "../machines-panel";
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
   machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true }[],
-  disconnect: vi.fn(), connect: vi.fn(),
+  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(),
 }));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
   activeRemotePairing: () => state.client, subscribeActiveRemotePairing: () => () => {},
   useRemoteMachines: () => state.machines, connectMachine: state.connect, disconnectMachine: state.disconnect,
+}));
+vi.mock("../../../platform/runtime", async original => ({
+  ...await original<typeof import("../../../platform/runtime")>(),
+  nativeInvoke: state.devices, nativeListen: async () => () => {},
+}));
+vi.mock("../internal-features", async original => ({
+  ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
 }));
 vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
 
@@ -70,6 +77,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.machines = [];
   state.disconnect.mockReset();
+  state.devices.mockReset().mockResolvedValue([]);
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -259,4 +267,39 @@ it("abandons a valid saved invitation if the person declines to continue", async
   await click("Cancel");
   expect(abandon).toHaveBeenCalledExactlyOnceWith(alias);
   expect(pair).not.toHaveBeenCalled();
+});
+
+
+it("shows a paired device’s two independent permissions, allowing through main and withdrawing directly", async () => {
+  const row = { key: "a".repeat(64), name: "Tablet", fullTerminal: true, untrackedFiles: false, canAllowFullTerminal: true };
+  state.devices.mockResolvedValue([row]);
+  mount();
+  await act(async () => {});
+  expect(document.body.textContent).toContain("Devices that may open it.");
+  expect(document.body.textContent).toContain("Full terminal · Tracked files");
+  const open = async () => {
+    const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!;
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  };
+  const choose = async (name: string) => act(async () => {
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === name)!.click();
+  });
+  await open();
+  state.devices.mockResolvedValue([{ ...row, fullTerminal: false }]);
+  await choose("Take away full terminal");
+  expect(state.devices).toHaveBeenLastCalledWith("remote_hosts_local_devices", { key: row.key, consent: "full-terminal", allowed: false });
+  expect(document.body.textContent).toContain("Restricted terminal · Tracked files");
+  await open();
+  expect(document.body.textContent).toContain("Allow full terminal…");
+  let approve!: () => void;
+  state.devices.mockReturnValueOnce(new Promise(resolve => {
+    approve = () => resolve([{ ...row, fullTerminal: false, untrackedFiles: true }]);
+  }));
+  await choose("Show untracked files…");
+  expect(state.devices).toHaveBeenLastCalledWith("remote_hosts_local_devices", { key: row.key, consent: "untracked-files", allowed: true });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => approve());
+  expect(document.body.textContent).toContain("Restricted terminal · All files");
+  await open();
+  expect(document.body.textContent).toContain("Hide untracked files");
 });

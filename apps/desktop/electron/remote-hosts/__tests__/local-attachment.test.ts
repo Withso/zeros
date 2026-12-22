@@ -14,7 +14,7 @@ import type { RemoteCapability, RemoteDestination } from "@zeros/protocol/remote
 import { RemoteHostController, type RemoteCallResult, type RemoteHostPrompt } from "../controller";
 import { controllerResources } from "../direct-controller";
 import { RemoteHostsEntitlements } from "../entitlement";
-import { localHostOwner } from "../local-attachment";
+import { localDevicesAt, localHostOwner } from "../local-attachment";
 import { openHostAt } from "../local-carrier";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsServiceDeps } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
@@ -95,6 +95,53 @@ async function setup() {
 }
 
 describe.skipIf(onWindows)("this computer's app and its host", () => {
+  it("lists only other paired devices for this Mac’s owner and asks on that desktop before allowing access", async () => {
+    const h = await setup();
+    let unlocked = true;
+    const questions: string[] = [];
+    const ready = vi.fn();
+    const app = h.open("owner", { consent: {
+      unlocked: () => unlocked,
+      devices: localDevicesAt(() => h.profile),
+      watch: async (identity, signal, ask) => {
+        await watchDeviceConsent(h.profile, identity, signal, ask);
+        ready();
+      },
+      present: (_, event) => { if (event.request) questions.push(event.id); },
+    } });
+    await app.enable();
+    await app.connected();
+    await vi.waitFor(() => expect(ready).toHaveBeenCalled());
+    await h.device("Tablet", { web: ["read"] });
+    const list = () => app.service.localDevices(caller);
+    const rows = await list();
+    expect(rows).toEqual([{ key: expect.any(String), name: "Tablet", fullTerminal: false, canAllowFullTerminal: false, untrackedFiles: false }]);
+    const key = rows[0]!.key;
+    const desktop = app.controller.paired()[0]!;
+    await expect(h.admin({ op: "grants.list", desktop: { controllerId: desktop.controllerId, account: "someone else" } })).rejects.toThrow();
+    expect(await app.service.localDevices({ ...caller, document: 2 })).toEqual([]);
+    const change = (allowed: boolean) => app.service.localDevices(caller, { key, consent: "untracked-files", allowed });
+    unlocked = false;
+    expect(await list()).toEqual([]);
+    expect(await change(true)).toEqual([]);
+    unlocked = true;
+    const first = change(true);
+    await vi.waitFor(() => expect(questions).toHaveLength(1));
+    expect(app.service.answerConsent(caller, questions[0]!, false)).toBe(true);
+    expect(await first).toEqual(rows);
+    const second = change(true);
+    await vi.waitFor(() => expect(questions).toHaveLength(2));
+    expect(app.service.answerConsent(caller, questions[1]!, true)).toBe(true);
+    expect(await second).toMatchObject([{ untrackedFiles: true }]);
+    expect(await change(false)).toEqual(rows);
+    expect(questions).toHaveLength(2);
+    const lost = change(true);
+    await vi.waitFor(() => expect(questions).toHaveLength(3));
+    app.close();
+    expect(await lost).toEqual([]);
+    expect(JSON.stringify(await h.admin({ op: "grants.list" }))).not.toContain("untrackedFiles");
+  });
+
   it("opens a grant question only for the attached document and never retries a lost answer at the terminal", async () => {
     const h = await setup();
     let unlocked = true;
