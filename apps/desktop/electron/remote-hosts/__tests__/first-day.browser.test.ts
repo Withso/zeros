@@ -2,8 +2,8 @@
 // window and commands at the other computer's terminal. The window runs in a
 // browser over main's own service; the host, its CLI, managed OpenCode, the
 // local Relay and Zeros' computer routes are real. Only the sign-in is imitated.
-import { randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { Page } from "@playwright/test";
@@ -32,7 +32,11 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   // ── At the other computer ──
   const host = await installedDirectHost({ localModel: true, env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
   onTestFinished(() => host.cleanup());
-  const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! });
+  const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, [
+    { command: `printf %s ${EDIT} > README.md`, lines: 0 },
+    { command: "", lines: 1 },
+    { command: "git add README.md && git commit -m Walk", lines: 0 },
+  ]);
   onTestFinished(() => model.close());
   const login = randomBytes(24).toString("hex"), unlock: [string, string] = ["Host unlock phrase", host.phrase], signIn: [string, string] = ["CLI unlock phrase", login];
   const open = new Set<ReturnType<typeof spawn>>();
@@ -63,6 +67,8 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   expect(await asked.exit).toBe(0);
   host.cli("host", "stop");
   await host.host.exit;
+  writeFileSync(join(host.profile, "state", "settings.toml"),
+    '[scripts]\nsetup="echo Setup output && sleep 120"\nrun="echo Run output && sleep 120"\n', { flag: "wx", mode: 0o600 });
   if (process.env.ZEROS_TEST_BWRAP) {
     const bwrap = join(host.folder, "bwrap");
     copyFileSync(process.env.ZEROS_TEST_BWRAP, bwrap);
@@ -76,7 +82,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   host.cli("host", "repositories", "github", "web", "acme/web");
   await command(["host", "people", "trust", "on", ...at], [signIn]);
   const everything = "read,edit,create-workspace,commit-local,push-publish,run-agent,terminal";
-  for (const who of ["a", "b"] as const) await command(["host", "people", "set", preview.people[who].id, "--project", `${project}=${everything}`, ...(who === "a" ? ["--trusted"] : []), ...at], [signIn]);
+  for (const who of ["a", "b"] as const) await command(["host", "people", "set", preview.people[who].id, "--project", `${project}=${everything}`, ...(who === "a" ? ["--trusted", "--full-terminal"] : []), ...at], [signIn]);
   const serving = terminal(["host", "start", "--relay", relay.origin, ...at, "--terminal"], [unlock, signIn]);
   await expect.poll(() => serving.text(), { timeout: 40_000 }).toContain("is online through Relay");
 
@@ -103,6 +109,10 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   };
   await walk({ page, step, terminal, host, commands, main, preview });
   console.log(`[walk] ${JSON.stringify(found)}`);
+  const start = found.findIndex(item => item.step === "return to the workspace");
+  const actions = found.slice(start, found.findIndex(item => item.step === "cut the connection during a create"));
+  expect(actions).toHaveLength(8);
+  expect(actions.filter(item => !item.ok).map(item => item.step)).toEqual([]);
 }, 15 * 60_000);
 
 interface Day {
@@ -112,6 +122,7 @@ interface Day {
   main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>;
 }
 /** What the scripted agent wrote into README.md, there and nowhere on this Mac. */
+const EDIT = randomUUID();
 const CONTENT = /[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/;
 async function walk({ page, step, terminal, host, commands, main, preview }: Day) {
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).last().click();
@@ -212,8 +223,6 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     const access = await commands.remote_hosts_read!({ hostId, operation: "workspace.access", destination: { kind: "workspace", hostId, workspaceId }, params: {} } as never) as { result?: { sharing: { visibility: string; sharedWith: { accountId: string }[] } } };
     if (access.result?.sharing.sharedWith[0]?.accountId !== preview.people.b.id) throw new Error("Not shared");
   });
-  await step("commit there", async () => { await page.getByRole("button", { name: /^Commit/ }).first().click({ timeout: 5_000 }); });
-  await step("push from there", async () => { await page.getByRole("button", { name: /^Push/ }).first().click({ timeout: 5_000 }); });
   await step("see who may use the computer", async () => {
     await settings();
     await page.getByText("Machines", { exact: true }).first().click();
@@ -250,8 +259,150 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
     await machines().getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
   });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const tab = (name: string) => page.getByText(name, { exact: true }).first().click();
+  const read = async (operation: string, params: object) => {
+    const result = await commands.remote_hosts_read!({ hostId, operation, destination: { kind: "workspace", hostId, workspaceId }, params } as never) as
+      { ok: boolean; result?: { text?: string; actions?: { latest?: { state: string } }[]; commits?: { subject: string }[] } };
+    if (!result.ok) throw Error("The host refused the check.");
+    return result.result;
+  };
+  await step("return to the workspace", async () => {
+    await button("Back").click();
+    await row().click();
+    await tab("Changes");
+  });
+  await step("commit with the agent", async () => {
+    await button("Commit").click();
+    await page.getByText("Commit all changes.", { exact: true }).first().waitFor();
+    await page.locator("[data-permission-card]").getByRole("button", { name: /Approve once/ }).click({ timeout: 30_000 });
+    await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe("Walk");
+  });
+  await step("push up to the preview GitHub refusal", async () => {
+    const requests = () => preview.asked.filter(request => request.path === "/v1/remote-hosts/github-access").length;
+    const before = requests();
+    await button("Push").click();
+    await page.getByText(/Zeros could not check your GitHub access/).first().waitFor();
+    expect(requests()).toBe(before + 1);
+  });
+  const contents = async () => (await read("checkout.read", { path: "README.md" }))?.text;
+  await step("edit and save a tracked file", async () => {
+    await tab("Files");
+    await page.locator('[data-item-path="README.md"]:visible').first().click();
+    await button("Show code").click();
+    const editor = page.locator(".cm-content[contenteditable=true]:visible").last();
+    await editor.click();
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Saved in the editor");
+    await editor.press("ControlOrMeta+s");
+    await expect.poll(contents, { timeout: 8000, interval: 500 }).toBe("Saved in the editor");
+  });
+  await step("discard the edit", async () => {
+    await tab("Changes");
+    await panel("changes").getByText("Saved in the editor", { exact: true }).first().waitFor();
+    const file = page.locator('[data-change-file="README.md"]').first();
+    await file.hover();
+    await file.locator('[title="Discard"],[aria-label="Discard"]').first().click();
+    await page.getByRole("dialog").getByRole("button", { name: /^Discard/ }).click();
+    await expect.poll(contents, { timeout: 8000, interval: 500 }).toBe(EDIT);
+  });
+  await step("allow this device a full terminal on the host", async () => {
+    const { grants } = JSON.parse(host.cli("host", "devices", "--json"));
+    expect(grants).toHaveLength(1);
+    const permit = terminal(["host", "grants", "full-terminal", "allow", grants[0].controllerId, ...host.profileArgs],
+      [["Type yes to allow a full terminal", "yes"]]);
+    expect(await permit.exit).toBe(0);
+  });
+  await step("start and stop setup", async () => {
+    await tab("Setup");
+    await button("Run setup").click();
+    await button("Stop setup").click();
+    await button("Rerun setup").waitFor();
+  });
+  await step("start and stop run", async () => {
+    await page.getByRole("button", { name: /tab|tool/i }).filter({ has: page.locator("svg.lucide-plus") }).last().click();
+    await page.getByLabel("Environment", { exact: true }).hover();
+    await page.getByRole("menuitem", { name: "Run", exact: true }).click();
+    await button("Start Run").click();
+    await page.getByText("Run output", { exact: false }).first().waitFor();
+    await page.getByRole("button", { name: /^Stop Run/ }).first().click();
+    await expect.poll(async () => (await read("workspace.runInfo", {}))?.actions?.[0]?.latest?.state, { timeout: 8000, interval: 500 }).toBe("stopped");
+  });
+  await settings();
   await createWithTrouble({ page, step, commands, settings });
   void main;
+
+  // ── 410: what a person sees first in its workspace ──
+  const readCommand = commands.remote_hosts_read!, files: string[] = [];
+  commands.remote_hosts_read = ((args: { operation: string; params: { path?: string } }) => {
+    if (args.operation === "checkout.read") files.push(args.params.path ?? "");
+    return readCommand(args as never);
+  }) as typeof readCommand;
+  // The chat before this one stays in the page, hidden.
+  const inView = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  const first = () => page.getByRole("button", { name: /^Open workspace zeros\/w-1, / }).first();
+  const answered = async () => {
+    await inView("Finished").waitFor({ timeout: 40_000 });
+    const [question, answer] = [await inView(promptFor("allow")).boundingBox(), await inView("Finished").boundingBox()];
+    if (!question || !answer || question.y >= answer.y) throw new Error(`The answer is at ${answer?.y}, its question at ${question?.y}`);
+  };
+  await step("open its workspace again, and read the question above its answer", async () => {
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    if (await back.isVisible()) await back.click();
+    await first().click();
+    await answered();
+  });
+  await step("see its name and its computer in the tab and the header", async () => {
+    const tab = page.getByRole("tab", { selected: true }).filter({ has: page.getByRole("button", { name: /^Close / }) }).first(), name = await tab.innerText();
+    if (/[0-9a-f]{8}-[0-9a-f]{4}/.test(name)) throw new Error(`The tab says ${name}`);
+    await tab.getByRole("img", { name: "Another computer" }).waitFor({ timeout: 5_000 });
+    await page.locator("[data-workspace-header] [data-workspace-placement=remote]").waitFor({ timeout: 5_000 });
+    return name;
+  });
+  await step("see no merge target nobody named, and ask for no icon that isn't there", async () => {
+    await page.getByText("Changes", { exact: true }).first().click();
+    await page.getByText("README.md").first().waitFor({ timeout: 10_000 });
+    if (await page.getByText("origin/", { exact: true }).count()) throw new Error("It says origin/");
+    const missing = files.filter(path => path !== "README.md");
+    if (missing.length) throw new Error(`Asked for ${missing.length} files: ${missing.slice(0, 3).join(", ")}`);
+  });
+  await step("start another chat with New chat, choose its agent and get an answer", async () => {
+    await page.keyboard.press("Meta+t");
+    const agent = page.getByRole("button", { name: /^Agent: / });
+    await agent.waitFor({ timeout: 10_000 });
+    await agent.click();
+    const offered = await page.getByRole("menuitemradio").allInnerTexts();
+    await page.keyboard.press("Escape");
+    await box().fill(promptFor("allow"));
+    await box().press("Enter");
+    const card = page.locator("[data-permission-card]");
+    await card.waitFor({ timeout: 60_000 });
+    await card.getByRole("button", { name: /Approve once/ }).click();
+    await answered();
+    return `Offered: ${offered.join(", ")}`;
+  });
+  await step("save chats for offline reading, and read one after a restart", async () => {
+    await settings();
+    await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByRole("switch", { name: "Save chats for offline reading" }).click();
+    await page.getByRole("switch", { name: "Save chats for offline reading", checked: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: /online/i }).first().click();
+    await page.getByRole("switch", { name: "Offline chats" }).click();
+    await page.getByRole("switch", { name: "Offline chats", checked: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await first().click();
+    await answered();
+    await settings();
+    await page.getByText("Machines", { exact: true }).first().click();
+    await page.getByText("Saved chats", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByRole("button", { name: /^More actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Disconnect", exact: true }).click();
+    await inView("Offline").waitFor({ timeout: 10_000 });
+    await page.reload({ timeout: 60_000 });
+    await page.getByRole("button", { name: "Back", exact: true }).click({ timeout: 20_000 });
+    await first().click({ timeout: 20_000 });
+    await answered();
+  });
 }
 
 /** Create, when the connection ends right after the request left and before its answer. */

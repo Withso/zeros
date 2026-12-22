@@ -1,3 +1,4 @@
+import { scriptResults } from "./remote-panel-scripts";
 import { z } from "zod";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import {
@@ -17,7 +18,8 @@ import {
   type RemoteDestination, type RemoteWorkspaceTarget,
 } from "@zeros/protocol/remote-host";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
-import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
+import { PendingPanelChange, panelFailure, RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
+import { reviewedStatus, remotePanelAction, type PanelActions } from "./remote-panel-actions";
 import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
@@ -217,6 +219,7 @@ export type OfflineChats = z.infer<typeof OfflineChatsSchema>;
 type RemoteAccessSummary = NonNullable<z.infer<typeof RemoteWorkspaceRowSchema>["access"]>;
 
 const READ_RESULTS = {
+  ...scriptResults,
   ...remoteHistoryResults,
   ...checkoutReadResults,
   PTY_LIST: terminalView,
@@ -355,6 +358,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly revisions = new Map<string, number>();
   /** Likewise for one workspace, by its key, when the host says who may see it changed. */
   private readonly workspaceRevisions = new Map<string, number>();
+  private readonly publications = new WeakMap<RemoteWorkspaceConnection, PanelActions["publication"]>();
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -738,11 +742,9 @@ export class RemoteHostBridge implements RemoteRouter {
   }
 
   accessKey(value: unknown): string {
-    let hostId: string | undefined;
-    try {
-      hostId = remoteTargetForValue(value)?.hostId;
-    } catch { /* Malformed: no host. */ }
-    return JSON.stringify([this.epoch, hostId, hostId && this.revisions.get(hostId), hostId && this.connected(value)]);
+    let target: RemoteWorkspaceTarget | null = null;
+    try { target = remoteTargetForValue(value); } catch { /* Malformed: no host. */ }
+    return JSON.stringify([this.epoch, target?.hostId, target && this.revision(target.hostId, target.workspaceId), this.connected(value)]);
   }
 
   /** Paired, connected and granted, with the gate active; otherwise the request fails closed. */
@@ -781,20 +783,62 @@ export class RemoteHostBridge implements RemoteRouter {
     return connection;
   }
 
-  /** One panel request can take several reads. They answer together, or not at all once access changed. */
-  private async panel(message: RemoteWireRecord): Promise<RemoteWireRecord> {
-    const target = remoteRequestTarget(message);
-    // A folder inside the workspace would be answered for the whole of it.
-    const { workspaceId } = message.type === "WORKSPACE_REQUEST" ? (message.params ?? {}) as { workspaceId?: string } : message;
-    if (workspaceId !== undefined) workspaceTarget(workspaceId as string);
-    const answer = remotePanelRequest(message);
-    if (!answer) throw remoteUnsupportedError(String(message.op ?? message.type));
+  panelHost(key: string): PanelActions {
+    const target = workspaceTarget(key);
     this.dispatchable(target.hostId);
+    const connection = this.connection(target);
     const destination = { kind: "workspace" as const, ...target };
-    const deliver = await this.prepareReply(async () => ({ ok: true, result: await answer({
-      target,
-      read: async <T>(operation: string, params?: Record<string, unknown>) =>
-        (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T,
+    const revision = this.revision(target.hostId, target.workspaceId);
+    const current = () => {
+      this.dispatchable(target.hostId);
+      if (connection.ended || this.revision(target.hostId, target.workspaceId) !== revision) throw remoteUnavailableError();
+    };
+    const publication = this.publications.get(connection) ?? {};
+    this.publications.set(connection, publication);
+    const pending = (operationId: string) => new PendingPanelChange(operationId, async () => {
+      current();
+      const result = await this.checkStatus(target.hostId, operationId);
+      current();
+      return result.ok ? (result.result as { state: string }).state : "uncertain";
+    }, async () => {
+      current();
+      if (!(await this.dismiss(target.hostId, operationId)).ok) throw remoteUnavailableError();
+    });
+    const panel: PanelActions = {
+      target, publication,
+      access: async () => {
+        current();
+        const access = (await this.prepareRead("workspace.access", target.hostId, destination))();
+        if (access.workspaceId !== target.workspaceId) throw remoteUnavailableError();
+        return access;
+      },
+      change: async (operation, params) => {
+        current();
+        if (operation === "git.push" || operation === "git.discard" || operation === "git.clean") {
+          const { sends } = await this.uncertain(target.hostId);
+          current();
+          const previous = sends.find(send => send.operation === operation && send.destination?.kind === "workspace" &&
+            send.destination.hostId === target.hostId && send.destination.workspaceId === target.workspaceId);
+          if (previous) throw pending(previous.operationId);
+        }
+        const result = await this.operate(destination, operation, params);
+        if (!result.ok && result.operationId && (result.reason === "uncertain" || result.reason === "outcome-unknown")) {
+          current();
+          const checked = await this.checkStatus(target.hostId, result.operationId).catch(() => undefined);
+          current();
+          const status = checked?.result as { state?: string; result?: unknown } | undefined;
+          if (checked?.ok && status?.state === "succeeded") return status.result;
+          if (checked?.ok && status?.state === "failed") throw panelFailure("failed");
+          throw pending(result.operationId);
+        }
+        if (!result.ok) throw panelFailure(refusedBy(result).reason);
+        current();
+        return result.result;
+      },
+      read: async <T>(operation: string, params?: Record<string, unknown>) => {
+        current();
+        return (await this.prepareRead(operation as RemoteRead, target.hostId, destination, params))() as T;
+      },
       terminals: ids => this.terminals.named(target, ids),
       transcripts: { latest: async (host, chatId) => {
         const messages = await this.transcripts.latest(host, chatId);
@@ -802,7 +846,8 @@ export class RemoteHostBridge implements RemoteRouter {
         return messages;
       } },
       supports: async (operation, revision) => {
-        const answer = await this.connection(target).supports(operation, revision);
+        current();
+        const answer = await connection.supports(operation, revision);
         if ("reason" in answer) throw new RemoteRefusedError(answer.reason);
         return answer.supported;
       },
@@ -811,8 +856,29 @@ export class RemoteHostBridge implements RemoteRouter {
         if ("reason" in scope) throw new RemoteRefusedError(scope.reason);
         return scope.bindingGeneration;
       },
-    }) }), target.hostId, "read");
-    return deliver().result as RemoteWireRecord;
+    };
+    return panel;
+  }
+
+  private async panel(message: RemoteWireRecord): Promise<RemoteWireRecord> {
+    const target = remoteRequestTarget(message);
+    const { workspaceId } = message.type === "WORKSPACE_REQUEST" ? (message.params ?? {}) as { workspaceId?: string } : message;
+    if (workspaceId !== undefined) workspaceTarget(workspaceId as string);
+    const action = remotePanelAction(message);
+    const answer = action ?? remotePanelRequest(message);
+    if (!answer) throw remoteUnsupportedError(String(message.op ?? message.type));
+    const host = this.panelHost(remoteWorkspaceKey(target));
+    if (action) {
+      try { return await action(host); }
+      catch (error) {
+        if (error instanceof RemoteRefusedError) throw panelFailure(error.reason);
+        throw error;
+      }
+    }
+    const deliver = await this.prepareReply(async () => ({ ok: true, result: await answer(host) }), target.hostId, "read", target.workspaceId);
+    const response = deliver().result as RemoteWireRecord;
+    if (message.op === "git.status" && response.result && typeof response.result === "object") reviewedStatus.set(response.result, host);
+    return response;
   }
 
   async request(message: RemoteWireRecord): Promise<RemoteWireRecord> {

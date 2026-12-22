@@ -11,6 +11,9 @@ import type { PrIslandActionKind } from "../pr-status";
 const ctx = { baseBranch: "main" };
 
 describe("buildActionPrompt", () => {
+  it("asks an agent on another computer to commit without publishing", () => {
+    expect(buildActionPrompt("commit-and-push", { ...ctx, commitOnly: true })).toBe("Commit all changes.");
+  });
   it("keeps persisted action prompt wording stable", () => {
     expect(buildActionPrompt("resolve", ctx)).toBe(
       "Merge the remote branch (main) into your branch and resolve conflicts. Then, commit and push your changes",

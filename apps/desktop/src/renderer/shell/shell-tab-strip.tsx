@@ -22,7 +22,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Bot, Check, ChevronDown, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
+import { Bot, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, type LucideIcon } from "lucide-react";
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
@@ -32,7 +32,8 @@ import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
 import { useWorkspaceStore } from "../state/store";
-import { useProjects } from "../state/use-projects";
+import { isRemoteDestinationValue } from "../state/remote-destination";
+import { useProjects, useWorkspaceRowsFor } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cn } from "../shared/ui/cn";
 import { prefersReducedMotion } from "../shared/ui/motion/soft-motion";
@@ -346,8 +347,7 @@ export function ShellTabStrip() {
             <DropdownMenuRadioGroup value={activeId ?? ""} onValueChange={showShellTab}>
               {tabs.map((tab) => (
                 <DropdownMenuRadioItem key={tab.id} value={tab.id}>
-                  <ShellTabMark tab={tab} workspace={tabWorkspace(tab, workspaces)} />
-                  <span className="truncate">{tabTitle(tab, workspaces, projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null)}</span>
+                  <ShellTabName tab={tab} workspaces={workspaces} projectName={projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null} />
                 </DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
@@ -370,18 +370,27 @@ export function ShellTabStrip() {
   );
 }
 
-function tabWorkspace(tab: ShellTab, workspaces: readonly Workspace[]): Workspace | null {
-  return tab.destination.kind === "workspace" ? findWorkspaceForFolder(tab.destination.folder, workspaces) : null;
+/** Another computer's workspaces are in no list of this Mac's: each has its own, under its key. */
+function useTabWorkspace({ destination }: ShellTab, workspaces: readonly Workspace[]): Workspace | null {
+  const folder = destination.kind === "workspace" ? destination.folder : null;
+  const remote = useWorkspaceRowsFor(folder && isRemoteDestinationValue(folder) ? folder : null);
+  return folder ? findWorkspaceForFolder(folder, isRemoteDestinationValue(folder) ? remote.workspaces : workspaces) : null;
 }
 
-function tabTitle(tab: ShellTab, workspaces: readonly Workspace[], projectName: string | null): string {
-  const destination = tab.destination;
+export function tabTitle({ destination }: ShellTab, workspace: Workspace | null, projectName: string | null): string {
   if (destination.kind === "workspace") {
-    const workspace = tabWorkspace(tab, workspaces);
-    return workspace ? workspaceLabel(workspace) : destination.folder.split(/[\\/]/).pop() || "Workspace";
+    if (workspace) return workspaceLabel(workspace);
+    // The end of another computer's key is an id, not a name.
+    const { folder } = destination;
+    return isRemoteDestinationValue(folder) ? "Workspace" : (folder as string).split(/[\\/]/).pop() || "Workspace";
   }
   if (destination.kind === "repo") return projectName ?? "Repository";
   return PAGE_TABS[destination.kind].label;
+}
+
+function ShellTabName({ tab, workspaces, projectName }: { tab: ShellTab; workspaces: readonly Workspace[]; projectName: string | null }) {
+  const workspace = useTabWorkspace(tab, workspaces);
+  return <><ShellTabMark tab={tab} workspace={workspace} /><span className="truncate">{tabTitle(tab, workspace, projectName)}</span></>;
 }
 
 const ShellTabItem = memo(function ShellTabItem({
@@ -407,8 +416,8 @@ const ShellTabItem = memo(function ShellTabItem({
   onPointerUp: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
   onDragEnd: () => void;
 }) {
-  const workspace = tabWorkspace(tab, workspaces);
-  const title = tabTitle(tab, workspaces, projectName);
+  const workspace = useTabWorkspace(tab, workspaces);
+  const title = tabTitle(tab, workspace, projectName);
   return (
     <div
       role="tab"
@@ -509,5 +518,6 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   if (!status && finished) {
     return <Check className="text-green-text size-3.5 shrink-0" strokeWidth={1.75} role="img" aria-label="Done" data-shell-tab-mark="done" />;
   }
+  if (isRemoteDestinationValue(folder)) return <Server className="size-3 shrink-0" strokeWidth={1.5} role="img" aria-label="Another computer" />;
   return <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />;
 }

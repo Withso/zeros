@@ -1,3 +1,4 @@
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { describe, expect, it, vi } from "vitest";
 import { RunPreviewCache, findRunPreviewUrl } from "../run-preview-cache";
 
@@ -9,6 +10,17 @@ const target = {
 };
 
 describe("run preview addresses", () => {
+  it("never opens a paired run's localhost address on this computer", async () => {
+    const cache = new RunPreviewCache();
+    const key = remoteWorkspaceKey({ hostId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", workspaceId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" });
+    const remote = { ...target, folderKey: key, workspaceId: key };
+    const read = vi.fn(async () => ({ log: "http://localhost:5173/" }));
+    await cache.warm(remote, read);
+    expect(read).not.toHaveBeenCalled();
+    cache.append(remote, "http://localhost:5173/");
+    expect(cache.peek(remote)).toBeNull();
+  });
+
   it("keeps addresses near the start of a large PTY chunk", () => {
     const cache = new RunPreviewCache();
     cache.append(

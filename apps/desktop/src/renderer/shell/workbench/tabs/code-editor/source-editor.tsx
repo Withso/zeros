@@ -15,6 +15,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 
 import { CodeEditor } from "./index";
@@ -111,7 +112,7 @@ export function SourceEditor({
   isGitConflict = false,
   reveal,
 }: SourceEditorProps) {
-  const guardEnvironmentFile = isCloudWorkspace(cwd) && isCloudEnvironmentPath(fileName(path));
+  const guardEnvironmentFile = isRemoteDestinationValue(cwd) || (isCloudWorkspace(cwd) && isCloudEnvironmentPath(fileName(path)));
   const [draft, setDraft] = useState(content);
   const baselineRef = useRef(content); // last on-disk content we're in sync with
   const conflictingDraftBase = useRef<string | null>(null);
@@ -369,7 +370,7 @@ export function SourceEditor({
         : writeWorkspaceFile(cwd, path, text);
       const res = await write.catch(
         (err: unknown): WriteFileResult => {
-          unreachable = true;
+          unreachable = !isRemoteDestinationValue(cwd);
           return { kind: "error", path, bytes: 0, error: err instanceof Error ? err.message : String(err) };
         },
       );

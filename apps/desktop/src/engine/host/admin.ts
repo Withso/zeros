@@ -46,7 +46,7 @@ export interface HostAdmin {
   /** What this host records of its enrollment. Who its people are comes from the control plane. */
   enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
   /** Absent when device admission is off. */
-  desktop?: { standing(account: string): DesktopStanding; attach(input: AttachDesktopInput): AttachDesktopResult };
+  desktop?: { owns?(account: string, controllerId: string): boolean; standing(account: string): DesktopStanding; attach(input: AttachDesktopInput): AttachDesktopResult };
   /** Absent when the host's engine cannot remove checkouts. */
   workspaces?: Pick<HostWorkspaceAdmin, "list" | "retire" | "remove">;
   /** A Relay host's pairing, the same steps its terminal takes. Absent on other hosts. */
@@ -74,7 +74,7 @@ export function createHostAdmin(stores: {
   repositories: Pick<HostRepositories, "approve" | "retire" | "list" | "confirmGithub" | "suggestedGithub"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> & Partial<Pick<HostRepositoryPreparations, "cloneKey">> };
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
-  attachment?: Pick<DesktopAttachment, "standing" | "attach"> | null;
+  attachment?: Pick<DesktopAttachment, "standing" | "attach"> & Partial<Pick<DesktopAttachment, "owns">> | null;
   enrollment?: Pick<HostEnrollments, "show" | "place" | "editable" | "owners" | "assign">;
 }): HostAdmin {
   const { controllers, repositories, pairings, workspaces, attachment, enrollment } = stores;

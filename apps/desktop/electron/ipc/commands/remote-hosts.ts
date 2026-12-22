@@ -2,6 +2,7 @@ import { githubDialog } from "../../remote-hosts/github-dialog";
 import { z } from "zod";
 import { applicationController } from "../../remote-hosts/application-controller";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
+import { localDevicesAt } from "../../remote-hosts/local-attachment";
 import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
@@ -97,6 +98,7 @@ const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), cl
 
 service = new RemoteHostsService({
   consent: process.platform === "darwin" ? {
+    devices: localDevicesAt(),
     unlocked: () => !!signedInIdentity() && ["active", "idle"].includes(powerMonitor.getSystemIdleState(1)),
     async watch(host, signal, ask) {
       const profile = localProfileRoot(host.profileId);
@@ -457,6 +459,11 @@ export const remoteHostsSshScan: CommandHandler = (args, event) => {
 export const remoteHostsPair: CommandHandler = (args, event) => {
   const request = parsed(PairArgs, args);
   return service.startPairing(callerOf(event), request);
+};
+const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), consent: z.enum(["full-terminal", "untracked-files"]), allowed: z.boolean() });
+export const remoteHostsLocalDevices: CommandHandler = (args, event) => {
+  const request = parsed(z.union([deviceChange, z.strictObject({}).transform(() => undefined)]), args);
+  return service.localDevices(callerOf(event), request);
 };
 export const remoteHostsConsentAnswer: CommandHandler = (args, event) => {
   const { id, allowed } = parsed(z.strictObject({ id: uuid, allowed: z.boolean() }), args);

@@ -23,7 +23,7 @@ export async function appWindow({ main, preview, lease }: { main: ReturnType<typ
     remote_hosts_list: () => service.hosts(caller),
     remote_hosts_connect: args => service.connect(caller, args.hostId!),
     remote_hosts_disconnect: args => service.disconnect(caller, args.hostId!),
-    remote_hosts_operate: args => service.operate(caller, args.hostId!, args.operation!, args.destination!, args.params, async () => true),
+    remote_hosts_operate: args => service.operate(caller, args.hostId!, args.operation!, args.destination!, args.params, main.ask),
     remote_hosts_read: args => service.read(caller, args.hostId!, args.operation!, args.destination, args.params!),
     remote_hosts_open_workspace: args => service.openWorkspace(caller, args.hostId!, args.workspaceId!),
     remote_hosts_prompts: args => { const { action, ...chat } = args; return service.devicePrompts(caller, chat as never, action!); },

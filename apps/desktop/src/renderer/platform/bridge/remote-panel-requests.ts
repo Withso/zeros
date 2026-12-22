@@ -133,12 +133,15 @@ const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
 
 type Status = {
   indexFingerprint: string; files: { path: string; index: string; worktree: string }[]; truncated: boolean;
+  untracked?: string[];
   operation?: { kind: "merge" | "rebase" | "cherry-pick" | "revert" } | null;
 };
 const tooManyChanges = () => remoteTooLargeError("This workspace has too many changed files to show from another computer.");
 const STATUS_ATTEMPTS = 3;
 
-async function changedFiles(host: PanelHost, params: { includeOperation?: true } = {}): Promise<Status> {
+type StatusParams = { includeOperation?: true; includeUntracked?: true };
+
+async function changedFiles(host: PanelHost, params: StatusParams = {}): Promise<Status> {
   if (!await host.supports("git.status", 2)) {
     const current = await host.read<Status>("git.status", params);
     if (current.truncated) throw tooManyChanges();
@@ -151,34 +154,43 @@ async function changedFiles(host: PanelHost, params: { includeOperation?: true }
   throw new RemoteRefusedError("failed");
 }
 
-/** Null when the list changed between two pages. Each page begins with the last file of the one before it, which shows a shift. */
-async function pagedStatus(host: PanelHost, params: { includeOperation?: true }): Promise<Status | null> {
+/**
+ * Null when the list changed between two pages. Each page begins with the last
+ * file of the one before it, which shows a shift. A host counts the untracked
+ * files on from the others, in one list.
+ */
+async function pagedStatus(host: PanelHost, params: StatusParams): Promise<Status | null> {
   const page = (offset: number) => host.read<Status>("git.status", { ...params, offset, limit: PAGE });
   const first = await page(0);
-  const files = [...first.files];
+  const files = [...first.files], untracked = [...first.untracked ?? []];
+  const last = () => untracked.at(-1) ?? files.at(-1)?.path;
   for (let more = first.truncated; more;) {
-    const start = files.length - 1;
-    if (start < 0 || start >= FILE_LIMIT) throw tooManyChanges();
+    const start = files.length + untracked.length - 1;
+    if (start < 0) throw tooManyChanges();
     for (const next of await Promise.all(Array.from({ length: PAGES }, (_, n) => page(start + n * (PAGE - 1))))) {
       if (!more) break;
-      if (next.indexFingerprint !== first.indexFingerprint || next.files[0]?.path !== files.at(-1)!.path) return null;
+      const names = next.untracked ?? [];
+      if (next.indexFingerprint !== first.indexFingerprint || (next.files[0]?.path ?? names[0]) !== last() || (untracked.length && next.files.length)) return null;
       files.push(...next.files.slice(1));
+      untracked.push(...names.slice(next.files.length ? 0 : 1));
+      if (files.length + untracked.length > FILE_LIMIT) throw tooManyChanges();
       more = next.truncated;
     }
   }
-  return { ...first, files };
+  return { ...first, files, untracked };
 }
 
 export async function status(host: PanelHost, paths: string[] | undefined) {
-  const current = await changedFiles(host, { includeOperation: true });
+  const current = await changedFiles(host, { includeOperation: true, ...(await host.supports("git.status", 3) && { includeUntracked: true }) });
   const files = paths ? current.files.filter(file => paths.includes(file.path)) : current.files;
+  const untracked = (current.untracked ?? []).filter(path => !paths || paths.includes(path));
   const conflicted = files.filter(file => CONFLICTS.has(file.index + file.worktree));
   const side = (column: "index" | "worktree") => files.flatMap(file => {
     const change = Object.hasOwn(CHANGES, file[column]) ? CHANGES[file[column] as keyof typeof CHANGES] : undefined;
     return change && !conflicted.includes(file) ? [{ path: file.path, status: change }] : [];
   });
   return {
-    staged: side("index"), unstaged: side("worktree"), untracked: [] as string[], conflictState: current.operation?.kind ?? null,
+    indexFingerprint: current.indexFingerprint, staged: side("index"), unstaged: side("worktree"), untracked, conflictState: current.operation?.kind ?? null,
     conflicted: conflicted.map(({ path }) => ({ path, status: "conflicted" as const })),
   };
 }

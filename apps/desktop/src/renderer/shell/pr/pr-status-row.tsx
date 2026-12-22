@@ -20,6 +20,8 @@ import type { ReactNode } from "react";
 // Not rendered for Local main (the merge target — it never has a PR).
 // ──────────────────────────────────────────────────────────
 
+import { RemoteGitActions } from "./remote-git-actions";
+import { isRemoteWorkspaceRow } from "../../state/remote-destination";
 import React, { useState } from "react";
 import { Upload } from "lucide-react";
 
@@ -57,7 +59,16 @@ const cloudUnavailableCopy: Record<CloudGithubUnavailableReason, string> = {
   "unavailable": "Couldn't verify GitHub access. Try again shortly.",
 };
 
-export function PrStatusRow({
+export function PrStatusRow(props: Parameters<typeof StandardPrStatusRow>[0]) {
+  if (props.workspace && isRemoteWorkspaceRow(props.workspace)) return (
+    <PanelHeader size="window" className="gap-2">
+      <RemoteGitActions key={props.workspace.id} workspace={props.workspace} active={props.active} />
+    </PanelHeader>
+  );
+  return <StandardPrStatusRow {...props} />;
+}
+
+function StandardPrStatusRow({
   workspace,
   originUrl,
   active,
