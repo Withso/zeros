@@ -215,6 +215,13 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   });
   const sidebar = () => page.getByRole("region", { name: /^Workspaces/ }).innerText().then(text => text.replace(/\s*\n\s*/g, " | "));
   const row = () => page.getByRole("button", { name: /^Open workspace .*, studio/i }).or(page.getByRole("button", { name: /^Open workspace .*, / })).first();
+  await step("it is connected once added", async () => { await page.getByText("Online", { exact: true }).waitFor({ timeout: 6_000 }); });
+  await step("connect it", async () => {
+    if (await page.getByText("Online", { exact: true }).isVisible()) return "already";
+    await page.getByRole("button", { name: /^More actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
+    await page.getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
+  });
   const { hosts } = await commands.remote_hosts_list!({} as never) as { hosts: { hostId: string }[] };
   const hostId = hosts[0]?.hostId ?? "";
   await step("choose it under Run on, to create a workspace there", async () => {
