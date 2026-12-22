@@ -117,6 +117,7 @@ export type RelayConfirmation = Omit<PairInput, "ssh" | "sshPin">;
 type DirectPairInput = PairInput | (RelayConfirmation & { carrier: "local"; profileId: string });
 export type RelayPairInput = RelayConfirmation & {
   source: "qr" | "copied-text";
+  transient?: true;
   invitation: unknown;
   /** A fresh re-entry invitation after a lost verdict's recovery window. */
   pendingAlias?: string;

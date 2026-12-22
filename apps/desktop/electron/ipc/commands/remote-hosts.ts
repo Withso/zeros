@@ -326,7 +326,7 @@ const PairArgs = z.union([
     carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName,
     invitation: RelayInvitationSchema, source: z.enum(["copied-text", "qr"]),
     label: z.string().trim().min(1).max(253).refine(value => !/\p{Cc}/u.test(value)),
-    pendingAlias: pairingAlias.optional(),
+    pendingAlias: pairingAlias.optional(), transient: z.literal(true).optional(),
   }),
   z.strictObject({ carrier: z.literal("relay"), controllerName: SshPairArgs.shape.controllerName, resume: pairingAlias }),
 ]);
@@ -436,8 +436,8 @@ export const remoteHostsPairAbandon: CommandHandler = (args, event) => {
   return service.abandonPairing(callerOf(event), alias);
 };
 export const remoteHostsForget: CommandHandler = (args, event) => {
-  const { hostId } = parsed(HostArgs, args);
-  return service.forget(callerOf(event), hostId);
+  const { hostId, pairing } = parsed(HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]{32}$/).optional() }), args);
+  return service.forget(callerOf(event), hostId, pairing);
 };
 
 export const remoteHostsResync: CommandHandler = (args, event) => {

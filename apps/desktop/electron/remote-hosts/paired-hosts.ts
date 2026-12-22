@@ -252,7 +252,7 @@ export class PairedHostStore {
 
   /** Only accept metadata and passes received from an authenticated host or a verified invitation. */
   async saveRelay(
-    input: PairedHost | PendingPairing, secrets: RelayCredentials, sealing: DeviceKeySealing,
+    input: PairedHost | PendingPairing, secrets: RelayCredentials | null, sealing: DeviceKeySealing,
     now: number, mayCommit: () => boolean,
   ): Promise<void> {
     const record = "controllerId" in input ? PairedHostSchema.parse(input) : PendingPairingSchema.parse(input);
@@ -271,7 +271,8 @@ export class PairedHostStore {
     } else if (previous || waiting || record.carrier !== "relay" || record.carriers.ssh)
       throw new PairedHostStoreError("A new relay pairing is required.");
     const dir = path.dirname(this.file);
-    const publish = await new RelayVault(dir, sealing).prepare(record, secrets, now, previous ?? waiting);
+    if (!secrets && ("controllerId" in record || !await sealing.available())) throw new PairedHostStoreError("Missing sealed credentials.");
+    const publish = secrets ? await new RelayVault(dir, sealing).prepare(record, secrets, now, previous ?? waiting) : undefined;
     const store = this.read();
     if (!isDeepStrictEqual(previous, store.hosts.find(h => h.hostId === record.hostId)) ||
       !isDeepStrictEqual(waiting, store.pending.find(p => p.pairingAlias === alias)) || !mayCommit())

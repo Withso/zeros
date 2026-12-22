@@ -273,3 +273,16 @@ it("admits from the owning window's invitation and restores the Relay connection
   expect(service.hosts(owner).hosts).toMatchObject([{ hostId: HOST, carrier: "relay", name: "Linux" }]);
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
 });
+
+it("does not write an invitation from Machines even while waiting for the host", async () => {
+  const c = await setup();
+  const sealed = vi.spyOn(c.sealing, "seal");
+  const pairing = c.controller.pairRelay({ ...c.input, source: "copied-text", transient: true });
+  await c.confirm();
+  const saved = sealed.mock.calls.some(([value]) => value.includes(c.invitation.secret) || value.includes(c.invitation.pass.signature));
+  await c.approve();
+  expect((await pairing).ok).toBe(true);
+  expect(saved).toBe(false);
+  expect((await c.controller.connect(HOST)).ok).toBe(true);
+  expect(c.store.pending()).toEqual([]);
+});

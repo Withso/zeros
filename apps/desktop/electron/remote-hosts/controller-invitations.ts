@@ -97,7 +97,7 @@ export class DevRelayInvitations {
         return await this.run(input, previous, invite);
       } else if (host) return failure("already-paired");
       if (store.pending().some(entry => entry.hostId === invite.hostId)) return failure("pairing-pending");
-      return await this.run(input, undefined, invite, input.label);
+      return await this.run(input, undefined, invite, input.label, input.transient);
     } catch {
       // Parser and OS errors can contain invitation material.
       return failure("invalid-invitation");
@@ -116,7 +116,7 @@ export class DevRelayInvitations {
     }
   }
 
-  private async run(input: RelayConfirmation, saved?: Pairing, invite?: Invitation, label?: string): Promise<PairOutcome> {
+  private async run(input: RelayConfirmation, saved?: Pairing, invite?: Invitation, label?: string, transient = false): Promise<PairOutcome> {
     const { store, keys, sealing } = this.options;
     const hostId = saved?.hostId ?? invite!.hostId;
     if (this.running.has(hostId)) return failure("pairing-busy");
@@ -141,8 +141,8 @@ export class DevRelayInvitations {
           pairingAlias: alias, pairingId: randomUUID(), startedAt: Date.now(), expiresAt: pass.exp,
           carriers: { relay: { environment, roomId, certificate, invitationId, pairing: reference(pass) } },
         };
-        // Persist the key and sealed proof before the host can bind a claim to it.
-        await store.saveRelay(record, { pairing: pass, secret }, sealing, Date.now(), active);
+        // Machines reserves the key and public pins only. Recovery after a lost verdict needs a fresh re-entry invitation.
+        await store.saveRelay(record, transient ? null : { pairing: pass, secret }, sealing, Date.now(), active);
       }
       check(record.controllerKey === signer.publicKey && active());
       if (!invite) {
