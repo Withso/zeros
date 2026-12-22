@@ -40,8 +40,8 @@ function Get-TestFailure {
         $report.lastStep = $Matches[1]
         if ($report.lastStep -eq 'rollback') { $report.updated = $true }
         if ($report.lastStep -eq 'cleanup') { $report.rolledBack = $true }
-      } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,240})$') {
-        # The host's reason for refusing the test's own folder, already without its path.
+      } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,600})$') {
+        # The host's own words, already without the account's name, folders or ids.
         $report.detail = $Matches[1]
       } elseif ($line -cmatch '^ZEROS_NATIVE_REASON=([a-z-]{1,48})$' -and $reasons -ccontains $Matches[1]) {
         $report.reason = $Matches[1]

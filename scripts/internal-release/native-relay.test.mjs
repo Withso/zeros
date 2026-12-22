@@ -17,7 +17,7 @@ import { createPrivateWindowsProfile } from "../../apps/desktop/src/engine/host/
 import * as identity from "../../apps/desktop/electron/remote-hosts/controller-identity";
 import { internalController } from "../../apps/desktop/electron/remote-hosts/internal-controller";
 import { fixtureSealing } from "../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures";
-import { cleanup, connect, mark, prepare, requireSuccess, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
+import { cleanup, connect, detail, mark, prepare, requireSuccess, verify, summary, terminal as exerciseTerminal } from "./native-host.mjs";
 
 const windows = process.platform === "win32";
 const lease = "zd-1/0123456789ab";
@@ -136,8 +136,7 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
     err(line) {
       const refusal = /^(Repository web was not approved\.|Pairing refused:) (.*)$/.exec(line);
       if (refusal) {
-        process.stderr.write("ZEROS_NATIVE_DETAIL=" + refusal[2].replaceAll(repo, "[repository]").replaceAll(homedir(), "[home]")
-          .replace(/[^\x20-\x7e]/g, " ").slice(0, 240) + "\n");
+        detail(refusal[2]);
         if (refusal[1].startsWith("Repository")) invited.resolve(null);
       }
       if (line.startsWith("Pairing refused")) mark("host refused");

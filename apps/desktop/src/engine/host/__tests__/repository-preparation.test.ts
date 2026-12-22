@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteCapability } from "@zeros/protocol/remote-host";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity } from "../host-db";
@@ -12,7 +12,10 @@ import { HostRepositories } from "../repositories";
 import { cloneFailure, HostRepositoryPreparations, privateFolder } from "../repository-preparation";
 import { openHostProfile, type OpenHostProfile } from "../start";
 import { cleanUpHostProcesses, git, tempDir } from "./host-process-fixtures";
-import { madeProfileRoot, onWindows, posixOnly, profileRoot, windowsOnly, windowsTimeout } from "./profile-fixtures";
+import { madeProfileRoot, onWindows, posixOnly, profileRoot, windowsOnly } from "./profile-fixtures";
+
+// Every case runs Git many times, which takes Windows several seconds each.
+if (onWindows) vi.setConfig({ testTimeout: 60_000 });
 
 let profile: OpenHostProfile | null = null;
 afterEach(async () => {
@@ -71,7 +74,7 @@ describe("where a clone goes", () => {
     expect(fs.readdirSync(w.folder).sort()).toEqual(["web-empty", "web-file", "web-full"]);
     expect(fs.readdirSync(path.join(w.folder, "web-full"))).toEqual(["mine"]);
     expect(w.repositories.list()).toEqual([]);
-  }, windowsTimeout(60_000));
+  });
 
   it("leaves alone a folder that appeared there during the clone", async () => {
     const w = world();
@@ -86,7 +89,7 @@ describe("where a clone goes", () => {
     expect(w.rows()).toEqual(["removed"]);
     expect(w.make().recover()).toEqual({ removed: 0, left: 0 });
     expect(fs.existsSync(late)).toBe(true);
-  }, windowsTimeout(60_000));
+  });
 
   it.each(["withdrawPreparation", "revoke"] as const)("approves nothing after %s, even when the clone finished before anything noticed", async change => {
     const w = world();
@@ -97,7 +100,7 @@ describe("where a clone goes", () => {
     expect(w.repositories.list()).toEqual([]);
     expect(w.rows()).toEqual(["removed"]);
     expect(w.db.prepare("SELECT * FROM host_prepared_repositories").all()).toEqual([]);
-  }, windowsTimeout(60_000));
+  });
 
   it("keeps the approved checkout under the same recorded identity rules as any other, on every platform's paths", async () => {
     const w = world();
@@ -112,7 +115,7 @@ describe("where a clone goes", () => {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     w.suffixes.push("f00d00", "f00d00", "beef00");
     expect(await w.prepare()).toEqual({ repositoryId: "web-beef00", origin: "cloned" });
-  }, windowsTimeout(60_000));
+  });
 
   windowsOnly("records a drive path the way the host stores every Windows path", async () => {
     const w = world();
@@ -121,7 +124,7 @@ describe("where a clone goes", () => {
     expect(w.preparations.folder()).toBe(w.folder);
     expect(() => w.preparations.setFolder("\\\\server\\share\\code")).toThrow(/absolute path/);
     expect(() => w.preparations.setFolder("code")).toThrow(/absolute path/);
-  }, windowsTimeout(60_000));
+  });
 });
 
 describe("the owner's clone folder", () => {
@@ -138,7 +141,7 @@ describe("the owner's clone folder", () => {
     expect(w.preparations.folder()).toBe(w.folder);
     expect(w.preparations.setFolder(null)).toBeNull();
     expect(w.preparations.folder()).toBeNull();
-  }, windowsTimeout(60_000));
+  });
 
   it("stops being offered once it is gone or replaced by a link", () => {
     const w = world();
@@ -164,7 +167,7 @@ describe("the owner's clone folder", () => {
     execFileSync("icacls", [made, "/grant", "*S-1-1-0:(OI)(CI)M"]);
     expect(w.preparations.chosen()).toEqual({ folder: made, usable: false });
     expect(() => w.preparations.setFolder(made)).toThrow(/no one else may write/);
-  }, windowsTimeout(60_000));
+  });
 
   posixOnly("is refused while others may write to it", () => {
     const w = world();

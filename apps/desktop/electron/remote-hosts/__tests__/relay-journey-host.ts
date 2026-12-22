@@ -264,7 +264,8 @@ async function main() {
       waiting.throwIfAborted();
       answers = reply?.status === 401 ? answers + 1 : 0;
       if (answers === 1) opened = Date.now();
-      await pause(answers ? 300 : 1000, waiting);
+      // A disabled Worker counts every question against its account's day.
+      await pause(answers ? 300 : origin.startsWith("https:") ? 5 * seconds : 1000, waiting);
     }
     const closes = opened + window;
     const signal = until(closes - CLOSING, "The window closed first.");

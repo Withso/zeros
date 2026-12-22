@@ -121,12 +121,26 @@ function build() {
   return first;
 }
 
+/** The host's own words for the report, without the account's name, folders or ids. */
+export function detail(text) {
+  const said = text.replaceAll(repo, "[repository]").replaceAll(home, "[home]").replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gi, "[id]")
+    .replace(/[A-Za-z0-9_-]{32,}/g, "[private]").replace(/[^\x20-\x7e]+/g, " ").slice(-600);
+  process.stderr.write("ZEROS_NATIVE_DETAIL=" + said + "\n");
+}
+
+function explainService() {
+  let log = "no service log";
+  try { log = readFileSync(join(profile, "logs", "service.log"), "utf8").trim().split("\n").slice(-5).join(" | "); } catch { /* it never started */ }
+  try { log = host("service", "status").split("\n").slice(0, 2).join(" ") + " | " + log; } catch { log = "no service status | " + log; }
+  detail(log);
+}
+
 const status = () => JSON.parse(host("status", "--json").split("\n").at(-1));
 async function serving(before) {
   const result = await wait(() => {
     const current = status();
     return current.bootId && current.bootId !== before?.bootId && current;
-  });
+  }).catch(error => { explainService(); throw error; });
   assert.match(host("service", "status"), /running \(supervisor process \d+\)/);
   if (before) {
     assert.equal(result.hostId, before.hostId);
