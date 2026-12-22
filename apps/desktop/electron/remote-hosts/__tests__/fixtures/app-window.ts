@@ -1,0 +1,101 @@
+// The app's real window in a browser, over main's own service in this process.
+// Zeros' routes answer from the preview. The sign-in, and what macOS itself
+// would draw, are imitated.
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import { chromium } from "@playwright/test";
+import { createServer } from "vite";
+import { onTestFinished } from "vitest";
+import type { peer } from "../live-shared-peer";
+import type { livePreview } from "./live-preview";
+
+const src = "/apps/desktop/src/renderer";
+
+/** The window of person `a`, whose device `main` is. */
+export async function appWindow({ main, preview, lease }: { main: ReturnType<typeof peer>; preview: Awaited<ReturnType<typeof livePreview>>; lease: string }) {
+  const { service, caller } = main, me = preview.people.a.id;
+  type Args = Record<string, never>;
+  const commands: Record<string, (args: Args) => unknown> = {
+    remote_hosts_feature: args => service.setEnabled(caller, args.enabled!),
+    remote_hosts_list: () => service.hosts(caller),
+    remote_hosts_connect: args => service.connect(caller, args.hostId!),
+    remote_hosts_disconnect: args => service.disconnect(caller, args.hostId!),
+    remote_hosts_operate: args => service.operate(caller, args.hostId!, args.operation!, args.destination!, args.params, async () => true),
+    remote_hosts_read: args => service.read(caller, args.hostId!, args.operation!, args.destination, args.params!),
+    remote_hosts_open_workspace: args => service.openWorkspace(caller, args.hostId!, args.workspaceId!),
+    remote_hosts_prompts: args => { const { action, ...chat } = args; return service.devicePrompts(caller, chat as never, action!); },
+    remote_hosts_history: args => {
+      const { do: kind, ...chat } = args as unknown as { do: string; on: boolean; page: never; names: never };
+      return kind === "keep" ? service.keepHistory(caller, chat.on) : kind === "clear" ? service.clearHistory(caller) : kind === "state" ? service.historyState(caller)
+        : kind === "list" ? service.savedChats(caller) : kind === "read" ? service.savedHistory(caller, chat as never) : service.saveHistory(caller, chat as never, chat as never, chat.page, chat.names);
+    },
+    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response),
+    remote_hosts_pending: args => service.pending(caller, args.hostId!),
+    remote_hosts_pair: args => service.startPairing(caller, args as never),
+    remote_hosts_pair_answer: args => service.answerPairing(caller, args.pairingId!, args.go!),
+    remote_hosts_pair_cancel: args => service.cancelPairing(caller, args.pairingId!),
+    remote_hosts_pairings: () => service.pairingState(caller),
+    remote_hosts_pair_abandon: args => service.abandonPairing(caller, args.alias!),
+    remote_hosts_forget: args => service.forget(caller, args.hostId!, args.pairing),
+    remote_hosts_resync: args => service.resync(caller, args.hostId!),
+    remote_hosts_uncertain: args => service.uncertain(caller, args.hostId!),
+    remote_hosts_uncertain_status: args => service.checkStatus(caller, args.hostId!, args.operationId!),
+    app_info: () => ({ runtimeMode: "dev", channel: "dev", version: "0.1.0", platform: "darwin", arch: "arm64" }),
+    auth_get_access_token: async () => ({ access_token: await main.token() }),
+    auth_get_session_user: () => ({ sub: "fixture", accountId: me, sessionId: "s", email: preview.people.a.email, name: "Person A", provider: "workos" }),
+  };
+  const listener = createHttpServer(), cache = mkdtempSync(join(resolve("node_modules/.cache"), "first-day-"));
+  const server = await createServer({ mode: "ui-smoke", cacheDir: cache, logLevel: "error", define: { "import.meta.env.VITE_CONTROL_PLANE_URL": JSON.stringify("https://api.example.test") },
+    server: { middlewareMode: true, watch: null, hmr: { server: listener } } });
+  listener.on("request", server.middlewares);
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const origin = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`, browser = await chromium.launch();
+  onTestFinished(async () => { await browser.close(); await server.close(); listener.close(); rmSync(cache, { recursive: true, force: true }); });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(12_000);
+  const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
+  await page.route(`${origin}/app.html`, route => route.fulfill({ contentType: "text/html", body: html }));
+  const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
+  await page.route("https://api.example.test/**", async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    if (url.pathname === "/v1/me") return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ user: { id: me, email: preview.people.a.email, displayName: "Person A", staffRole: "developer" },
+      organizations: [{ id: preview.organization, slug: "live", name: "Live run", logo: null, role: "owner", isPersonal: false, defaultTeamId: null, workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } }], teams: [] }) });
+    if (url.pathname.endsWith("/members")) return route.fulfill({ status: 200, headers: cors, contentType: "application/json", body: JSON.stringify({ members: (["a", "b"] as const).map(name => ({ id: preview.people[name].id, email: preview.people[name].email, display_name: `Person ${name.toUpperCase()}`, role: name === "a" ? "owner" : "member", created_at: "" })) }) });
+    const reply = await fetch(`${preview.url}/preview/p/${lease}${url.pathname}`, { method: request.method(), headers: { authorization: request.headers().authorization ?? "", "content-type": "application/json" }, ...(request.postData() && { body: request.postData()! }) });
+    return route.fulfill({ status: reply.status, headers: cors, contentType: "application/json", body: await reply.text() });
+  });
+  await page.exposeFunction("nativeInvoke", async (op: string, args: Args) => {
+    if (!commands[op]) return { failed: `${op} is unavailable` };
+    try {
+      const value = await commands[op](args) ?? null, reply = value as { ok?: boolean; reason?: string; error?: { code: string } } | null;
+      if (reply?.ok === false) console.log(`[refused] ${args.operation ?? op}${args.operation === "checkout.read" ? ` ${JSON.stringify(args.params).slice(0, 120)}` : ""}: ${reply.error?.code ?? reply.reason}`);
+      return { value };
+    } catch (error) { return { failed: String(error) }; }
+  });
+  let forwarded = 0;
+  const forward = setInterval(() => {
+    const events = main.events.slice(forwarded);
+    forwarded = main.events.length;
+    if (events.length) void page.evaluate(events => (globalThis as unknown as { heard?(events: unknown[]): void }).heard?.(events), structuredClone(events) as unknown[]).catch(() => {});
+  }, 50);
+  onTestFinished(() => clearInterval(forward));
+  await page.addInitScript(() => {
+    const listeners = new Set<(event: unknown) => void>();
+    Object.assign(globalThis, { heard: (events: unknown[]) => { for (const event of events) for (const listener of listeners) listener(event); }, __ZEROS_NATIVE__: {
+      on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
+      invoke: async (op: string, args: unknown = {}) => {
+        const reply = await (globalThis as unknown as { nativeInvoke(op: string, args: unknown): Promise<{ value?: unknown; failed?: string }> }).nativeInvoke(op, args);
+        if (reply.failed) throw new Error(reply.failed);
+        return reply.value;
+      },
+    } });
+  });
+  await page.goto(`${origin}/app.html`, { timeout: 120_000 });
+  await page.getByText("Create a workspace").or(page.getByText("My workspaces")).first().waitFor({ timeout: 60_000 });
+  return { page, commands };
+}
