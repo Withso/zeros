@@ -6,7 +6,6 @@ import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import {
   acceptRemoteOperation,
   authorizeRemote,
@@ -322,7 +321,7 @@ export interface HostAdapterDeps {
   profileId: string;
   /** `redactDigests`: the host's own ledger (`HostReceiptLedger`) can redact a sign-in terminal's write receipts. */
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
-  access?: HostAccessDirectory & { refusal?(controllerId: string): RemoteAuthorityRefusal | null };
+  access?: HostAccessDirectory;
   promptStore?: HostPromptStore;
   workspaceScope?: (controllerId: string) => import("./controllers").WorkspaceScope | undefined;
   bindings: {
@@ -353,10 +352,7 @@ export interface HostAdapterDeps {
 
 /** Fixed, path-free error text for stored outcomes. */
 const FAILURES = {
-  "queue-full": REMOTE_AUTHORITY_REFUSALS["queue-full"],
-  "publish-refused": REMOTE_AUTHORITY_REFUSALS["publish-refused"],
-  "git-actor-missing": REMOTE_AUTHORITY_REFUSALS["git-actor-missing"],
-  "payer-unavailable": REMOTE_AUTHORITY_REFUSALS["payer-unavailable"],
+  ...REMOTE_AUTHORITY_REFUSALS,
   "chat-not-in-workspace": "That chat belongs to another workspace.",
   "chat-unavailable": "That chat id can't be used in this workspace.",
   "turn-not-owned": "That turn belongs to another controller or workspace.",
@@ -543,7 +539,7 @@ export class HostAdapter {
   }
 
   private directoryPending(controllerId: string) {
-    const reason = this.deps.access?.refusal?.(controllerId);
+    const reason = this.deps.access?.refusal(controllerId);
     return reason === "directory-required" || reason === "directory-expired" || reason === "device-not-listed";
   }
 
@@ -1471,6 +1467,12 @@ export class HostAdapter {
       }, signInId));
       return state.success ? { ok: true, result: state.data } : hostFailed();
     }
+    if (operation === "workspace.access") {
+      if (!this.deps.access?.view) return refuse("not-available");
+      const granted = this.deps.grant(session.controllerId)?.repositories[binding.repositoryId] ?? [];
+      return { ok: true, result: this.deps.access.view(session.controllerId, binding,
+        granted.filter(capability => this.permits(session, binding.repositoryId, capability, binding))) };
+    }
     if (operation === "workspace.get") {
       const { promptTarget, historyTarget } = params as z.infer<(typeof HOST_READ_PARAMS)["workspace.get"]>;
       if (historyTarget && binding.generation !== historyTarget.bindingGeneration) return refuse("binding-changed");
@@ -1813,6 +1815,13 @@ export class HostAdapter {
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
+    if (operation === "workspace.share") {
+      const binding = this.visibleBinding(session, workspaceId);
+      if (!binding || !this.deps.access?.share) throw new HostFailure("access-changed");
+      const failure = this.deps.access.share(session.controllerId, binding, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.share"]>);
+      if (failure) throw new HostFailure(failure);
+      return { workspaceId };
+    }
     if (operation === "AGENT_SIGN_IN") {
       // A sign-in runs the provider's own program outside the workspace sandbox, and is host-wide: the account it
       // signs in to then serves every controller with Run agent on this host, in every repository. It takes every
@@ -1917,8 +1926,7 @@ export class HostAdapter {
       if (operation === "AGENT_RESUME_QUEUE") return { resumed: this.prompts.resume(chat) };
       const binding = this.visibleBinding(session, workspaceId);
       const sharing = binding && this.deps.access?.sharing(binding);
-      const owner = !!sender.accountId && !!sharing &&
-        ("owner" in sharing ? sharing.owner : sharing.ownerId) === sender.accountId;
+      const owner = !!sender.accountId && sharing?.owner === sender.accountId;
       const removed = this.prompts.remove(chat, (params as { operationId: string }).operationId, sender, owner);
       if (removed === "denied") throw new HostFailure("turn-not-owned");
       return { removed };

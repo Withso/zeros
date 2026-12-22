@@ -276,7 +276,7 @@ describe("host adapter", () => {
       "git.commit", "git.continue", "git.createBranch", "git.diff", "git.fetch", "git.hasChanges", "git.listAllBranches",
       "git.log", "git.merge", "git.push", "git.remoteBranches", "git.show", "git.stage", "git.stashList", "git.status", "git.tagCreate", "git.tagList",
       "git.unstage", "messages.search", "messages.window", "repository.cancelPrepare", "repository.prepare",
-      "workspace.create", "workspace.get", "workspace.list",
+      "workspace.access", "workspace.create", "workspace.get", "workspace.list", "workspace.share",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS)
       expect(Object.hasOwn(REMOTE_OPERATIONS, name) || remoteHostOperationPermission(name) !== undefined, name).toBe(true);
@@ -2484,8 +2484,8 @@ describe("shared host turns", () => {
         return { accountId, epoch: grants[controllerId]!.epoch, projectId: uuid(11), otherWorkspaces: true,
           trustedMachine: true, capabilities: ALL };
       },
-      creatorAccount: id => id === ME ? senderId : undefined,
-      sharing: () => ({ projectId: uuid(11), ownerId, visibility: "project" }),
+      refusal: () => null,
+      sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
     const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true);
     const workspaceId = await createWorkspace(host);
@@ -2927,7 +2927,7 @@ describe("shared host turns", () => {
     const host = await sharedChat();
     const next = host.send(me, "remove");
     await host.run(next);
-    host.directory.sharing = () => ({ ownerId: host.accounts.get(teammate.controllerId)!, projectId: uuid(11), visibility: "project" });
+    host.directory.sharing = () => ({ owner: host.accounts.get(teammate.controllerId)!, projectId: uuid(11), visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } });
     const remove = (session: RemotePrincipal) =>
       host.run(request("AGENT_UNQUEUE", host.destination, { chatId: host.chatId, operationId: next.input.operationId }, session));
     expect(await remove(other)).toMatchObject({ ok: false });

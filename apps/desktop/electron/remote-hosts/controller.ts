@@ -1,3 +1,7 @@
+import {
+  RemoteAccessFrameSchema, RemoteChatQueueSchema, RemoteMessageEventSchema, RemotePromptResultSchema, RemoteQueueEventSchema,
+  RemoteResumeQueueResultSchema, RemoteSenderSchema, RemoteSteerResultSchema, RemoteUnqueueResultSchema, RemoteWorkspaceAccessSchema,
+} from "@zeros/protocol/remote-authority";
 import type { StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
@@ -345,7 +349,7 @@ const SnapshotWorkspaceSchema = z.object({
 }).strict();
 const entry = { seq: count, turnId: uuid, recordedAt: time };
 const TranscriptEntrySchema = z.discriminatedUnion("kind", [
-  z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("user"), text: z.string(), sender: RemoteSenderSchema.nullable().optional() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("done"), stopReason: z.string().max(64) }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
@@ -376,14 +380,14 @@ const textEvent = z.object({ ...eventBase, kind: z.literal("text"), text: z.stri
 const refusedEvent = z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict();
 /** What a controller may see of agent activity on the host (`RemoteHostEvent`). */
 export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
-  textEvent,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
   refusedEvent,
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent,
+  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -427,7 +431,11 @@ const OPERATION_RESULTS = {
   ...terminalResults,
   "workspace.create": z.object({ workspaceId: uuid }).strict(),
   "chats.upsert": z.object({ chat: ChatRowSchema }).strict(),
-  AGENT_PROMPT: z.object({ turnId: uuid }).strict(),
+  AGENT_PROMPT: z.union([z.object({ turnId: uuid }).strict(), RemotePromptResultSchema]),
+  AGENT_UNQUEUE: RemoteUnqueueResultSchema,
+  AGENT_RESUME_QUEUE: RemoteResumeQueueResultSchema,
+  AGENT_STEER: RemoteSteerResultSchema,
+  "workspace.share": z.strictObject({ workspaceId: uuid }),
   AGENT_CANCEL: z.object({ cancelled: z.boolean() }).strict(),
   AGENT_SIGN_IN: terminalResults.PTY_CREATE,
   AGENT_SIGN_IN_LINK: RemoteAgentSignInLinkResultSchema,
@@ -447,6 +455,8 @@ const READ_RESULTS = {
   PTY_LIST: terminalView,
   "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
   "workspace.get": WorkspaceRowSchema,
+  "workspace.access": RemoteWorkspaceAccessSchema,
+  "chats.queue": RemoteChatQueueSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file, whose line counts Git does not know.
@@ -1798,6 +1808,11 @@ function paramsAdmitted(operation: string, params: unknown): boolean {
 function answersRequest(operation: string, destination: RemoteDestination | undefined, params: unknown, result: unknown): boolean {
   const asked = params as { chatId?: unknown; chat?: { chatId?: unknown } };
   switch (operation) {
+    case "workspace.access":
+    case "workspace.share":
+      return destination?.kind === "workspace" && destination.workspaceId === (result as { workspaceId: string }).workspaceId;
+    case "chats.queue":
+      return asked.chatId === (result as { chatId: string }).chatId;
     case "PTY_LIST":
     case "PTY_RESIZE":
     case "PTY_WRITE":
@@ -1916,6 +1931,7 @@ export class RemoteHostSession {
   replayed = 0;
   /** The host's state at the snapshot's cursor; in memory only, frozen. */
   snapshot: RemoteHostSnapshot | null = null;
+  private access: z.infer<typeof RemoteAccessFrameSchema> | null = null;
   private accessEnded: RemoteHostStateReading | null = null;
   /** The consumer threw on an event: the connection ends and the cursor stays before that event. */
   private deliveryFailed = false;
@@ -2079,6 +2095,13 @@ export class RemoteHostSession {
         this.controller.rememberGrant(this.host.hostId, grant);
         this.options.onGrant?.();
       }
+      return true;
+    }
+    if (frame.type === "access") {
+      const update = RemoteAccessFrameSchema.safeParse(frame);
+      if (!update.success || !this.options.announce?.includes("authority") ||
+          (update.data.account && !this.controller.ownsAccount(update.data.account.accountId))) this.link.close();
+      else this.access = update.data;
       return true;
     }
     if (frame.type === "access-ended") {
