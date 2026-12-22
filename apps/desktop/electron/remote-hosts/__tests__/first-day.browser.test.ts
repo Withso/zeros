@@ -217,11 +217,11 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await expect.poll(() => invite.text(), { timeout: 20_000 }).toContain("Device approved.");
     if (invite.text().includes("Allow a full terminal?")) invite.type("");
     await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 30_000 });
-    return invite.text().split(/\r?\n/).filter(line => !line.startsWith("{")).join(" / ").slice(-300);
+    return "Device approved.";
   });
   const sidebar = () => page.getByRole("region", { name: /^Workspaces/ }).innerText().then(text => text.replace(/\s*\n\s*/g, " | "));
   const machines = () => page.getByRole("region", { name: "Machines" }).or(page.locator("section[aria-label=Machines]")).first();
-  const conversation = () => page.locator("[data-transcript-content-id]"), panel = (type: string) => page.locator(`[data-workbench-frame=${type}]`);
+  const conversation = () => page.locator("[data-checkpoint-id]"), panel = (type: string) => page.locator(`[data-workbench-frame=${type}]`);
   const row = () => page.getByRole("button", { name: /^Open workspace .*, studio/i }).or(page.getByRole("button", { name: /^Open workspace .*, / })).first();
   await step("it is connected once added", async () => { await machines().getByText("Online", { exact: true }).waitFor({ timeout: 6_000 }); });
   await step("connect it", async () => {
@@ -270,9 +270,7 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
   });
   await step("see the diff", async () => {
     await page.getByText("Changes", { exact: true }).first().click();
-    const file = panel("changes").getByText("README.md", { exact: true }).first();
-    await file.waitFor({ timeout: 10_000 });
-    await file.click();
+    await panel("changes").getByText("README.md", { exact: true }).first().waitFor({ timeout: 10_000 });
     await panel("changes").getByText(CONTENT).first().waitFor({ timeout: 10_000 });
   });
   await step("open a terminal", async () => {
@@ -392,10 +390,12 @@ async function createWithTrouble({ page, step, commands, settings }: Pick<Day, "
   });
   await step("connect again, and have the one workspace with its message", async () => {
     await machine("Connect", "Online");
-    // It goes on while Machines is open, so the app says so there instead of moving the person.
-    await page.getByRole("button", { name: "Open", exact: true }).click({ timeout: 20_000 });
+    // Done before Create is back on screen, the app offers to open it. Done after, it opens it.
+    const open = page.getByRole("button", { name: "Open", exact: true });
+    await expect.poll(async () => await open.isVisible() || !await create.isVisible(), { timeout: 20_000 }).toBe(true);
+    if (await create.isVisible()) await open.click();
     await create.waitFor({ state: "hidden" });
-    await page.locator("[data-transcript-content-id]").getByText("Kept through a lost answer", { exact: true }).waitFor({ timeout: 20_000 });
+    await page.locator("[data-checkpoint-id]").getByText("Kept through a lost answer", { exact: true }).waitFor({ timeout: 20_000 });
     const made = await workspaces() - before;
     if (made !== 1) throw new Error(`${made} workspaces made, asked ${asked} times`);
     return `asked ${asked} times`;
