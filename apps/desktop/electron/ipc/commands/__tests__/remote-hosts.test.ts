@@ -227,6 +227,17 @@ describe("remote_hosts_* arguments", () => {
     expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
   });
 
+  it("lets a window name the project of a fetch or push, and never the intent only main may sign", async () => {
+    const sha = "a".repeat(40), intent = { payload: "{}", deviceKey: "k", signature: "s" };
+    const ask = (operation: string, params: object) => remoteHostsOperate({ hostId: HOST, operation, destination, params }, from(app));
+    // Push fetches first when it does not know GitHub's side, and Pull always does.
+    for (const [operation, params] of [["git.fetch", { project: "acme/web" }], ["git.fetch", {}],
+      ["git.push", { project: "acme/web", expectedHead: sha, expectedRemote: null }]] as const)
+      expect(await ask(operation, params), operation).toMatchObject({ ok: false, reason: "feature-off" });
+    for (const params of [{ project: "acme/web", intent }, { intent }, { project: "https://git.example/acme/web" }, { project: "acme/web", force: true }])
+      await expect(async () => ask("git.fetch", params), JSON.stringify(params)).rejects.toThrow("Invalid remote host request");
+  });
+
   it("accepts inventory only as a host read, with admission still required", async () => {
     const read = { hostId: HOST, operation: "agents.list", params: { refresh: true, models: true } };
     expect(await remoteHostsRead(read, from(app))).toEqual({ ok: false, reason: "feature-off" });

@@ -82,6 +82,8 @@ const abortable = z.enum(["merge", "cherry-pick", "revert", "rebase"]);
 const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() };
 
 const publishProject = RemoteGithubProjectSchema;
+/** A fetch as a window asks for it. The host's own rule below wants the intent main signs for it. */
+export const unsignedFetch = z.strictObject({ project: publishProject.optional() });
 const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
 const remoteBranch = { branch: publishedBranch, project: publishProject };
 
