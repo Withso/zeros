@@ -91,8 +91,10 @@ setTimeout(() => process.exit(1), 180000);
   await ended(owned);
   mark("noSurvivors");
   first.close();
-  expect((await relay.start("resume")).identity).toEqual(running.identity);
+  const restarted = await relay.start("resume");
+  expect(restarted.identity).toEqual(running.identity);
   await first.connect();
   expect(await status()).toEqual({ operationId: last.operationId, state: "stopped", mayStop: false });
   mark("restart");
+  return restarted;
 }

@@ -5,7 +5,7 @@ export const phases = [
 ];
 
 const steps = new Set([...phases, "runner", "cleanup", "enroll", "resume", "reconnect", "access", "worktree", "open-chat",
-  "ssh-keygen", "ssh-key-acl", "ssh-config", "ssh-listen", "ssh-select", "ssh-grant", "ssh-unknown", "ssh-clone", "ssh-clear"]);
+  "ssh-keygen", "ssh-key-acl", "ssh-config", "ssh-listen", "ssh-select", "ssh-grant", "ssh-session", "ssh-unknown", "ssh-clone", "ssh-clear"]);
 const files = new Set(["native-c.test.mjs", "shared-release.mjs", "shared-peers.mjs", "c-git.mjs", "c-ssh.mjs", "c-live.mjs", "c-scripts.mjs"]);
 
 // The parent rereads a file in a home where scripts have run. Only closed vocabularies may reach stdout.
@@ -46,10 +46,13 @@ reasons.add("command-failed");
 reasons.add("profile-permissions");
 
 function diagnostic(value) {
-  const { step, operation, reason, file, line, exitCode } = value ?? {};
+  const { step, operation, reason, file, line, exitCode, hostAlive, hostExitCode, reconnected } = value ?? {};
   return {
     step: steps.has(step) ? step : "runner",
     ...(Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 0xffffffff && { exitCode }),
+    ...(typeof hostAlive === "boolean" && { hostAlive,
+      hostExitCode: Number.isInteger(hostExitCode) && hostExitCode >= 0 && hostExitCode <= 0xffffffff ? hostExitCode : null,
+      hostResponding: value.hostResponding === true, relayEnded: value.relayEnded === true, reconnected: reconnected === true }),
     ...(operations.has(operation) && { operation }),
     ...(reasons.has(reason) && { reason }),
     ...(files.has(file) && Number.isInteger(line) && line > 0 && line < 10000 && { file, line }),
@@ -80,7 +83,7 @@ export function journeyTrace() {
     },
     failure(error) {
       const command = cliCommands.get(current.step);
-      const call = { ...current, exitCode: error?.status };
+      const call = { ...current, exitCode: error?.status ?? error?.code };
       if (command && error) {
         const message = String(error.stderr ?? "").trim().replace(/^zeros host: /, "");
         call.operation = command;

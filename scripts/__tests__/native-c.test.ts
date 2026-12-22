@@ -100,12 +100,25 @@ it("never reports arbitrary command output or a planted exit code", async () => 
   expect(JSON.stringify(report("linux", observed, false, false))).not.toContain("private");
 });
 
-it("never changes permissions on a key with another name", () => {
+it("never changes permissions on a key with another name", async () => {
   const dir = mkdtempSync(join(tmpdir(), "zeros-client-"));
   try {
     const file = join(dir, "client");
     writeFileSync(file, "fixture");
     linkSync(file, join(dir, "another"));
-    expect(() => protectClientKey(dir)).toThrow("Unexpected client file");
+    await expect(protectClientKey(dir)).rejects.toThrow("Unexpected client file");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("reports a live controller disconnect separately from a host exit", async () => {
+  const trace = journeyTrace();
+  trace.step("ssh-grant");
+  const diagnostic = await trace.ssh(async () => { throw { code: 2 }; });
+  const check = (hostAlive: boolean, hostExitCode: number | null, reconnected: boolean) => {
+    const sshFailure = { ...diagnostic, hostAlive, hostExitCode, reconnected, private: "hidden" };
+    return report("win32", { sshFailure }, false, true).sshFailure;
+  };
+  expect(check(true, null, true)).toMatchObject({ step: "ssh-grant", exitCode: 2, hostAlive: true, hostExitCode: null, reconnected: true });
+  expect(check(false, 7, false)).toMatchObject({ hostAlive: false, hostExitCode: 7, reconnected: false });
+  expect(JSON.stringify(check(false, 7, false))).not.toContain("hidden");
 });
