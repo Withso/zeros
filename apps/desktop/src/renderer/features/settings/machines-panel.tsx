@@ -10,6 +10,7 @@ import { connectMachine, useRemoteMachines, type RemoteMachine } from "../remote
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines } from "./machine-people-store";
+import { OfflineChats } from "./offline-chats";
 import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
 
 /** `name`: what this Mac calls it. */
@@ -85,6 +86,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
         })}
         <SettingsAddRow label="Add machine" disabled onClick={() => {}} />
       </SettingsGroup>
+      <OfflineChats surfaceActive={surfaceActive} />
     </>
   );
 }

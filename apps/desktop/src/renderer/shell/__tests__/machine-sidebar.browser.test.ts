@@ -33,9 +33,9 @@ afterAll(async () => {
   if (cache) await rm(cache, { recursive: true, force: true });
 });
 
-type Options = { paired?: boolean; feature?: boolean };
+type Options = { paired?: boolean; feature?: boolean; project?: boolean };
 /** The whole app over a synthetic main process and control plane: one Local and one Cloud workspace, and one paired computer. */
-async function app({ paired = true, feature = true }: Options = {}): Promise<Page> {
+async function app({ paired = true, feature = true, project = true }: Options = {}): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const html = await server.transformIndexHtml("/app.html", `<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="${src}/main.tsx"></script></body></html>`);
   await page.route(`${origin}/app.html`, route => route.fulfill({ contentType: "text/html", body: html }));
@@ -48,13 +48,16 @@ async function app({ paired = true, feature = true }: Options = {}): Promise<Pag
   await page.addInitScript(({ HOST, ME, ids, paired, feature }) => {
     localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: feature }));
     const calls: { op: string; params?: Record<string, unknown> }[] = [];
-    const workspace = (n: number, repositoryId: string, title: string) => ({ workspaceId: ids[n]!, branch: `zeros/${title}`, title, status: "active", repository: { repositoryId, name: repositoryId } });
+    const workspace = (n: number, repositoryId: string, title: string) => ({ workspaceId: ids[n]!, branch: `zeros/${title}`, title, status: "active", repository: { repositoryId, name: repositoryId },
+      access: { accessRevision: "r1", owner: { accountId: ME, name: "Me" }, visibility: null } });
     const hosts = paired ? [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "aa", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {}, connected: true, state: null,
-      grant: { repositories: { web: ["read", "edit"], tools: ["read"] } }, pairing: "first" }] : [];
+      grant: { repositories: { web: ["read", "edit"], tools: ["read"] } }, pairing: "first", organizationId: null }] : [];
     const github: Record<string, string | null> = { web: "acme/web", tools: null };
     const rows = [workspace(1, "web", "boston"), workspace(2, "tools", "lisbon")];
     const read = (operation: string, destination: { workspaceId?: string } | undefined) => {
       const row = rows.find(entry => entry.workspaceId === destination?.workspaceId);
+      if (operation === "session.operations") return { operations: ["workspace.get", "workspace.list", "chats.list"].map(name => ({ operation: name, revision: 1, state: "available" }))
+        .concat({ operation: "workspace.access", revision: 2, state: "available" }) };
       if (operation === "workspace.list") return { workspaces: rows };
       if (operation === "workspace.get" && row) return row;
       if (operation === "chats.list") return { chats: [{ chatId: ids[9], title: "Fix the menu", agentId: "opencode", updatedAt: 5 }] };
@@ -83,7 +86,7 @@ async function app({ paired = true, feature = true }: Options = {}): Promise<Pag
   }, { HOST, ME, ids: Array.from({ length: 10 }, (_, n) => id(n)), paired, feature });
   await page.goto(`${origin}/app.html`);
   await page.getByText("My workspaces").first().waitFor({ timeout: 30_000 }).catch(async error => { throw new Error(`${String(error).split("\n")[0]} | ${(await page.locator("body").innerText()).slice(0, 400)}`); });
-  await page.evaluate(`(async () => {
+  if (project) await page.evaluate(`(async () => {
     const { upsertProject } = await import("${src}/state/projects-store.ts");
     const project = upsertProject({ repoRoot: "/fixture/web", originUrl: "https://github.com/acme/web.git", isGitRepository: true });
     const { setWorkspaceRowsForTesting, notifyProjectsChanged } = await import("${src}/state/use-projects.ts");
@@ -92,15 +95,6 @@ async function app({ paired = true, feature = true }: Options = {}): Promise<Pag
       { id: "cloud-1", path: "cloud://${ORGANIZATION}/${id(8)}", repoRoot: "/fixture/web", repoSlug: project.repoSlug, branch: "zeros/denver", title: "denver", baseBranch: "main",
         status: "in-progress", createdAt: 1, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: 1 }]);
     notifyProjectsChanged();
-    const { activeRemoteHostBridge } = await import("${src}/platform/bridge/remote-host-bridge.ts");
-    const bridge = activeRemoteHostBridge();
-    if (bridge && !bridge.rows) {
-      const row = (n, repositoryId, title, github) => ({ key: "remote://${HOST}/" + n, hostId: "${HOST}", workspaceId: n, pairing: "first", title, branch: title, github,
-        repository: { repositoryId, name: repositoryId }, organizationId: null, updatedAt: Date.now() - 60000, seenAt: 1, saved: [], mayShare: false });
-      const rows = [row("${id(1)}", "web", "boston", "acme/web"), row("${id(2)}", "tools", "lisbon", null)];
-      bridge.rows = { subscribe: () => () => {}, view: () => rows };
-      await bridge.refresh();
-    }
   })()`);
   return page;
 }
@@ -119,7 +113,7 @@ it("lists a paired computer's workspaces under their repositories, and leaves ev
     expect(before.slice(0, 2)).toEqual(["My workspaces", "2"]);
     expect(before.join(" ")).toMatch(/atlanta.*denver/);
     // Its project's own rows come first; one no project here stands for has the computer's name for its repository.
-    const added = ["boston", "studio-linux", "·", "1m", "tools", "1", "lisbon", "studio-linux", "·", "1m"];
+    const added = ["boston", "studio-linux", "tools", "1", "lisbon", "studio-linux"];
     expect(after.slice(-added.length)).toEqual(added);
     const counts = (rows: string[]) => rows.map(row => /^\d+$/.test(row) ? "n" : row);
     expect(counts(after.slice(0, -added.length))).toEqual(counts(before));
@@ -130,7 +124,7 @@ it("opens one in the ordinary panels", async () => {
   const page = await app();
   try {
     await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click();
-    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 }).catch(async () => { throw new Error((await page.locator("body").innerText()).slice(-600) + JSON.stringify((await remoteCalls(page)))); });
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
     expect(await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).getAttribute("aria-current")).toBe("page");
     expect(await remoteCalls(page)).toEqual(expect.arrayContaining(["workspace.get", "chats.list"]));
   } finally { await page.close(); }
@@ -141,5 +135,13 @@ it("asks no computer anything while the feature is off", async () => {
   try {
     expect((await lines(page)).join(" ")).not.toContain("studio-linux");
     expect((await remoteCalls(page)).filter(call => call !== "remote_hosts_feature")).toEqual([]);
+  } finally { await page.close(); }
+}, 60_000);
+
+it("shows and opens them for someone with no project on this Mac", async () => {
+  const page = await app({ project: false });
+  try {
+    await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click({ timeout: 10_000 });
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
   } finally { await page.close(); }
 }, 60_000);

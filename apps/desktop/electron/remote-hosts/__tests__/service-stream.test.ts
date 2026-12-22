@@ -5,7 +5,7 @@
 // or dismiss an uncertain send by id; it never sees a send's parameters.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, rmSync } from "node:fs";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { applyRemoteStream, type RemoteHostContent } from "../../../src/renderer/platform/bridge/remote-host-stream";
@@ -18,6 +18,7 @@ import {
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteNotices, type RemoteNotice } from "../notices";
+import { SavedHistory } from "../saved-history";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import type { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
@@ -47,7 +48,9 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-async function connected(options: { timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled" } = {}) {
+async function connected(options: {
+  timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
+} = {}) {
   const dir = tempDir();
   const enrolled = options.shared === "enrolled";
   const identity = enrolled ? { ...A, account: uuid(34) } : A;
@@ -104,6 +107,7 @@ async function connected(options: { timeoutMs?: number; expiresIn?: number; shar
       close: prefix => { for (const id of open) if (id.startsWith(prefix)) open.delete(id); },
     }, () => h.clock.now),
     controller: account => (account === identity.account ? c.controller : null),
+    ...(options.registrations && { registrations: options.registrations }),
     authorizer: { entitled: () => true },
     identity: () => identity,
     emit: (_owner, event) => emitted.push(event),
@@ -195,8 +199,23 @@ describe("chats kept on this device", () => {
       return { accessRevision: scope.accessRevision, bindingGeneration: scope.bindingGeneration };
     };
     const seen = await open();
-    return { ...world, chat, seen, open, read: () => service.savedHistory(OWNER, chat), save: (under = seen) => service.saveHistory(OWNER, chat, under, page) };
+    return { ...world, chat, seen, open, read: () => service.savedHistory(OWNER, chat), save: (under = seen) => service.saveHistory(OWNER, chat, under, page, names) };
   }
+  const names = {
+    workspace: { title: "Fix it", branch: "zeros/fix", repository: { repositoryId: "web", name: "web" } },
+    chat: { title: "First", agentId: "opencode", updatedAt: 7 }, github: "acme/web",
+  };
+  const restart = async ({ c, carrier, h }: Pick<Awaited<ReturnType<typeof connected>>, "c" | "carrier" | "h">, account: string) => {
+    const again = await testController(carrier, { now: () => h.clock.now, account, dir: c.dir, sealing: c.sealing }), events: RemoteHostsEvent[] = [];
+    const restarted = new RemoteHostsService({
+      controller: () => again.controller, authorizer: { entitled: () => true }, identity: () => ({ ...A, account }), emit: (_owner, event) => events.push(event), now: () => h.clock.now,
+    });
+    restarted.setEnabled(OWNER, true);
+    return { restarted, events };
+  };
+  const registrations = (organizationId?: string) => ({
+    start: async () => "listed" as const, forget: () => {}, stop: () => {}, organizationOf: async () => organizationId,
+  });
   const files = ({ c }: World) => readdirSync(c.profile.root).filter(name => name.startsWith("workspace-saved-history-"));
   const disconnect = async ({ service }: World) => {
     sessionOf(service).close();
@@ -231,6 +250,24 @@ describe("chats kept on this device", () => {
     expect(await restarted.savedHistory(OWNER, world.chat)).toEqual({ ok: false, reason: "not-available" });
   });
 
+  it("says whether chats are kept, how many and how large, and what an organization forbids", async () => {
+    const world = await kept(), { service, update, tell } = world;
+    expect(service.historyState(SECOND)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: false, count: 0, bytes: 0 } });
+    service.keepHistory(OWNER, true);
+    await world.save();
+    const [file] = files(world);
+    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: true, count: 1, bytes: statSync(`${world.c.profile.root}/${file}`).size } });
+    expect(service.clearHistory(OWNER)).toEqual({ ok: true });
+    expect(service.historyState(OWNER)).toEqual({ ok: true, result: { on: true, count: 0, bytes: 0 } });
+    expect(service.hosts(OWNER).hosts[0]).not.toHaveProperty("historyProhibited");
+    await update(permissions, { ...allowed, offlineHistory: "prohibited" });
+    tell();
+    await until(() => !!service.hosts(OWNER).hosts[0]!.historyProhibited, "the organization's rule");
+    service.keepHistory(OWNER, false);
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ historyProhibited: true });
+  });
+
   it("saves what the window read, and gives it back under the same ids once the computer is away", async () => {
     const world = await kept(), { service, h, chat, emitted } = world, unused = async () => { throw new Error("Unexpected window command"); };
     const turnId = [...h.port.turns.keys()][0]!;
@@ -253,6 +290,47 @@ describe("chats kept on this device", () => {
     await disconnect(world);
     view.apply(emitted.filter(event => event.kind === "hosts").at(-1) as RemoteHostsMessage);
     expect((await view.savedMessages(chatId))?.map(message => message.id)).toEqual(messages.map(row => row.msgId));
+  });
+
+  it("lists after a restart what opens without a connection, and lets a message be saved for it", async () => {
+    const world = await kept({ shared: "enrolled", registrations: registrations(uuid(77)) }), { service, chat } = world;
+    await until(() => service.hosts(OWNER).hosts[0]!.organizationId === uuid(77), "the organization");
+    service.keepHistory(OWNER, true);
+    await world.save();
+    service.disconnect(OWNER, HOST);
+    const { restarted } = await restart(world, uuid(34));
+    const draft = { do: "save" as const, operationId: uuid(93), text: "later" };
+    expect(await restarted.devicePrompts(OWNER, chat, draft)).toEqual({ ok: false, reason: "not-connected" });
+    expect(await restarted.savedChats(SECOND)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [{ ...chat, ...names, savedAt: world.h.clock.now, organizationId: uuid(77) }] } });
+    expect(await restarted.devicePrompts(OWNER, chat, draft)).toMatchObject({ ok: true, result: { prompts: [{ text: "later", state: "unsent" }] } });
+    expect(await restarted.connect(OWNER, HOST)).toEqual({ ok: true });
+    await expect.poll(async () => ((await restarted.devicePrompts(OWNER, chat, { do: "list" })).result as { prompts: { state: string }[] }).prompts[0]?.state).not.toBe("unsent");
+    restarted.keepHistory(OWNER, false);
+    expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+  });
+
+  it("says when a computer's limit passed, also after a restart, and takes it back when the computer answers", async () => {
+    const told = vi.spyOn(SavedHistory.prototype, "access");
+    onTestFinished(() => told.mockRestore());
+    const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h, emitted } = world;
+    const expired = (events: RemoteHostsEvent[]) => events.filter(event => event.kind === "hosts").at(-1)?.hosts[0]?.expired;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    service.disconnect(OWNER, HOST);
+    const { restarted, events } = await restart(world, uuid(34));
+    h.clock.now += told.mock.lastCall![1].expiresInMs! - 10;
+    // Near the limit both look again within milliseconds.
+    for (const each of [service, restarted]) expect(await each.savedChats(OWNER)).toMatchObject({ result: { chats: [{ chatId: world.chat.chatId }] } });
+    expect([expired(emitted), expired(events)]).toEqual([undefined, undefined]);
+    h.clock.now += 10;
+    await until(() => !!expired(emitted) && !!expired(events), "the limit");
+    for (const each of [service, restarted]) expect(await each.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(expired(emitted)).toBeUndefined();
+    h.clock.now += 86_400_000;
+    await service.savedChats(OWNER);
+    expect(service.hosts(OWNER).hosts[0]).toMatchObject({ connected: true, expired: true });
   });
 
   it("removes a chat whose access moved, and refuses to save what was read before", async () => {
@@ -372,11 +450,13 @@ describe("the window's stream of a host's content", () => {
     expect(snapshots).toBe(2);
     expect(delivered().some(e => e.kind === "event" && e.event.kind === "message")).toBe(true);
     for (const event of emitted) view.apply(event as RemoteHostsMessage);
-    const [workspace] = await view.workspaces(HOST);
-    expect(await view.workspace(workspace!.key)).toEqual(workspace);
-    const [chat] = await view.chats(workspace!.key);
+    const [listed] = await view.workspaces(HOST);
+    const { access, ...workspace } = listed!;
+    expect(access).toEqual(shared === "enrolled" ? { owner: { accountId: uuid(34), name: "Arun" }, visibility: "private" } : undefined);
+    expect(await view.workspace(workspace.key)).toEqual(workspace);
+    const [chat] = await view.chats(workspace.key);
     const history = await view.messages(chat!.key);
-    const search = await view.searchMessages(workspace!.key, "fix");
+    const search = await view.searchMessages(workspace.key, "fix");
     expect(search.hits[0]).toMatchObject({ sender: expect.objectContaining({ accountId: shared === "enrolled" ? uuid(34) : null }) });
     expect(history.entries[0]).toMatchObject({ sender: search.hits[0]!.sender, text: "fix it" });
   });

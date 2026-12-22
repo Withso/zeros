@@ -98,6 +98,7 @@ import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
 import { useMachineWorkspaceList } from "./features/remote-hosts/machine-workspaces";
+import { RemoteComputerExpired, useRemoteComputerExpired } from "./features/remote-hosts/remote-computer-expired";
 import { openRemoteWorkspace } from "./features/remote-hosts/open-remote-workspace";
 import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
@@ -919,6 +920,7 @@ function MainShellBody({
   // A teammate's workspace this account only reads has no tools either.
   const activeReader = useCloudFolderIsReader(activeWorkspace?.path ?? activeWorkspaceFolder);
   // Team sharing 3A: this person lost access while the workspace was open; its chats and tools give way.
+  const expiredComputer = useRemoteComputerExpired(activeWorkspaceFolder);
   const activeAccessEnded = useWorkspaceAccessEnded(activeWorkspace?.path ?? activeWorkspaceFolder);
   const historyOnly = workspaceIsReadOnly(activeWorkspace) || activeReader;
   const workspaceToolsAvailable = !workspaceLoading && !historyOnly;
@@ -949,7 +951,8 @@ function MainShellBody({
   // beside the sidebar (its start banners add the first repository); so does
   // the workspace page with nothing chosen. Routing only: the saved page is
   // unchanged, so adding a repository or opening a workspace returns to it.
-  const showWelcome = projects.length === 0;
+  // Work on another computer needs no project on this Mac.
+  const showWelcome = projects.length === 0 && !isRemoteDestinationValue(activeWorkspaceFolder);
   const nothingSelected = activePage === "workspace" && !activeWorkspaceFolder;
   const opensCreate =
     (showWelcome && (activePage === "dashboard" || activePage === "workspace")) ||
@@ -1062,7 +1065,7 @@ function MainShellBody({
               aria-hidden={isHome}
             >
               <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                {activeAccessEnded ? (
+                {expiredComputer ? <RemoteComputerExpired name={expiredComputer} /> : activeAccessEnded ? (
                   <TeamSharingAccessEnded name={activeWorkspace?.title?.trim() || "this workspace"} />
                 ) : <WorkspaceErrorBoundary
                   workspaceKey={activeWorkspace?.id ?? activeWorkspaceFolder ?? null}

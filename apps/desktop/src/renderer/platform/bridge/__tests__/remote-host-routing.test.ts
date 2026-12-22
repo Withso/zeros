@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RuntimeClient } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
@@ -6,7 +6,7 @@ import { REMOTE_UNAVAILABLE_MESSAGE } from "../cloud-runtime-wire";
 import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../cloud-workspace-key";
 import { activeRemoteHostBridge, RemoteHostBridge, RemoteRefusedError, remoteRequestTarget, type RemoteHistoryAction, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { bridgeChatSummaries, bridgeChatTitleSeeds, bridgeChatTitleSeedsByOwner, bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
-import { remoteRouter, setRemoteRouter } from "../remote-router";
+import { onRemoteRouterChange, remoteRouter, setRemoteRouter } from "../remote-router";
 import { remoteMachines, connectMachine, disconnectMachine, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import type { BridgeMessage } from "../messages";
 
@@ -224,7 +224,36 @@ describe("a chat kept on this device", () => {
     expect(on.saves()[0]).toEqual({
       do: "save", hostId: HOST_A, workspaceId: WS, chatId: CHAT, accessRevision: "grant-1", bindingGeneration: 1,
       page: { method: "history", messages: [{ id: "0", role: "user", text: "fix it" }], shown: [{ msgId: expect.stringMatching(/:1$/), createdAt: 1 }], before: null },
+      names: { workspace: expect.objectContaining({ repository: expect.objectContaining({ repositoryId: expect.any(String) }) }), chat: expect.objectContaining({ updatedAt: expect.any(Number) }), github: null },
     });
+  });
+
+  it("starts with what is open when the person turns it on", async () => {
+    const { instance } = kept(), frames: unknown[] = [];
+    await instance.request(read);
+    onTestFinished(onRemoteRouterChange(frame => { if (frame) frames.push(frame); }));
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ savesHistory: true })] });
+    expect(frames).toEqual([expect.objectContaining({ type: "DB_CHANGED", workspaceId: remoteKey, kinds: expect.arrayContaining(["messages"]) })]);
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ savesHistory: true })] });
+    expect(frames).toHaveLength(1);
+  });
+
+  it("is hidden with everything else of a computer past its limit, and comes back with what was typed", async () => {
+    const { instance, history } = kept([hostView({ connected: false, savesHistory: true })]);
+    history.mockResolvedValue({ ok: true, result: saved });
+    const late = instance.savedMessages(chatKey);
+    instance.queues.drafts.set(chatKey, "half a sentence");
+    const report = (change: Partial<RemoteHostView>) => instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ savesHistory: true, ...change })] });
+    report({ connected: false, expired: true });
+    await expect(late).rejects.toMatchObject({ reason: "host-changed" });
+    expect(await instance.savedMessages(chatKey)).toBeNull();
+    report({ connected: true, expired: true });
+    expect(instance.connected(chatKey)).toBe(false);
+    await expect(instance.request(read)).rejects.toThrow();
+    report({ connected: true });
+    expect(instance.connected(chatKey)).toBe(true);
+    await expect(instance.request(read)).resolves.toMatchObject({ op: "messages.window" });
+    expect(instance.queues.drafts.get(chatKey)).toBe("half a sentence");
   });
 
   it("opens without a connection, and not once access moved while it was being read", async () => {

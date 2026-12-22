@@ -101,7 +101,7 @@ async function paired(host: Host, cleanup: (() => void)[], name: string, capabil
         dismiss: async (...args) => app.dismiss(caller, ...args),
         prompts: async (...args) => app.devicePrompts(caller, ...args),
         history: async action => action.do === "keep" ? app.keepHistory(caller, action.on) : action.do === "clear" ? app.clearHistory(caller)
-          : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page),
+          : action.do === "state" ? app.historyState(caller) : action.do === "list" ? app.savedChats(caller) : action.do === "read" ? app.savedHistory(caller, action) : app.saveHistory(caller, action, action, action.page, action.names),
         answer: async () => { throw new Error("Unexpected permission request"); },
       },
     });
@@ -431,11 +431,15 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       await expect.poll(() => chosen(peer.bridge)).toEqual({ modeId: null, modelId: "large" });
       await peer.bridge.queues.choose(chatKey, { modelId: null });
       await expect.poll(() => chosen(bridge)).toEqual({ modeId: null, modelId: null });
+      expect(await bridge.offlineChats()).toEqual({ on: false, count: 0, bytes: 0 });
+      expect(await bridge.keepChats(true)).toBe(true);
+      const window = await panel("messages.window", { chatId: chatKey, limit: 50 }) as { messages: { msgId: string; kind: string }[] };
+      await expect.poll(async () => (await bridge.offlineChats())?.count, { timeout: 10_000 }).toBe(1);
       host.cli("host", "stop");
       expect(await restarted.exit).toBe(0);
       await expect.poll(() => bridge.host(hostId)?.connected).toBe(false);
-      // Keeping chats has no switch yet, so an installed app saves none.
-      expect(await bridge.savedMessages(chatKey)).toBeNull();
+      const readable = window.messages.filter(message => message.kind === "text").map(message => message.msgId);
+      expect((await bridge.savedMessages(chatKey))?.map(message => message.id)).toEqual(readable);
       const offline = { operationId: randomUUID(), text: randomUUID(), modeId: null, modelId: "large" }, queued = { hostId, workspaceId, chatId };
       expect(await app.devicePrompts(caller, queued, { do: "save", ...offline })).toMatchObject({ ok: true, result: { prompts: [{ ...offline, state: "unsent" }] } });
       app.contentsEnded(caller.contents);
@@ -454,6 +458,16 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_INSTALLED_LOCAL 
       expect(opened.app.hosts(caller).hosts).toMatchObject([{ hostId, connected: false }]);
       opened.app.contentsEnded(caller.contents);
       const stopped = await start();
+      await stopped.bridge.refresh();
+      cleanup.push(stopped.bridge.rows.subscribe(() => {}));
+      await expect.poll(() => stopped.bridge.rows.view(), { timeout: 10_000 }).toMatchObject([
+        { key, repository: { repositoryId: "web" }, organizationId: null, saved: [{ key: chatKey, title: "Synthetic turn", agentId: "opencode" }] },
+      ]);
+      expect((await stopped.bridge.savedMessages(chatKey))?.map(message => message.id)).toEqual(readable);
+      expect(await stopped.bridge.keepChats(false)).toBe(true);
+      expect(await stopped.bridge.savedMessages(chatKey)).toBeNull();
+      await expect.poll(() => stopped.bridge.rows.view()).toEqual([]);
+      expect(await stopped.bridge.offlineChats()).toEqual({ on: false, count: 0, bytes: 0 });
       await expect(stopped.bridge.workspaces(hostId)).rejects.toThrow();
       expect(stopped.app.hosts(caller).hosts).toMatchObject([{ hostId, connected: false, state: null }]);
       expect(stopped.app.hosts(caller).hosts[0]).not.toHaveProperty("reconnects");

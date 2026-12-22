@@ -31,6 +31,7 @@ export const HOST_FEATURE_OPERATIONS = {
   agents: { missing: absent, operations: ["agents.list"] },
   choices: { missing: absent, operations: ["AGENT_SET_MODE", "AGENT_SET_MODEL"] },
   signIn: { missing: absent, operations: ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"] },
+  storedHistory: { missing: { reason: "not-on-this-placement" }, operations: ["chats.history", "chats.historyChanges"] },
   history: { missing: absent, operations: ["messages.window", "messages.search", "chats.titleSeeds", "chats.summariesForFolder"] },
   checkoutReads: { missing: absent, operations: Object.keys(checkoutReads) },
   checkoutWrites: { missing: absent, operations: Object.keys(checkoutWrites) },
