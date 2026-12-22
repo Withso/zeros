@@ -57,7 +57,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_RELAY_CLICKS ===
     handover(to).write(name, JSON.parse(text));
   };
   const machines = NAMES.map(name => {
-    const mine = folder(name), child = spawn(process.execPath, ["--import", "tsx", resolve(__dirname, "relay-journey-host.ts"), "--clicks", "--windows", String(WINDOWS), "--name", name,
+    const mine = folder(name), child = spawn(process.execPath, ["--import", "tsx", resolve(__dirname, "relay-journey-host.ts"), "--clicks", "--windows", String(WINDOWS), ...(WINDOWS === 1 ? ["--window-seconds", "720"] : []), "--name", name,
       "--relay", relay.origin, "--preview", LEASE, "--handover", mine, "--wait-minutes", "15"], {
       cwd: resolve("."), stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: folder(`home-${name}`), ZEROS_JOURNEY_PRELOAD: PRELOAD, ZEROS_JOURNEY_PREVIEW: preview.url } });
     onTestFinished(() => { child.kill("SIGKILL"); });
