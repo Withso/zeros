@@ -1337,6 +1337,41 @@ describe("host session modes and models", () => {
     expect(h.gateway.sessions).toHaveLength(1);
   });
 
+  it("uses a waiting message's choices without changing later chat settings", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "later" } });
+    const gateway = new FakeGateway();
+    gateway.modes = opened;
+    gateway.advertised = [{ value: "earlier" }, { value: "later" }];
+    const h = harness({ choices, gateway });
+    const { turnId } = h.start({ choice: { modeId: "plan", modelId: "earlier" } });
+    const sessionId = await h.session();
+    gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(gateway.sessions[0]!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "plan", ANTHROPIC_MODEL: "earlier" });
+    expect(choices.get("chat-1")).toEqual({ modeId: null, modelId: "later" });
+  });
+
+  it("checks the same live turn again at steer dispatch and never retries ambiguous delivery", async () => {
+    const h = harness();
+    const { turnId } = h.start();
+    const sessionId = await h.session();
+    const steer = vi.fn(async (_provider, _id, _text, current: () => boolean) => {
+      expect(current()).toBe(true);
+      return "delivered" as const;
+    });
+    Object.assign(h.gateway, { steer });
+    const send = () => h.sessions.steer("chat-1", turnId, "update", () => true);
+    expect(await send()).toBe("steered");
+    expect(steer).toHaveBeenCalledWith("claude", sessionId, [{ type: "text", text: "update" }], expect.any(Function));
+    steer.mockRejectedValueOnce(new Error());
+    expect(await send()).toBe("interrupted");
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(steer.mock.calls[0]![3]()).toBe(false);
+    expect(await send()).toBe("turn-ended");
+    expect(steer).toHaveBeenCalledTimes(2);
+  });
+
   it("opens and resumes a session in the chat's chosen mode and model, once each is checked", async () => {
     const choices = choiceStore({ "chat-1": { modeId: "plan", modelId: "claude-opus" } });
     const bindings = bindingStore();

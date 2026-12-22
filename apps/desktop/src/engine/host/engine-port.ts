@@ -588,6 +588,14 @@ export class RealHostEnginePort implements HostEnginePort {
     return isHostSessionProvider(provider) ? provider : null;
   }
 
+  chatChoice(chatId: string) {
+    return hostChatChoices.get(chatId);
+  }
+
+  async steerTurn(chatId: string, turnId: string, prompt: string, authorize: () => boolean) {
+    return this.sessions?.steer(chatId, turnId, prompt, authorize) ?? "queued" as const;
+  }
+
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
     if (this.sessions) return this.startSessionTurn(this.sessions, input);
     if (this.textTurns === null) return false;
@@ -637,7 +645,7 @@ export class RealHostEnginePort implements HostEnginePort {
     try { await this.agents?.list({ forLaunch: true }); } catch { return false; }
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
-      prompt: input.prompt, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
+      prompt: input.prompt, choice: input.choice, ...(input.scope?.controllerId ? { controllerId: input.scope.controllerId } : {}),
       authorize,
     });
   }
