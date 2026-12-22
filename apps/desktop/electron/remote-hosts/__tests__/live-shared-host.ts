@@ -254,16 +254,21 @@ async function main() {
     await personSet("b", projectId, false);
 
     step("wait for Relay");
-    for (let answers = 0; answers < 2; ) {
+    const live = origin.startsWith("https:"), asked = live ? 6 : 1;
+    // A Worker just deployed answers in one place before another, and a host refused halfway keeps a room it can't use.
+    for (let rounds = 0; rounds < (live ? 3 : 2); ) {
       // An unsigned reservation has no effect. Only the serving Worker calls it unauthenticated.
-      const reply = await fetch(origin + "/issuer/reserve", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" }, redirect: "error",
-        signal: AbortSignal.any([waiting, AbortSignal.timeout(5 * seconds)]) }).catch(() => undefined);
-      await reply?.body?.cancel().catch(() => {});
+      const statuses = await Promise.all(Array.from({ length: rounds ? asked : 1 }, async () => {
+        const reply = await fetch(origin + "/issuer/reserve", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" }, redirect: "error",
+          signal: AbortSignal.any([waiting, AbortSignal.timeout(5 * seconds)]) }).catch(() => undefined);
+        await reply?.body?.cancel().catch(() => {});
+        return reply?.status;
+      }));
       waiting.throwIfAborted();
-      answers = reply?.status === 401 ? answers + 1 : 0;
-      if (answers === 1) opened = Date.now();
+      rounds = statuses.every(status => status === 401) ? rounds + 1 : 0;
+      if (rounds === 1) opened = Date.now();
       // A disabled Worker counts every question against its account's day.
-      await pauseFor(answers ? 300 : origin.startsWith("https:") ? 5 * seconds : 1000, waiting);
+      await pauseFor(live ? (rounds ? 1500 : 5 * seconds) : (rounds ? 300 : 1000), waiting);
     }
     const closes = opened + window, signal = by(closes - CLOSING, "The window closed first.");
     await before(signal, shared(projectId, closes, signal));
