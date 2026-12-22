@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
+import { toast } from "../../../shared/ui/primitives/elements";
 import { MachinesPanel } from "../machines-panel";
 
 const state = vi.hoisted(() => ({
@@ -171,6 +172,22 @@ it.each([true, false])("places Disconnect above Forget for a reconnecting machin
   await openMenu();
   await act(async () => rows().at(-2)!.click());
   expect(state.disconnect).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["not-a-member", "Your account no longer has access to this computer. Ask its administrator."],
+  ["directory-expired", "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
+  ["access-revoked", "This Mac’s access to that computer has ended. Add it again."],
+  ["not-connected", "Couldn’t connect to this machine."],
+])("says why a computer refused Connect: %s", async (reason, words) => {
+  const error = vi.spyOn(toast, "error");
+  onTestFinished(() => error.mockRestore());
+  state.machines = [machine];
+  state.connect.mockResolvedValueOnce({ ok: false, reason });
+  mount();
+  await openMenu();
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Connect")!.click());
+  expect(error).toHaveBeenCalledExactlyOnceWith(words);
 });
 
 it("closes when the approved host already has saved history and reconnects", async () => {
