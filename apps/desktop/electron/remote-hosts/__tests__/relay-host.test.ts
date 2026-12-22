@@ -1073,3 +1073,87 @@ it.runIf(process.platform === "linux" && process.versions.node.startsWith("24.")
   expect((await connect()).ok).toBe(false);
   expect(await personal.stop()).toBe(0);
 }, 150_000);
+
+it("retries registration on a 503 and a network error with the same ticket in the first start", async () => {
+  const w = await setup();
+  const fetch = globalThis.fetch;
+  const tickets = new Set<string | null>();
+  let attempts = 0;
+  const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url) === w.origin + "/register") {
+      tickets.add(new Headers(init?.headers).get("Authorization"));
+      if (++attempts === 1) return new Response(null, { status: 503 });
+      if (attempts === 2) throw new TypeError("fetch failed");
+    }
+    return fetch(url, init);
+  });
+  onTestFinished(() => { mock.mockRestore(); });
+  const host = w.run([...w.base, "--preview", LEASE]);
+  onTestFinished(async () => { await host.stop(); });
+  await expect.poll(() => attempts, { timeout: 10_000 }).toBe(3);
+  expect(tickets.size).toBe(1);
+  await expect.poll(() => w.output.some(line => line.includes("online through Relay")), { timeout: 20_000 }).toBe(true);
+  expect(await host.stop()).toBe(0);
+}, 45_000);
+
+it.each([false, true])("finishes an interrupted reservation on the next start without expiring the room (bound %s)", async bound => {
+  const w = await setup(), args = [...w.base, "--preview", LEASE];
+  const fetch = globalThis.fetch;
+  let registrations = 0, reserves = 0, removals = 0;
+  const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url) === w.origin + "/register" && ++registrations === 1) {
+      if (bound) expect((await fetch(url, init)).status).toBe(201);
+      return new Response(null, { status: 401 });
+    }
+    if (String(url) === w.origin + "/issuer/reserve" && ++reserves === 2 && !bound)
+      return Response.json({ status: "conflict" });
+    if (String(url) === w.origin + "/issuer/remove") removals++;
+    return fetch(url, init);
+  });
+  onTestFinished(() => { mock.mockRestore(); });
+  expect(await w.run(args).done).not.toBe(0);
+  expect(registrations).toBe(1);
+  const retry = w.run(args);
+  onTestFinished(async () => { await retry.stop(); });
+  const online = () => w.output.filter(line => line.includes("online through Relay")).length;
+  const until = async (host: typeof retry, count: number) => Promise.race([
+    host.done.then(() => "ended"),
+    expect.poll(online, { timeout: 20_000 }).toBe(count).then(() => "online"),
+  ]);
+  expect(await until(retry, 1)).toBe("online");
+  expect(w.errors.join(" ")).not.toContain("expired");
+  expect(registrations).toBe(bound ? 1 : 2);
+  if (bound) expect(removals).toBe(0);
+  expect(await retry.stop()).toBe(0);
+  const calls = w.calls.length;
+  const next = w.run(w.base);
+  onTestFinished(async () => { await next.stop(); });
+  expect(await until(next, 2)).toBe("online");
+  expect(w.calls.length).toBe(calls);
+}, 65_000);
+
+it("does not release an unconfirmed slot on an ambiguous room lookup or a different owner", async () => {
+  const w = await setup(), args = [...w.base, "--preview", LEASE];
+  const fetch = globalThis.fetch;
+  let reserved = false, removals = 0;
+  const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url) === w.origin + "/register") return new Response(null, { status: 403 });
+    if (String(url) === w.origin + "/issuer/reserve") {
+      if (reserved) return Response.json({ status: "conflict" });
+      reserved = true;
+    }
+    if (String(url) === w.origin + "/issuer/remove") removals++;
+    if (String(url) === w.origin + "/certificate") return new Response(null, { status: 410 });
+    return fetch(url, init);
+  });
+  onTestFinished(() => { mock.mockRestore(); });
+  expect(await w.run(args).done).not.toBe(0);
+  expect(reserved).toBe(true);
+  expect(await w.run(args).done).not.toBe(0);
+  expect(removals).toBe(0);
+  writeFileSync(join(w.root, "enrolled-account"), randomUUID());
+  const calls = w.calls.length;
+  expect(await w.run(args).done).not.toBe(0);
+  expect(w.calls.slice(calls).filter(path => path.startsWith("/v1/remote-hosts/relay/"))).toEqual([]);
+  expect(w.errors.join(" ")).not.toContain("expired");
+}, 35_000);

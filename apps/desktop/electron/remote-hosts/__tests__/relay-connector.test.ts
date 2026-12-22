@@ -314,3 +314,20 @@ it("restores a recovery pass into the room registered again, paced under its con
   expect(server.connected).toBe(true);
   await expect(server.issue("session")).resolves.toMatchObject({ scope: "session" });
 }, 60_000);
+
+it("never retries refused registrations, a stopped start or a ticket expiring before the next attempt", async () => {
+  const { options, roomTicket, abort } = await fixture();
+  const post = vi.spyOn(globalThis, "fetch");
+  cleanup.push(() => post.mockRestore());
+  for (const status of [302, 401, 403, 409, 429, 500, 502, 504]) {
+    post.mockClear().mockImplementation(async () => new Response(null, { status }));
+    await expect(registerDevRoom(options, roomTicket, Date.now() + 60_000)).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+  }
+  post.mockClear().mockImplementation(async () => new Response(null, { status: 503 }));
+  await expect(registerDevRoom(options, roomTicket, Date.now() + 200)).rejects.toThrow();
+  expect(post).toHaveBeenCalledTimes(1);
+  post.mockClear().mockImplementation(async () => { abort.abort(); throw new TypeError("fetch failed"); });
+  await expect(registerDevRoom(options, roomTicket, Date.now() + 60_000)).rejects.toThrow();
+  expect(post).toHaveBeenCalledTimes(1);
+});
