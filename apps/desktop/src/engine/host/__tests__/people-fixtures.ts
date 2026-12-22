@@ -5,11 +5,12 @@ import * as path from "node:path";
 import type Database from "better-sqlite3";
 import { expect, vi } from "vitest";
 import type { RemoteDirectory } from "@zeros/protocol/remote-directory";
-import type { RemoteCapability, RemotePrincipal } from "@zeros/protocol/remote-host";
-import { operation, tempDir } from "../../transport/__tests__/remote-host-fixtures";
+import { REMOTE_PROTOCOL, type RemoteCapability, type RemotePrincipal } from "@zeros/protocol/remote-host";
+import { signRemoteAdmission, type RemoteIntroduction } from "@zeros/protocol/remote-pairing";
+import { Client, operation, tempDir } from "../../transport/__tests__/remote-host-fixtures";
 import { getWorkspaceById } from "../../git/state";
 import { hostDeviceSigner, type HostKeyStore } from "../device-key-store";
-import { generateDeviceKey } from "../device-keys";
+import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
 import { askDirectoryAt } from "../directory-requests";
 import { ensureHostIdentity } from "../host-db";
@@ -21,6 +22,20 @@ type Member = RemoteDirectory["members"][number];
 const env = { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 export const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=Owner", "-c", "user.email=owner@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" }).trim();
+
+/** A device's own connection to the host, admitted by its key, speaking what it announces. */
+export async function connectDevice(socketPath: string, key: ReturnType<typeof generateDeviceKey>["signer"], principal: RemotePrincipal, hostKey: string, announce: string[]) {
+  const client = await Client.connect(socketPath);
+  const intro: RemoteIntroduction = { type: "introduce", protocol: REMOTE_PROTOCOL, mode: "admit", versions: [2], nonce: newRemoteNonce() };
+  client.send(intro);
+  const challenge = await client.waitFor(frame => frame.type === "challenge") as never;
+  const signed = signRemoteAdmission(nodeRemoteCrypto, key, intro, challenge, { hostId: principal.hostId, profileId: principal.profileId, hostKey }, principal.controllerId);
+  if (!signed.ok) throw new Error("the host's challenge was refused");
+  client.send(signed.hello);
+  await client.waitFor(frame => frame.type === "welcome");
+  await client.call("read", { request: { principal, operation: "session.capabilities", params: { announce } } });
+  return client;
+}
 
 /**
  * An enrolled organization machine with the host's own engine and real Git,
@@ -49,11 +64,12 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     git: { githubUserId: "1", name, email: `${name}@users.noreply.github.com` },
     projects: [{ projectId, revision: 1, capabilities: EVERYTHING, otherWorkspaces: true, workspaceLimit: null }], ...change,
   });
-  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
+  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>, hostKey = "";
   const setup = steps.openProfile();
   try {
     const identity = ensureHostIdentity(setup.hostDb);
-    plane = await loopbackDirectory({ ...identity, hostKey: hostDeviceSigner(setup.hostDb, store).publicKey }, {
+    hostKey = hostDeviceSigner(setup.hostDb, store).publicKey;
+    plane = await loopbackDirectory({ ...identity, hostKey }, {
       revision: 1, maxAgeMs: 86_400_000, projects: [{ projectId, name: "Web" }], members: names.map(name => member(name)),
       machine: { machineId, kind: "organization", ownerId: randomUUID(), trustedPeople: true, offlineHistory: "prohibited" },
     });
@@ -82,6 +98,11 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     const sent = operation(principals[name], op, workspaceId ? at(workspaceId) : { kind: "repository", hostId, repositoryId: "web" }, params);
     return services.adapter.operate(principals[name], sent.request, sent.params);
   };
+  const connect = async (name: N) => {
+    const client = await connectDevice(services.transport.socketPath!, people[name].key, principals[name], hostKey, ["authority"]);
+    after(() => client.close());
+    return client;
+  };
   const must = async <T>(reply: ReturnType<typeof read>): Promise<T> => {
     const result = await reply;
     if (!result.ok) throw new Error(`${result.reason} ${JSON.stringify(result.error ?? "")}`);
@@ -96,5 +117,5 @@ export async function peopleOnOneHost<N extends string>(names: readonly N[], aft
     const { sharing } = await must<{ sharing: { revision: number } }>(read(name, "workspace.access", workspaceId));
     await must(operate(name, "workspace.share", workspaceId, { visibility, accounts: to.map(other => people[other].accountId), expectedRevision: sharing.revision }));
   };
-  return { running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, checkout, share, hostId };
+  return { running, services, db, plane, heard, people, principals, member, repo, parent, projectId, read, operate, must, workspace, checkout, share, connect, hostId };
 }

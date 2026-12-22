@@ -1500,7 +1500,8 @@ export class HostAdapter {
       const list = RemoteAgentsListResultSchema.parse(await this.deps.port.listAgents(params as z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>));
       // Detection runs provider CLIs; the grant may have changed meanwhile.
       const still = this.agentListRefusal(session);
-      return still ? refuse(still) : { ok: true, result: list };
+      if (still) return refuse(still);
+      return { ok: true, result: this.administersSignIns(session) ? list : { ...list, agents: list.agents.map(({ lastSignIn: _, ...agent }) => agent) } };
     }
 
     if (destination?.kind !== "workspace") return refuse("invalid-request");
@@ -2229,15 +2230,19 @@ export class HostAdapter {
     }
   }
 
+  private assertAdministersSignIns(session: RemotePrincipal): void {
+    if (!this.administersSignIns(session)) throw new HostFailure("sign-in-administrators-only");
+  }
+
+  private administersSignIns({ controllerId }: RemotePrincipal): boolean {
+    return !this.deps.access?.administers || this.deps.access.administers(controllerId);
+  }
+
   /**
    * The remote id and the native id are reserved together before the engine
    * creates anything, so a crash at any point leaves a record naming both. A
    * create the engine cannot prove finished or absent reports `unknown`.
    */
-  private assertAdministersSignIns({ controllerId }: RemotePrincipal): void {
-    if (this.deps.access?.administers && !this.deps.access.administers(controllerId)) throw new HostFailure("sign-in-administrators-only");
-  }
-
   private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
     let reservation: WorkspaceReservation;
     try {
