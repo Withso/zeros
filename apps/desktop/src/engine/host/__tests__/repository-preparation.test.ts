@@ -89,6 +89,17 @@ describe("where a clone goes", () => {
     expect(fs.existsSync(late)).toBe(true);
   }, windowsTimeout(60_000));
 
+  it.each(["withdrawPreparation", "revoke"] as const)("approves nothing after %s, even when the clone finished before anything noticed", async change => {
+    const w = world();
+    const preparing = w.prepare(undefined, () => true);
+    w.controllers[change](w.controllerId);
+    await expect(preparing).rejects.toThrow(/permission ended/);
+    expect(fs.readdirSync(w.folder)).toEqual([]);
+    expect(w.repositories.list()).toEqual([]);
+    expect(w.rows()).toEqual(["removed"]);
+    expect(w.db.prepare("SELECT * FROM host_prepared_repositories").all()).toEqual([]);
+  }, windowsTimeout(60_000));
+
   it("keeps the approved checkout under the same recorded identity rules as any other, on every platform's paths", async () => {
     const w = world();
     expect(await w.prepare()).toEqual({ repositoryId: "web-f00d00", origin: "cloned" });
