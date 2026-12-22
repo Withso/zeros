@@ -69,20 +69,30 @@ export function rateLimit(
 ): MiddlewareHandler {
   return async (c, next) => {
     const now = Date.now();
-    const user = c.get("user");
-    const identity = keyFor?.(c) || user?.id || "anon";
-    const key = `${bucket}:${identity}`;
-    const existing = windows.get(key, now);
-    if (!existing) {
-      if (!options.checkOnly) windows.set(key, { count: 1, resetAt: now + windowMs }, now);
-    } else {
-      if (!options.checkOnly) existing.count += 1;
-      if (existing.count > limit || options.checkOnly && existing.count === limit) {
-        const retry = Math.ceil((existing.resetAt - now) / 1000);
-        c.header("Retry-After", String(retry));
-        throw new HttpError(429, "rate_limited", "Too many requests — slow down");
-      }
+    const identity = keyFor?.(c) || c.get("user")?.id || "anon";
+    const until = overLimit(bucket, identity, limit, windowMs, options);
+    if (until !== null) {
+      c.header("Retry-After", String(Math.ceil((until - now) / 1000)));
+      throw limited();
     }
     await next();
   };
+}
+
+/** Counts one request for an identity a route proved itself, after its body was read. */
+export function countAgainstLimit(bucket: string, identity: string, limit: number, windowMs: number): void {
+  if (overLimit(bucket, identity, limit, windowMs) !== null) throw limited();
+}
+
+const limited = () => new HttpError(429, "rate_limited", "Too many requests — slow down");
+
+/** When the window ends, once it is spent. */
+function overLimit(bucket: string, identity: string, limit: number, windowMs: number, options: { checkOnly?: boolean } = {}): number | null {
+  const now = Date.now(), key = `${bucket}:${identity}`, existing = windows.get(key, now);
+  if (!existing) {
+    if (!options.checkOnly) windows.set(key, { count: 1, resetAt: now + windowMs }, now);
+    return null;
+  }
+  if (!options.checkOnly) existing.count += 1;
+  return existing.count > limit || options.checkOnly && existing.count === limit ? existing.resetAt : null;
 }

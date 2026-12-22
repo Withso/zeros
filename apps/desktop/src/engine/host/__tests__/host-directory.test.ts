@@ -693,12 +693,13 @@ describe("an answer", () => {
   });
 });
 
-it("asks at least every five minutes while it is refused, so a removal is not an hour late afterwards", async () => {
+// A Dev preview answers 410 while its lease is being renewed.
+it.each([403, 410])("asks at least every five minutes while it is refused with %i, so a removal is not an hour late afterwards", async status => {
   vi.useFakeTimers();
   try {
     let asked = 0, refused = true;
     const requests = new DirectoryRequests({ look: () => undefined, save: () => undefined, take: () => ({ ok: true, changed: false, fresh: true }), question: () => ({}) as never },
-      async () => { asked++; if (refused) throw new DirectoryNotAnswered(403); return {}; }, { random: () => 1 });
+      async () => { asked++; if (refused) throw new DirectoryNotAnswered(status); return {}; }, { random: () => 1 });
     requests.start();
     await vi.advanceTimersByTimeAsync(2.5 * HOUR);
     refused = false;

@@ -179,7 +179,7 @@ describe("enrolling", () => {
     const phone = generateDeviceKey().signer.publicKey;
     const { controllerId } = services.controllers.register({ deviceKey: phone, displayName: "Priya's phone", repositories: { web: ["read", "edit"] } });
 
-    expect((await host.run("people", "set", PRIYA, "--project", `${WEB}=read,edit`, "--preview", LEASE)).said).toEqual(["Priya may now use 1 project here."]);
+    expect((await host.run("people", "set", PRIYA, "--project", `${WEB}=read,edit`, "--preview", LEASE)).said).toEqual(["Priya may now use 1 project here.", "A device removed here before must be paired again."]);
     host.service.plane().publish({ members: host.service.plane().facts.members.map(member => ({ ...member, devices: [phone] })) });
     const principal = { ...running.profile.identity, controllerId, grantEpoch: 1 };
     const list = () => services.adapter.read(principal, { principal, operation: "workspace.list" });
@@ -203,6 +203,9 @@ describe("enrolling", () => {
     const removed = await host.run("people", "remove", PRIYA, "--preview", LEASE);
     expect(removed.said).toEqual(["Priya can no longer use this computer. What they were running ends."]);
     await vi.waitFor(async () => expect(await list()).toEqual({ ok: false, reason: "not-a-member" }), { timeout: 5_000 });
+    expect((await host.run("people", "set", PRIYA, "--project", `${WEB}=read`, "--preview", LEASE)).said.at(-1)).toBe("A device removed here before must be paired again.");
+    await vi.waitFor(() => expect(running.profile.hostDb.prepare("SELECT document FROM host_directory").pluck().get()).toContain(PRIYA));
+    expect(await list()).toEqual({ ok: false, reason: "not-a-member" });
 
     expect(await host.run("release", "--preview", LEASE)).toEqual({ code: 1, said: ["! This host is running. Stop it first: zeros host stop."] });
     await running.stop();
