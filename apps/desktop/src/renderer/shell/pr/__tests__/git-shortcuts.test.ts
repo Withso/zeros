@@ -74,6 +74,8 @@ describe("gitShortcutsFor", () => {
 
   it("offers only Changes on Local main and without a GitHub remote", () => {
     expect([...gitShortcutsFor({ workspace: workspace({ id: "local:/repo" }), originUrl: origin })]).toEqual(["show-uncommitted"]);
+    const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    expect([...gitShortcutsFor({ workspace: workspace({ id: remote, path: remote }), originUrl: null })]).toEqual(["show-uncommitted"]);
     expect(gitShortcutsFor({ workspace: workspace(), originUrl: "https://gitlab.com/acme/app.git" }).has("open-on-github")).toBe(false);
     expect(gitShortcutsFor(null).size).toBe(0);
   });

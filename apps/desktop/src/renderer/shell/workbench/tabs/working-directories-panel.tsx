@@ -37,6 +37,7 @@ import {
   WORKING_DIRECTORIES_UNSUPPORTED_COPY,
 } from "@/renderer/platform/git";
 import { isNativeRuntime } from "@/renderer/platform/runtime";
+import { isRemoteDestinationValue } from "@/renderer/state/remote-destination";
 import { useCachedRead } from "@/renderer/state/use-cached-read";
 import { triggerGitRefresh } from "../../use-git-refresh-key";
 import {
@@ -69,7 +70,7 @@ export interface WorkingDirectoriesPanelProps {
 export function canPickWorkingDirectories(
   cwd: string | null | undefined,
 ): boolean {
-  return !!cwd && isNativeRuntime();
+  return !!cwd && isNativeRuntime() && !isRemoteDestinationValue(cwd);
 }
 
 /** Same set, ignoring order. */

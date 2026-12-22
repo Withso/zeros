@@ -4,6 +4,7 @@
 // local Relay and Zeros' computer routes are real. Only the sign-in is imitated.
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { Page } from "@playwright/test";
@@ -367,6 +368,26 @@ async function walk({ page, step, terminal, host, commands, main, preview }: Day
     await tab.getByRole("img", { name: "Another computer" }).waitFor({ timeout: 5_000 });
     await page.locator("[data-workspace-header] [data-workspace-placement=remote]").waitFor({ timeout: 5_000 });
     return name;
+  });
+  await step("be offered no child session, which only this Mac can have", async () => {
+    await page.getByRole("button", { name: "Session actions" }).filter({ visible: true }).first().click();
+    const items = await page.getByRole("menuitem").allInnerTexts();
+    await page.keyboard.press("Escape");
+    if (!items.length) throw new Error("The menu is empty");
+    if (items.some(item => /child session/i.test(item))) throw new Error(`Offered: ${items.join(", ")}`);
+  });
+  await step("find it by name with ⌘K from Home, on its own computer", async () => {
+    await page.getByRole("button", { name: "Home", exact: true }).first().click();
+    await page.keyboard.press("Meta+k");
+    const palette = page.getByRole("dialog");
+    await palette.locator("[cmdk-input]").fill(promptFor("allow"));
+    const found = palette.getByRole("option").filter({ hasText: promptFor("allow") }).first();
+    await found.waitFor({ timeout: 10_000 });
+    const said = (await found.innerText()).replace(/\s+/g, " ");
+    if (/remote:|This Mac|[0-9a-f]{8}-[0-9a-f]{4}-4/.test(said) || !said.includes(hostname().slice(0, 64))) throw new Error(`It says: ${said}`);
+    await found.click();
+    await answered();
+    return said;
   });
   await step("see no merge target nobody named, and ask for no icon that isn't there", async () => {
     await page.getByText("Changes", { exact: true }).first().click();

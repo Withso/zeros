@@ -169,7 +169,7 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect(button("Model: Opus 5.6")).toBeVisible();
   await shot("light");
   await drive("empty");
-  await expect(box).toHaveAttribute("placeholder", "Build, Design, / for commands, @ for context");
+  await expect(box).toHaveAttribute("placeholder", "What do you want to work on?");
   check("The message box invites a first message, then a follow-up", true);
   check("The dock runs without page errors", errors.length === 0, errors.join("; "));
 }

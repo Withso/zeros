@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { OpenAppIcon } from "@/renderer/features/agent/open-app-icon";
 import { canOpenPathLocally } from "@/renderer/platform/app";
+import { isRemoteDestinationValue } from "@/renderer/state/remote-destination";
 import { nativeInvoke } from "@/renderer/platform/runtime";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 import {
@@ -166,7 +167,8 @@ export function FileItemMenuItems({ cwd, path, onCopyPath, itemClassName }: File
     if (workspaceId) return { path, root: { kind: "cloud", workspaceId, relativePath } };
     return cwd && !cloudCwd ? { path, root: { kind: "local", folder: cwd } } : null;
   }, [workspaceId, relativePath, cwd, path, cloudCwd]);
-  const copyPath = localPath ?? (!cloudCwd && cwd ? joinItemPath(cwd, path) : null);
+  // Another computer's folder has only an id here, which is no path to copy.
+  const copyPath = localPath ?? (!cloudCwd && cwd && !isRemoteDestinationValue(cwd) ? joinItemPath(cwd, path) : null);
   const copy =
     onCopyPath ??
     ((value: string) => {

@@ -20,6 +20,7 @@ import { useRunMenuActions } from "../terminal/last-run-action";
 import { useRunStatuses } from "../terminal/use-run-status";
 import { useRunPreviewUrls } from "../terminal/use-run-preview-urls";
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { useOpenBrowserInWorkbench } from "../workbench/use-open-browser";
 import { useWorkspaceChangeLines } from "../use-workspace-change-lines";
 import { warmWorkspaceFiles } from "../workspace-files-cache";
@@ -79,6 +80,8 @@ export function SummaryContents({
     active,
   );
   const openBrowser = useOpenBrowserInWorkbench(onNavigate);
+  // On another computer: only what works there. Its runs are in the tools' Environment.
+  const elsewhere = isRemoteDestinationValue(folder);
   const changeLines = useWorkspaceChangeLines(workspace, active);
   const hasChanges = changeLines.additions > 0 || changeLines.deletions > 0;
   const openRunSettings = useOpenScriptsSettings("run-actions");
@@ -130,7 +133,7 @@ export function SummaryContents({
 
   return (
     <div className="flex flex-col gap-2 pt-2" data-summary-contents="">
-      <section aria-label="Environment">
+      {!elsewhere && <section aria-label="Environment">
         <div className={SECTION_LABEL}>Environment</div>
         <div className="max-h-40 overflow-y-auto overscroll-contain">
           {menuActions.map((action) => {
@@ -245,13 +248,14 @@ export function SummaryContents({
               </p>
             ))}
         </div>
-      </section>
+      </section>}
 
       <nav
         aria-label="Workspace tools"
-        className="border-border1 border-t pt-3"
+        className={cn(!elsewhere && "border-border1 border-t pt-3")}
       >
         {DESTINATIONS.map((type) => {
+          if (type === "browser" && elsewhere) return null;
           if (type === "review" && !isWorkspaceReviewAvailable(project, reviewRemoteUrl))
             return null;
           const { icon: Icon, label } = TAB_TYPE_META[type];

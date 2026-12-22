@@ -54,6 +54,7 @@ describe("Add child session", () => {
   it("is Local only", () => {
     expect(canAddChildSession(parent)).toBe(true);
     expect(canAddChildSession({ ...parent, folder: "cloud://org-1/ws-1" })).toBe(false);
+    expect(canAddChildSession({ ...parent, folder: "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" })).toBe(false);
     expect(canAddChildSession({ ...parent, kind: "terminal" })).toBe(false);
     expect(canAddChildSession({ ...parent, archived: true })).toBe(false);
     expect(canAddChildSession({ ...parent, kind: "side" })).toBe(false);

@@ -22,6 +22,7 @@ import {
   PanelRight,
   Play,
   Plus,
+  Server,
   Settings,
   Sparkles,
   SquareArrowOutUpRight,
@@ -71,6 +72,7 @@ import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
 const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon> = {
   workspace: Folder,
   cloud: Cloud,
+  remote: Server,
   chat: MessageCircle,
   file: File,
   home: Home,

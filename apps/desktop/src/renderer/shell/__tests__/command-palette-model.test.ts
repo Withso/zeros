@@ -229,6 +229,22 @@ describe("supported command availability", () => {
     expect(ids).not.toContain("action:feedback");
   });
 
+  it("names another computer's workspace by that computer, and offers only what works there", async () => {
+    const { publishRemoteProject, forgetRemoteProject } = await import("../../state/remote-workspace-catalog");
+    const path = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const remote = workspace(path, { path, repoRoot: path, repoSlug: path, branch: "zeros/w-1", title: "Fix the export" });
+    publishRemoteProject(path, "web");
+    const [entry] = workspacePaletteEntries([remote], [], "active", undefined, { computerOf: () => "Studio" });
+    expect(entry).toMatchObject({ label: "Fix the export", icon: "remote", workspace: { projectName: "web", placement: "Studio" } });
+    expect(JSON.stringify([entry.detail, entry.keywords])).not.toMatch(/remote:|This Mac|Local/);
+    expect(workspacePaletteEntries([remote], [], "active")[0]!.detail).toContain("Another computer");
+    forgetRemoteProject(path);
+    const input = { ...capabilityInput, workspace: remote, folder: path, native: true, activeChat: true, gitShortcuts: new Set<GitShortcut>(["show-uncommitted"]) };
+    const ids = actionPaletteEntries(paletteCapabilities(input)).map((row) => row.id);
+    for (const id of ["new-chat", "files", "changes", "new-terminal", "copy-chat", "git-show-uncommitted"]) expect(ids).toContain(`action:${id}`);
+    for (const id of ["browser", "reveal-folder", "archive-workspace", "review-changes", "git-create-pr", "copy-workspace-path", "open-default-app"]) expect(ids).not.toContain(`action:${id}`);
+  });
+
   it("offers the next chat that needs you for Local and cloud, on any page", () => {
     for (const input of [
       capabilityInput,

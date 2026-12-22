@@ -10,7 +10,7 @@ import type { RemoteChatChoice, RemoteQueuedMessage, RemoteQueueView } from "../
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
-import { resolveComposerPlaceholder } from "../agent/composer-placeholder";
+import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
 import { PlanModeFrame } from "../agent/composer-pills";
 import { chooseForNewRemoteChat, isNewRemoteChat, useIsNewRemoteChat, useNewRemoteChoice } from "../../state/remote-new-chats";
 import type { ChatThread } from "../../state/store";
@@ -273,7 +273,7 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
               </div>
             )}
             <Textarea
-              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={resolveComposerPlaceholder(started)} aria-label="Message"
+              ref={input} appearance="bare" className="max-h-60 min-h-12" rows={1} value={text} placeholder={started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?"} aria-label="Message"
               readOnly={busy} onChange={event => setText(event.target.value)} onKeyDown={onKeyDown}
             />
             <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">

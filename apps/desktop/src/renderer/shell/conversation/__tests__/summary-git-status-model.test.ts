@@ -155,6 +155,8 @@ describe("Summary Git status", () => {
       placement: "cloud",
     } as Workspace;
     expect(supportsSummaryGitStatus(cloudWorkspace)).toBe(false);
+    const elsewhere = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    expect(supportsSummaryGitStatus({ ...cloudWorkspace, placement: "local", id: elsewhere, path: elsewhere })).toBe(false);
     expect(rows(cloud)).toEqual([]);
     expect(rows({ ...cloud, ahead: 1, upstream: "origin/feature" })).toMatchObject([
       {
