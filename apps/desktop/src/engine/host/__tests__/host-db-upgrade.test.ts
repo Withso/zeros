@@ -124,13 +124,13 @@ describe("host.db upgrades from every schema version", () => {
     expect(db.prepare("SELECT folder FROM host_preparation_folder").all()).toEqual([]);
   });
 
-  it("is refused, unchanged, by a host whose newest schema is 18", () => {
+  it("is refused, unchanged, by a host whose newest schema is 21", () => {
     const target = file();
     openHostStateDb(target, { bootId: randomUUID() }).close();
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
-    expect(latestHostSchemaVersion()).toBe(21);
-    for (const older of [18, 19, 20]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 21 });
+    expect(latestHostSchemaVersion()).toBe(22);
+    for (const older of [18, 19, 20, 21]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 22 });
   });
 
   it("keeps a schema 19 device's permission and what it brought, and lets it change without a new epoch", () => {

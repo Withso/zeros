@@ -10,6 +10,7 @@ import {
 } from "@zeros/protocol/remote-host";
 import { RemoteDeviceKeySchema, RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
+import { personalAccess, personalProjects, type PersonalProjectChoice } from "./personal-projects";
 import { personalHost } from "./clone-key";
 import { coversSource, parseAllowedSource } from "./repository-source";
 
@@ -75,7 +76,7 @@ export interface DeviceRegistration extends DeviceApproval {
 
 export type WorkspaceScope = "repository" | "created";
 /** `prepared`: the repositories it may use only because it brought them. */
-export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[] };
+export type ListedController = RemoteGrant & { ownWorkspaces?: true; prepared?: string[]; allPersonalProjects?: RemoteGrant["repositories"][string] };
 
 export interface IssuedController {
   controllerId: string;
@@ -280,6 +281,18 @@ export class HostControllers implements ControllerAuthority {
     this.changed(controllerId);
   }
 
+  personalProjects(controllerId: string, choice?: PersonalProjectChoice) {
+    const apply = () => {
+      const grant = this.changeable(controllerId);
+      this.unexpired(grant);
+      return personalProjects(this.db, grant, this.deviceKey(controllerId) ?? null, this.workspaceScope(controllerId) === "created", this.now(), choice);
+    };
+    if (choice === undefined) return apply();
+    const view = withImmediate(this.db, apply);
+    this.changed(controllerId);
+    return view;
+  }
+
   /** The unrevoked grant as its owner gave it, without derived access. */
   private changeable(controllerId: string): RemoteGrant {
     const row = this.row(controllerId);
@@ -315,7 +328,7 @@ export class HostControllers implements ControllerAuthority {
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
     return rows.flatMap<ListedController>(row => {
-      const grant = this.fromRow(row);
+      const grant = this.fromRow(row, "list");
       if (!grant) return [];
       const prepared = this.preparedBy(row);
       return {
@@ -404,7 +417,7 @@ export class HostControllers implements ControllerAuthority {
     return Object.fromEntries(this.preparedBy(row).map(id => [id, preparation.capabilities]));
   }
 
-  private fromRow(row: Row, derived = true): RemoteGrant | undefined {
+  private fromRow(row: Row, derived: boolean | "list" = true): ListedController | undefined {
     let repositories: RemoteGrant["repositories"];
     let preparation: RemotePreparation | undefined;
     try {
@@ -413,6 +426,7 @@ export class HostControllers implements ControllerAuthority {
     } catch {
       return undefined;
     }
+    const paired = repositories;
     if (derived) {
       if (preparation) repositories = { ...repositories, ...this.preparedAccess(row, preparation) };
       repositories = { ...repositories, ...this.derived(row.controller_id) };
@@ -424,6 +438,13 @@ export class HostControllers implements ControllerAuthority {
       ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
     });
     if (!parsed.success) return undefined;
+    if (derived && row.device_key && row.revoked_at === null && (row.expires_at === null || row.expires_at > this.now())) {
+      const extra = personalAccess(this.db, { ...parsed.data, repositories: paired }, row.device_key);
+      if (extra) {
+        parsed.data.repositories = { ...extra.repositories, ...parsed.data.repositories };
+        if (derived === "list") Object.assign(parsed.data, { allPersonalProjects: extra.capabilities });
+      }
+    }
     // Retiring a repository is final and ends everyone's access. The stored grant keeps naming it, under the same
     // epoch, and stands even when it names nothing else.
     return derived ? { ...parsed.data, repositories: Object.fromEntries(Object.entries(parsed.data.repositories).filter(([id]) => !this.retired(id))) } : parsed.data;

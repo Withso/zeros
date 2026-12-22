@@ -1,3 +1,4 @@
+import type { PersonalProjectChoice, PersonalProjectView } from "./personal-projects";
 import type { RemoteGrant, RemotePreparation } from "@zeros/protocol/remote-host";
 import type { DeviceApproval, HostControllers, IssuedController, ListedController } from "./controllers";
 import type { AttachDesktopInput, AttachDesktopResult, DesktopAttachment, DesktopStanding } from "./desktop-attachment";
@@ -21,6 +22,7 @@ export interface HostAdmin {
   /** Takes effect at once: the epoch moves on and the controller's connections close. */
   revokeController(controllerId: string): RemoteGrant | undefined;
   listControllers(): ListedController[];
+  personalProjects?(controllerId: string, choice?: PersonalProjectChoice): PersonalProjectView;
   approveRepository(repositoryId: string, root: string, github?: string): string;
   confirmGithub(repositoryId: string, project: string): void;
   suggestedGithub(repositoryId: string): string | null;
@@ -64,7 +66,7 @@ export interface RelayPairingAdmin {
 }
 
 export function createHostAdmin(stores: {
-  controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation">;
+  controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list" | "allowPreparation" | "withdrawPreparation"> & Partial<Pick<HostControllers, "personalProjects">>;
   repositories: Pick<HostRepositories, "approve" | "retire" | "list" | "confirmGithub" | "suggestedGithub"> & { preparations: Pick<HostRepositoryPreparations, "chosen" | "setFolder"> & Partial<Pick<HostRepositoryPreparations, "cloneKey">> };
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
   workspaces?: HostWorkspaceAdmin | null;
@@ -78,6 +80,7 @@ export function createHostAdmin(stores: {
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
     revokeController: controllerId => controllers.revoke(controllerId),
     listControllers: () => controllers.list(),
+    personalProjects: controllers.personalProjects?.bind(controllers),
     approveRepository: (repositoryId, root, github) => repositories.approve(repositoryId, root, undefined, github),
     confirmGithub: (repositoryId, project) => repositories.confirmGithub(repositoryId, project),
     suggestedGithub: repositoryId => repositories.suggestedGithub(repositoryId),
