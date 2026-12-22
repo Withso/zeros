@@ -13,8 +13,8 @@ import { pairWithHarness, profileText, socketCarrier, testController, type Carri
 import { relayFixture } from "./relay-fixture";
 
 async function setup(script: CarrierScript = {}, rotateSoon = false,
-  wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay })) {
-  const { h, port, connector, authority, restartConnector, registerAgain, publish, forget } = await relayFixture(rotateSoon);
+  wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay }), sharedTurns = false) {
+  const { h, port, connector, authority, restartConnector, registerAgain, publish, forget } = await relayFixture(rotateSoon, { sharedTurns });
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
   const { profile, keys, store, notices, sealing } = c;
@@ -537,4 +537,14 @@ it("keeps the recovery pass while the room registered again does not know it yet
   const again = await c.connect();
   expect((await again.read("workspace.list")).ok).toBe(true);
   expect(await held()).toEqual(recovery);
+});
+
+it("keeps an authority session open when the host sends its access frame on the control lane", async () => {
+  const c = await setup({}, false, undefined, true);
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect({ announce: ["authority", "grant-updates"] });
+  expect(await session.read("workspace.list")).toMatchObject({ ok: true });
+  expect(session.closed).toBe(false);
 });

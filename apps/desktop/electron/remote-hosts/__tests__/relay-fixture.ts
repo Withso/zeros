@@ -17,7 +17,7 @@ import { signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
 
-export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities"> = {}) {
+export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable<Parameters<typeof startHarness>[1]>, "sessionCapabilities" | "sharedTurns"> = {}) {
   const dir = tempDir("zrw-");
   const { headers, slot, pair, roomId, ledger, owner } = await ticket();
   const room = { roomId, environment: "dev" as const };
