@@ -30,7 +30,7 @@ export function liveChat({ first, dest, bindingGeneration, read, change, host, c
   }
   async function agent(prompt, command) {
     const file = windows ? "check.cmd" : "check.sh";
-    const launch = !windows ? "sh check.sh" : command.startsWith("git checkout ") ? 'cmd.exe /d /c "call check.cmd"' : "./check.cmd";
+    const launch = windows ? "./check.cmd" : "sh check.sh";
     const marker = "check-" + randomUUID() + ".txt";
     const script = windows ? [
       '@echo started>"%~dp0' + marker + '"', "@echo fixture-started", "@echo off", 'cd /d "%~dp0" || exit /b 1',

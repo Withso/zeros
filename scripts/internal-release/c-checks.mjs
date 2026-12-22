@@ -8,7 +8,7 @@ const steps = new Set([...phases, "runner", "cleanup", "enroll", "resume", "reco
   "ssh-keygen", "ssh-key-acl", "ssh-config", "ssh-listen", "ssh-select", "ssh-grant", "ssh-session", "ssh-unknown", "ssh-clone", "ssh-clear"]);
 const commands = new Set(["resolve-conflict", "create-branch", "rename-branch", "switch-branch", "unexpected"]);
 const tools = new Set(["entered", "not-found", "refused", "shell-error", "exit", "empty", "other", "no-result"]);
-const probes = new Set(["unknown-host", "permissions", "public-key", "configuration", "not-found", "connection", "negotiation", "other"]);
+const probes = new Set(["spawn", "path", "program-data", "library", "usage", "credentials", "success", "protocol", "unknown-host", "permissions", "public-key", "configuration", "not-found", "connection", "negotiation", "other"]);
 const exit = code => Number.isInteger(code) && code >= 0 && code <= 0xffffffff;
 const effects = new Set(["not-started", "started", "git-failed", "git-ok", "conflict-remains", "crlf", "different-text"]);
 const files = new Set(["native-c.test.mjs", "shared-release.mjs", "shared-peers.mjs", "c-git.mjs", "c-ssh.mjs", "c-live.mjs", "c-scripts.mjs"]);
@@ -50,6 +50,23 @@ for (const reason of commandReasons.values()) reasons.add(reason);
 reasons.add("command-failed");
 reasons.add("profile-permissions");
 
+function classify(code, text) {
+  return code === 0 ? "success" : /host key verification failed|host key is known for|host identification has changed/i.test(text) ? "unknown-host"
+    : /cannot run|cannot spawn|cannot exec|unable to fork|CreateProcessW failed|failed to spawn/i.test(text) ? "spawn"
+    : /programdata|knownfolderpath|program data/i.test(text) ? "program-data"
+    : /failed to (?:load|initialize)|missing dll|loadlibrary/i.test(text) ? "library"
+    : /invalid path|filename too long|path too long|bad configuration file|invalid argument/i.test(text) ? "path"
+    : /usage: ssh/i.test(text) ? "usage"
+    : /could not read username|terminal prompts disabled/i.test(text) ? "credentials"
+    : /transport .* not allowed|protocol .* not supported/i.test(text) ? "protocol"
+    : /bad permissions|bad owner|unprotected private key|access is denied/i.test(text) ? "permissions"
+    : /permission denied|load key|authentication failed/i.test(text) ? "public-key"
+    : /config file|configuration option|bad configuration|unknown option|unsupported option|garbage at end/i.test(text) ? "configuration"
+    : /not found|no such file|enoent/i.test(text) ? "not-found"
+    : /unable to negotiate|no matching/i.test(text) ? "negotiation"
+    : /connection|kex_exchange|ssh_exchange|timed out/i.test(text) ? "connection" : "other";
+}
+
 function diagnostic(value) {
   const { step, operation, reason, file, line, exitCode, hostAlive, hostExitCode, reconnected } = value ?? {};
   return {
@@ -60,6 +77,9 @@ function diagnostic(value) {
       hostResponding: value.hostResponding === true, relayEnded: value.relayEnded === true, reconnected: reconnected === true }),
     ...(commands.has(value?.command) && { command: value.command }),
     ...(tools.has(value?.tool) && { tool: value.tool, ...(exit(value.toolExit) && { toolExit: value.toolExit }) }),
+    ...(probes.has(value?.gitProbe) && { gitProbe: value.gitProbe, systemSsh: value.systemSsh === true, ...(exit(value.gitExit) && { gitExit: value.gitExit }) }),
+    ...(probes.has(value?.dataProbe) && { dataProbe: value.dataProbe }),
+    ...(probes.has(value?.profileProbe) && { profileProbe: value.profileProbe }),
     ...(probes.has(value?.sshProbe) && { sshProbe: value.sshProbe, ...(exit(value.sshExit) && { sshExit: value.sshExit }) }),
     ...(effects.has(value?.effect) && { effect: value.effect }),
     ...(typeof value?.answered === "boolean" && { answered: value.answered, expired: value.expired === true, alreadyAnswered: value.alreadyAnswered === true }),
@@ -88,13 +108,15 @@ export function journeyTrace() {
     },
     sshProbe(code, text) {
       current.sshExit = code;
-      current.sshProbe = /host key verification failed|host key is known for|host identification has changed/i.test(text) ? "unknown-host"
-        : /bad permissions|bad owner|unprotected private key|access is denied/i.test(text) ? "permissions"
-        : /permission denied|load key|authentication failed/i.test(text) ? "public-key"
-        : /config file|configuration option|bad configuration|unknown option|unsupported option|garbage at end/i.test(text) ? "configuration"
-        : /not found|no such file|enoent/i.test(text) ? "not-found"
-        : /unable to negotiate|no matching/i.test(text) ? "negotiation"
-        : /connection|kex_exchange|ssh_exchange|timed out/i.test(text) ? "connection" : "other";
+      current.sshProbe = classify(code, text);
+    },
+    gitProbe(code, text) {
+      current.gitExit = code;
+      current.gitProbe = classify(code, text);
+      current.systemSsh = /run_command:.*System32[\\/]OpenSSH[\\/]ssh\.exe/i.test(text);
+    },
+    alternate(key, code, text) {
+      if (key === "profileProbe" || key === "dataProbe") current[key] = classify(code, text);
     },
     effect(effect) { current.effect = effect; },
     async attempt(step, check) {

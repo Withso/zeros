@@ -169,3 +169,15 @@ it("keeps only fixed shell and SSH outcomes, including tool and client exits", (
   const untrusted = { step: "agentBranch", tool: "secret", toolExit: "private", sshExit: -1, sshProbe: "private" };
   expect(report("win32", { failures: [untrusted] }, false, true).failure).toEqual({ step: "agentBranch" });
 });
+
+it("reports which SSH client Git chose and where it failed without returning Git trace text", () => {
+  const trace = journeyTrace();
+  trace.step("ssh-unknown");
+  trace.gitProbe(128, "trace: run_command: 'C:/Windows/System32/OpenSSH/ssh.exe' -p 2010 private@127.0.0.1\n" +
+    "No ED25519 host key is known for [127.0.0.1] and you have requested strict checking.\nHost key verification failed.");
+  expect(trace.failure()).toEqual({ step: "ssh-unknown", gitProbe: "unknown-host", gitExit: 128, systemSsh: true });
+  trace.gitProbe(128, "fatal: cannot run C:/private/ssh.exe: No such file or directory");
+  expect(trace.failure()).toEqual({ step: "ssh-unknown", gitProbe: "spawn", gitExit: 128, systemSsh: false });
+  const injected = { step: "ssh-unknown", systemSsh: "secret", gitExit: -1, gitProbe: "private" };
+  expect(report("linux", { sshFailure: injected }, false, false).sshFailure).toEqual({ step: "ssh-unknown" });
+});
