@@ -164,13 +164,12 @@ const CLONE_TIMEOUT_MS = 15 * 60_000;
  * anything else is never cloned over. True when it cloned.
  */
 export function fixtureGitEnvironment(base: NodeJS.ProcessEnv, repository: string,
-  fixture: NonNullable<WorkerConfig["workspace"]["devFixture"]>): NodeJS.ProcessEnv {
+  fixture: NonNullable<WorkerConfig["workspace"]["devFixture"]>, author = true): NodeJS.ProcessEnv {
   const settings = [
     [`url.${fixture.url}.insteadOf`, `https://github.com/${repository}.git`],
     [`http.${fixture.url}/.extraHeader`, `Authorization: Bearer ${fixture.capability}`],
     [`http.${fixture.url}/.followRedirects`, "false"],
-    ["user.name", "Zeros Dev Fixture"],
-    ["user.email", "fixture@zeros.example"],
+    ...(author ? [["user.name", "Zeros Dev Fixture"], ["user.email", "fixture@zeros.example"]] : []),
   ];
   const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(settings.length) };
   settings.forEach(([key, value], index) => {
