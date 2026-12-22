@@ -2709,6 +2709,22 @@ describe("shared host turns", () => {
       expect(host.prompts()).toEqual(["first"]);
     });
 
+  it("receipts a resume from a teammate and never resumes a later pause on replay", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "waiting"));
+    await host.stop(me, host.turnId);
+    await flush();
+    const resume = request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }, teammate);
+    expect(await host.run(resume)).toEqual({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "waiting"]);
+    await host.run(host.send(other, "later"));
+    await host.stop(me, host.start.mock.calls[1]![0].turnId);
+    await flush();
+    expect(await host.run(resume)).toEqual({ ok: true, replayed: true, result: { resumed: true } });
+    expect(host.prompts()).toEqual(["first", "waiting"]);
+  });
+
   it("lets a current participant resume a paused queue but refuses a stale grant", async () => {
     const host = await sharedChat();
     const pending = host.send(other, "waiting");
