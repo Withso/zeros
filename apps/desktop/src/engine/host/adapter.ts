@@ -1863,7 +1863,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      scripts: !!this.deps.scripts, publishing: !!port.publishingEnabled, preparation: this.offersPreparation(),
+      scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,

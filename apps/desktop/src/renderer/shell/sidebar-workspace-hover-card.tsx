@@ -1,3 +1,5 @@
+import { RemoteGitActions } from "./pr/remote-git-actions";
+import { isRemoteWorkspaceRow } from "../state/remote-destination";
 import { useEffect, useMemo } from "react";
 import { Cloud, FolderOpen, GitCommitVertical, GitPullRequest, Laptop } from "lucide-react";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
@@ -58,6 +60,7 @@ export function SidebarWorkspaceHoverCard({
   onArchive: () => void;
   onMenuOpenChange: (open: boolean) => void;
 }) {
+  const paired = isRemoteWorkspaceRow(workspace);
   const cloud = isCloudWorkspace(workspace.path);
   // The row's running turn, including another Mac's. Without one, a cloud
   // card shows what its row shows: settled work on the row's clock.
@@ -85,11 +88,11 @@ export function SidebarWorkspaceHoverCard({
     : checkedOutBranch.data ?? "Detached HEAD";
   const unified = localWorkShowsEverywhere();
   const folder = isLocalMainWorkspace(workspace);
-  const { remoteUrl } = useRepositoryRemote(workspace.repoRoot, project?.originUrl ?? null, !cloud && !folder);
+  const { remoteUrl } = useRepositoryRemote(workspace.repoRoot, project?.originUrl ?? null, !paired && !cloud && !folder);
   const github = isGithubDotComRemote(remoteUrl);
   const finished = workspace.prState === "merged" || workspace.prState === "closed";
   const hasChanges = useWorkspaceHasChanges(
-    cloud || folder || finished || workspace.present === false ? null : workspace,
+    paired || cloud || folder || finished || workspace.present === false ? null : workspace,
     true,
     { probeWithPr: true },
   );
@@ -161,7 +164,7 @@ export function SidebarWorkspaceHoverCard({
         </div>
       )}
       <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
-        {action === "archive" ? (
+        {paired ? <RemoteGitActions key={workspace.id} workspace={workspace} active hover onMenuOpenChange={onMenuOpenChange} /> : action === "archive" ? (
           <Button onClick={onArchive} className="bg-violet-bg text-violet-on-bg hover:bg-violet-bg border-transparent">
             <ArchiveIcon />Archive
           </Button>

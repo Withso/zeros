@@ -1,3 +1,5 @@
+import { showPendingChange } from "../../pr/pending-remote-change";
+import { discardReviewed, reviewedStatus } from "../../../platform/bridge/remote-panel-actions";
 // The shared model and building blocks behind the workbench Changes tab, plus
 // the Changes badge count. Scopes are All changes (the branch vs its base,
 // committed and uncommitted; the default), the uncommitted working tree, or one
@@ -866,6 +868,14 @@ export function useChangesModel({
               changedFilesFromDiffResult(scopeDiff),
               status,
             );
+            const remote = reviewedStatus.get(status);
+            if (remote?.index && scope.kind === "uncommitted") {
+              const index = remote.index;
+              for (const file of tracked) {
+                if (!file.patch || file.binary || file.isNewFile || (file.oldPath && file.oldPath !== file.path) || file.status === "renamed") continue;
+                file.discardRemote = () => discardReviewed(remote, file.path, file.patch, index);
+              }
+            }
             const includeUntracked =
               scope.kind === "uncommitted" || scope.kind === "unstaged";
             const untracked = includeUntracked
@@ -1051,7 +1061,7 @@ export function useChangesModel({
     const live = sections
       .flatMap((section) => section.files)
       .find((file) => file.path === discardTarget.path);
-    if (scope.kind !== "all" || live?.committed !== false) {
+    if (discardTarget.discardRemote ? live?.patch !== discardTarget.patch : scope.kind !== "all" || live?.committed !== false) {
       setDiscardTarget(null);
     }
   }, [active, discardTarget, loading, scope.kind, sections]);
@@ -1072,7 +1082,7 @@ export function useChangesModel({
           // No status hint — discardPath self-resolves from `git status`, so a
           // file the diff-vs-base parser labelled "added" but that's actually
           // committed (tracked) gets reverted, not silently skipped.
-          const outcome = await discardPath(workspaceId, file.path, {
+          const outcome = file.discardRemote ? await file.discardRemote().then(() => "reverted" as const) : await discardPath(workspaceId, file.path, {
             expectedNew: file.isNewFile === true,
           });
           // Target the workspace where this async operation began. If the user
@@ -1098,6 +1108,7 @@ export function useChangesModel({
           );
           onChanged(folder);
         } catch (e) {
+          if (file.discardRemote && showPendingChange(e, workspaceId, "Discard")) return;
           const failure = plainGitFailure(e, "Refresh the changes, then try again.", { cloud: isCloudWorkspace(folder) });
           console.warn(`[changes] discard failed: ${failure.detail}`);
           setError(failure.summary);
@@ -1544,7 +1555,7 @@ const FileRow = React.memo(function FileRow({
 } & Omit<RowActions, "selected" | "viewedKey" | "viewedVersion">) {
   // Discard on hover only when the row has uncommitted work — a fully-committed
   // file (committed === true) has nothing to discard, so hide it.
-  const canDiscard = interactive && file.committed === false;
+  const canDiscard = !!file.discardRemote || (interactive && file.committed === false);
   const isRename =
     file.status === "renamed" && !!file.oldPath && file.oldPath !== file.path;
   const row = (

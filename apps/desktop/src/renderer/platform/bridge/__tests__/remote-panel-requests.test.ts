@@ -1,3 +1,6 @@
+import { PendingPanelChange } from "../remote-unavailable";
+import { runSessionId, isRunSessionId } from "../../workspace-run-identity";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { remoteTranscriptPrefix } from "@zeros/protocol/remote-agents";
@@ -7,8 +10,8 @@ import { RuntimeClient } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import {
-  bridgeFileRead, bridgeFileTree, bridgeGitChangeCounts, bridgeGitChangeLineCounts, bridgeGitDiff, bridgeGitHasChanges, bridgeGitLog, bridgeGitStatus,
-  bridgeIgnoredEntries, bridgeMessageSearch, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot, bridgeTurnsList, bridgeWorkspaceFileListing, bridgeWorkspaceGet,
+  bridgeFileRead, bridgeFileTree, bridgeFileWrite, bridgeGitPush, bridgeGitPull, bridgeGitChangeCounts, bridgeGitChangeLineCounts, bridgeGitDiff, bridgeGitHasChanges, bridgeGitLog, bridgeGitStatus,
+  bridgeIgnoredEntries, bridgeMessageSearch, bridgeMessageWindowOlder, bridgeMessageWindowSnapshot, bridgeTurnsList, bridgeWorkspaceFileListing, bridgeWorkspaceGet, workspaceOp,
 } from "../workspace-bridge";
 import { bridgePtyTerminals } from "../pty-bridge";
 import { setActiveBridge } from "../active-bridge";
@@ -47,13 +50,13 @@ type Read = (operation: string, params: Record<string, unknown>) => Answer | Pro
 /** `revisions`: what a host with a list of its operations says of each; null for one from before the list. */
 function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true, result: { scope: scope(), workspace: row } })), revisions: Record<string, number> | null = null) {
   const reads = vi.fn(async (_host: string, operation: string, _destination: unknown, params: Record<string, unknown>) => read(operation, params));
-  const catalog = vi.fn(async (): Promise<Answer> => revisions ? ok({ operations: REMOTE_BASE_OPERATIONS.map(operation =>
+  const catalog = vi.fn(async (): Promise<Answer> => revisions ? ok({ operations: [...new Set([...REMOTE_BASE_OPERATIONS, ...Object.keys(revisions)])].map(operation =>
     ({ operation, revision: revisions[operation] ?? 1, state: "available" })) }) : { ok: false, reason: "not-available" });
   const refused = vi.fn(async () => ({ ok: false, reason: "not-available" }));
   const commands = {
     list: vi.fn(async () => ({ enabled: true, hosts: [view()] })), open, connect: refused,
     read: reads, operations: catalog, operate: refused, answer: refused, pending: refused,
-    resync: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused,
+    resync: refused, uncertain: async () => ok({ sends: [], pairing: view().pairing, unreadable: 0 }), checkStatus: refused, retry: refused, dismiss: refused,
   } as unknown as RemoteHostCommands;
   const bridge = new RemoteHostBridge({ commands, active: () => true, now: () => 1_000 });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
@@ -65,7 +68,7 @@ function setup(read: Read, open = vi.fn(async (): Promise<Answer> => ({ ok: true
   const openPeer = vi.fn(async () => { throw new Error("cloud"); }) as unknown as () => Promise<CloudPeer>;
   runtime = new WorkspaceRuntimeClient({ open: openPeer, workspaces: () => [] });
   elsewhere = () => [nativeInvoke, ...local, openPeer as never];
-  return { bridge, reads, open, catalog, runtime };
+  return { bridge, reads, open, catalog, runtime, commands };
 }
 let runtime: WorkspaceRuntimeClient;
 let elsewhere: () => ReturnType<typeof vi.fn>[];
@@ -478,5 +481,137 @@ describe("what the window is told", () => {
     expect(told).toEqual([]);
     bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
     expect(told).toEqual([{ type: "DB_CHANGED", kinds: ["workspaces", "messages"], workspaceId: key, workspaceIds: [key] }]);
+  });
+});
+
+describe("changes through a paired workspace", () => {
+  const project = "acme/web", head = "a".repeat(40), sha = "b".repeat(40), branch = "zeros/" + WS;
+  const access = { workspaceId: WS, accessRevision: "grant-1", github: project, sharing: null,
+    may: { capabilities: ["read", "edit", "commit-local", "push-publish"], agents: true, share: false, terminal: "full", untrackedFiles: true } };
+  const revisions = { "workspace.access": 2, "git.fetch": 2, "git.push": 2, "git.merge": 2, "git.discard": 1, "git.clean": 1, "git.diff": 2 };
+  const read = (op: string) => op === "workspace.access" ? ok(access) : ok({ commits: [{ sha: head, subject: "A" }], truncated: false });
+  it("checks a missing push reply by the host's operation id, never by repeating the push", async () => {
+    const { commands } = setup(read, undefined, revisions);
+    const send = vi.fn(async () => ({ ok: false, reason: "uncertain", operationId: TURN(1) }));
+    commands.operate = send;
+    commands.checkStatus = vi.fn(async () => ok({ state: "succeeded", result: { project, branch, sha: head, state: "published" } }));
+    expect(await bridgeGitPush(runtime, { workspaceId: key })).toMatchObject({ remoteRef: branch });
+    expect(send).toHaveBeenCalledExactlyOnceWith(HOST, "git.push", { kind: "workspace", ...target }, { project, expectedHead: head, expectedRemote: null });
+    expect(commands.checkStatus).toHaveBeenCalledExactlyOnceWith(HOST, TURN(1));
+  });
+
+  it.each(["git.push", "git.discard", "git.clean"])("keeps %s unresolved until checked, without sending another change", async operation => {
+    const { bridge, commands } = setup(read, undefined, revisions);
+    const pending = { operation, operationId: TURN(1), destination: { kind: "workspace", ...target }, status: "accepted", sentAt: 1 };
+    const sends: typeof pending[] = [];
+    commands.uncertain = async () => ok({ sends, pairing: view().pairing, unreadable: 0 });
+    commands.operate = vi.fn(async () => {
+      sends.push(pending);
+      return { ok: false, reason: "uncertain", operationId: pending.operationId };
+    });
+    commands.checkStatus = vi.fn(async () => ok({ state: "accepted" }));
+    const panel = bridge.panelHost(key);
+    await expect(panel.change(operation, {})).rejects.toMatchObject({ operationId: pending.operationId });
+    const error = await panel.change(operation, {}).catch(error => error);
+    if (!(error instanceof PendingPanelChange)) throw error;
+    expect(error.operationId).toBe(pending.operationId);
+    commands.checkStatus = vi.fn(async () => ok({ state: "succeeded" }));
+    expect(await error.check()).toBe("succeeded");
+    expect(commands.checkStatus).toHaveBeenCalledExactlyOnceWith(HOST, pending.operationId);
+    expect(commands.operate).toHaveBeenCalledOnce();
+  });
+
+  it("fetches the selected project and pulls only a fast forward of the original head", async () => {
+    const { commands } = setup(read, undefined, revisions);
+    commands.operate = vi.fn(async (_, op) => ok(op === "git.fetch" ? { project, branch, sha, state: "fetched" } : { state: "diverged", sha: head }));
+    await expect(bridgeGitPull(runtime, { workspaceId: key })).rejects.toThrow(/fast-forward/);
+    expect(commands.operate).toHaveBeenLastCalledWith(HOST, "git.merge", { kind: "workspace", ...target },
+      { mode: "ff-only", expectedHead: head, expectedTarget: sha });
+  });
+
+  it("retires a pending pull and its controls when access changes during the fetch", async () => {
+    const { commands, bridge } = setup(read, undefined, revisions);
+    const before = bridge.accessKey(key);
+    commands.operate = vi.fn(async () => {
+      bridge.apply({ kind: "access", hostId: HOST, changed: [WS], removed: [] });
+      return ok({ project, branch, sha, state: "fetched" });
+    });
+    await expect(bridgeGitPull(runtime, { workspaceId: key })).rejects.toThrow();
+    expect(commands.operate).toHaveBeenCalledOnce();
+    expect(bridge.accessKey(key)).not.toBe(before);
+  });
+
+  it("sends nothing after lost access, a mismatched reply or a force request", async () => {
+    const { commands } = setup(op => op === "workspace.access" ? ok({ ...access, workspaceId: CHAT }) : read(op), undefined, revisions);
+    commands.operate = vi.fn();
+    await expect(bridgeGitPush(runtime, { workspaceId: key })).rejects.toThrow();
+    await expect(bridgeGitPush(runtime, { workspaceId: key, force: true })).rejects.toThrow();
+    expect(commands.operate).not.toHaveBeenCalled();
+  });
+
+  it("saves only the exact editor baseline or creates exclusively, and never retries an uncertain write", async () => {
+    const { commands } = setup(read, undefined, revisions);
+    setActiveBridge(runtime);
+    const path = "example.ts", text = "é\r\n", hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    commands.operate = vi.fn(async () => ok({ path, digest: hash(text) }));
+    expect(await writeWorkspaceFile(key, path, text, { expectedContent: "before" })).toEqual({ kind: "success", bytes: 4, path });
+    expect(commands.operate).toHaveBeenCalledWith(HOST, "checkout.write", { kind: "workspace", ...target }, { path, text, expectedDigest: hash("before") });
+    await bridgeFileWrite(runtime, key, path, text);
+    expect(commands.operate).toHaveBeenLastCalledWith(HOST, "checkout.create", { kind: "workspace", ...target }, { path, text });
+    commands.operate = vi.fn(async () => ({ ok: false, reason: "uncertain", operationId: TURN(2) }));
+    commands.checkStatus = vi.fn(async () => ok({ state: "unconfirmed" }));
+    expect(await writeWorkspaceFile(key, path, text, { expectedContent: "" })).toMatchObject({ kind: "error", bytes: 0 });
+    expect(commands.operate).toHaveBeenCalledOnce();
+  });
+
+  it("refuses discard if the displayed patch moved and guards the digest and index on dispatch", async () => {
+    const path = "README.md", patch = "diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-a\n+b\n";
+    const { commands, bridge } = setup(op => op === "checkout.read" ? ok({ path, digest, encoding: "base64", base64: "Yg==", offset: 0, size: 1 }) :
+      op === "git.diff" ? ok({ files: [{path, additions: 1, deletions: 1}], patch, truncated: false }) : read(op), undefined, revisions);
+    commands.operate = vi.fn(async () => ok({ paths: [path] }));
+    const { discardReviewed } = await import("../remote-panel-actions");
+    const index = "e".repeat(64);
+    const host = bridge.panelHost(key);
+    await expect(discardReviewed(host, path, patch + "+stale", index)).rejects.toThrow(/changed/);
+    expect(commands.operate).not.toHaveBeenCalled();
+    await discardReviewed(host, path, patch, index);
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "git.discard", { kind: "workspace", ...target },
+      { paths: [path], expectedIndexFingerprint: index, expectedDigests: [digest] });
+  });
+
+  const scripts = { ...revisions, "workspace.setupInfo": 1, "workspace.stopSetup": 1, "workspace.rerunSetup": 1,
+    "workspace.runInfo": 1, "workspace.startRun": 1, "workspace.stopRun": 1, "workspace.runLog": 1 };
+  it("pages only one setup operation and stops the reviewed instance, never its replacement", async () => {
+    const operationId = TURN(1);
+    const { commands, reads } = setup((op, params) => op === "workspace.setupInfo" ? ok({
+      hasCommand: true, latest: { operationId, state: "running", mayStop: true },
+      output: { operationId, cursor: params.cursor ?? 0, nextCursor: params.cursor ? 3 : 2,
+        more: !params.cursor, truncated: false, log: params.cursor ? "!" : "é" },
+    }) : read(op), undefined, scripts);
+    expect(await workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key })).toMatchObject({ state: "running", operationId, log: "é!" });
+    expect(reads).toHaveBeenCalledWith(HOST, "workspace.setupInfo", expect.anything(), { operationId, cursor: 2 });
+    commands.operate = vi.fn(async () => ok({ operationId, stopped: false }));
+    await expect(workspaceOp(runtime, "workspace.stopSetup", { workspaceId: key, operationId })).rejects.toThrow(/changed/);
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "workspace.stopSetup", { kind: "workspace", ...target }, { operationId });
+  });
+
+  it("explains a missing full terminal and never starts a script there", async () => {
+    const { commands } = setup(() => ok({ ...access, may: { ...access.may, terminal: "isolated" } }), undefined, scripts);
+    commands.operate = vi.fn();
+    await expect(workspaceOp(runtime, "workspace.rerunSetup", { workspaceId: key })).rejects.toThrow(/full terminal/);
+    expect(commands.operate).not.toHaveBeenCalled();
+  });
+
+  it("qualifies each run session and pins log and stop to the displayed operation", async () => {
+    const actionId = "check", operationId = TURN(3), sessionId = runSessionId(key, actionId);
+    const { commands } = setup(op => op === "workspace.runLog" ?
+      ok({ operationId, cursor: 0, nextCursor: 3, more: false, truncated: false, log: "log" }) : read(op), undefined, scripts);
+    expect(isRunSessionId(sessionId)).toBe(true);
+    const params = { workspaceId: key, sessionId, actionId, operationId };
+    expect(await workspaceOp(runtime, "workspace.runLog", params)).toEqual({ log: "log", truncated: false });
+    commands.operate = vi.fn(async () => ok({ operationId, stopped: true }));
+    await expect(workspaceOp(runtime, "workspace.stopRun", { ...params, sessionId: runSessionId(key, "other") })).rejects.toThrow();
+    await workspaceOp(runtime, "workspace.stopRun", params);
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "workspace.stopRun", { kind: "workspace", ...target }, { actionId, operationId });
   });
 });
