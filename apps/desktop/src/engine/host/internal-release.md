@@ -110,7 +110,7 @@ To restore a copy, keep the service stopped and work on both databases (`zeros.d
 
 A failed migration leaves its database on the old schema, so a database without the newer schema needs no restore. Restore `host.db` only if the newer version never served. Once it has, its receipts exist only in the newer file, and a device retrying one of those operations could run it twice. Update forward instead.
 
-`update` holds `update.lock` in the installation from its first stop to its last start, as does `update --roll-back`, so a second run is refused instead of interleaving with the first.
+`update` holds `update.lock` in the installation from its first stop to its last start, as does `update --roll-back`, so a second run is refused instead of interleaving with the first. A manual stop or disable waits up to ten minutes for an active update or rollback to finish. Press Ctrl-C while waiting to cancel the command and leave the update running.
 
 If an update is interrupted, run the same `update` command again. Before each stop the launcher saves a private recovery record in the installation. It checks the signed builds, current registrations and storage identities before starting anything. Before publication it restores service on the original version, then retries. After publication it checks the new version and finishes or rolls back. Use this installation’s `host service stop` or `mirror service stop` to leave a service stopped across recovery. A direct stop through an OS tool cannot record that choice.
 
