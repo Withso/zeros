@@ -64,7 +64,7 @@ import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
-import { eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
+import { resultForSession, eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
 
 export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
@@ -919,22 +919,23 @@ export class RemoteHostTransport {
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate": {
-        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
-          session.principal, request.request, request.params, request.expectedBindingGeneration,
-        );
+          session.principal, request.request, request.params, request.expectedBindingGeneration, !!session.authority,
+        ).then(result => resultForSession(request.request, result, !!session.authority));
       }
       case "status": {
-        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
-        return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params);
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
+        return refused ? Promise.resolve(refused) : this.deps.adapter.status(session.principal, request.request, request.params, !!session.authority)
+          .then(result => resultForSession(request.request, result, !!session.authority, true));
       }
       case "read": {
         if (isRecoveryPassRead(request.request)) return this.recoveryPass(session, request.request);
-        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session));
+        const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         if (request.includeTranscriptBinding && !session.transcriptBinding)
           return Promise.resolve({ ok: false, reason: "not-available" });
         return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding)
-          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions));
+          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority));
       }
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
@@ -996,7 +997,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession(captured.result as object, session.structuredRefusals, session.agentSessions),
+              ...snapshotForSession(captured.result as object, session.structuredRefusals, session.agentSessions, session.authority),
             },
           },
         });
@@ -1157,7 +1158,7 @@ export class RemoteHostTransport {
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
-    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions);
+    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority);
     if (!event) return false;
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }

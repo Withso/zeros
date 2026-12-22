@@ -85,12 +85,12 @@ export class HostTranscript {
    * a host that starts and finds it writes a gap (see host-db's recovery).
    */
   openTurn(turn: HostTranscriptTurn, provider?: string): void {
-    withImmediate(this.db, () => {
+    this.db.transaction(() => {
       if (provider) this.db.prepare("INSERT INTO host_turn_payers (turn_id, source, provider) VALUES (?, 'machine', ?)")
         .run(turn.turnId, provider);
       this.db.prepare(`INSERT INTO host_transcript_turns (turn_id, workspace_id, binding_generation, chat_id, unrecorded, opened_at)
         VALUES (?, ?, ?, ?, 0, ?)`).run(turn.turnId, turn.workspaceId, turn.bindingGeneration, turn.chatId, this.now());
-    });
+    }).immediate();
   }
 
   /** A turn that never started reported nothing, so its transcript is whole. */
@@ -117,7 +117,7 @@ export class HostTranscript {
     // A refusal's reason is fixed: only the capability is stored.
     const body = input.kind === "done" ? input.stopReason : input.kind === "refused" ? input.capability
       : input.kind === "update" ? JSON.stringify(input.update) : input.text;
-    return withImmediate(this.db, () => {
+    return this.db.transaction(() => {
       const last = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?")
         .get(input.workspaceId, input.chatId) as { seq: number };
       let seq = last.seq + 1;
@@ -141,7 +141,7 @@ export class HostTranscript {
       }
       if (input.kind === "done") this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(input.turnId);
       return seq;
-    });
+    }).immediate();
   }
 
   previews(workspaceId: string, generation: number, chatIds: readonly string[]) {

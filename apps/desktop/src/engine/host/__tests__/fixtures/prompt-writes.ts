@@ -18,7 +18,12 @@ export function writeSequence(db: Database.Database) {
   const transcript = new HostTranscript(db, () => 10, new SqliteTranscriptSenders(db));
   let turn = 40;
   const queue = new HostPromptQueue(store, {
-    now: () => 10, newId: () => id(++turn), allowed: () => true, start: async () => true, publish() {}, interrupted() {},
+    now: () => 10, newId: () => id(++turn), allowed: () => true, start: async (message, dispatch) => dispatch(() => {
+      if (message.turnId !== id(42)) return;
+      const turn = { workspaceId: message.workspaceId, chatId: message.chatId, bindingGeneration: 2, turnId: message.turnId };
+      transcript.openTurn(turn, "fixture");
+      transcript.append({ ...turn, kind: "user", text: message.prompt, sender: message.sender });
+    }), publish() {}, interrupted() {},
   });
   const first = message(1), waiting = message(2), last = message(3);
   queue.send(first);
@@ -28,9 +33,6 @@ export function writeSequence(db: Database.Database) {
   queue.finish(first);
   queue.remove(last, last.sender.operationId, last.sender, false);
   queue.resume(waiting);
-  transcript.openTurn({ workspaceId: waiting.workspaceId, chatId: waiting.chatId, bindingGeneration: 2, turnId: id(42) }, "fixture");
-  transcript.append({ workspaceId: waiting.workspaceId, chatId: waiting.chatId, bindingGeneration: 2,
-    turnId: id(42), kind: "user", text: waiting.prompt, sender: waiting.sender });
   queue.finish(waiting);
 }
 

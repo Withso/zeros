@@ -183,10 +183,10 @@ class FakePort implements HostEnginePort {
     return { status: "saved" as const, chat: { ...row, folder: `/Users/me/${native}` } as never };
   }
   chatProvider(chatId: string) { return this.chats.get(chatId)?.agentId ?? null; }
-  async startTurn(input: { chatId: string; turnId: string; prompt: string; authorize: () => boolean }) {
+  async startTurn(input: { chatId: string; turnId: string; prompt: string; authorize: () => boolean; dispatch?: () => boolean }) {
     this.calls.push("startTurn");
     await this.beforeStart?.();
-    if (!input.authorize()) return false;
+    if (!input.authorize() || input.dispatch?.() === false) return false;
     const before = this.raised;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
     if (this.explode.has("startTurn")) this.raisedDuringFailedStart += this.raised - before;
@@ -2544,6 +2544,94 @@ describe("shared host turns", () => {
     expect(host.prompts()).toEqual(["first", "go", "next"]);
   });
 
+  it("queues the third chat at the device limit and retries when either other agent ends", async () => {
+    const host = await sharedChat();
+    const next = await createChat(host, host.workspaceId), third = await createChat(host, host.workspaceId);
+    const secondTurn = await startTurn(host, host.workspaceId, next);
+    await flush();
+    const send = request("AGENT_PROMPT", host.destination, { chatId: third, prompt: "third" });
+    expect(await host.run(send)).toMatchObject({ ok: true, result: { state: "queued", ahead: 0 } });
+    await flush();
+    expect(host.port.provider.running(third)).toBe(false);
+    expect(host.port.provider.cancel(next, secondTurn)).toBe(true);
+    await flush();
+    expect(host.port.provider.running(third)).toBe(true);
+  });
+
+  it("resumes a paused backlog when a device slot comes free", async () => {
+    const host = await sharedChat();
+    for (const text of ["one","two","three"]) await host.run(host.send(me,text));
+    await host.stop(me,host.turnId);
+    await flush();
+    const one = await createChat(host,host.workspaceId);
+    const first = await startTurn(host,host.workspaceId,one);
+    await startTurn(host,host.workspaceId,await createChat(host,host.workspaceId));
+    await flush();
+    await host.run(request("AGENT_RESUME_QUEUE",host.destination,{ chatId: host.chatId }));
+    await flush();
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["one","two","three"]);
+    expect(host.port.provider.cancel(one, first)).toBe(true);
+    await flush();
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["two","three"]);
+  });
+
+  it("retains all three waiting messages when the checkout disappears for 1.5 seconds", async () => {
+    const host = await sharedChat();
+    const backlog = ["one","two","three"].map(text => host.send(me,text));
+    for (const op of backlog) await host.run(op);
+    host.port.retired.add("web");
+    host.finish();
+    await flush();
+    clock.now += 1500;
+    host.port.retired.delete("web");
+    expect((await queueOf(host)).waiting.map(m => m.text)).toEqual(["one","two","three"]);
+    await host.adapter.expirePending();
+    await flush();
+    expect(host.prompts()).toEqual(["first","one"]);
+  });
+
+  it("keeps a promotion queued until dispatch, across host shutdown during the checkout check", async () => {
+    const host = await sharedChat();
+    const waiting = host.send(me,"survives");
+    await host.run(waiting);
+    const gate = deferred();
+    host.port.beforeStart = () => gate.promise;
+    host.finish();
+    await flush();
+    const store = new SqlitePromptStore(host.db);
+    expect.soft(store.status(waiting.input.operationId)?.state).toBe("queued");
+    host.adapter.stopQueuedTurns();
+    gate.release();
+    await flush();
+    expect.soft(host.port.provider.invocations).toBe(1);
+    expect.soft(store.load()[0]?.waiting.map(m => m.prompt)).toEqual(["survives"]);
+    const port = new FakePort(event => host.sink.adapter?.onAgentEvent(event));
+    port.workspaces = host.port.workspaces;
+    port.chats = host.port.chats;
+    host.db.close();
+    const again = setup(host.grants, { dir: host.dir, port, sink: host.sink }, undefined, host.directory, undefined, true);
+    await flush();
+    expect(port.provider.invocations).toBe(1);
+    expect(again.transcript.window({ workspaceId: host.workspaceId, bindingGeneration: 1, chatId: host.chatId }).entries
+      .filter(e => e.kind === "user" && e.text === "survives")).toHaveLength(1);
+  });
+
+  it("retries a refused Stop", async () => {
+    const host = await sharedChat();
+    vi.spyOn(host.port,"cancelTurn").mockResolvedValueOnce({ cancelled: false });
+    expect(await host.stop(me,host.turnId)).toMatchObject({ result: { cancelled: false } });
+    expect(await host.stop(me,host.turnId)).toMatchObject({ result: { cancelled: true } });
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+  });
+
+  it("still expires permission requests when the host heartbeat cannot be persisted", async () => {
+    const host = await sharedChat();
+    host.db.exec("CREATE TRIGGER full BEFORE UPDATE ON host_running BEGIN SELECT RAISE(ABORT,'full'); END");
+    clock.now += 24*60*60_000;
+    expect(await host.adapter.expirePending()).toBe(1);
+    expect(host.port.provider.running(host.chatId)).toBe(false);
+  });
+
   it("keeps mode and model fixed while waiting and ignores a caller-supplied identity", async () => {
     const host = await sharedChat();
     const params = { chatId: host.chatId, prompt: "next", modeId: "plan", modelId: "model-a" };
@@ -2657,7 +2745,8 @@ describe("shared host turns", () => {
     await host.run(queued);
     expect(rows()).toHaveLength(1);
     let countAtStart = 0;
-    host.port.beforeStart = () => { countAtStart = rows().length; };
+    const launch = host.port.provider.start.bind(host.port.provider);
+    vi.spyOn(host.port.provider, "start").mockImplementation(input => { countAtStart = rows().length; launch(input); });
     host.finish();
     await flush();
     expect(countAtStart).toBe(2);

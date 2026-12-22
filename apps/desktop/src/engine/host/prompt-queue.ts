@@ -1,6 +1,6 @@
 import { REMOTE_QUEUE_TEXT_LENGTH, type RemoteChatQueue, type RemoteSender } from "@zeros/protocol/remote-authority";
 import type { RemoteResolvedTarget } from "@zeros/protocol/remote-host";
-import type { HostPromptChoice } from "./agent-sessions";
+import { HOST_SESSION_LIMITS, type HostPromptChoice } from "./agent-sessions";
 
 export type HostSender = Pick<RemoteSender, "accountId" | "controllerId" | "operationId">;
 type Actor = Omit<HostSender, "operationId">;
@@ -27,7 +27,7 @@ export interface HostPromptStore {
   name?(accountId: string): string | null;
   load(): QueueState[];
   status(operationId: string): PromptStatus | undefined;
-  save(key: string, state: QueueState | null, changes: PromptStatus[]): void;
+  save(key: string, state: QueueState | null, changes: PromptStatus[], record?: () => void): void;
 }
 
 export function sameSender(a: Actor, b: Actor): boolean {
@@ -39,7 +39,8 @@ export const promptQueueKey = ({ workspaceId, chatId, target }: PromptChat) =>
 type Change = { message: HostPrompt; state: PromptStatus["state"]; turnId: string | null };
 type QueueHooks = {
   allowed(message: HostPrompt): boolean | "waiting";
-  start(message: RunningPrompt): Promise<boolean>;
+  start(message: RunningPrompt, dispatch: (record?: () => void) => boolean): Promise<boolean>;
+  available?(message: HostPrompt): boolean;
   interrupted(message: RunningPrompt): void;
   publish(change: Change): void;
   now?(): number;
@@ -51,7 +52,9 @@ export class HostPromptQueue {
   private readonly chats = new Map<string, QueueState>();
   private closed = false;
   private readonly stopping = new Set<string>();
-  private readonly finishing = new Map<string, boolean>();
+  private readonly preparing = new Map<string, RunningPrompt>();
+  private readonly finishing = new Set<string>();
+  private readonly recovering = new Set<string>();
   private readonly revoked = new Set<string>();
 
   constructor(private readonly store: HostPromptStore, private readonly hooks: QueueHooks) {}
@@ -93,15 +96,25 @@ export class HostPromptQueue {
   }
 
   recover(): void {
-    this.observe();
     for (const chat of this.store.load()) {
       const key = promptQueueKey(chat);
       if (this.chats.has(key)) continue;
-      if (chat.active) this.hooks.interrupted(chat.active);
-      const lost = chat.waiting.filter(message => !this.hooks.allowed(message));
-      this.advance({ ...chat, active: undefined, waiting: chat.waiting.filter(message => !lost.includes(message)) },
-        lost.map(message => ({ message, state: "dropped", turnId: null })));
+      this.chats.set(key, chat);
+      this.recovering.add(key);
     }
+    this.recheck();
+  }
+
+  busy(input: PromptChat) {
+    return this.chats.has(promptQueueKey(input));
+  }
+
+  private ready(message: HostPrompt) {
+    const active = [...this.preparing.values()];
+    for (const chat of this.chats.values()) if (chat.active && !this.finishing.has(chat.active.turnId)) active.push(chat.active);
+    return active.length < HOST_SESSION_LIMITS.host &&
+      active.filter(turn => turn.sender.controllerId === message.sender.controllerId).length < HOST_SESSION_LIMITS.controller &&
+      this.hooks.available?.(message) !== false;
   }
 
   close(): void { this.closed = true; }
@@ -112,16 +125,20 @@ export class HostPromptQueue {
     const { workspaceId, chatId, target, sender } = message;
     const chat = this.chats.get(promptQueueKey(message)) ?? { workspaceId, chatId, target, waiting: [] };
     const first = chat.pause?.reason === "stopped" && sameSender(chat.pause.by, sender);
-    if (chat.waiting.length >= 32 && (chat.active || this.hooks.allowed(chat.waiting[0]!) === "waiting")) return null;
+    const key = promptQueueKey(chat);
+    const head = first ? message : chat.waiting[0] ?? message;
+    if (chat.waiting.length >= 32 && (chat.active || this.preparing.has(key) || !this.ready(head) || this.hooks.allowed(head) !== true)) return null;
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
     const result = this.advance({ ...chat, waiting, pause: undefined }, [], message);
-    if (result.active?.sender.operationId === sender.operationId)
-      return { state: "started" as const, turnId: result.active.turnId };
-    return { state: "queued" as const, ahead: result.waiting.indexOf(message) };
+    const active = this.active(message);
+    if (active?.sender.operationId === sender.operationId)
+      return { state: "started" as const, turnId: active.turnId };
+    return { state: "queued" as const, ahead: Math.max(0, result.waiting.indexOf(message) - (this.preparing.has(key) ? 1 : 0)) };
   }
 
   active(input: PromptChat) {
-    const active = this.chats.get(promptQueueKey(input))?.active;
+    const key = promptQueueKey(input);
+    const active = this.preparing.get(key) ?? this.chats.get(key)?.active;
     return active && !this.finishing.has(active.turnId) ? active : undefined;
   }
 
@@ -129,9 +146,16 @@ export class HostPromptQueue {
 
   pause(message: HostPrompt, sender: HostSender): void {
     const chat = this.chats.get(promptQueueKey(message));
-    if (chat?.active?.sender.operationId !== message.sender.operationId || this.stopped(chat.active.turnId)) return;
+    const active = this.active(message);
+    if (!chat || !active || active.sender.operationId !== message.sender.operationId || this.stopped(active.turnId)) return;
     this.save({ ...chat, pause: { reason: "stopped", by: sender } }, []);
-    this.stopping.add(chat.active.turnId);
+    this.stopping.add(active.turnId);
+  }
+
+  failedStop(message: RunningPrompt) {
+    this.stopping.delete(message.turnId);
+    const chat = this.chats.get(promptQueueKey(message));
+    if (chat?.active === message && chat.pause?.reason === "stopped") this.save({ ...chat, pause: undefined }, []);
   }
 
   resume(input: PromptChat): boolean {
@@ -145,7 +169,7 @@ export class HostPromptQueue {
   remove(input: PromptChat, id: string, actor: Actor, owner: boolean): boolean | "denied" {
     const chat = this.chats.get(promptQueueKey(input));
     const message = chat?.waiting.find(item => item.sender.operationId === id);
-    if (!chat || !message) return false;
+    if (!chat || !message || this.preparing.get(promptQueueKey(chat))?.sender.operationId === id) return false;
     if (!owner && !sameSender(message.sender, actor)) return "denied";
     this.save({ ...chat, waiting: chat.waiting.filter(item => item !== message) },
       [{ message, state: "dropped", turnId: null }]);
@@ -153,94 +177,97 @@ export class HostPromptQueue {
   }
 
   recheck(): void {
-    this.observe();
-    for (const chat of [...this.chats.values()]) {
-      for (const item of chat.waiting)
-        if (!this.hooks.allowed(item)) this.revoked.add(item.sender.operationId);
-      const lost = chat.waiting.filter(item => this.revoked.has(item.sender.operationId));
-      if (lost.length) {
-        try {
-          this.save({ ...chat, waiting: chat.waiting.filter(item => !lost.includes(item)) },
-            lost.map(message => ({ message, state: "dropped", turnId: null })));
-        } catch {
-          // A failed write cannot restore authority or block revocation in another chat.
-          continue;
+    if (this.closed) return;
+    try { this.observe(); } catch { return; }
+    for (const [key, chat] of [...this.chats]) {
+      try {
+        if (this.recovering.has(key)) {
+          if (chat.active) this.hooks.interrupted(chat.active);
+          this.recovering.delete(key);
+          if (chat.active) this.finishing.add(chat.active.turnId);
         }
+        for (const item of chat.waiting)
+          if (!this.hooks.allowed(item)) this.revoked.add(item.sender.operationId);
+        const lost = chat.waiting.filter(item => this.revoked.has(item.sender.operationId));
+        const finished = chat.active && this.finishing.has(chat.active.turnId);
+        if (finished || lost.length || (!chat.active && !chat.waiting.length)) {
+          this.save({ ...chat, active: finished ? undefined : chat.active, waiting: chat.waiting.filter(m => !lost.includes(m)) },
+            lost.map(message => ({ message, state: "dropped", turnId: null })));
+          if (finished) this.finishing.delete(chat.active!.turnId);
+        }
+        const current = this.chats.get(key);
+        if (current) this.launch(current);
+      } catch {
+        // A failed write in one chat must not block another chat's recovery.
       }
-      if (chat.active && this.finishing.has(chat.active.turnId))
-        this.finish(chat.active, this.finishing.get(chat.active.turnId));
-      const current = this.chats.get(promptQueueKey(chat));
-      if (current && !current.active && !current.pause && current.waiting.length &&
-          this.hooks.allowed(current.waiting[0]!) !== "waiting") this.advance(current);
     }
   }
 
-  finish(message: HostPrompt, dropped = false): void {
-    try { this.observe(); }
-    catch {
-      const active = this.chats.get(promptQueueKey(message))?.active;
-      if (active?.sender.operationId === message.sender.operationId) this.finishing.set(active.turnId, dropped);
-      return;
-    }
+  finish(message: HostPrompt): void {
     const chat = this.chats.get(promptQueueKey(message));
     if (chat?.active?.sender.operationId !== message.sender.operationId) return;
-    const { turnId } = chat.active;
-    this.stopping.delete(turnId);
-    try {
-      this.advance({ ...chat, active: undefined }, dropped ? [{ message, state: "dropped", turnId: null }] : []);
-      this.finishing.delete(turnId);
-    } catch {
-      // No caller is waiting for completion. Retry the transaction at the
-      // next access check, without restarting the provider or accepting Stop.
-      this.finishing.set(turnId, dropped);
-    }
+    this.stopping.delete(chat.active.turnId);
+    this.finishing.add(chat.active.turnId);
+    this.recheck();
   }
 
   private advance(chat: QueueState, changes: Change[] = [], incoming?: HostPrompt) {
-    let started: RunningPrompt | undefined;
-    if (!this.closed && !chat.active && !chat.pause) {
-      const waiting = [...chat.waiting];
-      while (waiting.length) {
-        const message = waiting[0]!;
-        const allowed = !this.revoked.has(message.sender.operationId) && this.hooks.allowed(message);
-        if (allowed === "waiting") break;
-        waiting.shift();
-        if (allowed) {
-          started = { ...message, turnId: this.hooks.newId() };
-          changes.push({ message, state: "running", turnId: started.turnId });
-          break;
-        }
-        changes.push({ message, state: "dropped", turnId: null });
-      }
-      chat = { ...chat, active: started, waiting };
-    }
-    if (incoming && chat.waiting.includes(incoming)) changes.push({ message: incoming, state: "queued", turnId: null });
-    this.save(chat, changes);
-    if (started) {
-      const turn = started;
-      void this.hooks.start(turn).catch(() => false).then(ok => {
-        if (!ok) this.finish(turn, true);
-      });
-    }
-    return chat;
+    if (incoming) changes.push({ message: incoming, state: "queued", turnId: null });
+    this.save(chat, changes, undefined, incoming);
+    this.launch(chat);
+    const result = this.chats.get(promptQueueKey(chat)) ?? chat;
+    if (incoming && result.waiting.includes(incoming) && this.active(chat)?.sender.operationId !== incoming.sender.operationId)
+      this.publish({ message: incoming, state: "queued", turnId: null });
+    return result;
   }
 
-  private save(chat: QueueState, changes: Change[]) {
+  private launch(chat: QueueState) {
+    const key = promptQueueKey(chat);
+    const message = chat.waiting[0];
+    if (!message || this.closed || chat.active || chat.pause || this.preparing.has(key) ||
+        this.revoked.has(message.sender.operationId) || this.hooks.allowed(message) !== true || !this.ready(message)) return;
+    const turn = { ...message, turnId: this.hooks.newId() };
+    this.preparing.set(key, turn);
+    const dispatch = (record?: () => void) => {
+      const current = this.chats.get(key);
+      if (this.closed || this.stopped(turn.turnId) || current?.waiting[0] !== message || current.pause ||
+          this.preparing.get(key) !== turn || this.revoked.has(message.sender.operationId) || this.hooks.allowed(message) !== true) return false;
+      this.save({ ...current, active: turn, waiting: current.waiting.slice(1) },
+        [{ message, state: "running", turnId: turn.turnId }], record);
+      this.preparing.delete(key);
+      return true;
+    };
+    void this.hooks.start(turn, dispatch).catch(() => false).then(ok => {
+      if (this.preparing.get(key) === turn) {
+        this.preparing.delete(key);
+        if (this.closed) return;
+        if (this.stopping.delete(turn.turnId)) {
+          try { this.remove(chat, message.sender.operationId, message.sender, true); } catch { this.revoked.add(message.sender.operationId); }
+        } else if (this.chats.get(key)?.waiting.includes(message)) this.publish({ message, state: "queued", turnId: null });
+      } else if (!ok && !this.closed) {
+        this.hooks.interrupted(turn);
+        this.finish(turn);
+      }
+    });
+  }
+
+  private publish(change: Change) {
+    try { this.hooks.publish(change); }
+    catch { /* Status is durable even if a subscriber disconnects. */ }
+  }
+
+  private save(chat: QueueState, changes: Change[], record?: () => void, incoming?: HostPrompt) {
     const key = promptQueueKey(chat);
     const keep = chat.active || chat.waiting.length;
     if (!keep) chat.pause = undefined;
     const changed = this.chats.get(key)?.pause !== chat.pause;
-    this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })));
+    this.store.save(key, keep ? chat : null, changes.map(({ message, state, turnId }) => ({ sender: message.sender, state, turnId })), record);
     if (keep) this.chats.set(key, chat);
     else this.chats.delete(key);
     if (changed) this.announcePause(chat);
     for (const change of changes) {
       this.revoked.delete(change.message.sender.operationId);
-      try {
-        this.hooks.publish(change);
-      } catch {
-        // Status is durable. Failure to notify a subscriber cannot revoke acceptance.
-      }
+      if (change.message !== incoming) this.publish(change);
     }
   }
 }

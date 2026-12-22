@@ -100,10 +100,11 @@ export class SqlitePromptStore implements HostPromptStore {
     return [...chats.values()];
   }
 
-  save(key: string, state: QueueState | null, changes: PromptStatus[]): void {
+  save(key: string, state: QueueState | null, changes: PromptStatus[], record?: () => void): void {
     const [workspaceId, generation, , , chatId] = JSON.parse(key) as [string, number, string, string, string];
     const chat = [workspaceId, generation, chatId] as const;
     withImmediate(this.db, () => {
+      record?.();
       const previous = this.db.prepare<unknown[], { operation_id: string; position: number; turn_id: string | null }>(
         "SELECT operation_id, position, turn_id FROM host_prompt_queue WHERE " + chatWhere).all(...chat);
       const positions = new Map(previous.map(row => [row.operation_id, row.position]));

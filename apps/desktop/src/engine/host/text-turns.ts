@@ -4,7 +4,7 @@ import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
 type Request = Parameters<HostEnginePort["startTurn"]>[0];
 export interface CommandResult { exitCode: number; output: string }
 export type WorkspaceCommand = (command: string, signal: AbortSignal, current: () => boolean) => Promise<CommandResult>;
-type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "authorize" | "scope" | "mayRunCommand"> & {
+type TextRequest = Pick<Request, "chatId" | "turnId" | "prompt" | "dispatch" | "authorize" | "scope" | "mayRunCommand"> & {
   command?: WorkspaceCommand;
 };
 /** Who may answer a one-turn text chat: a Cloud-saved Claude, Codex or Cursor login, or a host's Cursor or Antigravity check. */
@@ -50,7 +50,7 @@ export class HostTextTurns {
   start(input: TextRequest): boolean {
     const { chatId, turnId, scope } = input;
     const authorize = () => (!this.permits || this.permits(scope)) && input.authorize();
-    if (this.stopped || this.active.has(chatId) || this.active.size >= 4 || !authorize()) return false;
+    if (this.stopped || this.active.has(chatId) || this.active.size >= 4 || !authorize() || input.dispatch?.() === false) return false;
     const abort = new AbortController();
     const ended = this.run({ ...input, authorize }, abort).finally(() => this.active.delete(chatId));
     this.active.set(chatId, { turnId, abort, ended });

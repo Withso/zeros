@@ -1109,3 +1109,25 @@ describe("remote host transport: socket directory", () => {
     expect(() => prepareControllerSocket(runtime)).toThrow(/too long/);
   });
 });
+
+it("keeps Milestone A results, busy refusals, events and transcripts on a host with a queue", async () => {
+  const h = await host({ sharedTurns: true });
+  const a = h.controllers.issue({ repositories: { web: FULL } });
+  const { client, principal } = await admit(h,a.controllerId,a.secret);
+  await client.call("resume", {});
+  const { chatId,workspaceId,turnId,prompt } = await startTurn(client,principal,"web");
+  const dest = workspaceDestination(workspaceId);
+  const retry = await client.call("operate",prompt);
+  expect.soft(retry.result).toEqual({ turnId });
+  expect.soft(await client.call("operate",operation(principal,"AGENT_PROMPT",dest,{chatId,prompt:"busy"})))
+    .toMatchObject({ ok: false, reason: "failed" });
+  h.port.finish(turnId);
+  await settle();
+  expect.soft(client.events().map(e => e.event.kind)).toEqual(["done"]);
+  const window = await client.call("read",{ request:{principal,operation:"messages.window",destination:dest,params:{chatId}} });
+  expect.soft(JSON.stringify(window)).not.toContain('"sender"');
+  const again = await admit(h,a.controllerId,a.secret);
+  const snapshot = await again.client.call("snapshot",{});
+  expect(snapshot.ok).toBe(true);
+  expect(JSON.stringify(snapshot)).not.toContain('"sender"');
+});

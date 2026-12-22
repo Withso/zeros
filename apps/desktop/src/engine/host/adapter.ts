@@ -152,7 +152,7 @@ export interface HostEnginePort {
   chatProvider?(chatId: string): string | null;
   chatChoice?(chatId: string): HostPromptChoice;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
-  startTurn(input: { gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   busyForUpdate?(): boolean;
   /**
@@ -518,9 +518,10 @@ export class HostAdapter {
         hostId: deps.hostId, profileId: deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
       }, { kind: "queue", workspaceId, chatId, paused }, { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: 0 }),
       allowed: message => this.directoryPending(message.sender.controllerId) ? "waiting" : this.promptAllowed(message),
-      start: async message => {
+      available: message => ![...this.turns.values()].some(turn => turn.chatId === message.chatId),
+      start: async (message, dispatch) => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
-          this.originalPrincipal(message), message.workspaceId, "run-agent", message);
+          this.originalPrincipal(message), message.workspaceId, "run-agent", message, dispatch);
         return true;
       },
       publish: ({ message, state, turnId }) => this.publishMessage(message, state, turnId),
@@ -582,9 +583,9 @@ export class HostAdapter {
    * started is kept, but its result is never delivered to a session whose
    * grant, binding or repository approval changed meanwhile.
    */
-  async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number): Promise<HostResult> {
+  async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number, authority = true): Promise<HostResult> {
     try {
-      return await this.operateOnce(session, input, params, expectedBindingGeneration);
+      return await this.operateOnce(session, input, params, expectedBindingGeneration, authority);
     } finally {
       this.recordSignInWrite(input, params);
     }
@@ -696,7 +697,7 @@ export class HostAdapter {
     return access && !access.ok ? access.reason : null;
   }
 
-  private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number): Promise<HostResult> {
+  private async operateOnce(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number, authority = true): Promise<HostResult> {
     const parsed = RemoteOperationRequestSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const request = parsed.data;
@@ -708,7 +709,7 @@ export class HostAdapter {
     const refused = this.refusedDevice(session);
     if (refused) return refuse(refused);
 
-    if (!this.prompts && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
+    if ((!this.prompts || !authority) && (request.operation === "AGENT_UNQUEUE" || request.operation === "AGENT_RESUME_QUEUE" ||
         request.operation === "AGENT_STEER" || (request.operation === "AGENT_PROMPT" &&
         ("modeId" in checked.data || "modelId" in checked.data)))) return refuse("not-available");
     const transfer = request.operation === "git.fetch" || request.operation === "git.push";
@@ -774,7 +775,7 @@ export class HostAdapter {
         if (this.queueClosed) throw new HostFailure("host-operation-failed");
       }
       outcome = {
-        result: await this.execute(request.operationId, request.operation, checked.data, target, session, workspaceId, capability) as RemoteOperationOutcome["result"],
+        result: await this.execute(request.operationId, request.operation, checked.data, target, session, workspaceId, capability, undefined, undefined, authority) as RemoteOperationOutcome["result"],
       };
     } catch (error) {
       if (queued) this.releaseSlot(request.operationId);
@@ -800,7 +801,7 @@ export class HostAdapter {
    * is returned only while the controller may still see it, under the same
    * checks a replay gets.
    */
-  async status(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+  async status(session: RemotePrincipal, input: unknown, params: unknown, authority = true): Promise<HostResult> {
     const parsed = RemoteOperationRequestSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const request = parsed.data;
@@ -829,7 +830,7 @@ export class HostAdapter {
     const current = this.standing(session, found.capability, found.target, workspaceId);
     if (!current.ok) return refuse(current.reason);
     const { status } = found;
-    if (status.state !== "unconfirmed" && found.target.kind === "workspace" &&
+    if (authority && status.state !== "unconfirmed" && found.target.kind === "workspace" &&
         (request.operation === "AGENT_PROMPT" || request.operation === "AGENT_STEER")) {
       const saved = this.deps.promptStore?.status(request.operationId);
       if (saved) {
@@ -1804,7 +1805,10 @@ export class HostAdapter {
     const turn = this.turns.get(turnId);
     if (turn && release) {
       if (turn.queued) queueMicrotask(() => this.prompts?.finish(turn.queued!));
-      else this.releaseSlot(turn.operationId);
+      else {
+        this.releaseSlot(turn.operationId);
+        if (this.prompts) queueMicrotask(() => this.prompts?.recheck());
+      }
     }
     for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
     this.turns.delete(turnId);
@@ -1835,6 +1839,8 @@ export class HostAdapter {
     workspaceId: string | null,
     capability: RemoteCapability | RemoteHostPermission,
     admitted?: RunningPrompt,
+    dispatch?: (record: () => void) => boolean,
+    authority = true,
   ): Promise<unknown> {
     if (operation === "repository.prepare")
       return this.prepareRepository(operationId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["repository.prepare"]>, session);
@@ -1988,7 +1994,9 @@ export class HostAdapter {
       this.assertAccess(session, capability, target, workspaceId);
       this.assertAccess(session, "read", target, workspaceId);
       if (!this.accountCurrent(sender, target.repositoryId)) throw new AccessChanged("identity-changed");
-      if (!admitted && this.prompts) {
+      if (!authority && this.prompts && (this.prompts.busy({ chatId, workspaceId, target }) ||
+          [...this.turns.values()].some(turn => turn.chatId === chatId))) throw new HostFailure("host-operation-failed");
+      if (!admitted && this.prompts && authority) {
         const saved = this.deps.port.chatChoice?.(chatId);
         const choice = { modeId: modeId === undefined ? saved?.modeId ?? null : modeId,
           modelId: modelId === undefined ? saved?.modelId ?? null : modelId };
@@ -2020,7 +2028,7 @@ export class HostAdapter {
       const gitActor = hostGitActor(this.deps.access, session.controllerId, target.repositoryId);
       const provider = this.deps.port.chatProvider?.(chatId);
       if (this.prompts && (!provider || !this.deps.transcript)) throw new HostFailure("payer-unavailable");
-      if (this.deps.transcript) {
+      if (this.deps.transcript && !admitted) {
         try {
           this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, provider ?? undefined);
         } catch {
@@ -2060,11 +2068,16 @@ export class HostAdapter {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor,
+          dispatch: dispatch && (() => dispatch(() => {
+            const identity = { workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId };
+            this.deps.transcript!.openTurn(identity, provider!);
+            this.deps.transcript!.append({ ...identity, kind: "user", text: prompt, sender });
+          })),
           mayRunCommand: () => terminalAtStart && this.terminalAllowed(session, target, workspaceId),
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;
-            return last.check.ok && !this.prompts?.stopped(turnId) && this.accountCurrent(sender, target.repositoryId) &&
+            return !this.queueClosed && last.check.ok && !this.prompts?.stopped(turnId) && this.accountCurrent(sender, target.repositoryId) &&
               sameGitActor(gitActor, hostGitActor(this.deps.access, session.controllerId, target.repositoryId));
           },
         });
@@ -2099,7 +2112,8 @@ export class HostAdapter {
       // The prompt that started the turn is recorded once, with the turn's
       // first reported output, so a restart restores the whole conversation.
       // The receipt makes this operation run at most once.
-      this.recordTranscript({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, { kind: "user", text: prompt, ...(admitted && { sender }) });
+      if (!admitted) this.recordTranscript({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId },
+        { kind: "user", text: prompt, ...(this.prompts && { sender }) });
       try {
         for (const deliver of held) deliver();
       } finally {
@@ -2150,8 +2164,14 @@ export class HostAdapter {
     if (active?.turnId === turnId) this.prompts?.pause(active, this.sender(session, target.repositoryId, operationId));
     if (!turn) return { cancelled: true };
     const starting = !!turn.queued && this.starting.has(turnId);
-    const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId });
-    return { cancelled: starting || result.cancelled === true };
+    let accepted = false;
+    try {
+      const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId });
+      accepted = starting || result.cancelled === true;
+      return { cancelled: accepted };
+    } finally {
+      if (!accepted && active?.turnId === turnId) this.prompts?.failedStop(active);
+    }
   }
 
   /**

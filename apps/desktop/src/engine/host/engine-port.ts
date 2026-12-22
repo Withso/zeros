@@ -628,7 +628,7 @@ export class RealHostEnginePort implements HostEnginePort {
       });
     }
     // Nothing is awaited between this check and the start.
-    if (!input.authorize()) return false;
+    if (!input.authorize() || input.dispatch?.() === false) return false;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
     return true;
   }
@@ -657,7 +657,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, choice: input.choice, controllerId: input.scope?.controllerId,
-      authorize,
+      authorize, dispatch: input.dispatch,
     });
   }
 

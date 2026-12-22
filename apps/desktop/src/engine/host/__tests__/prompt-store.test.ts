@@ -43,7 +43,7 @@ it("never reports a finished turn as interrupted after a crash between its trans
   const store = new SqlitePromptStore(db);
   const first = message(1);
   const hooks = {
-    newId: () => id(41), allowed: () => true, publish() {}, interrupted() {}, start: async () => true,
+    newId: () => id(41), allowed: () => true, publish() {}, interrupted() {}, start: async (_: unknown, dispatch: () => boolean) => dispatch(),
   };
   const queue = new HostPromptQueue(store, hooks);
   queue.send(first);
@@ -63,7 +63,7 @@ it("recovers the stopper's priority while an earlier turn is being cancelled", (
   let turn = 40;
   const hooks = {
     newId: () => id(++turn), allowed: () => true, publish() {}, interrupted() {},
-    start: async (item: ReturnType<typeof message>) => { starts.push(item.prompt); return true; },
+    start: async (item: ReturnType<typeof message>, dispatch: () => boolean) => { if (!dispatch()) return false; starts.push(item.prompt); return true; },
   };
   const queue = new HostPromptQueue(store, hooks);
   const first = message(1), takeover = message(3);
@@ -81,7 +81,7 @@ it("rolls back the status, prompt and transcript on SQLITE_FULL without dispatch
   const { db } = fixture();
   const queue = new HostPromptQueue(new SqlitePromptStore(db), {
     newId: () => id(41), allowed: () => true, publish() {}, interrupted() {},
-    start: async () => { launches++; return true; },
+    start: async (_, dispatch) => { if (!dispatch()) return false; launches++; return true; },
   });
   let launches = 0;
   queue.recover();
@@ -107,13 +107,13 @@ it("holds the next launch when SQLite fills during promotion and releases it onc
   let turn = 40;
   const queue = new HostPromptQueue(store, {
     newId: () => id(++turn), allowed: () => true, publish() {}, interrupted() {},
-    start: async input => { launches.push(input.prompt); return true; },
+    start: async (input, dispatch) => { if (!dispatch()) return false; launches.push(input.prompt); return true; },
   });
   queue.send(message(1));
   queue.send(message(2));
   db.exec(`
     CREATE TABLE ballast (bytes BLOB);
-    CREATE TRIGGER need_space AFTER UPDATE ON host_prompt_states
+    CREATE TRIGGER need_space AFTER DELETE ON host_prompt_queue
     BEGIN INSERT INTO ballast VALUES(zeroblob(100000)); END;
   `);
   db.pragma("max_page_count = " + db.pragma("page_count", { simple: true }));
@@ -146,7 +146,12 @@ it.runIf(process.platform === "linux")("survives SIGKILL on both sides of every 
   const kills: { index: number; committed: number }[] = [];
   for (const line of trace.stdout.trim().split("\n")) {
     const row = JSON.parse(line);
-    if (row.snapshot) snapshots.push(row.snapshot);
+    if (row.snapshot) {
+      snapshots.push(row.snapshot);
+      const running = row.snapshot.states[1]?.state === "running";
+      expect(row.snapshot.entries.length).toBe(running ? 1 : 0);
+      expect(row.snapshot.payers.length).toBe(running ? 1 : 0);
+    }
     else kills.push(row);
   }
   expect(snapshots).toHaveLength(12);

@@ -26,7 +26,7 @@ function boot(store = new Store(), allowed = (_message: HostPrompt) => true) {
   const interrupted = vi.fn();
   const queue = new HostPromptQueue(store, {
     allowed, interrupted, publish: vi.fn(), newId: randomUUID,
-    start: async item => { starts.push(item.prompt); return true; },
+    start: async (item, dispatch) => { if (!dispatch()) return false; starts.push(item.prompt); return true; },
   });
   queue.recover();
   return { store, queue, starts, interrupted };
@@ -125,7 +125,7 @@ describe("host prompt queue", () => {
 
   it("keeps an accepted turn runnable when its live announcement fails", () => {
     const store = new Store();
-    const start = vi.fn(async () => true);
+    const start = vi.fn(async (_: unknown, dispatch: () => boolean) => dispatch());
     const queue = new HostPromptQueue(store, {
       allowed: () => true, start, newId: randomUUID, interrupted: vi.fn(),
       publish: () => { throw new Error("transport disconnected"); },
@@ -161,4 +161,19 @@ describe("host prompt queue", () => {
     expect(queue.remove(first, first.sender.operationId, first.sender, false)).toBe(false);
     expect(starts).toEqual(["first"]);
   });
+});
+
+it("loads all chats before recovering either and retries each independently after disk full", () => {
+  const { queue, store } = boot();
+  for (const chatId of ["first","second"]) for (const text of ["started","one","two"])
+    queue.send({ ...prompt(text), chatId });
+  const save = store.save.bind(store);
+  const fail = vi.spyOn(store,"save").mockImplementation(() => { throw new Error("full"); });
+  const recovered = boot(store);
+  fail.mockImplementation(save);
+  const next = { ...prompt("three"), chatId: "second" };
+  recovered.queue.send(next);
+  recovered.queue.recheck();
+  expect(recovered.starts).toEqual(["one","one"]);
+  expect(recovered.queue.view(next).waiting.map(row => row.text)).toEqual(["two","three"]);
 });

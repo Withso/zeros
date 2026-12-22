@@ -307,7 +307,7 @@ export type HostSessionStart = {
   chatId: string; turnId: string; provider: HostSessionProvider; cwd: string; nativeWorkspaceId: string; prompt: string;
   sender?: HostSender;
   choice?: HostPromptChoice;
-  controllerId?: string; authorize: () => boolean;
+  controllerId?: string; authorize: () => boolean; dispatch?: () => boolean;
 };
 
 /**
@@ -379,7 +379,7 @@ export class HostAgentSessions {
     if (controllerId && [...this.turns.values()].filter(turn => turn.controllerId === controllerId).length >= HOST_SESSION_LIMITS.controller)
       return false;
     const selected = this.runtime(provider);
-    if (!selected || !authorized(input.authorize)) return false;
+    if (!selected || !authorized(input.authorize) || input.dispatch?.() === false) return false;
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
       chatId, turnId, provider, cwd: input.cwd, controllerId,
