@@ -1212,7 +1212,10 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
-      if (!session.enrolled) this.organizations.set(hostId, null);
+      if (!session.enrolled) {
+        this.organizations.set(hostId, null);
+        this.history.unenrolled(hostId);
+      }
       this.draftStreams.set(hostId, stream);
       void session.ended.then(reading => {
         if (this.draftStreams.get(hostId) === stream && remoteHostStateBlocksExecution(reading.state))

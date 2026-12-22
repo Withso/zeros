@@ -88,6 +88,11 @@ export class SavedHistory {
     this.confirmed.set(hostId, new Set());
   }
 
+  /** It answered as a computer nobody enrolled: what an organization said before no longer counts. */
+  unenrolled(hostId: string): void {
+    this.hosts.delete(hostId);
+  }
+
   access(hostId: string, { machine, expiresInMs, changed, removed }: RemoteAccessFrame): void {
     const organization = machine?.kind === "organization";
     const openUntil = organization && expiresInMs !== null ? this.deps.now() + expiresInMs : undefined;

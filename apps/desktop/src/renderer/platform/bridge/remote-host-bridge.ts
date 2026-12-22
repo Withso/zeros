@@ -252,7 +252,7 @@ export interface RemoteWorkspaceView {
   title: string | null;
   status: string;
   repository: { repositoryId: string; name: string };
-  /** Whose it is and who may see it, on a computer with a list of people. */
+  /** Whose it is and who may see it, on a computer with a list of people. Only a list says it. */
   access?: Pick<RemoteAccessSummary, "owner" | "visibility">;
 }
 

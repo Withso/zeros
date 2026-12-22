@@ -55,6 +55,14 @@ it("extends pages the host confirmed when it says it may go on longer, and no pa
   expect(renewed).toHaveBeenCalledOnce();
 });
 
+it("forgets an organization's rules once the computer belongs to nobody", () => {
+  const { history } = fixture();
+  history.access(scope.hostId, frame("organization", { machine: { kind: "organization", offlineHistory: "prohibited" } }));
+  expect([history.prohibits(scope.hostId), history.openUntil(scope.hostId)]).toEqual([true, 1_001_000]);
+  history.unenrolled(scope.hostId);
+  expect([history.savesFor(scope.hostId), history.openUntil(scope.hostId)]).toEqual([true, undefined]);
+});
+
 it("opens and saves nothing while what had to go is still there, and removes it at the next try", async () => {
   const { history, cache, read } = fixture();
   history.access(scope.hostId, frame("personal"));

@@ -18,6 +18,7 @@ import {
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { RemoteNotices, type RemoteNotice } from "../notices";
+import { SavedHistory } from "../saved-history";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import type { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
@@ -310,13 +311,15 @@ describe("chats kept on this device", () => {
   });
 
   it("says when a computer's limit passed, also after a restart, and takes it back when the computer answers", async () => {
+    const told = vi.spyOn(SavedHistory.prototype, "access");
+    onTestFinished(() => told.mockRestore());
     const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h, emitted } = world;
     const expired = (events: RemoteHostsEvent[]) => events.filter(event => event.kind === "hosts").at(-1)?.hosts[0]?.expired;
     service.keepHistory(OWNER, true);
     await world.save();
     service.disconnect(OWNER, HOST);
     const { restarted, events } = await restart(world, uuid(34));
-    h.clock.now += 86_400_000 - 10;
+    h.clock.now += told.mock.lastCall![1].expiresInMs! - 10;
     // Near the limit both look again within milliseconds.
     for (const each of [service, restarted]) expect(await each.savedChats(OWNER)).toMatchObject({ result: { chats: [{ chatId: world.chat.chatId }] } });
     expect([expired(emitted), expired(events)]).toEqual([undefined, undefined]);
@@ -447,11 +450,13 @@ describe("the window's stream of a host's content", () => {
     expect(snapshots).toBe(2);
     expect(delivered().some(e => e.kind === "event" && e.event.kind === "message")).toBe(true);
     for (const event of emitted) view.apply(event as RemoteHostsMessage);
-    const [workspace] = await view.workspaces(HOST);
-    expect(await view.workspace(workspace!.key)).toEqual(workspace);
-    const [chat] = await view.chats(workspace!.key);
+    const [listed] = await view.workspaces(HOST);
+    const { access, ...workspace } = listed!;
+    expect(access).toEqual(shared === "enrolled" ? { owner: { accountId: uuid(34), name: "Arun" }, visibility: "private" } : undefined);
+    expect(await view.workspace(workspace.key)).toEqual(workspace);
+    const [chat] = await view.chats(workspace.key);
     const history = await view.messages(chat!.key);
-    const search = await view.searchMessages(workspace!.key, "fix");
+    const search = await view.searchMessages(workspace.key, "fix");
     expect(search.hits[0]).toMatchObject({ sender: expect.objectContaining({ accountId: shared === "enrolled" ? uuid(34) : null }) });
     expect(history.entries[0]).toMatchObject({ sender: search.hits[0]!.sender, text: "fix it" });
   });
