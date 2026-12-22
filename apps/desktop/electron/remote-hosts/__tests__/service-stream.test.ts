@@ -20,7 +20,7 @@ import { RemoteHostBridge, type RemoteHostsMessage } from "../../../src/renderer
 import { RemoteNotices, type RemoteNotice } from "../notices";
 import { SavedHistory } from "../saved-history";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
-import type { RemoteHostSession } from "../controller";
+import { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
 
 type Frame = Record<string, unknown>;
@@ -308,6 +308,30 @@ describe("chats kept on this device", () => {
     await expect.poll(async () => ((await restarted.devicePrompts(OWNER, chat, { do: "list" })).result as { prompts: { state: string }[] }).prompts[0]?.state).not.toBe("unsent");
     restarted.keepHistory(OWNER, false);
     expect(await restarted.savedChats(OWNER)).toEqual({ ok: true, result: { chats: [] } });
+  });
+
+  it("keeps a saved chat when the computer's list passes its limit while the chat is checked", async () => {
+    const told = vi.spyOn(SavedHistory.prototype, "access");
+    const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h } = world;
+    service.keepHistory(OWNER, true);
+    await world.save();
+    await disconnect(world);
+    const read = RemoteHostSession.prototype.read, asked: string[] = [];
+    // An empty list grants nothing, so main itself refuses what it asks after that.
+    const refused = vi.spyOn(RemoteHostSession.prototype, "read").mockImplementation(async function (this: RemoteHostSession, ...args: Parameters<typeof read>) {
+      if (args[0] !== "workspace.get") return read.apply(this, args);
+      if (asked.push(args[0]) === 1) h.clock.now += told.mock.lastCall![1].expiresInMs!;
+      return { ok: false, reason: "repository-not-granted" };
+    });
+    onTestFinished(() => { told.mockRestore(); refused.mockRestore(); });
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    await until(() => asked.length > 0, "the check");
+    await settle(20);
+    refused.mockRestore();
+    await disconnect(world);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    await until(() => files(world).length > 0, "the saved chat");
+    expect(await world.read()).toEqual({ ok: true, result: page });
   });
 
   it("says when a computer's limit passed, also after a restart, and takes it back when the computer answers", async () => {

@@ -583,6 +583,8 @@ export class RemoteHostsService {
       this.read(caller, hostId, "workspace.get", { kind: "workspace", hostId, workspaceId }, { promptTarget: { chatId } }),
       this.accessRevision(caller, hostId, workspaceId),
     ]);
+    // Its list can pass the limit meanwhile. Then nothing it answered says that the person lost anything.
+    if (this.expired(hostId)) return refuse("directory-expired");
     if (!answer.ok) return answer;
     if ("ok" in access) return access;
     const account = this.owner?.account, host = this.current()?.paired().find(entry => entry.hostId === hostId);
