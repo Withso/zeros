@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
+import { RemoteGithubProjectSchema, RemoteSignedIntentSchema } from "@zeros/protocol/remote-github";
 import { RemoteCheckoutPathSchema } from "@zeros/protocol/remote-operation-catalog";
 
 export const MAX_TEXT_BYTES = 96 * 1024;
@@ -59,7 +59,7 @@ export const checkoutReads = {
     path: checkoutPath, encoding: encoding.optional(), maxBytes: z.int().positive().max(MAX_TRANSFER_BYTES).optional(),
     offset: z.int().min(0).max(MAX_RESUMABLE_BYTES).optional(),
   }).refine(params => (params.maxBytes === undefined && params.offset === undefined) || params.encoding === "base64"),
-  "git.status": z.strictObject({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
+  "git.status": page.extend({ includeFirstPush: z.literal(false).optional(), includeOperation: z.literal(true).optional() }),
   "git.hasChanges": empty,
   "git.log": page,
   "git.stashList": page,
@@ -70,7 +70,7 @@ export const checkoutReads = {
 const abortable = z.enum(["merge", "cherry-pick", "revert"]);
 const conflicts = { conflicts: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() };
 
-const publishProject = z.string().max(140).regex(/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/);
+const publishProject = RemoteGithubProjectSchema;
 const publishedBranch = z.string().regex(/^zeros\/[a-f0-9-]{36}$/);
 const remoteBranch = { branch: publishedBranch, project: publishProject };
 

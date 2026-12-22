@@ -1004,6 +1004,13 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         WHEN EXISTS (SELECT 1 FROM host_controllers WHERE revoked_at IS NULL)
         BEGIN SELECT RAISE(ABORT, 'End every device''s access before this host is released'); END;
 
+      -- Device keys a directory here ever listed. Only one of these can have been
+      -- removed; any other is new, and its app must keep what it saved.
+      CREATE TABLE host_directory_devices (
+        device_key TEXT PRIMARY KEY CHECK (length(device_key) = 43),
+        listed_at  INTEGER NOT NULL
+      ) WITHOUT ROWID;
+
       -- The last name this host knew for each account it met, kept after that
       -- person leaves, so what they made, own or wrote can still be read.
       CREATE TABLE host_people (
@@ -1017,6 +1024,15 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         repository_id TEXT PRIMARY KEY REFERENCES host_repositories(repository_id),
         project_id    TEXT NOT NULL CHECK (project_id = lower(project_id)),
         placed_at     INTEGER NOT NULL
+      ) WITHOUT ROWID;
+
+      -- The GitHub repository the host's owner said this is. Never read from Git's
+      -- own settings, which anything running in a checkout can change.
+      CREATE TABLE host_repository_github (
+        repository_id TEXT PRIMARY KEY REFERENCES host_repositories(repository_id),
+        project       TEXT NOT NULL CHECK (length(project) BETWEEN 3 AND 140 AND project GLOB '[A-Za-z0-9]*/?*'
+          AND project NOT GLOB '*[^A-Za-z0-9._/-]*' AND project NOT GLOB '*/*/*'),
+        confirmed_at  INTEGER NOT NULL
       ) WITHOUT ROWID;
 
       -- Who made, owns and may see a workspace, written with the workspace's
@@ -1038,7 +1054,9 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
           OR NEW.creator_controller IS NOT OLD.creator_controller OR NEW.revision <> OLD.revision + 1
           OR NEW.owner_revision <> OLD.owner_revision + (NEW.owner_account IS NOT OLD.owner_account)
         BEGIN SELECT RAISE(ABORT, 'A workspace''s access changes one revision at a time'); END;
+      -- Releasing the host forgets whose each one was, so it can be enrolled again.
       CREATE TRIGGER remote_workspace_access_kept BEFORE DELETE ON remote_workspace_access
+        WHEN EXISTS (SELECT 1 FROM host_directory)
         BEGIN SELECT RAISE(ABORT, 'A workspace keeps its owner'); END;
       -- 'since': the workspace's revision when this person was added, so being
       -- removed and added again is never the same access.

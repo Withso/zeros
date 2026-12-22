@@ -32,6 +32,10 @@ describe('asking for GitHub access', () => {
     expect(RemoteGithubProjectSchema.safeParse(project).success).toBe(false);
   });
 
+  it.each(['withso/.github', 'octo_acme/zeros', 'withso/_private', 'withso/zeros.js'])('takes %j', project => {
+    expect(RemoteGithubProjectSchema.safeParse(project).success).toBe(true);
+  });
+
   it('names no branch, commit, workspace or path', () => {
     expect(Object.keys(RemoteGithubIntentSchema.shape).sort()).toEqual(['at', 'format', 'hostId', 'operationId', 'profileId', 'project', 'use']);
     expect(RemoteGithubRequestSchema.safeParse({ format: 1, hostId: uuid(1), profileId: uuid(2), intent: signed() }).success).toBe(true);
