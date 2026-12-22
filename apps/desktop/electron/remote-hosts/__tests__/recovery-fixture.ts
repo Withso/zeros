@@ -60,6 +60,8 @@ function seeded(at: string) {
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.invalid");
+  // Git tidies up in the background after a commit, and what it leaves would look like a change.
+  git("config", "maintenance.auto", "false");
   writeFileSync(join(at, "README.md"), "x\n");
   git("add", "README.md");
   git("commit", "-q", "-m", "seed");
