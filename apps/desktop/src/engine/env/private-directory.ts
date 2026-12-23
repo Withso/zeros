@@ -45,11 +45,11 @@ export function socketPath(...parts: string[]): string {
   return file;
 }
 
-/** Like createPrivateDirectory, for a socket that gets the name `socket` in it, and for programs that terminals find
+/** Like createPrivateDirectory, for a socket that gets the name `socket` in it, and for programs that others find
  * through PATH: many build scripts can't take a path with a space, and Zeros' data folder on macOS has one. */
-export function createRunDirectory(prefix: string, socket: string): string {
+export function createRunDirectory(prefix: string, socket?: string): string {
   const directory = create(runParent(), prefix);
-  try { socketPath(path.basename(directory), socket); } catch (error) {
+  if (socket !== undefined) try { socketPath(path.basename(directory), socket); } catch (error) {
     rmSync(directory, { recursive: true, force: true });
     throw error;
   }

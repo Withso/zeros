@@ -37,7 +37,8 @@ it("names no folder for hooks or templates, and Git works without one", async ()
   expect(await value("init.templateDir")).toBe("");
 });
 
-it("keeps the sign-in helpers in the short private folder, where Git still runs them", async () => {
+// The helpers' socket is a file, and Windows has none.
+it.skipIf(process.platform === "win32")("keeps the sign-in helpers in the short private folder, where Git still runs them", async () => {
   setGitCredentialSource({ supports: () => true, getCredential: async () => ({ username: "someone", password: "a-made-up-value" }) } as never);
   const invocation = await prepareGitCredentialInvocation({ contextId: "test", protocol: "https", host: "example.com", authority: "example.com" });
   const folder = path.dirname(invocation!.env.GIT_ASKPASS!), parent = path.join(process.env.HOME!, ".zeros-run");
@@ -67,7 +68,8 @@ it.skipIf(process.platform === "win32")("hands terminals only paths without a sp
     .toBe(path.join(added[0]!, "git"));
 });
 
-it("asks only the person's own settings for their sign-in", async () => {
+// Its made-up helpers are shell functions, and Git's path comes from a shell.
+it.skipIf(process.platform === "win32")("asks only the person's own settings for their sign-in", async () => {
   const home = process.env.HOME!, repo = path.dirname(process.env.ZEROS_DATA_DIR!), git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   // A repository around Zeros' folder, with a helper of its own.
   mkdirSync(repo, { recursive: true });
