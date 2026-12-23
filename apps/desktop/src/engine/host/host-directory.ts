@@ -171,6 +171,11 @@ export class HostDirectory implements HostAccessDirectory {
     return createHash("sha256").update(canonicalRemoteJson([workspaceId, generation, person.accountId, sharing.projectId, project?.revision ?? null, since])).digest("hex");
   }
 
+  seesNewFiles(controllerId: string, binding: RemoteWorkspaceBinding): boolean {
+    const accountId = this.person(controllerId)?.accountId;
+    return (!!accountId && this.sharing(binding)?.owner === accountId) || this.accepted(controllerId, "untracked-files");
+  }
+
   /** For a row this person may see. */
   summary(controllerId: string, binding: RemoteWorkspaceBinding): RemoteWorkspaceAccessSummary {
     const sharing = this.sharing(binding)!;
@@ -187,7 +192,7 @@ export class HostDirectory implements HostAccessDirectory {
       github: this.deps.db.prepare("SELECT project FROM host_repository_github WHERE repository_id = ?").pluck().get(binding.repositoryId) as string | undefined ?? null,
       may: {
         capabilities, share: sharing.owner === actor.accountId && sharing.projectId !== null, agents: decideLaunch("agent", facts).ok,
-        terminal: terminal.ok ? terminal.shell : "none", untrackedFiles: capabilities.includes("read") && this.accepted(controllerId, "untracked-files"),
+        terminal: terminal.ok ? terminal.shell : "none", untrackedFiles: capabilities.includes("read") && this.seesNewFiles(controllerId, binding),
       },
       sharing: {
         projectId: sharing.projectId, creator: this.named(sharing.creator.accountId), owner: this.named(sharing.owner), ownerRevision: row.owner_revision,

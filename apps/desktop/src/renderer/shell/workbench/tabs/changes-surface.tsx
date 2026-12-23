@@ -1,3 +1,4 @@
+import { emptyChangesText } from "./changes-empty-text";
 import { ChangesScopeMenu } from "./changes-scope-menu";
 import { CHANGES_OFFLINE } from "@/renderer/features/remote-hosts/remote-chat-words";
 import { useRemoteComputerOffline } from "@/renderer/features/remote-hosts/remote-computer-expired";
@@ -1060,18 +1061,7 @@ export function ChangesSurface({
                         ? offline && fileCount === 0 ? CHANGES_OFFLINE : "Choose another comparison or retry."
                         : fileCount > 0
                           ? "Select a change to review its diff"
-                          : model.scope.kind === "last-turn" ||
-                              model.scope.kind === "turns"
-                            ? "No agent changes recorded yet"
-                            : model.scope.kind === "staged"
-                              ? "No staged changes"
-                              : model.scope.kind === "unstaged"
-                                ? "No unstaged changes"
-                                : model.scope.kind === "uncommitted"
-                                  ? "No uncommitted changes"
-                                  : model.scope.kind === "all"
-                                    ? "No branch changes"
-                                    : "No changes in this selection"}
+                          : emptyChangesText(model.scope.kind, model.trackedOnly)}
                 </SharedEmptyState>
                 )}
               </div>

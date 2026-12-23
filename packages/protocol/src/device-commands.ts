@@ -37,6 +37,17 @@ export type DeviceMachineSessionRequest = z.infer<typeof DeviceMachineSessionReq
  * registration to learn the binding that receives this machine's commands. */
 export const DeviceMachineChallengeReplySchema = z.object({ challenge: b64url(32), expiresAt: z.string().datetime() }).strict();
 export type DeviceMachineChallengeReply = z.infer<typeof DeviceMachineChallengeReplySchema>;
+/** Asked by a paired machine's key alone, before any sign-in: `pass` keeps it serving commands after its sign-in ran out,
+ * `end` is its `zeros logout`. A sign-in somebody ended gets no pass. */
+export const DEVICE_MACHINE_PASS_PATH = "/v1/cloud-v2/machines/pass";
+export const DeviceMachinePassRequestSchema = z.object({ action: z.enum(["pass", "end"]), machineId: uuid, sessionId: z.string().min(1).max(512),
+  at: z.string().datetime(), signature: DeviceMachineSignatureSchema }).strict();
+export type DeviceMachinePassRequest = z.infer<typeof DeviceMachinePassRequestSchema>;
+export const DeviceMachinePassReplySchema = z.object({ pass: z.string().regex(/^zmp_[A-Za-z0-9_-]{43}$/), expiresAt: z.string().datetime(),
+  accountId: uuid, serverTime: z.string().datetime(),
+  /** The last moment this machine can ask without a new sign-in. */
+  renewableUntil: z.string().datetime() }).strict();
+export type DeviceMachinePassReply = z.infer<typeof DeviceMachinePassReplySchema>;
 /** Who decided a paired machine's command: its terminal, an approver's signed statement, or its Always allow. Display only. */
 export const DEVICE_APPROVAL_VIAS = ["terminal", "app", "always"] as const;
 /** A machine's decision on a command addressed to it, signed by its key over the request and its current binding.
@@ -70,7 +81,9 @@ export type DeviceMachineProof =
   | { action: "confirm"; userId: string; pairingId: string; sessionId: string; approverKey: string; approverNonce: string; machineNonce: string }
   /** This machine's decision on one command, under the registration and instance that received it. */
   | { action: "claim"; userId: string; machineId: string; sessionId: string; deviceId: string; registrationId: string; instanceId: string;
-      requestId: string; decision: "approve" | "deny" };
+      requestId: string; decision: "approve" | "deny" }
+  /** Without a sign-in: a pass for its own command routes, or the end of the sign-in it was paired under. */
+  | { action: "pass" | "end"; machineId: string; sessionId: string; at: string };
 
 /**
  * The exact bytes a machine key signs. Both sides rebuild them from the fields they hold, never from bytes the other
@@ -86,7 +99,8 @@ export function deviceMachineProofMessage(proof: DeviceMachineProof): Uint8Array
       proof.shell, proof.hardwareHash, proof.machineId]
     : proof.action === "claim" ? [proof.userId, proof.machineId, proof.sessionId, proof.deviceId, proof.registrationId, proof.instanceId,
       proof.requestId, proof.decision]
-    : [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce];
+    : proof.action === "confirm" ? [proof.userId, proof.pairingId, proof.sessionId, proof.approverKey, proof.approverNonce, proof.machineNonce]
+    : [proof.machineId, proof.sessionId, proof.at];
   return new TextEncoder().encode(JSON.stringify([DEVICE_MACHINE_PROOF_CONTEXT, proof.action, ...fields]));
 }
 

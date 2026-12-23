@@ -162,6 +162,8 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   }
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
+    // A stream opened with a paired machine's pass carries that machine's commands and nothing else.
+    const passed = !!user.authentication.machinePass, { notifications, ...commands } = deps;
     const opened = await openDeviceStream(deps, user, identity);
     // Keyed by the person and the device their registration was just checked for. A stream opened while the process
     // drains is taken and ends with the window; the drain counts a Mac it already ended that comes back.
@@ -176,9 +178,9 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       // fresh one; "revoked" is kept for a session that is really gone.
       const expiresAt = user.authentication.tokenExpiresAt, tokenEnd = expiresAt ? expiresAt*1000 : Number.POSITIVE_INFINITY;
       try {
-        const ended = await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
+        const ended = await runDeviceStream({ ...commands, ...(notifications && !passed ? { notifications } : {}) }, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
           abortedAs: () => drained ? "deploy_drain" : undefined, write: (event, data) => stream.writeSSE({ event, data }),
-          options: { notifyTurnKey: c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1", syncWanted: c.req.header(SYNC_WANTED_HEADER) === "1",
+          options: { notifyTurnKey: c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1", syncWanted: !passed && c.req.header(SYNC_WANTED_HEADER) === "1",
             syncHints: c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1", heldHeartbeat: c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" } });
         // A clean end names its reason, so the Mac's log says why; the Mac reopens as for any clean end.
         if ((ended === "deploy_drain" || ended === "token_end") && !stream.aborted && !c.req.raw.signal.aborted)

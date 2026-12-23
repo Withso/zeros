@@ -188,7 +188,7 @@ async function pagedStatus(host: PanelHost, params: StatusParams): Promise<Statu
       more = next.truncated;
     }
   }
-  return { ...first, files, untracked };
+  return { ...first, files, ...(first.untracked && { untracked }) };
 }
 
 export async function status(host: PanelHost, paths: string[] | undefined) {
@@ -202,6 +202,7 @@ export async function status(host: PanelHost, paths: string[] | undefined) {
   });
   return {
     indexFingerprint: current.indexFingerprint, staged: side("index"), unstaged: side("worktree"), untracked, conflictState: current.operation?.kind ?? null,
+    ...(!current.untracked && { trackedOnly: true as const }),
     conflicted: conflicted.map(({ path }) => ({ path, status: "conflicted" as const })),
   };
 }

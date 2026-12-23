@@ -1416,6 +1416,8 @@ export interface StatusResult {
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
+  /** Another computer that says nothing about new files, which this device may not see there. */
+  trackedOnly?: true;
   conflicted: FileChange[];
   conflictState: ConflictState;
   /** Null means no upstream; older engines can omit tracking data. */

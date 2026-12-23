@@ -12,6 +12,7 @@ import { DEVICE_LIVENESS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_
 import { localCommandDiagnostic } from "./diagnostics.js";
 import { commandLinkLive, syncLinkLive } from "./connection-window.js";
 import { machinePresenceSql } from "./machine-links.js";
+import { deviceSignInLive, livePass } from "./machine-sign-in.js";
 
 export const DEVICE_HEARTBEAT_MS = 25_000;
 export const DEVICE_LIVENESS_HEARTBEAT_MS = 300_000;
@@ -41,9 +42,8 @@ const MIRROR_CURRENT = `(d.updated_at>clock_timestamp()-interval '7 days'
 /** Live registrations of the person other than device $2: the cap counts these. */
 const OTHER_LIVE = `FROM local_command_devices d
   JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
-  WHERE d.user_id=$1 AND d.device_id<>$2 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
+  WHERE d.user_id=$1 AND d.device_id<>$2 AND d.revoked_at IS NULL AND ${deviceSignInLive("s", "d")}
     AND (d.cli_mirror_workspace_id IS NULL OR ${MIRROR_CURRENT})
-    AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
     AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')`;
 export const OTHER_LIVE_DEVICES = `SELECT count(*) ${OTHER_LIVE}`;
 /** The device's current stream is held by a live process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE): reachable without
@@ -76,10 +76,20 @@ const presence = (row: DeviceRow): LocalDevicePresence => {
 /** The registration reply's views, shared with a paired machine's registration (machines.ts). */
 export const localDeviceView = device, localPresenceView = presence;
 
+/** A paired machine's pass is refused here; only localMachineAuthority takes one. */
 export async function localUserAuthority(tx: Tx, user: AuthedUser, desktop = false): Promise<void> {
+  if (user.authentication?.machinePass) throw new HttpError(401, "unauthorized", "A signed-in desktop session is required");
   if (desktop && (user.authentication?.clientKind !== "desktop" || !user.authentication.sessionId))
     throw new HttpError(401, "unauthorized", "A signed-in desktop session is required");
   if (!await securityStreamAuthority(tx, user)) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
+}
+
+/** A desktop sign-in, or the pass of the machine `machineId` itself. */
+export async function localMachineAuthority(tx: Tx, user: AuthedUser, machineId: string | null): Promise<void> {
+  const pass = user.authentication?.machinePass;
+  if (!pass) return localUserAuthority(tx, user, true);
+  if (pass.machineId !== machineId || !await livePass(tx, pass.sha256))
+    throw new HttpError(401, "session_revoked", "Authentication is no longer current");
 }
 
 export async function localWorkspace(tx: Tx, workspaceId: string, userId: string, lock = false): Promise<void> {
@@ -114,7 +124,7 @@ export class CloudLocalDevices {
         AND r.target_registration_id=d.registration_id AND r.device_ack_at IS NULL) AS has_requests FROM local_command_devices d
       WHERE user_id=$1 AND device_id=$2 ${lock ? "FOR UPDATE OF d" : ""}`, [user.id, binding.deviceId])).rows[0];
     if (!row) throw notFound();
-    await localUserAuthority(tx, user, true);
+    await localMachineAuthority(tx, user, row.machine_ref);
     if (row.cli_mirror_workspace_id && row.cli_mirror_workspace_id !== syncWorkspace) throw changed();
     if (row.revoked_at || row.provider_session_id !== user.authentication.sessionId || row.registration_id !== binding.registrationId || row.instance_id !== binding.instanceId) throw changed();
     return row;
@@ -143,7 +153,8 @@ export class CloudLocalDevices {
    * binding, stream, session authority and presence checks as `snapshot`, without its locked read. A lease with more than
    * 50 seconds left is returned untouched. Null when nothing matches (the row, stream, binding, presence or authority
    * changed): the caller reads the full snapshot, which reports or ends it. */
-  renewPresence(user: AuthedUser, binding: LocalDeviceBinding, streamId: string): Promise<string | null> {
+  async renewPresence(user: AuthedUser, binding: LocalDeviceBinding, streamId: string): Promise<string | null> {
+    if (user.authentication.machinePass) return null;
     const current = `d.user_id=$1 AND d.device_id=$7 AND d.registration_id=$8 AND d.instance_id=$9 AND d.liveness_stream_id=$10
       AND d.provider_session_id=$5 AND d.revoked_at IS NULL AND d.liveness_instance_id=d.instance_id AND d.reason_instance_id=d.instance_id
       AND ${presenceSql} AND (${SECURITY_STREAM_AUTHORITY})`;

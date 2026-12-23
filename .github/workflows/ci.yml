@@ -501,6 +501,16 @@ jobs:
         if: matrix.part == 1
         run: bash scripts/ci/remote-ssh-loopback.sh
 
+      - name: Codex's own sandbox on a Linux computer (remote hosts)
+        # Runs the pinned Codex against a scripted model on loopback: no login
+        # and no paid call. Its sandbox needs unprivileged user namespaces.
+        if: matrix.part == 3
+        env:
+          ZEROS_TEST_CODEX_CLI: "1"
+        run: >-
+          bash scripts/ci/with-userns.sh node scripts/run-explicit-vitest.mjs
+          apps/desktop/src/engine/host/__tests__/host-codex-sandbox.test.ts
+
       - name: Code + Design authoring contracts
         # Keep transactional Design API, Local native authoring, lifecycle
         # and coding-agent capability contracts. Cloud API authoring is policy,
