@@ -7,7 +7,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { LocalCommandMacResult } from "@zeros/protocol/local-commands";
 
 const STREAM_BYTES = 1024 * 1024;
-const KILL_GRACE_MS = 2_000;
+const CLOSE_GRACE_MS = 500, KILL_GRACE_MS = 2_000;
 const FALLBACK_SHELLS = ["/bin/zsh", "/bin/bash", "/bin/sh"];
 
 /** The account's login shell when /etc/shells lists it, else a stock shell. */
@@ -67,7 +67,11 @@ export async function runLocalCommand(request: LocalCommandRun, options: LocalCo
       ended = reason;
       const group = (signal: NodeJS.Signals) => { try { process.kill(-child.pid!, signal); } catch { /* Already gone. */ } };
       group("SIGTERM");
-      killer = setTimeout(() => group("SIGKILL"), KILL_GRACE_MS); killer.unref();
+      killer = setTimeout(() => {
+        group("SIGKILL");
+        // A daemon the command started has left the group, and can keep the output open for good. The command itself has ended.
+        killer = setTimeout(() => { child.stdout!.destroy(); child.stderr!.destroy(); }, CLOSE_GRACE_MS);
+      }, KILL_GRACE_MS);
     };
     const timer = setTimeout(() => end("command_timed_out"), request.timeoutMs);
     const abort = () => end("cancelled");

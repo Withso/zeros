@@ -71,6 +71,16 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     await expect.poll(fades).toBe(true);
     check(`A command over ten lines fades at its lower edge until its end is reached in ${theme}`, true);
 
+    await open("view=workspace", theme);
+    const other = page.getByRole("group", { name: "Run a command in w-9 · Fix export" });
+    await expect(other.getByText("Run this command in w-9 · Fix export?")).toBeVisible();
+    for (const said of ["Project folder", "Asleep. It wakes for this."]) await expect(other.getByText(said, { exact: true })).toBeVisible();
+    await expect(other.getByRole("button")).toHaveText(["Deny", "Yes"]);
+    await shoot(other, `local-command-card-workspace-${theme}`);
+    await other.getByRole("button", { name: "Yes" }).focus(); await page.keyboard.press("Enter");
+    expect(await calls()).toEqual(["yes"]);
+    check(`A command for another workspace says that it wakes, and is allowed once only in ${theme}`, true);
+
     await open("view=macs", theme);
     const popup = page.getByRole("dialog", { name: "Cloud workspace details" });
     await expect(popup.getByText("This Mac", { exact: true })).toBeVisible();
@@ -151,6 +161,19 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     await expect(page.locator("[data-local-command-card]")).toHaveCount(0);
     await expect(page.getByText(/Waiting for approval/)).toHaveCount(0);
     check(`RunLocalCommand rows show the laptop and prompt pair, the description and command, waiting only on a held approval (its card in the chat), plain-word endings and no Ran on, never mcp__ names, a tool search row or Error, in ${theme}`, true);
+
+    // The turn's current call is on its running line: the words stay whole, the command is cut.
+    for (const [state, said] of [["held", "Waiting for approval"], ["waking", "Waking w-9"], ["mac", "Waiting for approval on Alex's MacBook Pro"], ["stopped", "Stopped"]]) {
+      await open(`view=running&state=${state}`, theme);
+      const line = page.locator("[data-running-turn]"), words = line.getByText(said, { exact: true });
+      await expect(words).toBeVisible();
+      const cut = node => node.scrollWidth > node.clientWidth;
+      expect(await line.locator("[data-tool-preview]").evaluate(cut)).toBe(true);
+      expect(await words.evaluate(node => node.getClientRects().length === 1 && node.getBoundingClientRect().right <= node.closest("[role=status], button").parentElement.getBoundingClientRect().right)).toBe(true);
+      expect(await color(words, "color")).toBe(await token("--fg2"));
+      await shoot(line, `local-command-running-${state}-${theme}`);
+    }
+    check(`A running turn's line says what its command waits for, whole beside a long command, in ${theme}`, true);
 
     // 12.z: a switch under each connected Mac, from the keyboard; This Mac's status dot, folder and menu.
     await open("view=sync&sync=off", theme);

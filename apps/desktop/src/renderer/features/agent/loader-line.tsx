@@ -6,6 +6,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { metaForEvent } from "./renderers/event-meta";
 import { FileTag } from "./renderers/file-tag";
 import { localCliPresentation } from "./renderers/local-cli-presentation";
+import { useLocalCommandMeta } from "./renderers/use-local-command-meta";
 import { TOOL_DESCRIPTION_FIT, ToolName, ToolPreview } from "./renderers/tool-label";
 import { useLocalLinks } from "./local-links/context";
 import { isTransientConnectionNotice } from "./transcript-notices";
@@ -38,13 +39,15 @@ export function useThoughtPreview(event: AgentMessage | undefined, streaming: bo
  * so the line never says "Error". A thought shows its name and, once its
  * opening line is known, that line as a static description (like its row);
  * an empty or redacted one shows the name alone. */
-export function LoaderLineLabel({ subject, source }: {
+export function LoaderLineLabel({ subject, chatId, source }: {
   subject: LoaderLineLabelSubject;
+  chatId: string | null;
   source?: LiveAgentTextSource;
 }) {
   const links = useLocalLinks();
   const streaming = subject.kind === "thinking" && subject.streaming;
   const preview = useThoughtPreview(subject.kind === "thinking" ? subject.event : undefined, streaming, streaming ? source : undefined);
+  const localCommand = useLocalCommandMeta(subject.event, chatId);
   if (subject.kind === "thinking") {
     return (
       <>
@@ -53,7 +56,7 @@ export function LoaderLineLabel({ subject, source }: {
       </>
     );
   }
-  const meta = metaForEvent(subject.event);
+  const meta = localCommand ?? metaForEvent(subject.event);
   if (subject.kind === "status") {
     const event = subject.event;
     const text = isTransientConnectionNotice(event) ? meta.label
@@ -80,6 +83,7 @@ export function LoaderLineLabel({ subject, source }: {
       ) : target ? (
         <ToolPreview mono={!!localCli}>{target}</ToolPreview>
       ) : null}
+      {localCommand?.trailing ? <span className="text-fg2 shrink-0 text-xs">{localCommand.trailing}</span> : null}
     </>
   );
 }

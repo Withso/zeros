@@ -12,6 +12,7 @@ import { APPROVALS_ELSEWHERE_FEATURE,
   DeviceApprovalsReplySchema, DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DeviceApprovalStatement, type DevicePairingConfirmRequest,
   type DevicePairingIssueRequest, type DevicePairingNonceRequest,
 } from "@zeros/protocol/device-commands";
+import { WORKSPACE_COMMAND_APPROVALS_FEATURE, type WorkspaceCommandAnswer } from "@zeros/protocol/workspace-commands";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 import type { CloudControlRoute } from "../../shared/cloud-request-census";
 
@@ -96,7 +97,8 @@ export class DeviceControl {
   /** One PUT with exactly the capabilities given. A request id is idempotent only for its exact body, so the
    * caller (LocalCommandService) owns the id and the set, and changes them together. */
   register(deviceId: string, input: { requestId: string; name: string; capabilities: readonly string[] }, machineId?: string | null) {
-    return this.send("PUT", this.device(deviceId), { route: "device_register", body: { requestId: input.requestId, name: input.name, capabilities: [...input.capabilities] }, schema: LocalCommandRegistrationReplySchema, machineId });
+    return this.send("PUT", this.device(deviceId), { route: "device_register", body: { requestId: input.requestId, name: input.name, capabilities: [...input.capabilities] }, schema: LocalCommandRegistrationReplySchema, machineId,
+      features: WORKSPACE_COMMAND_APPROVALS_FEATURE });
   }
   unregister(device: LocalCommandDevice) { return this.send<void>("DELETE", this.device(device.deviceId), { route: "device_unregister", device, timeoutMs: 5_000 }); }
   heartbeat(device: LocalCommandDevice) { return this.send("POST", `${this.device(device.deviceId)}/heartbeat`, { route: "device_heartbeat", device, body: {}, schema: LocalCommandPresenceSchema }); }
@@ -146,6 +148,11 @@ export class DeviceControl {
   deviceApprove(device: LocalCommandDevice, workspaceId: string, requestId: string, statement: DeviceApprovalStatement) {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/device-approvals/${encodeURIComponent(requestId)}`,
       { route: "device_approval", device, body: statement, schema: z.object({ requestId: z.string().uuid(), decision: z.string() }).strict() });
+  }
+  /** The person's answer to a command for another of their Cloud workspaces. */
+  workspaceCommandAnswer(device: LocalCommandDevice, workspaceId: string, requestId: string, answer: WorkspaceCommandAnswer) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/command-approvals/${encodeURIComponent(requestId)}`,
+      { route: "device_approval", device, body: answer, schema: z.object({ requestId: z.string().uuid(), decision: z.string() }).strict() });
   }
   deviceApproverRevoke(device: LocalCommandDevice, keyId: string) {
     return this.send<void>("DELETE", `/v1/cloud-v2/device-approvers/${encodeURIComponent(keyId)}`, { route: "device_approval", device });

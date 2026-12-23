@@ -58,7 +58,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
   checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
-  authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; logs?: true;
+  authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; commandWaits?: CloudV2LifecycleDeps["commandWaits"]; logs?: true;
   readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
   checkouts?: CloudV2LifecycleDeps["checkouts"]; submoduleToken?: CloudV2LifecycleDeps["submoduleToken"];
   claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"]; workerWatchdog?: true } = {}) {
@@ -151,6 +151,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     bootEnv: options.bootEnv ?? (ws => ({ CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: ws.id })),
     ...(options.runtimeForWorkspace ? { runtimeForWorkspace: options.runtimeForWorkspace } : {}),
     ...(options.previousRuntimeSha256 ? { previousRuntimeSha256: options.previousRuntimeSha256 } : {}),
+    ...(options.commandWaits ? { commandWaits: options.commandWaits } : {}),
     sandboxName: options.sandboxName ?? (ws => `zeros-alpha-${ws.id.slice(0, 8)}`),
     ...(options.checkpoints ? { checkpoints: options.checkpoints } : {}),
     ...(options.remoteHead ? { remoteHead: options.remoteHead } : {}),
@@ -995,7 +996,7 @@ describe("cloud v2 lifecycle", () => {
 
     it("starts the previous release's runtime from disk, delivers its digest, then stages the pin in the background", async () => {
       const timing = vi.fn();
-      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv, timing });
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, commandWaits: async () => false, bootEnv, timing });
       vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout: "runtime-kept\n", timedOut: false });
       await f.lifecycle.tick();
       const install = command(f, 0);
@@ -1064,6 +1065,7 @@ describe("cloud v2 lifecycle", () => {
       ["an activation owns the boot", { previousRuntimeSha256: PREVIOUS }, { executionTransitionId: "77777777-7777-4777-8777-777777777777" }],
       ["a recovery owns the boot", { previousRuntimeSha256: PREVIOUS }, { recoveryAttemptId: "88888888-8888-4888-8888-888888888888" }],
       ["its runtime only equals the channel pin", { previousRuntimeSha256: PREVIOUS, runtimeForWorkspace: async () => ({ sha256: PIN, url: async () => "https://r2.example.test/b" }) }, {}],
+      ["an approved command waits for it", { previousRuntimeSha256: PREVIOUS, commandWaits: async () => true }, {}],
       ["that runtime's hello was refused", { previousRuntimeSha256: PREVIOUS }, { errorCode: "worker_runtime_mismatch" }],
     ] as const)("never keeps an older runtime when %s", async (_name, options, extra) => {
       const f = setup([workspace("starting", { boatSandboxId: "bx_test", ...extra })], { ...options, bootEnv });

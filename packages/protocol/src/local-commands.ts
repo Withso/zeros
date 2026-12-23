@@ -35,6 +35,8 @@ export const LOCAL_COMMAND_LIMITS = {
   defaultTimeoutMs: 60_000, timeoutMs: 120_000, extendedTimeoutMs: 1_800_000,
   /** Waiting for the person's decision, on top of the command's own timeout. */
   approvalMs: 120_000,
+  /** Waking a workspace for an approved command. */
+  wakeMs: 300_000,
   /** The Mac caps each stream at 1 MiB of UTF-8. */
   streamChars: 1_048_576,
   /** Formatted output above this is saved in the VM and the tool returns its path. */
@@ -46,6 +48,8 @@ export const LOCAL_COMMAND_OUTCOMES = ["completed", "failed", "denied", "approva
 export type LocalCommandOutcome = typeof LOCAL_COMMAND_OUTCOMES[number];
 /** An erased receipt retains this closed start-failure reason in error. */
 export const LOCAL_COMMAND_FAILURE_REASONS = ["cwd_not_found", "spawn_failed"] as const;
+/** Why a command for another workspace never ran; only a worker with WORKSPACE_COMMANDS_FEATURE receives one. */
+export const WORKSPACE_COMMAND_FAILURE_REASONS = ["workspace_not_found", "workspace_ambiguous", "workspace_outdated", "workspace_not_started", "no_approver"] as const;
 
 const text = (max: number) => z.string().min(1).max(max).refine(value => !value.includes("\u0000") && value.trim().length > 0);
 export const LocalCommandInputSchema = z.object({
@@ -61,10 +65,17 @@ export const LocalCommandInputSchema = z.object({
   /** A computer the person paired with this workspace (`zeros connect`), by its name; never with `mac`. A control plane
    * accepts it only with device commands on (CLOUD_V2_DEVICE_COMMANDS), and only a worker so configured sends it. */
   device: text(LOCAL_COMMAND_LIMITS.macChars).optional(),
+  /** Another Cloud workspace of the same person, by its name ("w-9") or title (WORKSPACE_COMMANDS_FEATURE). */
+  workspace: text(LOCAL_COMMAND_LIMITS.macChars).optional(),
 }).strict().refine(value => value.timeoutMs === undefined || value.timeoutMs <= LOCAL_COMMAND_LIMITS.timeoutMs || value.extendedTimeoutReason !== undefined,
   { message: "A timeout above 120 s needs extendedTimeoutReason.", path: ["extendedTimeoutReason"] })
-  .refine(value => value.mac === undefined || value.device === undefined, { message: "Name a Mac or a device, not both.", path: ["device"] });
+  .refine(value => value.mac === undefined || value.device === undefined, { message: "Name a Mac or a device, not both.", path: ["device"] })
+  .refine(value => value.workspace === undefined || value.mac === undefined && value.device === undefined,
+    { message: "Name a workspace, a Mac or a device, not several.", path: ["workspace"] });
 export type LocalCommandInput = z.infer<typeof LocalCommandInputSchema>;
+/** How long a worker waits for a request to end: the answer, waking, the command's own limit and what settling takes. */
+export const localCommandWaitMs = (input: Pick<LocalCommandInput, "workspace" | "timeoutMs">): number => LOCAL_COMMAND_LIMITS.approvalMs
+  + (input.workspace === undefined ? 0 : LOCAL_COMMAND_LIMITS.wakeMs) + (input.timeoutMs ?? LOCAL_COMMAND_LIMITS.defaultTimeoutMs) + 30_000;
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const stream = z.string().max(LOCAL_COMMAND_LIMITS.streamChars).refine(value => bytes(value) <= LOCAL_COMMAND_LIMITS.streamChars, "Stream exceeds 1 MiB");
@@ -86,8 +97,9 @@ const resultFields = {
 };
 const mayHaveRunRule = (value: { outcome: string; mayHaveRun?: boolean }) => value.mayHaveRun === undefined || value.outcome === "interrupted";
 const mayHaveRunMessage = { message: "mayHaveRun belongs to interrupted only.", path: ["mayHaveRun"] };
-const failedRule = (value: { outcome: string; error?: string; code?: number | null }) =>
-  value.outcome !== "failed" || ((LOCAL_COMMAND_FAILURE_REASONS as readonly string[]).includes(value.error ?? "") && value.code === undefined);
+const failedFor = (reasons: readonly string[]) => (value: { outcome: string; error?: string; code?: number | null }) =>
+  value.outcome !== "failed" || (reasons.includes(value.error ?? "") && value.code === undefined);
+const failedRule = failedFor(LOCAL_COMMAND_FAILURE_REASONS);
 const failedMessage = { message: "A failed command carries a closed reason and no code.", path: ["error"] };
 
 export const LocalCommandResultSchema = z.object({
@@ -97,9 +109,12 @@ export const LocalCommandResultSchema = z.object({
   mac: z.string().max(LOCAL_COMMAND_LIMITS.macChars).optional(),
   /** Recovery hint: the latest sender's eligible Macs, by name only. */
   connectedMacs: z.array(z.object({ name: z.string().min(1).max(LOCAL_COMMAND_LIMITS.macChars), isDefault: z.boolean() }).strict()).max(20).optional(),
-}).strict().refine(failedRule, failedMessage).refine(mayHaveRunRule, mayHaveRunMessage)
+  /** `workspace_ambiguous` only: the workspaces the name fits. */
+  workspaces: z.array(z.string().min(1).max(256)).max(20).optional(),
+}).strict().refine(failedFor([...LOCAL_COMMAND_FAILURE_REASONS, ...WORKSPACE_COMMAND_FAILURE_REASONS]), failedMessage).refine(mayHaveRunRule, mayHaveRunMessage)
   .refine(value => value.connectedMacs === undefined || value.outcome === "no_target" || value.outcome === "mac_not_connected",
-    { message: "connectedMacs belongs to no_target and mac_not_connected only.", path: ["connectedMacs"] });
+    { message: "connectedMacs belongs to no_target and mac_not_connected only.", path: ["connectedMacs"] })
+  .refine(value => value.workspaces === undefined || value.error === "workspace_ambiguous", { message: "workspaces belongs to workspace_ambiguous only.", path: ["workspaces"] });
 export type LocalCommandResult = z.infer<typeof LocalCommandResultSchema>;
 
 /** What a Mac reports for its own run: no Mac name, no hints, only its outcomes. */
@@ -197,5 +212,10 @@ export const LOCAL_COMMAND_DEVICE_HEADERS = { deviceId: "X-Zeros-Device-Id", reg
 export const LocalCommandTargetsRequestSchema = z.object({ chatId: id, contextId: uuid.optional() }).strict();
 export const LocalCommandTargetSchema = z.object({ kind: z.enum(["mac", "device"]), name: deviceName,
   platform: z.enum(["darwin", "linux", "win32"]), shell: z.enum(["posix", "powershell"]), reachable: z.boolean(), isDefault: z.boolean() }).strict();
-export const LocalCommandTargetsReplySchema = z.object({ targets: z.array(LocalCommandTargetSchema).max(20) }).strict();
+/** Listed only for a worker with WORKSPACE_COMMANDS_FEATURE. A sleeping one wakes for an approved command. */
+export const WorkspaceCommandTargetSchema = z.object({ kind: z.literal("workspace"), name: z.string().min(1).max(LOCAL_COMMAND_LIMITS.macChars),
+  title: z.string().max(LOCAL_COMMAND_LIMITS.macChars).nullable(), state: z.enum(["running", "sleeping"]) }).strict();
+export const LocalCommandTargetsReplySchema = z.object({ targets: z.array(z.union([LocalCommandTargetSchema, WorkspaceCommandTargetSchema])).max(40) }).strict();
 export type LocalCommandTarget = z.infer<typeof LocalCommandTargetSchema>;
+export type WorkspaceCommandTarget = z.infer<typeof WorkspaceCommandTargetSchema>;
+export type CommandTarget = LocalCommandTarget | WorkspaceCommandTarget;

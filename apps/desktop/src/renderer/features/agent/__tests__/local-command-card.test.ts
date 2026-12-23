@@ -37,6 +37,17 @@ describe("local command approval card", () => {
     expect(/<span class="([^"]*)">d d/.exec(html)![1]).not.toContain("truncate");
   });
 
+  it("asks once for another Cloud workspace, with a cloud, and says when it wakes for this", () => {
+    const html = render({ macName: "w-9 · Fix export", target: { asleep: true }, cwd: undefined, description: "d ".repeat(200) });
+    expect(text(html)[0]).toBe("Run this command in w-9 · Fix export?");
+    expect(text(html).slice(text(html).indexOf("Directory"))).toEqual(["Directory", "Project folder", "Timeout", "60 s", "Workspace", "Asleep. It wakes for this.", "Deny", "Yes"]);
+    expect([html.includes("lucide-cloud"), html.includes("lucide-laptop"), html.includes("lucide-server")]).toEqual([true, false, false]);
+    expect(html).toContain('aria-label="Run a command in w-9 · Fix export"');
+    expect(/<span class="([^"]*)">d d/.exec(html)![1]).not.toContain("truncate");
+    const awake = text(render({ macName: "w-9", target: { asleep: false }, cwd: "/home/user/zeros/app" }));
+    expect(awake).toContain("/home/user/zeros/app"); expect(awake).not.toContain("Workspace");
+  });
+
   it("disables every choice while a decision is being sent, and formats timeouts", () => {
     const html = renderToStaticMarkup(createElement(LocalCommandApprovalCard, { request, deciding: true, onDecide: () => {} }));
     expect(html.match(/disabled=""/g)).toHaveLength(3);

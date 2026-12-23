@@ -28,12 +28,13 @@ async function freePort() {
 }
 
 export async function rehearsalWindow(input: {
-  person: { user: string; session: string; organization: string; workspace: string; title: string };
+  person: { user: string; session: string; organization: string; workspace: string; title: string; other?: string };
   device: LocalCommandDevice;
   /** Zeros, for this signed-in person. */
   zeros(path: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }): Promise<Response>;
   /** The chat's agent: its row's ending, if that has words, and what it says last. */
   agent(prompt: string): Promise<{ row?: string; said: string }>;
+  stopAgent?(): void;
   folder: string;
 }): Promise<Page> {
   const { person, device } = input, over = new AbortController();
@@ -71,6 +72,7 @@ export async function rehearsalWindow(input: {
   await page.addInitScript(value => { (globalThis as unknown as { rehearsal: unknown }).rehearsal = value; }, person);
   await page.exposeFunction("rehearsalNative", async (command: string, args: Args) => await native[command]?.(args) ?? null);
   await page.exposeFunction("rehearsalAsk", input.agent);
+  await page.exposeFunction("rehearsalStop", () => input.stopAgent?.());
   await page.route(`${ZEROS}/**`, async route => {
     const request = route.request(), open = { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization", "access-control-allow-methods": "*" };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: open });

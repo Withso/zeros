@@ -113,7 +113,9 @@ export const CloudV2PromptPullReplySchema = z.object({ prompts: z.array(CloudV2P
   /** recovery-quiesce-v1: sent only to a worker that advertised it, with no prompts. */
   recovery: CloudRecoveryHintSchema.optional(),
   /** prompt-begin-ack-v1: sent only to a worker that advertised it; that worker may begin these deliveries without an ack. */
-  beginAcks: z.literal(true).optional() }).strict();
+  beginAcks: z.literal(true).optional(),
+  /** workspace-commands-v1: a command approved for this workspace waits to start. */
+  commands: z.literal(true).optional() }).strict();
 export type CloudV2PromptPullReply = z.infer<typeof CloudV2PromptPullReplySchema>;
 export const CloudV2PromptAckSchema = z.object({ userMessageId: CloudV2PromptIdSchema, deliveryId: z.string().uuid() }).strict();
 export const CloudV2PromptBeginSchema = CloudV2PromptAckSchema.extend({ dispatchId: z.string().uuid() });
