@@ -43,9 +43,9 @@ function LinkFilesDialog({ request }: { request: LinkFilesRequest }) {
     if (!target || sending.current) return;
     sending.current = true; setBusy(true); setRefused(undefined);
     try {
-      await link(request, target);
+      const { state } = await link(request, target), linked = `Linked to ${linkedWorkspaceName(target.doc)}`;
       closeLinkFiles();
-      toast.success(`Linked to ${linkedWorkspaceName(target.doc)}`);
+      toast.success(state === "paused" ? `${linked}. The link is paused.` : linked);
     } catch (error) {
       setRefused(await refusal(error, request, target));
     } finally { sending.current = false; setBusy(false); }

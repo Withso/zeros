@@ -97,7 +97,7 @@ export async function runFileLinksSmoke({ page, harnessBase, check }) {
       await open(theme);
       const popup = await details();
       const section = popup.getByRole("region", { name: "Linked files" });
-      await expect(section.getByRole("listitem")).toHaveText(["To w-9 · Fix exportsrc/api · Up to date", "To w-12 · Pricing pagesrc/api and 3 more · 2 files changed in w-12",
+      await expect(section.getByRole("listitem")).toHaveText(["To w-9 · Fix exportsrc/api · Up to date", "To w-12 · Pricing pagesrc/api and 3 more2 files changed in w-12",
         "From w-5 · Docsdocs/guides · Stopped. You no longer have access to w-5."]);
       if (shots) await settled().then(() => popup.screenshot({ path: join(shots, `file-links-section-${theme}.png`) }));
       await section.getByRole("button", { name: "More actions for To w-9 · Fix export" }).click();

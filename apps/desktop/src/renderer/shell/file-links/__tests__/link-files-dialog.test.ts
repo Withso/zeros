@@ -21,6 +21,7 @@ beforeEach(async () => {
   catalog.docs = [workspace(7, "New API"), workspace(9, "Fix export"), workspace(5, "Docs", { ownerUserId: id(1) })];
   for (const call of [...Object.values(links), ...Object.values(toast)]) call.mockReset().mockResolvedValue(undefined);
   links.listFileLinks.mockResolvedValue([]);
+  links.createFileLink.mockResolvedValue(fileLink(1, 7, 9));
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => root.render(createElement(LinkFilesDialogHost)));
   await act(async () => openLinkFiles({ source: { workspaceId: id(7) }, path: "src/api", folder: true }));
@@ -46,13 +47,15 @@ it("links to the only other workspace once, however often it is pressed", async 
   expect(dialog()).toBeNull();
 });
 
-it.each(["active", "stopped"] as const)("adds to the link they have (%s)", async state => {
+it.each(["active", "stopped", "paused"] as const)("adds to the link they have (%s)", async state => {
   const held = fileLink(1, 7, 9, { state });
   links.listFileLinks.mockResolvedValue([fileLink(2, 9, 7), held]);
+  links.addToFileLink.mockResolvedValue({ ...held, state: state === "stopped" ? "active" : state });
   await press();
   expect(links.resumeFileLink.mock.calls).toEqual(state === "stopped" ? [[held.id]] : []);
   expect(links.addToFileLink.mock.calls).toEqual([[held.id, { folders: ["src/api"] }]]);
   expect(links.createFileLink).not.toHaveBeenCalled();
+  expect(toast.success.mock.calls).toEqual([[state === "paused" ? "Linked to w-9. The link is paused." : "Linked to w-9"]]);
 });
 
 it("says in the dialog why it was refused, and links at the next press", async () => {

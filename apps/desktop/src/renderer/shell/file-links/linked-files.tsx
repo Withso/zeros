@@ -37,10 +37,16 @@ function LinkRow({ link, outgoing, files, onShow }: { link: FileLinkStatus; outg
       <Link2 size={14} strokeWidth={1.5} className="text-fg2 shrink-0" aria-hidden="true" />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="text-fg1 truncate text-xs leading-4.5">{label}</span>
-        <span className="text-fg3 text-xs leading-4.5 break-words">
-          {linkedTitle(link)}{" · "}
-          {status.files ? <Button variant="ghost" size="inline" className="text-fg2 -mx-px px-0" onClick={onShow}>{status.text}</Button> : status.text}
-        </span>
+        {status.files ? (
+          <>
+            <span className="text-fg3 text-xs leading-4.5 break-words">{linkedTitle(link)}</span>
+            <Button variant="ghost" size="inline" className="text-fg2 -mx-px px-0" onClick={onShow}>{status.text}</Button>
+          </>
+        ) : (
+          <span className="text-fg3 text-xs leading-4.5 break-words">
+            {linkedTitle(link)}{" · "}<span className={link.state === "stopped" ? "text-fg2" : undefined}>{status.text}</span>
+          </span>
+        )}
       </div>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
