@@ -69,6 +69,8 @@ interface Chat {
   starting: Map<string, RemoteQueuedMessage>;
   /** Taken back here, so their end is no start. */
   removed: Set<string>;
+  /** Being saved by main, so in no list yet. */
+  saving: Set<string>;
   reading?: Promise<void>;
   again: boolean;
 }
@@ -92,14 +94,15 @@ export class RemoteChatQueues {
     resume(chatKey: string): Promise<unknown>;
     /** The turn the window's stream shows as running. */
     turn(chatKey: string): string | null;
-    stop(chatKey: string, turnId: string): Promise<unknown>;
+    /** `before`: what this device sent before Stop and may not have left it yet. */
+    stop(chatKey: string, turnId: string, before: readonly string[]): Promise<unknown>;
     choose(chatKey: string, change: Partial<RemoteChatChoice>): Promise<unknown>;
   }) {}
 
   subscribe(chatKey: string, listener: () => void): () => void {
     let chat = this.chats.get(chatKey);
     if (!chat) {
-      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set() };
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set(), saving: new Set() };
       this.chats.set(chatKey, chat);
       void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
@@ -126,12 +129,13 @@ export class RemoteChatQueues {
   async act(chatKey: string, action: RemotePromptAction): Promise<void> {
     const removed = action.do === "cancel" || action.do === "dismiss" ? this.chats.get(chatKey)?.removed : undefined;
     if (removed) removed.add((action as { operationId: string }).operationId);
+    const saving = action.do === "save" ? this.chats.get(chatKey)?.saving.add(action.operationId) : undefined;
     try {
       this.device(chatKey, await this.deps.prompts(chatKey, action));
     } catch (error) {
       if (removed) removed.delete((action as { operationId: string }).operationId);
       throw error;
-    }
+    } finally { saving?.delete((action as { operationId: string }).operationId); }
   }
 
   async resume(chatKey: string): Promise<boolean> {
@@ -146,7 +150,8 @@ export class RemoteChatQueues {
   async stop(chatKey: string): Promise<void> {
     const chat = this.chats.get(chatKey), turnId = chat?.turnId;
     if (!chat || !turnId) return;
-    await this.deps.stop(chatKey, turnId);
+    const unsent = (chat.device?.prompts ?? []).filter(({ state, held }) => state === "unsent" && !held).map(({ operationId }) => operationId);
+    await this.deps.stop(chatKey, turnId, [...new Set([...chat.saving, ...unsent])]);
     // Also when the host knows no such turn: it ended without an event.
     if (chat.turnId === turnId) this.show(chat, { turnId: null });
     void this.read(chatKey, chat);

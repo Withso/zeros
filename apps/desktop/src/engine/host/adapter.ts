@@ -675,7 +675,7 @@ export class HostAdapter {
   async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number, authority = true): Promise<HostResult> {
     const sent = input as { operation?: unknown; operationId?: unknown } | null, { chatId } = (params ?? {}) as { chatId?: unknown };
     const message = authority && sent?.operation === "AGENT_PROMPT" && typeof sent.operationId === "string" && typeof chatId === "string" ? sent.operationId : null;
-    if (message !== null) this.prompts?.arrives(chatId as string, message);
+    if (message !== null) this.prompts?.arrives(chatId as string, message, session.controllerId);
     try {
       const result = await this.operateOnce(session, input, params, expectedBindingGeneration, authority);
       if (!result.ok) {
@@ -2574,9 +2574,11 @@ export class HostAdapter {
       this.prompts?.announce({ workspaceId, chatId, target });
       return result;
     }
-    const { chatId, turnId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
+    const { chatId, turnId, before } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
     await this.requireChatIn(chatId, native);
     this.assertAccess(session, capability, target, workspaceId);
+    // Also when the turn ended by itself meanwhile: they were sent before Stop was pressed.
+    if (before) this.prompts?.expect(chatId, before, this.sender(session, target.repositoryId, operationId));
     const turn = this.turns.get(turnId);
     const active = this.prompts?.active({ workspaceId, chatId, target });
     if (this.prompts?.stopped(turnId)) return { cancelled: false };
