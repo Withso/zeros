@@ -1,5 +1,5 @@
 import { hkdfSync } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { MacRefusedError } from "../../../shared/mac-access";
@@ -33,9 +33,15 @@ export function openMacLedger(data: string, accountId: string, profileKey: Buffe
     const prior = raw && binding.parse(JSON.parse(raw));
     const file = hostStateDbFile(layout);
     if (prior && prior.accountId !== accountId) throw new MacRefusedError("other-account");
-    if (prior && !existsSync(file)) throw refused();
-    if (!existsSync(file)) closeSync(openSync(file, "wx", 0o600));
-    if (lstatSync(file).mode & 0o077) throw refused();
+    if (!prior) {
+      try { closeSync(openSync(file, "wx", 0o600)); }
+      catch (error) {
+        // A start that ended before it wrote its record left the ledger here.
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    const ledger = lstatSync(file, { throwIfNoEntry: false });
+    if (!ledger || (ledger.mode & 0o077)) throw refused();
     const bootId = writer.bootId;
     db = openHostStateDb(file, { bootId, ledgerId: prior ? prior.ledgerId : undefined });
     const identity = ensureHostIdentity(db);

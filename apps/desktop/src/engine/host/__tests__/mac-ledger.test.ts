@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -30,6 +30,23 @@ it.skipIf(process.platform === "win32")("binds the remote ledger to the live app
   second.close();
   lock.release();
   expect(() => open(owner, key)).toThrow();
+});
+
+it.skipIf(process.platform === "win32")("goes on with a ledger whose record was never written, and never replaces one that is gone", () => {
+  const data = realpathSync(mkdtempSync(join(tmpdir(), "mac-profile-")));
+  const key = randomBytes(32), owner = randomUUID(), lock = claimProfile(data, "service");
+  onTestFinished(() => { key.fill(0); lock.release(); rmSync(data, { recursive: true, force: true }); });
+  const first = openMacLedger(data, owner, key), { identity } = first;
+  first.close();
+  const file = join(data, "remote", "data", "host.db"), record = join(data, "remote", "runtime", "ledger.json"), written = readFileSync(record, "utf8");
+  rmSync(record);
+  const second = openMacLedger(data, owner, key);
+  expect(second.identity).toEqual(identity);
+  second.close();
+  expect(readFileSync(record, "utf8")).toBe(written);
+  rmSync(file);
+  expect(() => openMacLedger(data, owner, key)).toThrow("This Mac's remote profile is unavailable.");
+  expect(existsSync(file)).toBe(false);
 });
 
 it.skipIf(process.platform === "win32")("enrolls only for the owner, waits for the connector and stops without releasing Local", async () => {
