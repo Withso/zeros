@@ -15,7 +15,7 @@ export function watchFirstLook(page: () => Page | undefined, picture: (name: str
         const has = (words: string) => text.includes(words);
         return [has("Sign in") && !document.querySelector("[data-app-rail]") ? "sign-in" : "", shown(document.querySelector("[data-app-rail]")) ? "app" : "",
           shown(document.querySelector('main[aria-labelledby="create-workspace-title"]')) ? "CREATE PAGE" : "", has("No workspaces yet") ? "NO WORKSPACES YET" : "",
-          has("Files live 1") ? "files-live-1" : "", has("Files live 2") ? "files-live-2" : "", document.querySelector('main [aria-busy="true"], [aria-busy="true"] main') ? "busy" : ""].filter(Boolean).join("+");
+          [...document.querySelectorAll("button, a, [role=button]")].some(element => /^Open (workspace )?Files live/.test(element.getAttribute("aria-label") ?? "") && shown(element) && !element.closest("[data-app-sidebar], nav, aside")) ? "HOME CARDS" : "", has("Files live 1") ? "files-live-1" : "", has("Files live 2") ? "files-live-2" : "", document.querySelector('main [aria-busy="true"], [aria-busy="true"] main') ? "busy" : ""].filter(Boolean).join("+");
       }).catch(() => undefined);
       if (what !== undefined && what !== last) { last = what; seen.push({ at: Date.now() - from, what: what || "blank" }); if (what.includes("app") && pictures < 8) await picture(`first-${++pictures}`).catch(() => {}); }
       await pause(200);

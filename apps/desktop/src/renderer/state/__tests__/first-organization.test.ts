@@ -52,13 +52,13 @@ const doc = (organizationId: string, updatedAt: string, more: object = {}): Clou
   baseBranch: "main", state: "stopped", errorCode: null, createdAt: "2026-10-01T00:00:00Z", updatedAt: `2026-${updatedAt}T00:00:00Z`, version: 2,
   capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: [] }, ...more } }).workspace);
 
-/** What Home would show at this moment: the quiet placeholder, or a page with the organization's name in the switcher. */
+/** What the big area shows at this moment: the quiet placeholder, Home, or the page for a new workspace; and whose name the switcher has. */
 const home = () => {
   let pending = false;
   renderToStaticMarkup(createElement(() => { pending = useCloudListPending(); return null; }));
   if (pending) return "waits";
   const switcher = renderToStaticMarkup(createElement(OrganizationSwitcher));
-  return Object.values(names).filter(name => switcher.includes(name)).join("+");
+  return (useWorkspaceStore.getState().activePage === "dashboard" ? "Home, " : "New, ") + Object.values(names).filter(name => switcher.includes(name)).join("+");
 };
 let first: (snapshot: CloudWorkspaceCatalogSnapshot) => void, all: (snapshot: CloudWorkspaceCatalogSnapshot) => void, fail: (error: Error) => void;
 let seen: string[], stops: (() => void)[];
@@ -78,32 +78,32 @@ beforeEach(() => {
   io.list.mockReset().mockImplementation((_id, publish) => new Promise((resolve, reject) => { first = publish; all = resolve; fail = reject; }));
   seen = [];
   // As React does it: whoever listens looks again at once, before and after the choice itself.
-  stops = [subscribeOrganizationSnapshots(note), subscribeCloudWorkspacesListed(note), subscribeActiveTeam(note), watchFirstOrganization(),
+  stops = [subscribeOrganizationSnapshots(note), subscribeCloudWorkspacesListed(note), subscribeActiveTeam(note), useWorkspaceStore.subscribe(note), watchFirstOrganization(),
     subscribeOrganizationSnapshots(note), subscribeCloudWorkspacesListed(note)];
 });
 afterEach(() => { for (const stop of stops) stop(); });
 
 describe("an account's first sign-in on this computer", () => {
-  it("opens the organization that has the person's workspaces, and names it as soon as a page opens", async () => {
+  it("opens Home in the organization that has the person's workspaces, and names it as soon as a page opens", async () => {
     const read = signIn();
     const rest = answer(doc(acme, "11-01"), doc(acme, "11-02"));
     expect(home()).toBe("waits");
     rest();
     await read;
-    expect(seen).toEqual(["waits", "Acme"]);
+    expect(seen).toEqual(["waits", "Home, Acme"]);
   });
 
   it("takes the one with their own work that changed last, not archived and not somebody else's", async () => {
     const read = signIn();
     answer(doc(acme, "11-01"), doc(beta, "11-03"), doc(acme, "11-08", { archivedAt: "2026-11-08T00:00:00Z" }), doc(acme, "11-09", { creatorUserId: other }), doc(acme, "11-07", { state: "deleted" }))();
     await read;
-    expect(seen).toEqual(["waits", "Beta"]);
+    expect(seen).toEqual(["waits", "Home, Beta"]);
   });
 
-  it("stays in Personal for a workspace there, without waiting for the others", () => {
+  it("opens Home in Personal for a workspace there, without waiting for the others", () => {
     void signIn();
     answer(doc(personal, "10-01"), doc(acme, "11-01"));
-    expect(seen).toEqual(["waits", "Personal"]);
+    expect(seen).toEqual(["waits", "Home, Personal"]);
   });
 
   it("stays in Personal with a project on this computer", async () => {
@@ -111,14 +111,14 @@ describe("an account's first sign-in on this computer", () => {
     const read = signIn();
     answer(doc(acme, "11-01"))();
     await read;
-    expect(seen.at(-1)).toBe("Personal");
+    expect(seen.at(-1)).toBe("New, Personal");
   });
 
-  it("opens Home in Personal when nobody has anything", async () => {
+  it("opens the page for a new workspace in Personal when nobody has anything", async () => {
     const read = signIn();
     answer()();
     await read;
-    expect(seen).toEqual(["waits", "Personal"]);
+    expect(seen).toEqual(["waits", "New, Personal"]);
   });
 
   it("keeps a choice from before", async () => {
@@ -130,7 +130,7 @@ describe("an account's first sign-in on this computer", () => {
     first({ workspaces: [], catalogVersion: null, complete: true, organizationIds: [beta] });
     all({ workspaces: [doc(acme, "11-01")], catalogVersion: null, complete: true, organizationIds: [personal, acme, beta] });
     await read;
-    expect(seen.at(-1)).toBe("Beta");
+    expect(seen.at(-1)).toBe("New, Beta");
   });
 
   it("keeps Personal for an account that signed out and in again", async () => {
@@ -139,7 +139,7 @@ describe("an account's first sign-in on this computer", () => {
     const read = signIn();
     answer(doc(acme, "11-01"))();
     await read;
-    expect(home()).toBe("Personal");
+    expect(home()).toBe("New, Personal");
   });
 
   it("moves nothing for a choice that an older Zeros stored", async () => {
@@ -147,7 +147,7 @@ describe("an account's first sign-in on this computer", () => {
     const read = signIn();
     answer(doc(acme, "11-01"))();
     await read;
-    expect(seen).not.toContain("Acme");
+    expect(seen.join()).not.toContain("Acme");
   });
 
   it.each<[string, () => void, string]>([
@@ -161,8 +161,8 @@ describe("an account's first sign-in on this computer", () => {
     act();
     rest();
     await read;
-    expect(home()).toBe(name);
-    expect(seen).not.toContain("Acme");
+    expect(home()).toBe("New, " + name);
+    expect(seen.join()).not.toContain("Acme");
   });
 
   it("ends the wait in Personal when a list can't be read", async () => {
@@ -172,11 +172,11 @@ describe("an account's first sign-in on this computer", () => {
     await expect(read).rejects.toThrow("offline");
     expect(home()).toBe("waits");
     setCloudWorkspaceListsFailed(true);
-    expect(seen).toEqual(["waits", "Personal"]);
+    expect(seen).toEqual(["waits", "New, Personal"]);
     // A later read doesn't move it either.
     const again = refreshCloudWorkspaceCatalog();
     answer(doc(acme, "11-01"))();
     await again;
-    expect(home()).toBe("Personal");
+    expect(home()).toBe("New, Personal");
   });
 });
