@@ -54,7 +54,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   const workspaceId = workspace.id;
   await store.transition(workspaceId, ["creating"], "stopped");
   /** One control-plane process's routes; another call is another process on the same database. */
-  const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease, drain: DeployDrain | null | undefined = options.drain) => {
+  const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease, drain: DeployDrain | null | undefined = options.drain, promptOutbox = true) => {
     const app = new Hono();
     app.use("*", async (c, next) => {
       // Signed in before these routes, as with a paired machine's pass.
@@ -67,7 +67,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
       if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
       throw error;
     });
-    app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
+    app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
         ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
       deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines } } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));

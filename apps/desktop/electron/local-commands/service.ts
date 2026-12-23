@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
-  LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_LIMITS, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE,
+  LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_LIMITS, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE, DEVICE_MAY_HAVE_RUN_FEATURE, DEVICE_SYNC_HINTS_FEATURE,
   type LocalCommandApprovalStatement, type LocalCommandDevice, type LocalCommandMacResult, type LocalCommandNotice, type LocalCommandPendingNotice,
   type LocalCommandPresence,
 } from "@zeros/protocol/local-commands";
@@ -28,6 +28,8 @@ export interface LocalCommandServiceDeps {
   /** 12.z: a stream opened (ready) or the control plane forwarded a change (presence, or sync with
    * device-sync-hints-v1): what to sync may have changed. */
   syncHint?(): void;
+  /** The commands of paired computers waiting for this app changed; `opened`, a stream opened, so an earlier change may have been missed. */
+  machineApprovals?(opened: boolean): void;
   sleep?(ms: number): Promise<void>;
   /** One `[local-commands]` line per state change: closed codes and id prefixes only. */
   log?(line: string): void;
@@ -35,7 +37,7 @@ export interface LocalCommandServiceDeps {
    * read on it. Absent: this computer's clock, as the Mac app has always used. */
   now?(): number;
   /** A paired machine's executor: a request recovered after a restart reports `mayHaveRun` (its journal said running)
-   * with its interruption. A Mac never sends it. */
+   * with its interruption at once. A Mac waits for its stream to say whether the server takes it. */
   reportsMayHaveRun?: boolean;
   /** A paired machine's executor: each request it first sees gets 32 fresh random bytes, journaled with it and sent with
    * `received`, which an approver's statement must name. A Mac never makes one. */
@@ -45,6 +47,8 @@ export interface LocalCommandServiceDeps {
    * notice; `challenge` the journaled one. Null leaves the prompt up. A Mac has none (its Always allow is `settings`). */
   decides?(held: LocalCommandPendingNotice, approval: LocalCommandApprovalStatement | undefined, challenge: string | undefined):
     Promise<{ decision: "approve" | "deny"; via: LocalCommandDecidedVia } | null>;
+  /** With `challenges`: this device's Always allow covers the request, so nobody is asked unless `decides` finds it ended. */
+  runsItself?(held: LocalCommandPendingNotice): boolean;
 }
 /** Who decided a paired machine's command, as its claim reports (display only). */
 export type LocalCommandDecidedVia = "terminal" | "app" | "always";
@@ -86,6 +90,8 @@ export class LocalCommandService {
   private socketLiveness = false;
   /** device-sync-hints-v1: the latest ready announced it and no stream has ended uncleanly since. */
   private syncPushes = false;
+  /** Registered, and what an earlier run left behind isn't reported yet. */
+  private recovers = false;
   private loop?: Promise<void>;
 
   constructor(private readonly deps: LocalCommandServiceDeps) {}
@@ -218,7 +224,7 @@ export class LocalCommandService {
         }
         await backoff(); continue;
       }
-      await this.recover();
+      if (this.deps.reportsMayHaveRun) await this.recover(true); else this.recovers = true;
       // Stream until it ends; reconnect without registering again.
       let cleanReopen = false;
       for (;;) {
@@ -299,10 +305,15 @@ export class LocalCommandService {
     if (event.event === "ready") this.log(`ready heartbeat_interval_ms=${event.data.heartbeatIntervalMs} features=${(event.data as { features?: readonly string[] }).features?.join(",") || "none"}`);
     // Each stream's ready says it again: the next (the route's, an older server's) may not offer it.
     if (event.event === "ready") this.socketLiveness = event.socketLiveness === true;
+    if (event.event === "ready" && this.recovers) {
+      this.recovers = false;
+      void this.recover(event.mayHaveRun === true || (event.data.features ?? []).includes(DEVICE_MAY_HAVE_RUN_FEATURE));
+    }
     if (event.event === "ready" && event.data.heartbeatIntervalMs !== this.heartbeatMs) {
       this.heartbeatMs = event.data.heartbeatIntervalMs;
       if (this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = undefined; }
     }
+    if (event.event === "ready") this.deps.machineApprovals?.(true);
     if (event.event === "ready" || event.event === "presence") {
       const was = this.presence.presenceRequired;
       this.setPresence(event.event === "ready" ? event.data.presence : event.data);
@@ -319,6 +330,7 @@ export class LocalCommandService {
       if (event.event === "ready" ? !reopened : this.presence.presenceRequired !== was) this.deps.syncHint?.();
     }
     else if (event.event === "sync") this.deps.syncHint?.();
+    else if (event.event === "approvals") this.deps.machineApprovals?.(false);
     else if (event.event === "heartbeat") this.setPresence(event.data.presence);
     // notify-user-v1 shares this channel; it never touches the journal or approvals.
     else if (event.event === "notify") this.deps.notifyUser?.(event.data);
@@ -355,8 +367,10 @@ export class LocalCommandService {
       if (!await journal.begin(notice.requestId, this.deps.challenges ? randomBytes(32).toString("base64url") : undefined)) return;
     } else if (known !== "prompted") return;
     const challenge = journal.challenge(notice.requestId);
-    await (challenge === undefined ? this.deps.control.received(device, notice.requestId) : this.deps.control.received(device, notice.requestId, challenge))
-      .catch(() => {});
+    // The challenge is what puts a request before the person in their apps: one that runs by itself goes without it.
+    const asks = challenge !== undefined && (!!notice.approval || !this.deps.runsItself?.(notice));
+    const ask = () => this.deps.control.received(device, notice.requestId, challenge!).catch(() => {});
+    await (asks ? ask() : this.deps.control.received(device, notice.requestId).catch(() => {}));
     this.log(`request received id=${idPrefix(notice.requestId)} default_target=${notice.isDefaultTarget ? "yes" : "no"}`);
     // Past its deadline: never offered or run; the server's terminal notice settles the journal.
     if (this.expired(notice)) return;
@@ -369,6 +383,7 @@ export class LocalCommandService {
       this.log(`request decided id=${idPrefix(notice.requestId)} decision=${outside.decision} via=${outside.via}`);
       await this.execute(notice, outside.decision, outside.via); return;
     }
+    if (challenge !== undefined && !asks) await ask();
     const view = this.view(notice);
     const timer = setTimeout(() => this.withdraw(notice.requestId), Math.max(0, Date.parse(notice.approvalDeadline) - this.now()));
     timer.unref?.();
@@ -411,10 +426,10 @@ export class LocalCommandService {
     }
     // Registered before the claim: a Stop that lands while the claim or the
     // journal write is in flight must still reach this command.
-    const controller = new AbortController();
-    this.lifetime?.signal.addEventListener("abort", () => controller.abort(), { once: true });
+    const controller = new AbortController(), serving = this.lifetime?.signal;
+    serving?.addEventListener("abort", () => controller.abort(), { once: true });
     this.running.set(notice.requestId, controller);
-    let result: LocalCommandMacResult, started = Date.now();
+    let result: LocalCommandMacResult, started = Date.now(), began = false;
     try {
       await journal.mark(notice.requestId, "approved");
       let claimed: LocalCommandNotice;
@@ -428,9 +443,11 @@ export class LocalCommandService {
         : notice.input.timeoutMs ?? LOCAL_COMMAND_LIMITS.defaultTimeoutMs;
       // Stopped before it began: the process is never started.
       if (controller.signal.aborted) result = { outcome: "cancelled" };
-      else try { result = await this.deps.run({ command: notice.input.command, ...(notice.input.cwd ? { cwd: notice.input.cwd } : {}), timeoutMs: runFor }, controller.signal); }
+      else try { began = true; result = await this.deps.run({ command: notice.input.command, ...(notice.input.cwd ? { cwd: notice.input.cwd } : {}), timeoutMs: runFor }, controller.signal); }
       catch { result = { outcome: "failed", error: "spawn_failed" }; }
     } finally { this.running.delete(notice.requestId); }
+    // Nobody cancelled it: this computer stopped serving.
+    if (this.deps.reportsMayHaveRun && serving?.aborted && result.outcome === "cancelled") result = { ...result, outcome: "interrupted", mayHaveRun: began };
     this.log(`request ran id=${idPrefix(notice.requestId)} outcome=${result.outcome}${typeof result.code === "number" ? ` exit=${result.code}` : ""}${result.error ? ` error=${result.error}` : ""} duration_ms=${Date.now() - started}`);
     await this.report(device, notice.requestId, result);
     await journal.finish(notice.requestId, result.outcome);
@@ -441,6 +458,11 @@ export class LocalCommandService {
     for (let attempt = 0; attempt < 5; attempt++) {
       try { await this.deps.control.result(device, requestId, result); return; }
       catch (error) {
+        // Another replica of the server may still be the older one.
+        if (error instanceof DeviceControlError && error.status === 400 && result.mayHaveRun !== undefined) {
+          const { mayHaveRun: _mayHaveRun, ...known } = result;
+          result = known; continue;
+        }
         if (error instanceof DeviceControlError && error.status >= 400 && error.status < 500 && error.status !== 429) return;
         await this.sleep(Math.min(10_000, 500 * 2 ** attempt));
       }
@@ -456,12 +478,13 @@ export class LocalCommandService {
   }
 
   /** After a restart: anything approved or started before it reports interrupted and never runs. */
-  private async recover(): Promise<void> {
+  private async recover(saysMayHaveRun: boolean): Promise<void> {
     const device = this.device, journal = this.journal;
     if (!device || !journal) return;
-    for (const { requestId, state } of journal.recover()) {
-      await this.report(device, requestId, { outcome: "interrupted", ...(this.deps.reportsMayHaveRun ? { mayHaveRun: state === "running" } : {}) });
-      await journal.finish(requestId, "interrupted");
-    }
+    const left = journal.recover();
+    // Together: a waiting agent hears of the restart either way, and only for a moment waits for this word.
+    await Promise.all(left.map(({ requestId, state }) =>
+      this.report(device, requestId, { outcome: "interrupted", ...(saysMayHaveRun ? { mayHaveRun: state === "running" } : {}) })));
+    for (const { requestId } of left) await journal.finish(requestId, "interrupted");
   }
 }

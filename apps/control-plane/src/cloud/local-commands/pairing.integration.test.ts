@@ -108,7 +108,7 @@ database("pairing a device from a Cloud chat", () => {
     const redeemed = await redeem(body);
     expect(redeemed.status).toBe(200);
     const reply = await redeemed.json();
-    expect(reply).toMatchObject({ pairingId: pairing.pairingId, state: "redeemed", workspace: { id: f.workspaceId, name: "Fixture" }, chatId: "chat",
+    expect(reply).toMatchObject({ pairingId: pairing.pairingId, state: "redeemed", workspace: { id: f.workspaceId, name: "w-1" }, chatId: "chat",
       approverKey: approver.publicKey, deviceConfirmed: false, appSignature: null, machineId: null });
     // The same request replays; any other redeem finds it used, and another person still finds nothing.
     expect(await (await redeem(body)).json()).toEqual(reply);
@@ -117,6 +117,13 @@ database("pairing a device from a Cloud chat", () => {
     expect((await f.call("/v1/cloud-v2/device-pairings/redeem", "POST", redeemBody(pairing.code, f.other), { "x-test-actor": f.other.id, "x-real-ip": "198.51.100.252" })).status).toBe(404);
     // Only the login that redeemed it reads it as the device.
     expect(await deviceView(pairing.pairingId, f.owner)).toEqual(code("not_found"));
+  });
+
+  it("names the workspace as the app does: its number, and its title once it has one", async () => {
+    const pairing = await issued(); await redeem(redeemBody(pairing.code));
+    expect((await deviceView(pairing.pairingId)).workspace.name).toBe("w-1");
+    await pool.query("UPDATE cloud_v2_workspaces SET title='Fix export' WHERE id=$1", [f.workspaceId]);
+    expect((await deviceView(pairing.pairingId)).workspace.name).toBe("w-1 · Fix export");
   });
 
   it("stops a code 10 minutes after it was issued", async () => {
@@ -311,6 +318,27 @@ database("pairing a device from a Cloud chat", () => {
     // Twelve hours after its last use it is no target any more, and isn't listed.
     await pool.query("UPDATE cloud_v2_machine_links SET disconnected_at=NULL,connected_at=now()-interval '13 hours',last_used_at=now()-interval '13 hours' WHERE workspace_id=$1", [f.workspaceId]);
     expect(await list()).toEqual([200, { machines: [] }]);
+  });
+
+  it("offers no pairing without message delivery, and still ends the ones there are", async () => {
+    const pairing = await issued(), pending = await issued("second chat");
+    await redeem(redeemBody(pairing.code)); await exchange(pairing.pairingId);
+    await deviceConfirm(pairing.pairingId); await appConfirm(pairing.pairingId);
+    const { machineId } = await appView(pairing.pairingId), path = `/v1/cloud-v2/workspaces/${f.workspaceId}/machines`;
+    const without = f.routes(undefined, undefined, false);
+    f.call = (url, method = "GET", body?: unknown, headers: Record<string, string> = {}) => without.request(url, {
+      method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const own = as(f.owner);
+    expect((await issue()).status).toBe(404);
+    expect((await f.call(path, "GET", undefined, own)).status).toBe(404);
+    expect((await f.call(`${path}/${machineId}/connect`, "POST", {}, own)).status).toBe(404);
+
+    expect((await f.call(`${pairings()}/${pending.pairingId}`, "DELETE", undefined, own)).status).toBe(204);
+    expect((await f.call(`${path}/${machineId}`, "DELETE", undefined, own)).status).toBe(204);
+    expect(await links()).toEqual([{ machine_id: machineId, disconnected_at: expect.any(Date) }]);
+    expect(await (await f.call("/v1/cloud-v2/machines", "GET", undefined, own)).json()).toEqual({ machines: [expect.objectContaining({ machineId })] });
+    expect((await f.call(`/v1/cloud-v2/machines/${machineId}`, "DELETE", undefined, own)).status).toBe(204);
+    expect(await (await f.call("/v1/cloud-v2/machines", "GET", undefined, own)).json()).toEqual({ machines: [] });
   });
 
   it("tells the device whose account and organization it is about to join, and nobody else", async () => {

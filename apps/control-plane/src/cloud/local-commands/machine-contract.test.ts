@@ -8,7 +8,7 @@ import { DEVICE_APPROVER_PROOF_CONTEXT, DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAI
 import { DEVICE_COMMANDS_FEATURE, DEVICE_MACHINE_LIMITS, DEVICE_MACHINE_PLATFORMS, DEVICE_MACHINE_PROOF_CONTEXT, DEVICE_MACHINE_SHELLS,
   DeviceMachineChallengeReplySchema, DeviceMachineClaimRequestSchema, DeviceMachineKeySchema, DeviceMachineNameSchema,
   DEVICE_MACHINE_PASS_PATH, DeviceMachinePassReplySchema, DeviceMachinePassRequestSchema, DeviceMachineRegistrationRequestSchema,
-  DeviceMachineSessionRequestSchema, DeviceMachineSignatureSchema, MACHINE_PRESENCE_FEATURE, deviceMachineProofMessage,
+  DeviceMachineSessionRequestSchema, DeviceMachineSignatureSchema, MACHINE_ALWAYS_ALLOW_FEATURE, MACHINE_CONNECT_FEATURE, MACHINE_PRESENCE_FEATURE, deviceMachineProofMessage,
   type DeviceMachineProof } from "./machine-contract.js";
 import { DEVICE_APPROVAL_CONTEXT, DEVICE_APPROVAL_DECISIONS, DEVICE_APPROVAL_INPUT_CONTEXT, DEVICE_APPROVAL_LIMITS, DEVICE_APPROVAL_VIAS,
   DeviceApprovalStatementSchema, DeviceCommandReceivedRequestSchema, deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage,
@@ -37,6 +37,8 @@ it("matches the feature, proof context, platforms, shells and limits", () => {
   expect(DEVICE_MACHINE_SHELLS).toEqual(protocol.DEVICE_MACHINE_SHELLS);
   expect(DEVICE_MACHINE_LIMITS).toEqual(protocol.DEVICE_MACHINE_LIMITS);
   expect(MACHINE_PRESENCE_FEATURE).toBe(protocol.MACHINE_PRESENCE_FEATURE);
+  expect(MACHINE_CONNECT_FEATURE).toBe(protocol.MACHINE_CONNECT_FEATURE);
+  expect(MACHINE_ALWAYS_ALLOW_FEATURE).toBe(protocol.MACHINE_ALWAYS_ALLOW_FEATURE);
 });
 
 it("accepts and refuses the same keys, signatures, names and requests", () => {

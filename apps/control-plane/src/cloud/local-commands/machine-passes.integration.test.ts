@@ -137,6 +137,7 @@ database("a paired machine's pass", () => {
     const opened = await stream(bearer(pass), device);
     expect(await opened.event("ready")).toMatchObject({ presence: { presenceRequired: true } });
     expect((await send(`/v1/cloud-v2/machines/${m.machineId}/approver-revocations`, "GET", undefined, bearer(pass))).status).toBe(200);
+    expect((await send(`/v1/cloud-v2/machines/${m.machineId}/always-allow`, "PUT", { on: true }, bearer(pass))).status).toBe(200);
     expect(await (await worker("/targets", { chatId: "chat" })).json()).toMatchObject({ targets: [expect.objectContaining({ kind: "device", name: "Build box", reachable: true })] });
     const call = command(), path = `/v1/cloud-v2/devices/${device.deviceId}/requests/${call.requestId}`;
     expect(await (await worker("", call)).json()).toMatchObject({ state: "pending", mac: "Build box" });
@@ -157,6 +158,8 @@ database("a paired machine's pass", () => {
     await send(`/v1/cloud-v2/devices/${theirs.deviceId}/heartbeat`, "POST", {}, bound(signedIn(), theirs));
     await worker("", call);
     for (const [method, path] of [["GET", "/v1/me"], ["GET", "/v1/cloud-v2/machines"], ["DELETE", `/v1/cloud-v2/machines/${m.machineId}`],
+      ["POST", `/v1/cloud-v2/workspaces/${f.workspaceId}/machines/${m.machineId}/connect`], ["POST", `/v1/cloud-v2/machines/${m.machineId}/ask-each-time`],
+      ["PUT", `/v1/cloud-v2/machines/${second.machineId}/always-allow`],
       ["POST", `/v1/cloud-v2/machines/${m.machineId}/session`], ["POST", `/v1/cloud-v2/machines/${second.machineId}/challenge`],
       ["PUT", `/v1/cloud-v2/machines/${second.machineId}/registration`], ["GET", `/v1/cloud-v2/machines/${second.machineId}/approver-revocations`],
       ["DELETE", `/v1/cloud-v2/device-approvers/${"a".repeat(64)}`], ["GET", "/v1/cloud-v2/device-approvals"],
