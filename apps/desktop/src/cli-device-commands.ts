@@ -13,7 +13,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { DEVICE_MACHINE_LIMITS, DeviceApproverRevocationsReplySchema, DeviceMachineChallengeReplySchema, deviceMachineProofMessage } from "@zeros/protocol/device-commands";
+import { DEVICE_MACHINE_LIMITS, DeviceApproverRevocationsReplySchema, DeviceMachineAlwaysAllowReplySchema, DeviceMachineChallengeReplySchema, DeviceMachinesReplySchema, deviceMachineProofMessage } from "@zeros/protocol/device-commands";
 import {
   LocalCommandDeviceSchema, LocalCommandNoticeSchema, LocalCommandPresenceSchema, LocalCommandResultReplySchema,
   type LocalCommandDevice, type LocalCommandMacResult,
@@ -23,15 +23,16 @@ import { LocalCommandJournal } from "../electron/local-commands/journal";
 import { runLocalCommand } from "../electron/local-commands/runner";
 import { runWindowsCommand } from "../electron/local-commands/windows-runner";
 import { LocalCommandService, type LocalCommandApprovalView, type LocalCommandServiceDeps } from "../electron/local-commands/service";
+import { MACHINE_SYSTEMS, shownText } from "../shared/machine-text";
 import { CliLoginEnded, CliRequestRefused, type VerifiedCliAccount } from "./cli-account";
-import { alwaysAllowCovers, alwaysAllowFile, verifiedApproval, withoutRevoked, type AlwaysAllowFile } from "./cli-device-approvals";
+import { alwaysAllowAlso, alwaysAllowCovers, alwaysAllowed, alwaysAllowFile, verifiedApproval, withoutRevoked, type AlwaysAllowFile } from "./cli-device-approvals";
 import type { MachineRecord, MachineSigner } from "./cli-machine-store";
 import { assertWindowsStorage } from "./engine/host/windows-profile";
 
 export const machineRuntime = {
-  darwin: { shell: "posix", label: "macOS (POSIX shell)" },
-  linux: { shell: "posix", label: "Linux (POSIX shell)" },
-  win32: { shell: "powershell", label: "Windows (PowerShell)" },
+  darwin: { shell: "posix", label: MACHINE_SYSTEMS.darwin },
+  linux: { shell: "posix", label: MACHINE_SYSTEMS.linux },
+  win32: { shell: "powershell", label: MACHINE_SYSTEMS.win32 },
 } as const;
 
 type MachinePlatform = keyof typeof machineRuntime;
@@ -50,19 +51,6 @@ export function cliCommandEnvironment(source: NodeJS.ProcessEnv = process.env): 
   for (const [name, value] of Object.entries(source))
     if (value !== undefined && (POSIX_NAMES.has(name) || /^LC_[A-Z_]+$/.test(name))) env[name] = value;
   return env;
-}
-
-/** Bidirectional controls, which could reorder the line a text is shown in. */
-const BIDI = new Set([0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]);
-/** Server-supplied text exactly as it is, with C0 and C1 controls (so every ANSI and OSC sequence), DEL, line and
- * paragraph separators and bidirectional controls made visible as \uXXXX, so nothing can repaint or reorder what this
- * terminal shows. */
-export function shownText(text: string): string {
-  return [...text].map(character => {
-    const code = character.charCodeAt(0);
-    return code < 32 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 || BIDI.has(code)
-      ? `\\u${code.toString(16).padStart(4, "0")}` : character;
-  }).join("");
 }
 
 /** The terminal a person approves at: raw keys in, text out. */
@@ -87,8 +75,10 @@ export class TerminalApprovals {
   private readonly answered = new Set<string>();
   private readonly stop: () => void;
 
-  constructor(private readonly deps: { terminal: ApprovalTerminal; decide(requestId: string, decision: "yes" | "deny" | "always"): void;
-    now(): number; clock?: () => number; who: string; machine: string; canAlways?(workspaceId: string): boolean; interrupt(): void }) {
+  constructor(private readonly deps: { terminal: ApprovalTerminal; decide(requestId: string, decision: "yes" | "deny"): void;
+    now(): number; clock?: () => number; who: string; machine: string;
+    /** Keeps Always allow for this workspace; false when this computer can't. */
+    always(workspaceId: string): boolean; interrupt(): void }) {
     this.stop = deps.terminal.keys(chunk => this.key(chunk));
   }
   close(): void { this.stop(); }
@@ -135,8 +125,7 @@ export class TerminalApprovals {
     if (view.description) write(`  what: ${shownText(view.description)}`);
     if (view.reason) write(`  why here: ${shownText(view.reason)}`);
     write(`It runs on ${shownText(this.deps.machine)} as ${shownText(this.deps.who)}, with this account's files and network.`);
-    const always = this.deps.canAlways?.(view.workspaceId) ? " Type a for Always allow." : "";
-    this.deps.terminal.write(`Run it? Type y or yes and press Enter.${always} Anything else declines. Expires in ${seconds(Date.parse(view.approvalDeadline) - this.deps.now())}: `);
+    this.deps.terminal.write(`Run it? Type y or yes and press Enter. Type a for Always allow. Anything else declines. Expires in ${seconds(Date.parse(view.approvalDeadline) - this.deps.now())}: `);
     this.current = { view, shownAt: (this.deps.clock ?? Date.now)(), typed: "", stage: "answer" };
   }
 
@@ -161,12 +150,12 @@ export class TerminalApprovals {
 
   private answer(current: NonNullable<TerminalApprovals["current"]>): void {
     const typed = current.typed.trim();
-    const eligible = this.deps.canAlways?.(current.view.workspaceId) && this.deps.now() < Date.parse(current.view.approvalDeadline);
+    const eligible = this.deps.now() < Date.parse(current.view.approvalDeadline);
     if (current.stage === "answer" && typed.toLowerCase() === "a" && eligible) {
       // A second question, read afresh: typeahead never turns this on.
       const write = (line: string) => this.deps.terminal.write(`${line}\r\n`);
       write("");
-      write("Always allow runs every command that a Cloud workspace paired with this computer asks for, without asking, until you turn it off");
+      write("Always allow runs every command that this Cloud workspace asks for on this computer, without asking, until you turn it off");
       write(`(zeros machine always-allow off). Each command runs as ${shownText(this.deps.who)} and can read what this account can, including this`);
       write("computer's stored Zeros login. Use a dedicated OS account on a computer that allows always.");
       this.deps.terminal.write("Type always, then Enter, to turn it on and run this command; anything else runs nothing: ");
@@ -176,10 +165,11 @@ export class TerminalApprovals {
     const decision = current.stage === "always" ? (typed === "always" && eligible ? "always" : "deny") : ["y", "yes"].includes(typed.toLowerCase()) ? "yes" : "deny";
     this.current = undefined;
     this.answered.add(current.view.requestId);
-    this.deps.terminal.write(decision === "always" ? "\r\nAlways allow is on for this computer. Running it.\r\n"
+    this.deps.terminal.write(decision === "always" ? this.deps.always(current.view.workspaceId) ? "\r\nAlways allow is on for this workspace. Running it.\r\n"
+        : `\r\nRunning it. ${NOT_KEPT}\r\n`
       : decision === "yes" ? "\r\nRunning it.\r\n"
       : current.stage === "always" ? "\r\nAlways allow stays off. It was not run.\r\n" : "\r\nDeclined. It was not run.\r\n");
-    this.deps.decide(current.view.requestId, decision);
+    this.deps.decide(current.view.requestId, decision === "deny" ? "deny" : "yes");
     this.next();
   }
 }
@@ -295,7 +285,18 @@ export type ServeDeps = {
   localNow?: () => number;
 };
 
+const NOT_KEPT = "This computer couldn't keep Always allow, so it asks again next time.";
+export const alwaysAllowText = (workspaces: number) => `Always allow is on for ${workspaces} workspace${workspaces === 1 ? "" : "s"}: ${workspaces === 1 ? "its" : "their"} commands run without asking.`;
 const fingerprintOf = (keyId: string) => keyId.slice(0, 16).replace(/(.{4})(?!$)/g, "$1 ");
+
+export const REMOVED_IN_ZEROS = "This computer's pairing was removed in Zeros. Pair it again from a Cloud chat with a new code.";
+/** True only when Zeros listed all of this account's machines and `machineId` is not among them. */
+export async function removedInZeros(login: Pick<CommandAccount, "deviceRequest">, machineId: string): Promise<boolean> {
+  const listed = await login.deviceRequest("GET", "/v1/cloud-v2/machines");
+  const machines = listed.status === 200 ? DeviceMachinesReplySchema.safeParse(listed.data) : undefined;
+  return machines?.success === true && machines.data.machines.length < DEVICE_MACHINE_LIMITS.listed
+    && !machines.data.machines.some(machine => machine.machineId === machineId);
+}
 
 /** Serves this paired machine's commands until `stopped`. The caller holds the machine store's lock throughout. */
 export async function serveMachineCommands(login: CommandAccount, identity: { record: MachineRecord; signer: MachineSigner }, deps: ServeDeps): Promise<number> {
@@ -314,17 +315,18 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
   const machine = deps.name ?? (hostname().trim().slice(0, DEVICE_MACHINE_LIMITS.nameChars) || label);
   const machineId = identity.record.machineId!;
   const now = () => login.serverNow?.() ?? Date.now(), localNow = deps.localNow ?? Date.now;
-  const always = deps.platform === "win32" ? undefined : deps.alwaysAllow ?? alwaysAllowFile(deps.vault, deps.lease);
-  const canAlways = (workspaceId: string) => !!always && identity.record.approvers.some(pin => pin.workspaceId === workspaceId);
+  const always = deps.alwaysAllow ?? alwaysAllowFile(deps.vault, deps.lease, { platform: deps.platform });
+  /** Remembers a person's always for one workspace. A computer that can't keep it goes on asking. */
+  const allow = (workspaceId: string, via: "terminal" | "app", approverKeyId: string | null): boolean => {
+    try {
+      always.enable(alwaysAllowAlso(always.read(machineId), identity.record, workspaceId, { enabledAt: new Date(localNow()).toISOString(), via, approverKeyId }));
+      return alwaysAllowed(always.read(machineId), identity.record).some(entry => entry.workspaceId === workspaceId);
+    } catch { return false; } finally { void tellAlways(); }
+  };
   const say = (text: string) => deps.terminal ? deps.terminal.write(`${text}\r\n`) : out(text);
   const approvals = deps.terminal ? new TerminalApprovals({ terminal: deps.terminal, now, ...(deps.clock ? { clock: deps.clock } : {}), who: userInfo().username,
-    machine: `${machine} running ${label}`, canAlways, interrupt: deps.interrupt, decide: (requestId, decision) => {
-      if (decision === "always") {
-        if (!always) return;
-        always.enable({ machineId, enabledAt: new Date(localNow()).toISOString(), via: "terminal", approverKeyId: null });
-      }
-      void service.decide(requestId, decision === "always" ? "yes" : decision, "terminal");
-    } }) : undefined;
+    machine: `${machine} running ${label}`, always: workspaceId => allow(workspaceId, "terminal", null), interrupt: deps.interrupt,
+    decide: (requestId, decision) => { void service.decide(requestId, decision, "terminal"); } }) : undefined;
 
   /** Removes the pins of approver keys the person revoked. A reply can only remove pins; anything unusable changes nothing. */
   const revocations = async () => {
@@ -332,13 +334,38 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
     const parsed = reply?.status === 200 ? DeviceApproverRevocationsReplySchema.safeParse(reply.data) : undefined;
     const next = parsed?.success ? withoutRevoked(identity.record, parsed.data.revoked) : null;
     if (!next) return;
-    const removed = identity.record.approvers.length - next.approvers.length;
+    const keys = (record: MachineRecord) => new Set(record.approvers.map(pin => pin.keyId)).size;
+    const removed = keys(identity.record) - keys(next);
+    const state = always.read(machineId), before = alwaysAllowed(state, identity.record);
     identity.record = next;
     deps.saveRecord?.(next);
     say(`Removed ${removed === 1 ? "a revoked Zeros app key" : `${removed} revoked Zeros app keys`} from the keys that approve commands here.`);
-    const state = always?.read(machineId);
-    if (state?.via === "app" && !next.approvers.some(approver => approver.keyId === state.approverKeyId) && always?.disable())
-      say("Always allow is off: the Zeros app key that turned it on was revoked.");
+    if (!state || !before.length) return;
+    const left = alwaysAllowed({ ...state, workspaces: before }, next);
+    if (left.length === before.length) return;
+    try { if (left.length) always.enable({ ...state, workspaces: left }); else always.disable(); } catch { always.disable(); }
+    say(left.length ? "Some workspaces ask again: the Zeros app key that allowed them was revoked." : "Always allow is off: the Zeros app key that turned it on was revoked.");
+  };
+
+  let told: string | undefined, untellable = false, telling = Promise.resolve();
+  /** Says to Zeros whether Always allow is on here, and ends it once the person asked for that in the Zeros app. */
+  const tellAlways = () => telling = telling.then(sayAlways);
+  const sayAlways = async (): Promise<void> => {
+    if (untellable) return;
+    const stamp = always.stamp(), on = alwaysAllowed(always.read(machineId), identity.record).length > 0;
+    const reply = await login.deviceRequest("PUT", `/v1/cloud-v2/machines/${machineId}/always-allow`, { on }).catch(() => null);
+    // An older Zeros doesn't know the route, or opens it to no pass.
+    if (reply?.status === 404 || reply?.status === 403) untellable = true;
+    const parsed = reply?.status === 200 ? DeviceMachineAlwaysAllowReplySchema.safeParse(reply.data) : undefined;
+    if (!parsed?.success) return;
+    told = stamp;
+    if (!parsed.data.askEachTime || !always.disable()) return;
+    say("Always allow was ended in the Zeros app. Each command asks again.");
+    return sayAlways();
+  };
+  const watchAlways = async (over: AbortSignal) => {
+    const pause = deps.sleep ?? (ms => new Promise<void>(resolve => { setTimeout(resolve, ms).unref(); }));
+    while (!over.aborted && !untellable) { await pause(5_000); if (!over.aborted && always.stamp() !== told) await tellAlways(); }
   };
 
   /** A decision without this terminal: an approver's statement, verified here, or this computer's Always allow. */
@@ -351,21 +378,14 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
       if (!verdict.ok) { say(`An approval from Zeros for a command here didn't verify on this computer (${verdict.reason}), so it was ignored.`); return null; }
       const settled = (text: string) => approvals ? approvals.settled(held.requestId, text) : (out(text), true);
       if (verdict.decision === "deny") return settled("Denied in the Zeros app. It was not run.") ? { decision: "deny", via: "app" } : null;
-      if (verdict.decision === "approve_always" && !canAlways(held.workspace.id)) {
-        say(approvals ? "Always allow is unavailable for this request. You can approve it once here."
-          : "Always allow is unavailable for this request. Request the command again and approve it once.");
-        return null;
-      }
       if (!settled(`Approved in the Zeros app. Running: ${shownText(held.input.command)}`)) return null;
-      if (verdict.decision === "approve_always" && always) {
-        always.enable({ machineId, enabledAt: new Date(localNow()).toISOString(), via: "app", approverKeyId: verdict.approverKeyId });
-        say(`Always allow is on for this computer, turned on from the Zeros app (key ${fingerprintOf(verdict.approverKeyId)}).`);
-      }
+      if (verdict.decision === "approve_always") say(allow(held.workspace.id, "app", verdict.approverKeyId)
+        ? `Always allow is on for "${shownText(held.workspace.name)}", turned on from the Zeros app (key ${fingerprintOf(verdict.approverKeyId)}).` : NOT_KEPT);
       return { decision: "approve", via: "app" };
     }
-    // Its scope is this computer's pins, so a revoked approver's pin goes first (and with it an Always allow it turned on).
-    if (!always?.read(machineId)) return null;
-    await revocations();
+    // What the person ended elsewhere goes first: a revoked approver's pin with what it allowed, and Always allow itself.
+    if (!always.read(machineId)) return null;
+    await Promise.all([revocations(), tellAlways()]);
     if (now() >= Date.parse(held.approvalDeadline) || !alwaysAllowCovers(always.read(machineId), identity.record, held)) return null;
     const text = `Always allow: running a command from "${shownText(held.workspace.name)}": ${shownText(held.input.command)}`;
     if (approvals && !approvals.settled(held.requestId, text)) return null;
@@ -374,14 +394,20 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
   };
 
   let ready = false, failing: string | undefined;
+  const control = machineControl(account, identity, deps.platform);
   const service: LocalCommandService = new LocalCommandService({
-    control: machineControl(account, identity, deps.platform),
+    control: { ...control, register: (...args) => control.register(...args).catch(async (error: unknown) => {
+      // Not found is also a Zeros that has this turned off for now, so only its list says that this computer was removed.
+      if (!(error instanceof DeviceControlError) || error.status !== 404 || !await removedInZeros(account, machineId).catch(() => false)) throw error;
+      ended = new CliLoginEnded(REMOVED_IN_ZEROS);
+      throw new DeviceControlError(401, "session_revoked");
+    }) },
     events: async function* (device, signal) {
       let stream: ReadableStream<Uint8Array>;
       try { stream = await account.deviceEvents(device, signal); } catch (error) {
         throw error instanceof CliRequestRefused ? new DeviceControlError(error.status, error.code ?? "unavailable") : error;
       }
-      yield* parseEventStream(stream);
+      for await (const event of parseEventStream(stream)) if (event.event === "ask-each-time") void tellAlways(); else yield event;
     },
     journal: deps.journal ?? (accountId => LocalCommandJournal.open(commandJournalRoot(deps.vault, deps.lease, deps.platform), accountId)),
     run: deps.run ?? ((input, signal) => shell === "powershell"
@@ -400,24 +426,27 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
       if (line.startsWith("registered") && !ready) {
         ready = true; failing = undefined;
         out(`Serving commands on "${shownText(machine)}" for its linked Cloud workspaces. Press Ctrl-C to stop.`);
-        out(`Commands run on ${label}.${always ? "" : " Each command needs one-time approval."}`);
-        const pins = identity.record.approvers.length, allowed = !!always?.read(machineId);
-        if (deps.terminal) out(`Approve each command here${pins ? ", or in the Zeros app" : ""}.${allowed ? " Always allow is on: commands run without asking." : ""}`);
+        out(`Commands run on ${label}.`);
+        const pins = identity.record.approvers.length, allowed = alwaysAllowed(always.read(machineId), identity.record).length;
+        if (deps.terminal) out(`Approve each command here${pins ? ", or in the Zeros app" : ""}.${allowed ? ` ${alwaysAllowText(allowed)}` : ""}`);
         else if (pins || allowed) out(`No terminal here, so this computer takes approvals ${[pins ? "from the Zeros app" : "", allowed ? "by Always allow, which is on" : ""].filter(Boolean).join(" and ")}.`);
         else out("No terminal here, no Zeros app approves commands for this computer, and Always allow is off: requests will expire unanswered. Run zeros connect in a terminal to approve them here.");
       }
       const failed = /^register failed code=(\S+)/.exec(line)?.[1];
-      if (failed && failed !== failing) { failing = failed; out(`Zeros didn't accept this computer's registration (${failed}). Retrying.`); }
+      if (failed && !ended && failed !== failing) { failing = failed; out(`Zeros didn't accept this computer's registration (${failed}). Retrying.`); }
       const ran = /^request ran id=\S+ outcome=(\S+)(?: exit=(-?\d+))?/.exec(line);
       if (ran) say(`Finished: ${ran[1]}${ran[2] !== undefined ? `, exit code ${ran[2]}` : ""}.`);
       if (line === "channel stopped reason=signed_out") { out(ended?.message || "This CLI login ended. Run zeros login, then zeros connect again."); over(); }
     },
   });
   await revocations();
+  const serving = new AbortController();
   try {
+    void tellAlways().then(() => watchAlways(serving.signal));
     await service.start();
     await Promise.race([deps.stopped, signedOut]);
   } finally {
+    serving.abort();
     await service.stop();
     approvals?.close();
   }

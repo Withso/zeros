@@ -58,6 +58,14 @@ export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequest
 
 /** X-Zeros-Client-Features opt-in: paired machines carry `online`. */
 export const MACHINE_PRESENCE_FEATURE = "machine-presence-v1";
+export const MACHINE_CONNECT_FEATURE = "machine-connect-v1";
+/** X-Zeros-Client-Features opt-in: paired machines carry `alwaysAllowed`. */
+export const MACHINE_ALWAYS_ALLOW_FEATURE = "machine-always-allow-v1";
+/** The approvals list also names requests this app may not answer (`elsewhere`). */
+export const APPROVALS_ELSEWHERE_FEATURE = "approvals-elsewhere-v1";
+/** A paired machine says whether its Always allow is on for any workspace; the answer, whether its person asked it to ask each time. */
+export const DeviceMachineAlwaysAllowRequestSchema = z.object({ on: z.boolean() }).strict();
+export const DeviceMachineAlwaysAllowReplySchema = z.object({ askEachTime: z.boolean() }).strict();
 export const DeviceMachineSchema = z.object({
   machineId: uuid, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS), shell: z.enum(DEVICE_MACHINE_SHELLS),
   /** Grouping only: the same per-account hash a Mac app sends as its machine id, or null. */
@@ -67,6 +75,8 @@ export const DeviceMachineSchema = z.object({
   sessionExpiresAt: iso.nullable(), createdAt: iso, lastSeenAt: iso.nullable(),
   /** Only for a client that names MACHINE_PRESENCE_FEATURE: an older `zeros` refuses fields it doesn't know. */
   online: z.boolean().optional(),
+  /** What the machine last said. Only for a client that names MACHINE_ALWAYS_ALLOW_FEATURE. */
+  alwaysAllowed: z.boolean().optional(),
 }).strict();
 export type DeviceMachine = z.infer<typeof DeviceMachineSchema>;
 export const DeviceMachinesReplySchema = z.object({ machines: z.array(DeviceMachineSchema).max(DEVICE_MACHINE_LIMITS.listed) }).strict();
@@ -178,7 +188,13 @@ export const DeviceApprovalViewSchema = z.object({
   challenge: DeviceApprovalChallengeSchema, createdAt: iso, approvalDeadline: iso,
 }).strict();
 export type DeviceApprovalView = z.infer<typeof DeviceApprovalViewSchema>;
-export const DeviceApprovalsReplySchema = z.object({ approvals: z.array(DeviceApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed) }).strict();
+/** What an app that may not answer learns of a waiting request: where it waits, never what it would run. */
+export const DeviceApprovalElsewhereSchema = z.object({ requestId: uuid, workspaceId: uuid, chatId: z.string().min(1).max(256),
+  machine: z.object({ id: uuid, name: DeviceMachineNameSchema }).strict(), approvalDeadline: iso }).strict();
+export type DeviceApprovalElsewhere = z.infer<typeof DeviceApprovalElsewhereSchema>;
+/** `elsewhere`: only for a client that names APPROVALS_ELSEWHERE_FEATURE, from a server that knows it. */
+export const DeviceApprovalsReplySchema = z.object({ approvals: z.array(DeviceApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed),
+  elsewhere: z.array(DeviceApprovalElsewhereSchema).max(DEVICE_APPROVAL_LIMITS.listed).optional() }).strict();
 /** The person's approver keys that were revoked. A machine only removes these pins; nothing here can add one. */
 export const DeviceApproverRevocationsReplySchema = z.object({ revoked: z.array(DeviceApproverKeyIdSchema).max(DEVICE_APPROVAL_LIMITS.revocations) }).strict();
 
@@ -249,7 +265,12 @@ export const DevicePairingAppViewSchema = z.object({ pairingId: uuid, state: z.e
 export const DevicePairingAboutSchema = z.object({ account: z.string(), organization: z.string() }).strict();
 /** The person's paired computers a workspace may ask for commands until `expiresAt`, which each use moves. */
 export const WorkspaceMachinesReplySchema = z.object({ machines: z.array(z.object({ machineId: uuid, name: DeviceMachineNameSchema,
-  platform: z.enum(DEVICE_MACHINE_PLATFORMS), reachable: z.boolean(), expiresAt: iso }).strict()).max(DEVICE_MACHINE_LIMITS.listed) }).strict();
+  platform: z.enum(DEVICE_MACHINE_PLATFORMS), reachable: z.boolean(),
+  /** Absent where it isn't connected here. */
+  expiresAt: iso.optional(),
+  /** Only for a client that names MACHINE_CONNECT_FEATURE, which also gets the person's paired computers that aren't connected here. */
+  connected: z.boolean().optional() }).strict()).max(DEVICE_MACHINE_LIMITS.listed) }).strict();
+export const WorkspaceMachineConnectReplySchema = z.object({ expiresAt: iso }).strict();
 export type WorkspaceMachine = z.infer<typeof WorkspaceMachinesReplySchema>["machines"][number];
 
 /** What both sides of a device pairing compare: the pairing, both public keys and both nonces, in a fixed order. */

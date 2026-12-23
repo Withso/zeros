@@ -16,6 +16,10 @@ export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
 export const DEVICE_SYNC_HINTS_FEATURE = "device-sync-hints-v1";
 /** On the device topic's `topic.subscribed`: the socket proves the Mac live, so it sends no heartbeat POST. */
 export const DEVICE_SOCKET_LIVENESS_FEATURE = "device-socket-liveness-v1";
+/** The server takes `mayHaveRun` with this Mac's interruption: in `ready` for a stream opened with
+ * LOCAL_COMMAND_MAY_HAVE_RUN_HEADER, and on `topic.subscribed`. An older server refuses the whole result for it. */
+export const DEVICE_MAY_HAVE_RUN_FEATURE = "device-may-have-run-v1";
+export const LOCAL_COMMAND_MAY_HAVE_RUN_HEADER = "X-Zeros-Device-May-Have-Run";
 export const LOCAL_COMMAND_SYNC_HINTS_HEADER = "X-Zeros-Device-Sync-Hints";
 /** X-Zeros-Client-Features opt-in: Macs rows carry machineId and online. */
 export const MAC_MACHINES_FEATURE = "mac-machines-v1";
@@ -76,8 +80,8 @@ const resultFields = {
   stdoutTruncated: z.boolean().optional(),
   stderrTruncated: z.boolean().optional(),
   error: z.string().max(LOCAL_COMMAND_LIMITS.textChars).optional(),
-  /** A paired machine's `interrupted` only: true when it may have started the command before it restarted (its journal
-   * said running), false when it never started it (approved). Never on a Mac's result. */
+  /** `interrupted` only: true when the computer may have started the command before it restarted (its journal said
+   * running), false when it never started it (approved). A Mac sends it only to a server that names DEVICE_MAY_HAVE_RUN_FEATURE. */
   mayHaveRun: z.boolean().optional(),
 };
 const mayHaveRunRule = (value: { outcome: string; mayHaveRun?: boolean }) => value.mayHaveRun === undefined || value.outcome === "interrupted";
@@ -167,7 +171,7 @@ export const LocalCommandResultReplySchema = z.object({ outcome: z.enum(LOCAL_CO
 /** Account-level device channel events, by exact SSE event name. */
 export const LocalCommandEventSchemas = {
   ready: z.object({ deviceId: uuid, registrationId: uuid, instanceId: uuid, presence: LocalCommandPresenceSchema, heartbeatIntervalMs,
-    features: z.array(z.enum([DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE])).max(2).optional() }).strict(),
+    features: z.array(z.enum([DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_MAY_HAVE_RUN_FEATURE])).max(3).refine(features => new Set(features).size === features.length).optional() }).strict(),
   presence: LocalCommandPresenceSchema,
   sync: z.object({}).strict(),
   request: LocalCommandNoticeSchema,
@@ -178,6 +182,10 @@ export const LocalCommandEventSchemas = {
   /** Sent just before the server ends the stream cleanly, naming why: a deploy's drain or the token's end. The Mac
    * reopens as for any clean end; older Macs skip the unknown event. */
   ending: z.object({ reason: z.enum(["deploy_drain", "token_end"]) }).strict(),
+  /** To a paired machine only: its person wants it to ask each time, which it reads and confirms by its own route. */
+  "ask-each-time": z.object({}).strict(),
+  /** To its person's apps: the commands of paired machines that wait for an answer changed, which they read again. */
+  approvals: z.object({}).strict(),
 } as const;
 
 export const LocalCommandOrganizationSettingSchema = z.object({ localCommandsEnabled: z.boolean() }).strict();

@@ -30,6 +30,13 @@ describe("local command approval card", () => {
     expect(render()).not.toContain("latest message came from");
   });
 
+  it("names the system and shell of a paired computer, with a server, and cuts nothing of its description", () => {
+    const html = render({ macName: "build-box", platform: "win32", description: "d ".repeat(200) });
+    expect(text(html)).toEqual(expect.arrayContaining(["Shell", "Windows (PowerShell)"]));
+    expect([html.includes("lucide-server"), html.includes("lucide-laptop"), render().includes("lucide-server"), text(render()).includes("Shell")]).toEqual([true, false, false, false]);
+    expect(/<span class="([^"]*)">d d/.exec(html)![1]).not.toContain("truncate");
+  });
+
   it("disables every choice while a decision is being sent, and formats timeouts", () => {
     const html = renderToStaticMarkup(createElement(LocalCommandApprovalCard, { request, deciding: true, onDecide: () => {} }));
     expect(html.match(/disabled=""/g)).toHaveLength(3);

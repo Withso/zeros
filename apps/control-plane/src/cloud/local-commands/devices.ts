@@ -51,6 +51,8 @@ export const OTHER_LIVE_DEVICES = `SELECT count(*) ${OTHER_LIVE}`;
 const DEVICE_LEASE_HELD = `(d.revoked_at IS NULL AND d.presence_stream_id=d.liveness_stream_id AND ${processLeaseLive("d.presence_process_id")})`;
 /** Every reader of reachability uses this, whatever its own flags: a lease-held device stays reachable on any process. */
 export const DEVICE_REACHABLE = `(d.reachable_until>clock_timestamp() OR ${DEVICE_LEASE_HELD})`;
+/** It holds a stream, whether or not a connection lets it take commands now. */
+export const DEVICE_ONLINE = `(coalesce(d.online_until>clock_timestamp(),false) OR coalesce(${DEVICE_REACHABLE},false))`;
 /** A device a new registration at the cap may evict: no open stream, nothing it has not acknowledged, unseen for 7 days. */
 const IDLE = `(d.online_until IS NULL OR d.online_until<=clock_timestamp()) AND NOT coalesce(${DEVICE_REACHABLE},false)
   AND greatest(d.updated_at,d.online_until)<clock_timestamp()-interval '7 days'
@@ -99,6 +101,12 @@ export async function localWorkspace(tx: Tx, workspaceId: string, userId: string
   if (lock && !(await tx.query(`SELECT id FROM cloud_v2_workspaces w WHERE id=$1 AND ${cloudV2ActorAccess("$2")} AND ${CLOUD_V2_LIVE_ACCESS}`, [workspaceId,userId])).rowCount) throw notFound();
 }
 
+/** A paired machine's request `r` of person $1 that nobody has answered yet. */
+export const WAITS_FOR_ANSWER = "r.sender_user_id=$1 AND r.target_kind='machine' AND r.phase='pending' AND r.device_challenge IS NOT NULL AND r.approval_decision IS NULL";
+/** Whether the app on device $2 may answer it: the machine pinned its key. */
+export const ANSWERED_HERE = `EXISTS (SELECT 1 FROM cloud_v2_machine_approver_pins i JOIN cloud_v2_approver_keys k ON k.user_id=i.user_id AND k.key_id=i.key_id
+  WHERE i.user_id=$1 AND i.machine_id=r.target_machine_id AND k.device_id=$2 AND k.revoked_at IS NULL)`;
+
 /** Device identity is account/session authority. Connection expiry is a
  * separate fact: a channel heartbeat cannot make a workspace connection live. */
 export class CloudLocalDevices {
@@ -130,7 +138,8 @@ export class CloudLocalDevices {
     return row;
   }
 
-  snapshot(user: AuthedUser, binding: LocalDeviceBinding, streamId?: string) {
+  /** `approves`: also which paired machines' commands wait for this app's answer. */
+  snapshot(user: AuthedUser, binding: LocalDeviceBinding, streamId?: string, approves = false) {
     return withSystemTx(this.pool, async tx => {
       const row = await this.verify(tx, user, binding, streamId !== undefined);
       if (streamId !== undefined) {
@@ -145,7 +154,11 @@ export class CloudLocalDevices {
           if (updated.rows[0]) row.reachable_until = updated.rows[0].reachable_until;
         }
       }
-      return { device: device(row), presence: presence(row), hasRequests: row.has_requests, checkedAt: row.checked_at.toISOString() };
+      const askEachTime = !!row.machine_ref && (await tx.query<{ asked: boolean }>("SELECT ask_each_time_at IS NOT NULL AS asked FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2",
+        [user.id, row.machine_ref])).rows[0]?.asked === true;
+      const waiting = !approves || row.machine_ref ? "" : (await tx.query<{ ids: string | null }>(`SELECT string_agg(r.request_id::text,',' ORDER BY r.request_id) AS ids
+        FROM local_command_requests r WHERE ${WAITS_FOR_ANSWER}`, [user.id])).rows[0]?.ids ?? "";
+      return { device: device(row), presence: presence(row), hasRequests: row.has_requests, askEachTime, waiting, checkedAt: row.checked_at.toISOString() };
     }, { consistentRead: streamId === undefined });
   }
 

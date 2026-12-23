@@ -3,6 +3,9 @@ export function machineName(name: string) {
   return Array.from(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim()).slice(0, 64).join("").trim() || OTHER;
 }
 
+/** Why an offline computer can't be connected or changed. */
+export const MACHINE_OFFLINE = "Run zeros connect on that computer first.";
+
 /** Zeros heard from it so lately that it is still running. */
 const ONLINE_MS = 10 * 60_000;
 const ago = new Intl.RelativeTimeFormat("en");

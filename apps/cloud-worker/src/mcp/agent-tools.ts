@@ -102,7 +102,7 @@ function formatTargets(targets: readonly LocalCommandTarget[]): string {
 }
 
 /** One line per outcome; an approval timeout is never described as a denial. */
-const OUTCOME_TEXT: Record<Exclude<LocalCommandResult["outcome"], "completed">, (mac: string, error?: string) => string> = {
+const OUTCOME_TEXT: Record<Exclude<LocalCommandResult["outcome"], "completed">, (mac: string, error?: string, mayHaveRun?: boolean) => string> = {
   failed: (mac, error) => error === "cwd_not_found" ? `That directory does not exist on ${mac}; the command did not run.`
     : `The login shell on ${mac} could not start the command; it did not run.`,
   denied: mac => `The person declined this command on ${mac}; it did not run.`,
@@ -112,7 +112,9 @@ const OUTCOME_TEXT: Record<Exclude<LocalCommandResult["outcome"], "completed">, 
   no_target: () => "This chat's latest message did not come from a Zeros Mac app, so there is no Mac to run on.",
   disabled: () => "Local commands are turned off for this organization.",
   cancelled: () => "The command was cancelled (Stop).",
-  interrupted: mac => `The Zeros app on ${mac} restarted before the command finished; it was not run again.`,
+  interrupted: (mac, _error, mayHaveRun) => mayHaveRun === undefined ? `The Zeros app on ${mac} restarted before the command finished; it was not run again.`
+    : mayHaveRun ? `The Zeros app on ${mac} restarted while the command was running, so it may have run; it was not run again.`
+    : `The Zeros app on ${mac} restarted before the command started; it did not run and was not run again.`,
 };
 
 /** For a paired computer (`device`); outcomes it shares with a Mac keep the Mac's text. */
@@ -132,7 +134,7 @@ function formatLocalCommand(result: LocalCommandResult, device = false, targets 
   const mac = named ?? (device ? "the computer" : "the Mac");
   const lines = [`outcome: ${result.outcome}`, ...(named ? [`${device ? "device" : "mac"}: ${named}`] : [])];
   if (result.outcome !== "completed") lines.push((device && DEVICE_OUTCOME_TEXT[result.outcome]?.(mac, result)) ||
-    OUTCOME_TEXT[result.outcome](mac, result.error) + (targets && result.outcome === "mac_not_connected" ? " Call ListCommandTargets to see which Macs are connected." : ""));
+    OUTCOME_TEXT[result.outcome](mac, result.error, targets ? result.mayHaveRun : undefined) + (targets && result.outcome === "mac_not_connected" ? " Call ListCommandTargets to see which Macs are connected." : ""));
   if (result.error) lines.push(`error: ${result.error}`);
   if (result.cwd) lines.push(`cwd: ${result.cwd}`);
   if (result.code !== undefined && result.code !== null) lines.push(`exit code: ${result.code}`);

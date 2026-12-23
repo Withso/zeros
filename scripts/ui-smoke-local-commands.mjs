@@ -57,6 +57,20 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     await shoot(page.getByRole("group", { name: "Run a command on Alex's MacBook Pro" }), `local-command-card-explicit-${theme}`);
     check(`An explicit-Mac request names the chat's Mac and shows the extended timeout in ${theme}`, true);
 
+    // Ten lines fit. With more, the lower edge fades until the person has read to the end.
+    const text = page.locator("[data-local-command-card] pre"), fades = () => text.evaluate(node => node.hasAttribute("data-more-below") && getComputedStyle(node).maskImage !== "none");
+    await open("view=card&lines=10", theme);
+    await expect(text).toContainText("echo step 10");
+    expect(await fades()).toBe(false);
+    await open("view=card&lines=11", theme);
+    await expect.poll(fades).toBe(true);
+    await shoot(page.getByRole("group", { name: "Run a command on Alex's MacBook Pro" }), `local-command-card-long-${theme}`);
+    await text.hover(); await page.mouse.wheel(0, 400);
+    await expect.poll(fades).toBe(false);
+    await page.mouse.wheel(0, -400);
+    await expect.poll(fades).toBe(true);
+    check(`A command over ten lines fades at its lower edge until its end is reached in ${theme}`, true);
+
     await open("view=macs", theme);
     const popup = page.getByRole("dialog", { name: "Cloud workspace details" });
     await expect(popup.getByText("This Mac", { exact: true })).toBeVisible();
@@ -126,6 +140,12 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     await expect(transcript.getByText("Error", { exact: true })).toHaveCount(0);
     expect(await color(transcript.locator('[data-local-command-row="denied"]').getByText("List booted simulators", { exact: true }), "color")).toBe(await token("--fg1"));
     await shoot(transcript, `local-command-transcript-${theme}`);
+    // A paired computer where this app may not answer: the row says where it waits, with nothing to press.
+    await open("view=transcript&approval=elsewhere", theme);
+    await expect(transcript.getByText("Waiting for approval on build-box", { exact: true })).toBeVisible();
+    await expect(page.locator("[data-local-command-card]")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^(Yes|Yes always|Deny)$/ })).toHaveCount(0);
+    await shoot(transcript.locator('[data-local-command-row="elsewhere"]'), `local-command-elsewhere-${theme}`);
     // Always allow everywhere: no card and no waiting text.
     await open("view=transcript&approval=none", theme);
     await expect(page.locator("[data-local-command-card]")).toHaveCount(0);

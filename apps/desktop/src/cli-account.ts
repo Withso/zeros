@@ -164,7 +164,7 @@ const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
  * for one), and a paired machine's own command registration and the requests addressed to it. */
 const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
   GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}(?:/about)?|machines|machines/${ID}/approver-revocations|devices/${ID}/requests/${ID})$`),
-  PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
+  PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/(?:registration|always-allow)$`),
   POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/(?:session|challenge)|devices/${ID}/(?:heartbeat|requests/${ID}/(?:received|claim|result|ack)))$`),
   DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines|devices)/${ID}$`),
 };

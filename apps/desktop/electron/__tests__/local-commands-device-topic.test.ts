@@ -59,6 +59,9 @@ describe("device events over the account stream's device topic", () => {
     h.last().handler.subscribed(ready, ["device-socket-liveness-v1", "a-later-feature"]);
     await settle();
     expect(offered.seen).toEqual([{ event: "ready", data: ready, socketLiveness: true }]);
+    h.last().handler.subscribed(ready, ["device-may-have-run-v1"]);
+    await settle();
+    expect(offered.seen[1]).toEqual({ event: "ready", data: ready, mayHaveRun: true });
     offered.abort(); await offered.run;
     const plain = h.connect();
     await settle();

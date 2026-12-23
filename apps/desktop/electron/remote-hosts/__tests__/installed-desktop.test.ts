@@ -24,6 +24,7 @@ import type { RemoteCallResult } from "../controller";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
+import { connectFromCloudChat } from "./connect-live-app";
 import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, visibleOnce, type Model } from "./own-mac-proof";
@@ -521,6 +522,21 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
   }, model).finally(() => model?.close());
   stage("complete");
 }, 40 * 60_000);
+
+it.runIf(twoMacs === "commands")("asks for commands on the person's other computers from a Cloud chat", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), folder = process.env.ZEROS_TEST_HANDOVER!;
+  const computers = process.env.ZEROS_TEST_COMMANDS_ON?.split(",") ?? [], workspace = process.env.ZEROS_TEST_CLOUD_WORKSPACE ?? "";
+  expect(computers.length && computers.every(name => /^[a-z0-9-]{1,32}$/.test(name)) && !!workspace, "ZEROS_TEST_COMMANDS_ON and ZEROS_TEST_CLOUD_WORKSPACE").toBe(true);
+  await installedApp(async ({ app, open }) => {
+    stage("sign-in");
+    await open();
+    // Beside the handover, not in it: what is handed over is removed, these stay for whoever looks.
+    const outcomes = await connectFromCloudChat({ page: app.window, files: handover(folder), computers, workspace, stage, picture: picturesOf(app.window, `${folder}-pictures`) });
+    for (const outcome of outcomes) console.log(`[connect-live] ${JSON.stringify(outcome)}`);
+    expect(outcomes).toEqual(computers.map(name => ({ name, ok: true, step: "done" })));
+  });
+  stage("complete");
+}, 180 * 60_000);
 
 it.runIf(twoMacs === "power" && process.platform === "darwin")("keeps this Mac awake only while Remote access is on", async () => {
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");

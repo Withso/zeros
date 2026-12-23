@@ -241,6 +241,8 @@ describe("local command service", () => {
     const journal = await LocalCommandJournal.open(root, account);
     await journal.begin(R1); await journal.mark(R1, "approved");
     const s = await setup({ journalRoot: root });
+    s.push({ event: "ready", data: { deviceId, registrationId: device.registrationId, instanceId: device.instanceId,
+      presence: { presenceRequired: true, reachableUntil: null }, heartbeatIntervalMs: 300_000 } });
     await until(() => s.calls.includes(`result ${R1} interrupted`));
     s.push({ event: "request", data: { ...notice(R1), state: "claimed" } });
     s.push({ event: "request", data: { requestId: R1, state: "terminal", outcome: "interrupted" } });
@@ -249,22 +251,59 @@ describe("local command service", () => {
     await s.service.stop();
   });
 
-  it("reports a Mac's recovered request as interrupted alone, and a paired machine's with whether it may have run", async () => {
-    for (const machine of [false, true]) {
+  describe("after a restart, with one request approved and one running before it", () => {
+    const ready = (features?: string[], mayHaveRun?: boolean) => ({ event: "ready", ...(mayHaveRun ? { mayHaveRun } : {}), data: { deviceId,
+      registrationId: device.registrationId, instanceId: device.instanceId, presence: { presenceRequired: true, reachableUntil: null },
+      heartbeatIntervalMs: 300_000, ...(features ? { features } : {}) } }) as DeviceEvent;
+    const plain = [{ requestId: R1, result: { outcome: "interrupted" } }, { requestId: R2, result: { outcome: "interrupted" } }];
+    const word = [{ requestId: R1, result: { outcome: "interrupted", mayHaveRun: false } }, { requestId: R2, result: { outcome: "interrupted", mayHaveRun: true } }];
+    async function restarted(deps: Partial<LocalCommandServiceDeps> = {}) {
       const root = await mkdtemp(join(tmpdir(), "local-command-service-")); directories.push(root);
       const journal = await LocalCommandJournal.open(root, account);
       await journal.begin(R1); await journal.mark(R1, "approved");
       await journal.begin(R2); await journal.mark(R2, "approved"); await journal.mark(R2, "running");
-      const h = harness({ journalRoot: root });
-      const service = new LocalCommandService({ ...h.deps, ...(machine ? { reportsMayHaveRun: true } : {}) });
+      const h = harness({ journalRoot: root }), service = new LocalCommandService({ ...h.deps, ...deps });
       await service.start();
-      await until(() => h.results.length === 2);
-      expect(h.results).toEqual(machine
-        ? [{ requestId: R1, result: { outcome: "interrupted", mayHaveRun: false } }, { requestId: R2, result: { outcome: "interrupted", mayHaveRun: true } }]
-        : [{ requestId: R1, result: { outcome: "interrupted" } }, { requestId: R2, result: { outcome: "interrupted" } }]);
-      expect(h.calls.some(call => call.startsWith("run") || call.startsWith("claim"))).toBe(false);
-      await service.stop();
+      await until(() => h.calls.includes("register"));
+      return { ...h, root, service };
     }
+    it("a paired machine says at once whether each may have run", async () => {
+      const s = await restarted({ reportsMayHaveRun: true });
+      await until(() => s.results.length === 2);
+      expect(s.results).toEqual(word);
+      await s.service.stop();
+    });
+    it.each([["its ready", ready(["device-liveness-v1", "device-may-have-run-v1"]), word], ["its topic", ready(undefined, true), word],
+      ["no server feature", ready(["device-liveness-v1"]), plain]] as const)("a Mac says it once the stream opened, as far as %s allows", async (_name, event, expected) => {
+      const s = await restarted();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(s.results).toEqual([]);
+      s.push(event);
+      await until(() => s.results.length === 2);
+      expect(s.results).toEqual(expected);
+      // A second stream of the same registration has nothing left to report.
+      s.push(null); s.push(event);
+      await until(async () => (await LocalCommandJournal.open(s.root, account)).recover().length === 0);
+      expect(s.results).toHaveLength(2);
+      expect(s.calls.some(call => call.startsWith("run") || call.startsWith("claim"))).toBe(false);
+      await s.service.stop();
+    });
+    it("a server that refuses the word still gets the interruption", async () => {
+      const s = await restarted();
+      vi.mocked(s.deps.control.result).mockImplementation(async (_device, requestId, result) => {
+        if (result.mayHaveRun !== undefined) throw new DeviceControlError(400, "invalid_request");
+        s.results.push({ requestId, result }); return { outcome: result.outcome };
+      });
+      s.push(ready(["device-may-have-run-v1"]));
+      await until(() => s.results.length === 2);
+      expect(s.results).toEqual(plain);
+      await s.service.stop();
+    });
+    it("left unsaid when the app ends before a stream opened, it is said after the next start", async () => {
+      const s = await restarted();
+      await s.service.stop();
+      expect((await LocalCommandJournal.open(s.root, account)).recover()).toHaveLength(2);
+    });
   });
 
   it("reads approval deadlines on the clock it is given, so a device whose clock runs behind never runs a late request", async () => {

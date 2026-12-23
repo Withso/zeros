@@ -8,7 +8,7 @@ import { toolPresentationReady } from "../renderers/tool-readiness";
 import { workspaceToolMeta } from "../renderers/workspace-tool-presentation";
 import { summaryIcons } from "../renderers/tool-summary";
 import { Laptop, Plug, Terminal } from "lucide-react";
-import { acceptLocalCommandApprovalsForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
+import { acceptLocalCommandApprovalsForTests, acceptLocalCommandsElsewhereForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 
@@ -134,5 +134,17 @@ describe("zeros_workspace tools in the transcript", () => {
       acceptLocalCommandApprovalsForTests([]);
       expect(words(rowIn(tool({}, "mcp__zeros_workspace__RunLocalCommand", "pending"), chatId))).toEqual(["Run a command on your Mac"]);
     } finally { acceptLocalCommandApprovalsForTests([]); }
+  });
+
+  it("says where a command waits that another app answers, for its chat and its computer, without showing it", () => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const rowIn = (input: object, chat = "chat-1", status: AgentToolMessage["status"] = "in_progress") => renderToStaticMarkup(createElement(TooltipProvider, {
+      children: createElement(EventRowRenderer as never, { message: tool(input, "mcp__zeros_workspace__RunLocalCommand", status), ctx: { editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
+    try {
+      acceptLocalCommandsElsewhereForTests([{ requestId: "r", workspaceId: target.workspaceId, chatId: "chat-1", macName: "build-box" }]);
+      expect(words(rowIn({ command: "make", device: "build-box" }))).toEqual(["Run a command on build-box", "make", "Waiting for approval on build-box"]);
+      for (const other of [rowIn({ command: "make", device: "other-box" }), rowIn({ command: "make" }), rowIn({ command: "make", device: "build-box" }, "chat-2")])
+        expect(other).not.toContain("Waiting for approval");
+    } finally { acceptLocalCommandsElsewhereForTests([]); }
   });
 });
