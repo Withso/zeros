@@ -56,6 +56,8 @@ export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["app
   approvedVia: z.enum(DEVICE_APPROVAL_VIAS).optional() }).strict();
 export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
+/** X-Zeros-Client-Features opt-in: paired machines carry `online`. */
+export const MACHINE_PRESENCE_FEATURE = "machine-presence-v1";
 export const DeviceMachineSchema = z.object({
   machineId: uuid, name: DeviceMachineNameSchema, platform: z.enum(DEVICE_MACHINE_PLATFORMS), shell: z.enum(DEVICE_MACHINE_SHELLS),
   /** Grouping only: the same per-account hash a Mac app sends as its machine id, or null. */
@@ -63,6 +65,8 @@ export const DeviceMachineSchema = z.object({
   /** True when the machine is bound to the login that asked. */
   current: z.boolean(),
   sessionExpiresAt: iso.nullable(), createdAt: iso, lastSeenAt: iso.nullable(),
+  /** Only for a client that names MACHINE_PRESENCE_FEATURE: an older `zeros` refuses fields it doesn't know. */
+  online: z.boolean().optional(),
 }).strict();
 export type DeviceMachine = z.infer<typeof DeviceMachineSchema>;
 export const DeviceMachinesReplySchema = z.object({ machines: z.array(DeviceMachineSchema).max(DEVICE_MACHINE_LIMITS.listed) }).strict();
@@ -240,6 +244,13 @@ export const DevicePairingAppViewSchema = z.object({ pairingId: uuid, state: z.e
     shell: z.enum(DEVICE_MACHINE_SHELLS), hardwareHash: z.string().nullable() }).strict().nullable(),
   machineNonce: DevicePairingNonceSchema.nullable(), approverNonce: DevicePairingNonceSchema.nullable(),
   deviceConfirmed: z.boolean(), appConfirmed: z.boolean(), machineId: uuid.nullable() }).strict();
+
+/** What the redeeming device shows before its person agrees. A route of its own: an older `zeros` refuses new fields in the view. */
+export const DevicePairingAboutSchema = z.object({ account: z.string(), organization: z.string() }).strict();
+/** The person's paired computers a workspace may ask for commands until `expiresAt`, which each use moves. */
+export const WorkspaceMachinesReplySchema = z.object({ machines: z.array(z.object({ machineId: uuid, name: DeviceMachineNameSchema,
+  platform: z.enum(DEVICE_MACHINE_PLATFORMS), reachable: z.boolean(), expiresAt: iso }).strict()).max(DEVICE_MACHINE_LIMITS.listed) }).strict();
+export type WorkspaceMachine = z.infer<typeof WorkspaceMachinesReplySchema>["machines"][number];
 
 /** What both sides of a device pairing compare: the pairing, both public keys and both nonces, in a fixed order. */
 export type DevicePairingTranscript = { pairingId: string; approverKey: string; machineKey: string; approverNonce: string; machineNonce: string };

@@ -7,9 +7,10 @@ import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { retryAfterMs } from "@zeros/protocol/workspace-sync";
 import {
   accountVault, CliLoginBusyError, CliVaultBusyError, hiddenLine, loadStoredVaultKey, openAccountVault, removeVaultKey, storedVaultKey,
-  storeVaultKey, VAULT_KEY_PROTECTION, type VaultUnlock,
+  storeVaultKey, VAULT_KEY_PROTECTION, vaultRoot, type VaultUnlock,
 } from "./cli-vault";
 import { SealedKeyStoreError, type SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
+import { rememberPreview } from "./cli-last-preview";
 import { askByKey, type PreviewCalls } from "./cli-machine-pass";
 import { readMachineIdentity } from "./cli-machine-store";
 import { SERVICE_EXIT } from "./engine/host/service-exit";
@@ -162,7 +163,7 @@ const ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** What deviceRequest may reach: pairing from a Cloud chat, the account's paired machines (and the approver keys revoked
  * for one), and a paired machine's own command registration and the requests addressed to it. */
 const DEVICE_ROUTES: Record<"GET" | "PUT" | "POST" | "DELETE", RegExp> = {
-  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}|machines|machines/${ID}/approver-revocations|devices/${ID}/requests/${ID})$`),
+  GET: new RegExp(`^/v1/cloud-v2/(?:device-pairings/${ID}(?:/about)?|machines|machines/${ID}/approver-revocations|devices/${ID}/requests/${ID})$`),
   PUT: new RegExp(`^/v1/cloud-v2/machines/${ID}/registration$`),
   POST: new RegExp(`^/v1/cloud-v2/(?:device-pairings/(?:redeem|${ID}/(?:nonce|confirm))|machines/${ID}/(?:session|challenge)|devices/${ID}/(?:heartbeat|requests/${ID}/(?:received|claim|result|ack)))$`),
   DELETE: new RegExp(`^/v1/cloud-v2/(?:device-pairings|machines|devices)/${ID}$`),
@@ -447,6 +448,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         await revoke(verified.accessToken).catch(() => {});
         throw error;
       }
+      // Without it, later commands only have to name the preview.
+      try { const { root, check } = vaultRoot(home); check(); rememberPreview(root, lease); } catch { /* Named each time, as before. */ }
       out("Signed in to Zeros Dev.");
       return 0;
     }

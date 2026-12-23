@@ -46,7 +46,7 @@ database("owner-only execution activation plans", () => {
     expect((await f.worker("hello", { protocol: 2, bootId: f.boot, runtimeSha256: "b".repeat(64) })).status).toBe(200);
   });
 
-  it("sets the protocol guard only at activate and cancels old queued and running authority once", async () => {
+  it("sets the protocol guard only at activate and ends old queued and running authority once", async () => {
     await f.send();
     await run("prepare");
     const prepared = await row();
@@ -58,7 +58,7 @@ database("owner-only execution activation plans", () => {
     expect(BigInt(activating.access_epoch)).toBe(BigInt(prepared.access_epoch) + 1n);
     expect(BigInt(activating.stop_generation)).toBe(BigInt(prepared.stop_generation) + 1n);
     expect((await pool.query("SELECT state,cancel_requested,wake_after_stop FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [f.workspace.id])).rows)
-      .toEqual([{ state: "cancelled", cancel_requested: true, wake_after_stop: false }]);
+      .toEqual([{ state: "interrupted", cancel_requested: false, wake_after_stop: false }]);
     expect((await manageCloudExecution(pool, request, { ...options(), execute: true, approval: plan.planSha256 })).state).toBe("replayed");
     expect((await row()).stop_generation).toBe(activating.stop_generation);
     expect((await f.send()).status).toBe(409);

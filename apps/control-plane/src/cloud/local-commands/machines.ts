@@ -3,7 +3,7 @@ import type pg from "pg";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
-import { DEVICE_CAP, DEVICE_HEARTBEAT_MS, OTHER_LIVE_DEVICES, limited, localDeviceView, localMachineAuthority, localPresenceView, localUserAuthority, notFound, presenceSql,
+import { DEVICE_CAP, DEVICE_HEARTBEAT_MS, DEVICE_REACHABLE, OTHER_LIVE_DEVICES, limited, localDeviceView, localMachineAuthority, localPresenceView, localUserAuthority, notFound, presenceSql,
   type DeviceRow } from "./devices.js";
 import { localCommandDiagnostic } from "./diagnostics.js";
 import { DEVICE_APPROVAL_LIMITS, DEVICE_MACHINE_LIMITS, deviceMachineProofMessage, type DeviceMachine, type DeviceMachineChallengeReply, type DeviceMachineProof,
@@ -189,12 +189,21 @@ export class CloudDeviceMachines {
     });
   }
 
-  list(user: AuthedUser): Promise<{ machines: DeviceMachine[] }> {
+  /** `presence`: also whether each is online, and when it last was. */
+  list(user: AuthedUser, presence = false): Promise<{ machines: DeviceMachine[] }> {
     return withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user);
       const { rows } = await tx.query<MachineRow>(`${SELECT_MACHINE} WHERE m.user_id=$1 AND m.revoked_at IS NULL ORDER BY m.created_at,m.id LIMIT $2`,
         [user.id, DEVICE_MACHINE_LIMITS.listed]);
-      return { machines: rows.map(row => view(row, user.authentication?.sessionId)) };
+      const machines = rows.map(row => view(row, user.authentication?.sessionId));
+      if (!presence) return { machines };
+      const seen = new Map((await tx.query<{ id: string; online: boolean; at: Date }>(`SELECT machine_ref AS id,updated_at AS at,
+          coalesce(d.online_until>clock_timestamp(),false) OR coalesce(${DEVICE_REACHABLE},false) AS online
+        FROM local_command_devices d WHERE user_id=$1 AND machine_ref IS NOT NULL AND revoked_at IS NULL`, [user.id])).rows.map(row => [row.id, row]));
+      return { machines: machines.map(machine => {
+        const row = seen.get(machine.machineId), last = row && row.at > new Date(machine.lastSeenAt ?? 0) ? row.at.toISOString() : machine.lastSeenAt;
+        return { ...machine, lastSeenAt: last, online: row?.online ?? false };
+      }) };
     }, { consistentRead: true });
   }
 
