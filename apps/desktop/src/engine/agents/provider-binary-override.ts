@@ -1,12 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import * as os from "node:os";
+import { homedir } from "node:os";
 import {
   parseCliVersion,
   type ProviderBinaryCause,
   type ProviderBinaryOverride,
 } from "@zeros/protocol/provider-notice-policy";
 
+import { privateStartDirectory } from "../env/private-directory";
 import { isExecutableFileSync } from "./adapters/claude-sdk/binary-resolver";
 import { probeCliVersion, type ProbeCommandRunner } from "./probes";
 
@@ -71,7 +72,7 @@ export function disposeOverrideVersionProbes(): void {
 /** The custom binary is not yet trusted with the engine's authority variables
  * or a session's credentials: it gets only PATH and HOME, in a neutral cwd. */
 function probeEnv(pathValue: string | undefined): Record<string, string> {
-  const env: Record<string, string> = { PATH: pathValue ?? process.env.PATH ?? "", HOME: os.homedir() };
+  const env: Record<string, string> = { PATH: pathValue ?? process.env.PATH ?? "", HOME: homedir() };
   if (process.platform === "win32") {
     for (const name of ["SystemRoot", "PATHEXT", "TEMP", "TMP"]) {
       const value = process.env[name];
@@ -90,7 +91,7 @@ export function runVersionCommand(
     let child: ChildProcess;
     try {
       child = spawn(binary, args, {
-        cwd: os.tmpdir(),
+        cwd: privateStartDirectory(),
         env: probeEnv(options.pathValue),
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],

@@ -113,6 +113,7 @@ import {
 } from "../files/design-lock";
 import { repoSettingsPath, repoLocalSettingsPath } from "../settings/files";
 import { runGit } from "../git/git-exec";
+import { assertPrivateDirectory, createPrivateDirectory } from "../env/private-directory";
 import {
   claudeChromeEnabledForWorkspace,
   stripBrowserServiceCredentials,
@@ -5002,7 +5003,7 @@ export class AgentGateway {
   }
 
   /** One unpredictable-but-remembered neutral probe root per provider. Created
-   * on first use with `mkdtemp` and reused for the life of the engine process, so
+   * on first use and reused for the life of the engine process, so
    * the probe's BoundaryRequest is stable (poolable) without publishing a
    * guessable path. Concurrent first probes for the same provider share one
    * creation rather than racing two roots into existence. */
@@ -5010,9 +5011,19 @@ export class AgentGateway {
 
   private providerProbeRoot(safeProvider: string): Promise<string> {
     const existing = this.providerProbeRoots.get(safeProvider);
-    if (existing) return existing;
-    const created = fsp
-      .mkdtemp(path.join(tmpdir(), `zeros-provider-probe-${safeProvider}-`))
+    if (existing) return existing.then(root => {
+      if (this.executionBoundary.backend === "none") assertPrivateDirectory(root);
+      return root;
+    }).catch((error: unknown) => {
+      // Gone or changed: this check fails, and the next one starts in a new folder.
+      this.providerProbeRoots.delete(safeProvider);
+      throw error;
+    });
+    // A provider reads settings from the folder it starts in, so it starts in one of Zeros' own.
+    const prefix = `zeros-provider-probe-${safeProvider}-`;
+    const created = Promise.resolve()
+      .then(() => this.executionBoundary.backend === "none"
+        ? createPrivateDirectory(prefix) : fsp.mkdtemp(path.join(tmpdir(), prefix)))
       .catch((error: unknown) => {
         this.providerProbeRoots.delete(safeProvider);
         throw error;

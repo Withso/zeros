@@ -5,9 +5,8 @@ import { fork, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID, verify, type KeyObject } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync,
-  readFileSync, renameSync, rmSync, unlinkSync, writeFileSync,
+  readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -15,6 +14,7 @@ import {
 } from "../../src/engine/host/profile";
 import { acquireHostProfileLock, HostProfileHeldError } from "../../src/engine/host/profile-lock";
 import { assertWindowsStorage, createPrivateWindowsProfile, publishWindowsLedger } from "../../src/engine/host/windows-profile";
+import { createPrivateDirectory } from "../../src/engine/env/private-directory";
 import { syncDirectory } from "./controller-identity";
 
 const manifest = z.strictObject({
@@ -157,8 +157,8 @@ const releaseName = (release: Release) => release.environment + "-" + release.ve
 // Tools can create AppData and caches just by starting. Keep disposable
 // state outside the signed inventory and the separately owned host profile.
 function temporaryHome(root: string) {
-  const parent = canonicalHostPath(tmpdir());
-  const home = join(parent, "host-" + randomUUID());
+  const parent = canonicalHostPath(createPrivateDirectory("host-"));
+  const home = join(parent, "home");
   if (within(home, root)) throw unavailable();
   if (windows) createPrivateWindowsProfile(home);
   else mkdirSync(home, { mode: 0o700 });
@@ -172,10 +172,11 @@ function temporaryHome(root: string) {
     check: () => check(home),
     remove() {
       check(home);
-      const aside = join(parent, "removing-" + randomUUID());
+      const aside = join(parent, "removing");
       renameSync(home, aside);
       check(aside);
       rmSync(aside, { recursive: true, maxRetries: 3 });
+      rmdirSync(parent);
     },
   };
 }
