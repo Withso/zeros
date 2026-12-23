@@ -156,11 +156,10 @@ describe("zeros_workspace tools in the transcript", () => {
       expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waiting for approval"]);
       expect(asRow(running)).toContain("lucide-cloud");
       acceptLocalCommandApprovalsForTests([]);
-      for (const status of ["stopped", "starting"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waking w-9"]); }
+      for (const status of ["stopped", "stopping", "waking", "setting_up"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waking w-9"]); }
       expect(asRow(running, "chat-2")).not.toContain("Waking");
       expect(asRow(tool({ ...input, command: "ls" }, "mcp__zeros_workspace__RunLocalCommand", "in_progress"))).not.toContain("Waking");
-      catalog("running");
-      expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]);
+      for (const status of ["ready", "busy"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]); }
       const ended = (text: string) => words(asRow(tool(input, "mcp__zeros_workspace__RunLocalCommand", "failed", text))).at(-1);
       expect(ended("outcome: failed\nworkspace: w-9\nw-9 couldn’t be started. The command was not run.\nerror: workspace_not_started\n")).toBe("Couldn’t wake w-9");
       expect(ended("outcome: failed\nerror: workspace_not_found\n")).toBe("Could not start");

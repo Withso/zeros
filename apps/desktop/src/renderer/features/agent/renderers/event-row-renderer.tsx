@@ -235,7 +235,7 @@ function LocalCommandEventRow({ tool, command, device, workspace, ctx, detail }:
   const approval = approvals.find(item => here(item) && (command === undefined || item.command === command))
     ?? (device ? elsewhere.find(item => here(item) && item.macName === device) : undefined);
   const waking = workspace && !approval ? answered.filter(item => here(item) && item.command === command).at(-1) : undefined;
-  const asleepNow = () => { const target = waking?.target && cloudWorkspaceDocumentById(waking.target.id); return !!target && target.status !== "running"; };
+  const asleepNow = () => { const target = waking?.target && cloudWorkspaceDocumentById(waking.target.id); return !!target && !["ready", "busy"].includes(target.status); };
   const asleep = useSyncExternalStore(subscribeCloudWorkspaces, asleepNow, asleepNow);
   const meta = workspaceToolMeta(tool, approval ? { waitingOn: approval.macName } : waking && asleep ? { waking: waking.macName } : {}) ?? undefined;
   const reason = localCommandReason(tool);
