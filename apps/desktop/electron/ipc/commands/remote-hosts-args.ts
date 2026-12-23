@@ -101,7 +101,8 @@ export const MacArgs = z.union([
 ]);
 export const RemoveMachineArgs = z.strictObject({ machineId: uuid });
 const deviceChange = z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), consent: z.enum(["full-terminal", "untracked-files"]), allowed: z.boolean() });
-export const LocalDevicesArgs = z.union([deviceChange, z.strictObject({}).transform(() => undefined)]);
+const deviceRemoval = deviceChange.pick({ key: true }).extend({ remove: z.literal(true) });
+export const LocalDevicesArgs = z.union([deviceChange, deviceRemoval, z.strictObject({}).transform(() => undefined)]);
 export const ConsentAnswerArgs = z.strictObject({ id: uuid, allowed: z.boolean() });
 
 /** Each command's own, for whoever stands in for main. */

@@ -8,10 +8,10 @@ import {
 } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
-import type { DeviceChange, LocalDevice } from "../../../../shared/local-devices";
+import type { AppDevice, DeviceChange, DeviceRemoval, HostDevice, LocalDevice } from "../../../../shared/local-devices";
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { useInternalFeatureActive } from "./internal-features";
-import { AddMachine, ForgetMachine, machineName, RemoveMachine } from "./machine-pairing";
+import { AddMachine, ForgetMachine, machineName, RemoveDevice, RemoveMachine } from "./machine-pairing";
 import { connectMachine, disconnectMachine, useOwnHosts, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
 import { MachinePeoplePage } from "./machine-people-page";
@@ -124,6 +124,7 @@ function useLocalDevices(active: boolean) {
     refresh();
     window.addEventListener("focus", refresh);
     const stop = nativeListen<{ kind: string }>("remote-hosts", event => { if (event.kind === "hosts") refresh(); });
+    const stopApp = nativeListen("mac-devices-changed", refresh);
     return () => {
       live = false;
       sequence.id++;
@@ -132,18 +133,21 @@ function useLocalDevices(active: boolean) {
       setBusy(false);
       window.removeEventListener("focus", refresh);
       void stop.then(remove => remove());
+      void stopApp.then(remove => remove());
     };
   }, [active]);
-  const change = async (request: DeviceChange) => {
-    if (!active || version.current.changing) return;
+  const change = async (request: DeviceChange | DeviceRemoval) => {
+    if (!active || version.current.changing) return false;
     const at = ++version.current.id;
     version.current.changing = true;
     setBusy(true);
     try {
       const rows = await nativeInvoke<LocalDevice[]>("remote_hosts_local_devices", { ...request });
       if (version.current.id === at) setDevices(rows);
+      return true;
     } catch {
-      toast.error("Couldn't change that device. Try again.");
+      toast.error("remove" in request ? "Couldn’t remove this device." : "Couldn't change that device. Try again.");
+      return false;
     } finally {
       if (version.current.id === at) {
         version.current.changing = false;
@@ -154,12 +158,31 @@ function useLocalDevices(active: boolean) {
   return { devices: active ? devices : [], busy, change };
 }
 
-function DeviceRow({ device, busy, change }: { device: LocalDevice; busy: boolean; change(request: DeviceChange): Promise<void> }) {
+const deviceIcon = <Laptop className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />;
+const addedOn = (at: number) => "Added " + new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+function AppDeviceRow({ device, busy, onRemove }: { device: AppDevice; busy: boolean; onRemove(): void }) {
+  const name = machineName(device.name), added = addedOn(device.addedAt);
+  return (
+    <SettingsRow leading={deviceIcon} label={<bdi>{name}</bdi>} hint={device.connected ? `Connected · ${added}` : added}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton size="inline" label={`More actions for ${name}`} disabled={busy}><Ellipsis /></IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem variant="destructive" onSelect={onRemove}>Remove</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SettingsRow>
+  );
+}
+
+function DeviceRow({ device, busy, change }: { device: HostDevice; busy: boolean; change(request: DeviceChange): Promise<unknown> }) {
   const { key, fullTerminal, untrackedFiles } = device;
   const name = machineName(device.name);
   const hint = `${fullTerminal ? "Full" : "Restricted"} terminal · ${untrackedFiles ? "All" : "Tracked"} files`;
   return (
-    <SettingsRow leading={<Laptop className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />} label={<bdi>{name}</bdi>} hint={hint}>
+    <SettingsRow leading={deviceIcon} label={<bdi>{name}</bdi>} hint={hint}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <IconButton size="inline" label={`More actions for ${name}`} disabled={busy}><Ellipsis /></IconButton>
@@ -186,6 +209,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   const machines = useRemoteMachines();
   const [dialog, setDialog] = useState<"add" | RemoteMachine | null>(null);
   const [removing, setRemoving] = useState<{ machine: ListedMachine; paired?: RemoteMachine } | null>(null);
+  const [losing, setLosing] = useState<AppDevice | null>(null);
   const close = () => setDialog(null);
   const administered = useAdministeredMachines(surfaceActive);
   const { own, failed, refresh } = useOwnMachines(surfaceActive);
@@ -200,9 +224,11 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   return (
     <>
       {(engine || devices.length > 0) && (
-        <SettingsGroup title="This Mac" description={devices.length ? "Devices that may open it." : undefined}>
-          {devices.map(device => <DeviceRow key={device.key} device={device} busy={busy} change={change} />)}
+        <SettingsGroup title="This Mac">
           {engine && <MacRemoteAccess {...mac} />}
+          {devices.map(device => "addedAt" in device
+            ? <AppDeviceRow key={device.key} device={device} busy={busy} onRemove={() => setLosing(device)} />
+            : <DeviceRow key={device.key} device={device} busy={busy} change={change} />)}
           {engine && <SettingsRow label="When you quit" hint="Agents can keep working in the background.">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -240,6 +266,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       {surfaceActive && dialog === "add" && <AddMachine onClose={close} />}
       {surfaceActive && dialog && dialog !== "add" && machines.some(item => item.pairing === dialog.pairing) &&
         <ForgetMachine machine={dialog} onClose={close} />}
+      {surfaceActive && losing && <RemoveDevice name={losing.name} remove={() => change({ key: losing.key, remove: true })} onClose={() => setLosing(null)} />}
       {surfaceActive && removing && <RemoveMachine machineId={removing.machine.machineId} name={removing.paired?.name ?? removing.machine.name}
         paired={removing.paired} onClose={() => setRemoving(null)} />}
     </>

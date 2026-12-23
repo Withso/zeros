@@ -11,6 +11,12 @@ const reply = z.strictObject({
   refused: z.enum(MAC_STAYS_OFF).optional(), hostId: z.uuid().nullable().optional(),
 });
 const removed = z.strictObject({ type: z.literal("engine.macRemoved"), account: z.uuid() });
+const deviceList = z.strictObject({ machineId: z.uuid().nullable(), devices: z.array(z.strictObject({
+  id: z.uuid(), name: z.string().max(64), key: encoded(32), addedAt: z.number(), connected: z.boolean(),
+})) });
+type DeviceList = z.infer<typeof deviceList>;
+const listed = z.strictObject({ type: z.literal("engine.macDevices"), id: z.uuid(), devices: deviceList.nullable() });
+const devicesChanged = z.strictObject({ type: z.literal("engine.macDevicesChanged"), account: z.uuid() });
 const outcome = z.strictObject({
   type: z.literal("engine.macOutcome"), id: z.uuid(), refused: z.enum(Object.keys(MAC_REFUSALS) as MacRefusal[]).nullable(),
 });
@@ -30,6 +36,7 @@ const RELEASE_MS = 15_000;
  * every endpoint. No token or account request enters the renderer. */
 export class MacControl {
   private readonly pending = new Map<string, (projects?: MacProject[], refused?: MacRefusedError["refused"]) => void>();
+  private readonly listings = new Map<string, (devices: DeviceList | null) => void>();
   private active = false;
   private latest?: string;
   private turn = 0;
@@ -45,6 +52,7 @@ export class MacControl {
     identified(hostId: string | null): void;
     /** The account's owner removed this Mac: it is off here, and stays off. */
     removed(): void;
+    devicesChanged?(): void;
   }) {}
 
   private async allowed() {
@@ -81,6 +89,25 @@ export class MacControl {
     });
   }
 
+  /** Who may open this Mac's app, after `remove` no longer may. Also while remote access is off. */
+  readonly devices = async (remove?: string) => {
+    const refuse = () => new Error("Devices unavailable");
+    if (!await this.allowed()) throw refuse();
+    const id = randomUUID(), { account } = this.deps;
+    const answer = await new Promise<DeviceList | null>(resolve => {
+      const timeout = setTimeout(() => finish(null), 25_000);
+      const finish = (value: DeviceList | null) => {
+        clearTimeout(timeout);
+        this.listings.delete(id);
+        resolve(value);
+      };
+      this.listings.set(id, finish);
+      if (!this.deps.send({ type: "host.macDevices", id, account, ...(remove !== undefined && { remove }) })) finish(null);
+    });
+    if (!answer || !await this.allowed()) throw refuse();
+    return answer;
+  };
+
   async accept(message: unknown) {
     const result = reply.safeParse(message);
     if (result.success) {
@@ -91,6 +118,13 @@ export class MacControl {
     const gone = removed.safeParse(message);
     if (gone.success) {
       if (gone.data.account === this.deps.account && await this.allowed()) this.deps.removed();
+      return;
+    }
+    const listing = listed.safeParse(message);
+    if (listing.success) return void this.listings.get(listing.data.id)?.(listing.data.devices);
+    const moved = devicesChanged.safeParse(message);
+    if (moved.success) {
+      if (moved.data.account === this.deps.account) this.deps.devicesChanged?.();
       return;
     }
     const first = outcome.safeParse(message);

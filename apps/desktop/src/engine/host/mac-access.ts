@@ -3,12 +3,13 @@ import { MacRefusedError } from "../../../shared/mac-access";
 import { z } from "zod";
 import { listProjects } from "../db/projects";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
-import { listUnreachableMac, readMacHostId, releaseMacRoom, startMacServing } from "./mac-serving";
+import { listUnreachableMac, readMacDevices, readMacHostId, releaseMacRoom, startMacServing } from "./mac-serving";
 import { MacWorkspaces } from "./mac-workspaces";
 import { CredentialTripwire } from "./credential-tripwire";
 import { MachineRemovedError } from "./named-room";
 import { RelayRetry } from "./relay-retry";
 import type { RemoteServing } from "../serving-power";
+import type { MacDevices } from "./mac-devices";
 
 const configuration = z.strictObject({
   account: z.uuid(), origin: z.string().regex(/^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/),
@@ -18,6 +19,7 @@ const configuration = z.strictObject({
 });
 const result = z.strictObject({ status: z.int(), data: z.unknown(), code: z.string().optional() });
 const command = z.strictObject({ type: z.literal("host.macAccess"), id: z.uuid(), account: z.uuid(), config: configuration.nullable() });
+const devicesOf = z.strictObject({ type: z.literal("host.macDevices"), id: z.uuid(), account: z.uuid(), remove: z.uuid().optional() });
 const answer = z.strictObject({ type: z.literal("host.macAnswer"), id: z.uuid(), result });
 type Configuration = z.infer<typeof configuration>;
 type Write = (line: string) => void;
@@ -30,7 +32,7 @@ const STEADY_MS = 60_000;
 const sameProfile = (a: Configuration, b: Configuration) => a.account === b.account && a.base === b.base && a.origin === b.origin;
 
 export class MacAccess {
-  private running?: { abort: AbortController; config: Configuration; serving: Promise<Session> };
+  private running?: { abort: AbortController; config: Configuration; serving: Promise<Session>; opened: Promise<(remove?: string) => MacDevices> };
   /** What was switched on, from its first start until somebody ends it. */
   private kept?: { config: Configuration; retry: RelayRetry; timer?: NodeJS.Timeout };
   /** The switch is on, however its first start went. */
@@ -46,7 +48,7 @@ export class MacAccess {
 
   constructor(private readonly profile: { data: string; profileKey: Buffer; ports: LocalEnginePorts; changed?(remote: RemoteServing): void },
     private readonly start = startMacServing, private readonly release = releaseMacRoom,
-    private readonly list = listUnreachableMac, private readonly hostId = readMacHostId) {}
+    private readonly list = listUnreachableMac, private readonly hostId = readMacHostId, private readonly readDevices = readMacDevices) {}
 
   get active() { return !!this.running && !this.running.abort.signal.aborted; }
 
@@ -116,23 +118,28 @@ export class MacAccess {
 
   private async serve(config: Configuration): Promise<Session> {
     const abort = new AbortController();
-    const serving = Promise.resolve().then(() => this.start({
+    let opened!: (devices: (remove?: string) => MacDevices) => void;
+    const own = { config, abort, opened: new Promise<(remove?: string) => MacDevices>(resolve => { opened = resolve; }), serving: Promise.resolve().then(() => this.start({
       ...this.profile, signal: abort.signal, accountId: config.account, base: config.base, origin: config.origin,
       projects: () => config.selection === "all" ? "all" : new Set(config.selection), pressed: config.pressed === true,
       removed: () => this.wasRemoved(config),
+      opened, devicesChanged: () => this.tellDevices(config.account),
       request: (path, body) => this.request(config.account, path, body),
-    }));
-    const own = this.running = { config, abort, serving };
+    })) };
+    this.running = own;
     this.report();
     const ended = (since?: number) => {
       if (this.running === own) this.running = undefined;
       if (abort.signal.aborted) return;
       abort.abort();
-      if (this.kept?.config === config) this.again(since !== undefined && performance.now() - since >= STEADY_MS);
+      if (this.kept?.config === config) {
+        this.again(since !== undefined && performance.now() - since >= STEADY_MS);
+        this.tellDevices(config.account);
+      }
       this.report();
     };
     try {
-      const host = await serving;
+      const host = await own.serving;
       const over = () => ended(host.reachableSince());
       void host.ended.then(over, over);
       await host.ready;
@@ -203,6 +210,23 @@ export class MacAccess {
     } catch { return undefined; }
   }
 
+  private tellDevices(account: string) {
+    try { this.write?.(JSON.stringify({ type: "engine.macDevicesChanged", account }) + "\n"); }
+    catch { /* The page asks again when it is opened. */ }
+  }
+
+  private async devices(account: string, remove?: string): Promise<MacDevices> {
+    for (;;) {
+      const { running, releasing } = this;
+      if (running?.config.account === account) {
+        const ended = running.serving.then(host => host.ended).then(() => undefined, () => undefined);
+        const devices = running.abort.signal.aborted ? await ended : await Promise.race([running.opened, ended]);
+        if (devices && !running.abort.signal.aborted) return devices(remove);
+      } else if (releasing) await releasing.done;
+      else return this.readDevices({ ...this.profile, accountId: account }, remove);
+    }
+  }
+
   private async end() {
     ++this.turn;
     const current = this.running;
@@ -223,6 +247,13 @@ export class MacAccess {
     const reply = answer.safeParse(message);
     if (reply.success) {
       if (this.write === write) this.requests.get(reply.data.id)?.(reply.data.result);
+      return;
+    }
+    const listing = devicesOf.safeParse(message);
+    if (listing.success) {
+      const { id, account, remove } = listing.data;
+      const devices = await this.devices(account, remove).catch(() => null);
+      write(JSON.stringify({ type: "engine.macDevices", id, devices }) + "\n");
       return;
     }
     const parsed = command.safeParse(message);

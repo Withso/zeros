@@ -9,6 +9,7 @@ import { macAdminRoot, prepareMacAdmin, registerMacHost } from "./direct-registr
 import { HostDirectoryStore } from "./directory-store";
 import { enrollHost } from "./enrollment";
 import { openMacConnector } from "./mac-connector";
+import { macDevices } from "./mac-devices";
 import { composeMacHost } from "./mac-host";
 import { macProfile, openMacLedger } from "./mac-ledger";
 import { MacRefusedError, type MacRefusal } from "../../../shared/mac-access";
@@ -27,6 +28,9 @@ type Options = {
   pressed: boolean;
   /** The account's owner removed this Mac while it was serving. */
   removed(): void;
+  /** Who may open it, from here until it has ended. */
+  opened?(devices: ReturnType<typeof macDevices>): void;
+  devicesChanged?(): void;
   request(path: string, body: unknown): Promise<{ status: number; data: unknown; code?: string }>;
 };
 
@@ -39,6 +43,12 @@ export function readMacHostId({ data, profileKey, accountId }: Pick<Options, "da
   if (!macProfile(data, accountId).exists) return null;
   const ledger = openMacLedger(data, accountId, profileKey);
   try { return ledger.identity.hostId; } finally { ledger.close(); }
+}
+
+export function readMacDevices({ data, profileKey, accountId }: Pick<Options, "data" | "profileKey" | "accountId">, remove?: string) {
+  if (!macProfile(data, accountId).exists) return { machineId: null, devices: [] };
+  const ledger = openMacLedger(data, accountId, profileKey);
+  try { return macDevices(ledger.db, ledger.identity)(remove); } finally { ledger.close(); }
 }
 
 /**
@@ -91,6 +101,8 @@ export async function startMacServing(options: Options, connect = openMacConnect
   let unregister: (() => void) | undefined;
   let closed = false;
   let reachableSince: number | undefined;
+  let known: string | undefined;
+  const devices = macDevices(db, identity, () => host);
   const close = async () => {
     closed = true;
     try { unregister?.(); }
@@ -110,6 +122,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
     return ingress;
   };
   try {
+    options.opened?.(devices);
     unregister = registerMacHost(data, identity, root, "other");
     tripwire.addHostKeys(keys);
     tripwire.useRuntime(runtimeDir);
@@ -172,6 +185,11 @@ export async function startMacServing(options: Options, connect = openMacConnect
         host = composeMacHost({
           db, identity, signer, bootId, runtimeDir, accountId, ports, tripwire, askDirectory, doubted: () => { void named.tell(); },
           currentAccount: () => current() ? accountId : null, projects: () => options.projects(),
+          swept: () => {
+            const now = JSON.stringify(devices());
+            if (now !== known) options.devicesChanged?.();
+            known = now;
+          },
           relay: controllers => ingress = new RelayIngress({
             db, controllers, link, token, roomId, roomKey, invitationKey: keys.invitationKey, enabled: true, environment: "staging",
           }),

@@ -2704,7 +2704,7 @@ export class ZerosEngine {
             if (this.desktopWrite !== write) return;
             if (this.running && ownMac && this.localOrchestration && line.startsWith('{"type":"host.mac')) {
               const message = JSON.parse(line);
-              if (message.type === "host.macAccess" || message.type === "host.macAnswer")
+              if (["host.macAccess", "host.macAnswer", "host.macDevices"].includes(message.type))
                 ownMac(message, write, this.localOrchestration.ports);
               return;
             }

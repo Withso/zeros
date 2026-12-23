@@ -293,7 +293,6 @@ it("shows a paired device’s two independent permissions, allowing through main
   state.devices.mockResolvedValue([row]);
   mount();
   await act(async () => {});
-  expect(document.body.textContent).toContain("Devices that may open it.");
   expect(document.body.textContent).toContain("Full terminal · Tracked files");
   const open = async () => {
     const trigger = document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!;
@@ -320,6 +319,36 @@ it("shows a paired device’s two independent permissions, allowing through main
   expect(document.body.textContent).toContain("Restricted terminal · All files");
   await open();
   expect(document.body.textContent).toContain("Hide untracked files");
+});
+
+it("shows who may open this Mac's app, and removes one after a question", async () => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => ""), addedAt = new Date(2026, 11, 22).getTime();
+  const air = { key: "b".repeat(64), name: "MacBook Air", addedAt, connected: true }, tower = { key: "c".repeat(64), name: "tower", addedAt, connected: false };
+  const day = new Date(addedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  let rows = [air, tower], fails = true;
+  state.devices.mockImplementation(async (command: string, args: { key?: string; remove?: true }) => {
+    if (command !== "remote_hosts_local_devices") return null;
+    if (args.remove && fails) throw new Error("private detail");
+    if (args.remove) rows = rows.filter(row => row.key !== args.key);
+    return rows;
+  });
+  mount();
+  await settle();
+  expect([air, tower].map(row => rowOf(row.name))).toEqual([`MacBook AirConnected · Added ${day}`, `towerAdded ${day}`]);
+  expect(await choose("MacBook Air", "Remove")).toEqual(["Remove"]);
+  expect(dialog()?.textContent).toContain("Remove MacBook Air?It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later.");
+  await click("Cancel");
+  expect(state.devices).not.toHaveBeenCalledWith("remote_hosts_local_devices", { key: air.key, remove: true });
+  await choose("MacBook Air", "Remove");
+  await click("Remove");
+  await settle();
+  expect(error.mock.calls).toEqual([["Couldn’t remove this device."]]);
+  expect([!!dialog(), !!rowOf("MacBook Air")]).toEqual([true, true]);
+  fails = false;
+  await click("Remove");
+  await settle();
+  expect([dialog(), rowOf("MacBook Air"), !!rowOf("tower")]).toEqual([null, undefined, true]);
+  expect(error).toHaveBeenCalledOnce();
 });
 
 it("keeps the devices and says so when a change fails", async () => {

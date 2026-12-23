@@ -352,7 +352,7 @@ function forMac(owner: RemoteHostsIdentity) {
       if (sameIdentityOf(signedInIdentity(), owner)) await entitlements.ensure(owner);
     };
     const mac = import("../../remote-hosts/mac-desktop").then(module => module.macDesktop({
-      owner, current, settled, origin, base: controlPlaneBaseUrl(), changed: () => emitEvent("mac-access-changed", {}),
+      owner, current, settled, origin, base: controlPlaneBaseUrl(), changed: () => emitEvent("mac-access-changed", {}), devicesChanged: () => emitEvent("mac-devices-changed", {}),
       request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
     }));
     ownMac = { owner, mac };
@@ -362,9 +362,9 @@ function forMac(owner: RemoteHostsIdentity) {
   return ownMac.mac;
 }
 
-export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
-  const request = parsed(MacArgs, args), caller = callerOf(event);
-  const owner = signedInIdentity(), window = getMainWindow();
+/** Whoever asks about this Mac's own remote access, and whether they still may. */
+function macAsked(event: Parameters<CommandHandler>[1]) {
+  const caller = callerOf(event), owner = signedInIdentity(), window = getMainWindow();
   if (!macOrigin() || !owner || !window) return null;
   const current = () => {
     const view = service.hosts(caller);
@@ -377,7 +377,13 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
     await service.checked();
     return current();
   };
-  if (!await allowed()) return null;
+  return { owner, window, allowed };
+}
+
+export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
+  const request = parsed(MacArgs, args), asked = macAsked(event);
+  if (!asked || !await asked.allowed()) return null;
+  const { owner, window, allowed } = asked;
   const { access: mac, hostId } = await forMac(owner);
   const view = () => ({ ...mac.view(), hostId: hostId() });
   if (!await allowed()) return null;
@@ -390,8 +396,10 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
     const refused = await mac.enable(async () => await askForMac(window) && await allowed());
     if (refused) return await allowed() ? { ...view(), refused } : null;
   } else if (request.action === "read") await mac.tried();
-  else if (request.action === "disable") await mac.disable();
-  else if (request.action === "select") await mac.select(request.selection);
+  else if (request.action === "disable") {
+    await mac.disable();
+    emitEvent("mac-devices-changed", {});
+  } else if (request.action === "select") await mac.select(request.selection);
   return await allowed() ? view() : null;
 };
 
@@ -501,9 +509,19 @@ export const remoteHostsPair: CommandHandler = (args, event) => {
   const request = parsed(PairArgs, args);
   return service.startPairing(callerOf(event), request);
 };
-export const remoteHostsLocalDevices: CommandHandler = (args, event) => {
-  const request = parsed(LocalDevicesArgs, args);
-  return service.localDevices(callerOf(event), request);
+async function appDevices(event: Parameters<CommandHandler>[1], remove?: string) {
+  const asked = macAsked(event);
+  if (!asked || !await asked.allowed()) throw new Error("Unavailable");
+  const devices = await (await forMac(asked.owner)).devices(remove);
+  if (!await asked.allowed()) throw new Error("Unavailable");
+  return devices;
+}
+export const remoteHostsLocalDevices: CommandHandler = async (args, event) => {
+  const request = parsed(LocalDevicesArgs, args), caller = callerOf(event);
+  const removal = request && "remove" in request ? request : undefined, change = request && "consent" in request ? request : undefined;
+  const app = appDevices(event, removal?.key);
+  const [separate, own] = await Promise.all([service.localDevices(caller, change), removal ? app : app.catch(() => [])]);
+  return [...separate, ...own];
 };
 export const remoteHostsConsentAnswer: CommandHandler = (args, event) => {
   const { id, allowed } = parsed(ConsentAnswerArgs, args);

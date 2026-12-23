@@ -12,6 +12,8 @@ export function lazyMacAccess<Ports>(data: string, load: (ports: Ports) => Promi
       const { type, id, config } = message as { type?: unknown; id?: unknown; config?: unknown };
       if (!mac && type === "host.macAccess" && config === null && !existsSync(join(data, "remote")))
         return write(JSON.stringify({ type: "engine.macAccess", id, ok: true, projects: [], hostId: null }) + "\n");
+      if (!mac && type === "host.macDevices" && !existsSync(join(data, "remote")))
+        return write(JSON.stringify({ type: "engine.macDevices", id, devices: { machineId: null, devices: [] } }) + "\n");
       mac ??= load(ports);
       void mac.then(access => access.accept(message, write)).catch(() => undefined);
     },

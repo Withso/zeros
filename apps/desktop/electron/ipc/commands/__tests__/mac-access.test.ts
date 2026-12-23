@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({ window: null as null | { webContents: unknown; isDestroyed(): boolean }, user: null as null | { accountId: string; sessionId: string },
-  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], setting: undefined as undefined | (() => void), asking: undefined as undefined | (() => Promise<void>), starting: undefined as undefined | (() => void), answers: [] as Array<boolean | "machine-limit">, attached: () => {}, receive: (_: unknown) => {}, sent: [] as Record<string, unknown>[] }));
+  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], setting: undefined as undefined | (() => void), asking: undefined as undefined | (() => Promise<void>), starting: undefined as undefined | (() => void), answers: [] as Array<boolean | "machine-limit">, attached: () => {}, receive: (_: unknown) => {}, devices: [] as null | Array<{ id: string; name: string; key: string; addedAt: number; connected: boolean }>, sent: [] as Record<string, unknown>[] }));
 vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event", emitEvent: (name: string) => (native.window!.webContents as { send(...args: unknown[]): void }).send("zeros:event", { name }) }));
 vi.mock("../auth-session", () => ({ getSessionUserForMain: () => native.user, onMainAuthSessionChanged: (l: () => void) => native.changed.push(l), onMainAuthSessionRetired: () => {},
   getValidAccessTokenForMain: async () => "synthetic-access", onBeforeMainSignOut: (l: () => Promise<void>) => native.signOut.push(l), onMainSignOutFailed: () => {} }));
@@ -16,12 +16,13 @@ vi.mock("../../../workos-desktop-account", async original => ({ ...await origina
 const controlPlaneBaseUrl = () => "https://zeros.example.test";
 vi.mock("../../../sidecar", async () => ({ attachMacControl: (receive: (m: unknown) => void, attached: () => void) => { native.attached = attached; native.receive = receive; return (message: Record<string, unknown>) => {
   native.sent.push(message);
+  if (message.type === "host.macDevices") queueMicrotask(() => receive({ type: "engine.macDevices", id: message.id, devices: native.devices && { machineId: HOST, devices: native.devices.filter(({ id }) => id !== message.remove) } }));
   if (message.config) native.starting?.();
   const ok = message.config === null ? true : native.answers.shift() ?? true;
   if (message.type === "host.macAccess") queueMicrotask(() => receive({ type: "engine.macAccess", id: message.id, ...(typeof ok === "string" ? { ok: false, refused: ok } : { ok, projects: [], hostId: HOST }) }));
   return true; }; } }));
 const HOST = "44444444-4444-4444-8444-444444444444";
-import { remoteHostsAuthorizationChanged, remoteHostsFeature, remoteHostsForTests, remoteHostsMacAccess } from "../remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsFeature, remoteHostsForTests, remoteHostsLocalDevices, remoteHostsMacAccess } from "../remote-hosts";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
 import { fakeOverdue, fakeReconnects } from "../../../remote-hosts/__tests__/fake-host";
@@ -207,4 +208,25 @@ it("still goes off, and stays off, when the note about the login item can't be w
   mkdirSync(join(native.data, "remote-access-login-item"));
   expect(await ask("disable")).toMatchObject({ enabled: false });
   expect([existsSync(file()), native.login]).toEqual([false, [false]]);
+});
+
+it("lists this Mac's own devices only for whoever may use remote access here, and says so when one can't be removed", async () => {
+  const id = "55555555-5555-4555-8555-555555555555", key = Buffer.alloc(32, 7).toString("base64url");
+  native.devices = [{ id, name: "Air", key, addedAt: 1, connected: true }];
+  const devices = (request = {}) => remoteHostsLocalDevices(request as never, from()) as Promise<Array<{ key: string }>>;
+  expect(await devices()).toEqual([]);
+  await remoteHostsFeature({ enabled: true } as never, from());
+  const [row] = await devices();
+  expect(row).toEqual({ key: expect.stringMatching(/^[a-f0-9]{64}$/), name: "Air", addedAt: 1, connected: true });
+  expect(await devices({ key: row!.key, remove: true })).toEqual([]);
+  expect(native.sent.at(-1)).toMatchObject({ type: "host.macDevices", account: ACCOUNT, remove: id });
+  native.devices = null;
+  expect(await devices()).toEqual([]);
+  await expect(devices({ key: row!.key, remove: true })).rejects.toThrow();
+  const { sent } = native, asked = sent.length;
+  native.user = { accountId: "22222222-2222-4222-8222-222222222222", sessionId: "session-2" };
+  for (const changed of native.changed) changed();
+  expect(await devices()).toEqual([]);
+  await expect(devices({ key: row!.key, remove: true })).rejects.toThrow();
+  expect(sent.slice(asked).filter(message => message.type === "host.macDevices")).toEqual([]);
 });
