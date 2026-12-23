@@ -14,6 +14,10 @@ import { HOST, operation, PROFILE, repoDestination, ScriptedPort, tempDir, works
 import { hostDeviceSigner, type HostKeyStore } from "../device-key-store";
 import { generateDeviceKey } from "../device-keys";
 import { HostDirectoryStore } from "../directory-store";
+import { HostAgentInventory } from "../agent-inventory";
+import { hostAgentRulesFile, readForbiddenAgents } from "../agent-settings";
+import { HostSignIns, type SignInPty } from "../agent-sign-in";
+import { HostAgents } from "../host-agents";
 import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type DirectoryProblem } from "../directory-requests";
 import { openHostStateDb } from "../host-db";
 import { HostDirectory } from "../host-directory";
@@ -1097,4 +1101,113 @@ it("refuses a clone permission without turning off a device's organization proje
     .toThrow(/organization/);
   expect(controllers.withdrawPreparation(controllerId)).toEqual(original);
   expect(controllers.grant(controllerId)).toEqual(original);
+});
+
+describe("agents on the computer itself", () => {
+  const here = { kind: "host" as const, hostId: HOST };
+  /** The real list, sign-ins and rules over one made-up Codex and a home of its own. */
+  function withAgents(host: Host, home = tempDir("zeros-agents-")) {
+    const file = path.join(home, ".local", "bin", "codex"), ptys: { typed: string[]; exit(): void }[] = [];
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+    fs.writeFileSync(file, "#!/bin/sh\necho codex-cli 0.179.0\n", { mode: 0o755 });
+    const inventory = new HostAgentInventory({ home, homes: () => ({ CODEX_HOME: home }), searchPath: async () => "", managed: () => undefined, signIn: async () => "signed-out",
+      search: async name => ({ filename: name === "codex" ? file : null, untrusted: false }),
+      policy: async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(name => [name, false])) }) });
+    const links: { stop(): void }[] = [];
+    const signIns = new HostSignIns(inventory, {
+      platform: "linux", verify: () => {}, log: () => {},
+      spawn: (): SignInPty => {
+        let exit = (_code: number) => {};
+        const typed: string[] = [];
+        ptys.push({ typed, exit: () => exit(0) });
+        return { write: data => { typed.push(data); }, resize: () => {}, kill: () => queueMicrotask(() => exit(-1)), onData: () => {}, onExit: cb => { exit = cb; } };
+      },
+      links: { codex: () => {
+        let stop!: () => void;
+        const over = new Promise<void>(done => { stop = done; });
+        links.push({ stop });
+        return { link: Promise.resolve({ provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-EFGH" }), ended: over.then(() => ({ failure: null })), stop };
+      } },
+    });
+    cleanups.push(() => signIns.stop());
+    Object.assign(host.port, { hostAgents: new HostAgents(inventory, signIns), signInEnded: (id: string) => signIns.ended(id) });
+    const as = (principal: RemotePrincipal) => ({
+      read: (name: string, params: object = {}) => host.services.adapter.read(principal, { principal, destination: here, operation: name, params }) as Promise<any>,
+      change: (name: string, params: object) => run(host, principal, name, here as never, params) as Promise<any>,
+      codex: async () => (await as(principal).read("hostAgents.list")).result?.agents.find((row: { provider: string }) => row.provider === "codex"),
+    });
+    return { home, as, ptys };
+  }
+  const administered = async (kind: "organization" | "personal" = "organization") => {
+    const host = await enrolledHost({ kind });
+    if (kind === "organization") host.plane.publish({ members: [{ ...host.arun, role: "admin" }, host.priya] });
+    await answered(host);
+    return host;
+  };
+  const size = { cols: 80, rows: 24 };
+
+  it("lets an administrator sign one in with no workspace, and shows everyone else nothing", async () => {
+    const host = await administered(), { as } = withAgents(host), arun = as(host.people.arun), priya = as(host.people.priya);
+    expect(await list(host, host.people.arun)).toMatchObject({ result: { workspaces: [] } });
+    expect(await arun.codex()).toMatchObject({ allowed: true, offered: true, ways: ["link", "terminal"], signIn: "signed-out", unavailable: ["signed-out"], runtime: { version: "0.179.0" } });
+    const started = await arun.change("hostAgents.signInLink", { provider: "codex" });
+    expect(started).toMatchObject({ ok: true });
+    const { signInId } = started.result;
+    await vi.waitFor(async () => expect((await arun.read("hostAgents.signInState", { signInId })).result).toMatchObject({ state: "waiting", link: { code: "ABCD-EFGH" } }));
+    expect((await arun.codex()).signingIn).toEqual({ by: "this-device", signInId });
+    for (const [name, params] of [["hostAgents.list", {}], ["hostAgents.signInState", { signInId }]] as const)
+      expect(await priya.read(name, params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    for (const [name, params] of [["hostAgents.signIn", { provider: "claude", ...size }], ["hostAgents.signInCancel", { signInId }], ["hostAgents.allow", { provider: "codex", allowed: false }]] as const)
+      expect(await priya.change(name, params)).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    expect(await arun.change("hostAgents.signInCancel", { signInId })).toMatchObject({ result: { cancelled: true } });
+  });
+
+  it("shows another administrator that one runs, and nothing else of it", async () => {
+    const host = await administered();
+    host.plane.publish({ members: [{ ...host.arun, role: "admin" }, { ...host.priya, role: "admin" }] });
+    await answered(host);
+    const { as } = withAgents(host), arun = as(host.people.arun), priya = as(host.people.priya);
+    const { signInId } = (await arun.change("hostAgents.signInLink", { provider: "codex" })).result;
+    expect((await priya.codex()).signingIn).toEqual({ by: "another-device" });
+    expect((await priya.read("hostAgents.signInState", { signInId })).result).toEqual({ state: "ended", outcome: null });
+    expect(await priya.change("hostAgents.signInCancel", { signInId })).toMatchObject({ result: { cancelled: false } });
+    expect(await priya.change("hostAgents.signInLink", { provider: "codex" })).toMatchObject({ ok: false, error: { code: "sign-in-busy" } });
+    expect((await arun.read("hostAgents.signInState", { signInId })).result.state).toBe("waiting");
+  });
+
+  it("ends a sign-in when its administrator stops being one, and keeps nothing typed in it", async () => {
+    const host = await administered(), { as, ptys } = withAgents(host), arun = as(host.people.arun);
+    const { terminalId } = (await arun.change("hostAgents.signIn", { provider: "codex", ...size })).result;
+    expect(await arun.change("hostAgents.write", { terminalId, data: "one-time-code" })).toMatchObject({ ok: true });
+    expect(ptys[0]!.typed).toEqual(["one-time-code"]);
+    const digests = () => host.profile.hostDb.prepare("SELECT payload_digest FROM remote_receipts ORDER BY rowid DESC LIMIT 1").pluck().all() as string[];
+    const before = digests();
+    expect(before).toHaveLength(1);
+    host.plane.publish({ members: [host.arun, host.priya] });
+    await answered(host);
+    await vi.waitFor(async () => expect(digests()).not.toEqual(before), { timeout: 5_000 });
+    expect(await arun.read("hostAgents.terminal", { terminalId })).toEqual({ ok: false, reason: "capability-not-granted" });
+  });
+
+  it("keeps an agent off for every device once it is turned off, also after a restart", async () => {
+    const host = await administered("personal"), { as, home } = withAgents(host), arun = as(host.people.arun);
+    expect(await arun.change("hostAgents.allow", { provider: "codex", allowed: false })).toMatchObject({ ok: true, result: { provider: "codex", allowed: false } });
+    expect(await arun.codex()).toMatchObject({ allowed: false, unavailable: expect.arrayContaining(["not-allowed"]) });
+    expect(await withAgents(host, home).as(host.people.arun).codex()).toMatchObject({ allowed: false });
+    const both = await Promise.all([arun.change("hostAgents.allow", { provider: "claude", allowed: false }), arun.change("hostAgents.allow", { provider: "codex", allowed: true })]);
+    expect(both).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(await readForbiddenAgents(home)).toEqual(["claude"]);
+    expect(await arun.codex()).toMatchObject({ allowed: true, unavailable: ["signed-out"] });
+    // Rules someone else could have written are no rules: nothing is listed, and nothing starts.
+    fs.chmodSync(hostAgentRulesFile(home), 0o666);
+    expect(await withAgents(host, home).as(host.people.arun).read("hostAgents.list")).toMatchObject({ ok: false, reason: "failed" });
+  });
+
+  it("is not for a device limited to repositories without agents, whoever holds it", async () => {
+    const host = await administered("personal"), { as } = withAgents(host);
+    host.services.controllers.regrant(host.people.arun.controllerId, { repositories: { web: ["read", "edit"] } });
+    const principal = { ...host.people.arun, grantEpoch: host.services.controllers.grant(host.people.arun.controllerId)!.epoch };
+    expect(await as(principal).read("hostAgents.list")).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(await as(principal).change("hostAgents.signInLink", { provider: "codex" })).toMatchObject({ ok: false, reason: "capability-not-granted" });
+  });
 });

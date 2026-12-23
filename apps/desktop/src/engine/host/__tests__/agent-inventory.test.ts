@@ -11,6 +11,7 @@ import {
 } from "../agent-inventory";
 import { HOST_OPERATION_PARAMS } from "../operation-params";
 import { searchExecutable } from "../agent-cli";
+import { hostAgentRulesFile, hostAgentRulesVersion, readForbiddenAgents, setAgentAllowed } from "../agent-settings";
 import { platformRuntimeTarget } from "../../agents/adapters/codex/binary-resolver";
 import { findAgent } from "../../agents/registry";
 import { antigravityRuntime } from "../../agents/adapters/antigravity/runtime";
@@ -354,6 +355,27 @@ describe.runIf(posix)("after a sign-in", () => {
     expect(inventory.signInTarget("claude")).toBeUndefined();
     failed = false;
     await inventory.list();
+    expect(inventory.runtime("claude")).toBeDefined();
+  });
+
+  it("holds back an agent from the moment a command at this computer turns it off, however fresh its list is", async () => {
+    let home = "";
+    const { inventory, calls, home: at } = harness({ claude }, {
+      policy: async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) }), policyVersion: () => hostAgentRulesVersion(home),
+    });
+    home = at;
+    const allowed = async () => (await inventory.list()).agents.find(row => row.provider === "claude")!.allowed;
+    expect(await allowed()).toBe(true);
+    const checks = calls().length;
+    expect(await allowed()).toBe(true);
+    expect(calls()).toHaveLength(checks);
+    await setAgentAllowed(home, "claude", false);
+    expect([inventory.runtime("claude"), inventory.signInTarget("claude")]).toEqual([undefined, undefined]);
+    expect(await allowed()).toBe(false);
+    await setAgentAllowed(home, "claude", true);
+    expect(await allowed()).toBe(true);
+    rmSync(hostAgentRulesFile(home));
+    expect(await allowed()).toBe(true);
     expect(inventory.runtime("claude")).toBeDefined();
   });
 

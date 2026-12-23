@@ -44,6 +44,8 @@ const STARTS: Record<HostOperationName, HostLaunch | null> = {
   "git.cherryPick": null, "git.revert": null, "git.rebase": null, "git.reset": null,
   "git.stashSave": null, "git.stashApply": null, "git.stashPop": null, "git.stashDrop": null,
   "git.deleteBranch": null, "git.renameBranch": null, "git.tagDelete": null,
+  // An administrator's, on the computer itself: the agent's own login, and no workspace's.
+  "hostAgents.signIn": null, "hostAgents.signInLink": null, "hostAgents.signInCancel": null, "hostAgents.write": null, "hostAgents.resize": null, "hostAgents.allow": null,
   "git.merge": null, "git.continue": null, "git.abort": null, "git.fetch": null, "git.push": null,
 };
 

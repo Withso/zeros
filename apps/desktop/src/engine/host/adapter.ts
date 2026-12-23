@@ -10,6 +10,7 @@ import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueu
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
 import { terminalChanges, terminalResults, terminalView, type TerminalQuery, type TerminalChange } from "../../../shared/remote-terminal-contract";
 import type { HostPromptChoice, HostSteerOutcome } from "./agent-sessions";
+import type { HostAgentCommand, HostAgentQuery, HostAgentRefusal, HostAgents } from "./host-agents";
 import { decideLaunch, type LaunchDecision, type TerminalIsolation } from "./launch-decision";
 import type { HostTerminalScope } from "./terminals";
 import { createHash, randomUUID } from "node:crypto";
@@ -32,6 +33,7 @@ import {
   type RemoteEventScope,
   type RemoteGrant,
   type RemoteHostPermission,
+  isRemoteHostPermission,
   type RemoteOperationLedger,
   type RemoteReceiptReader,
   type RemoteOperationOutcome,
@@ -41,9 +43,10 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import { HOST_AGENT_CHANGES, HOST_AGENT_READS, type HostAgentChange, type HostAgentRead } from "@zeros/protocol/remote-host-agents";
 import { REPOSITORY_PREPARE_FAILURES, RepositoryPrepareResultSchema, type RepositoryPrepareResult } from "@zeros/protocol/remote-repositories";
 import {
-  REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults,
+  REMOTE_AGENT_CAPABILITIES, REMOTE_HISTORY_CHAT_LIMIT, remoteHistoryResults,
   remoteRepositoriesWith, RemoteAgentSignInLinkResultSchema, RemoteAgentSignInStateSchema, RemoteAgentsListResultSchema,
   type RemoteAgentSignInState, type RemoteAgentsList, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
@@ -219,6 +222,8 @@ export interface HostEnginePort {
   setChatModel?(nativeWorkspaceId: string, chatId: string, modelId: string | null, authorize?: () => boolean): Promise<"saved" | "invalid" | "not-available">;
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
+  /** The same agents for a device that may manage them, on a host with sign-ins. */
+  readonly hostAgents?: HostAgents;
   sessionCommand?(native: string, controllerId: string, command: SessionCommand, authorize: () => boolean): Promise<unknown>;
   cancelTurn(input: { owner?: true; nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
@@ -692,7 +697,7 @@ export class HostAdapter {
    */
   private recordSignInWrite(input: unknown, params: unknown): void {
     const request = RemoteOperationRequestSchema.safeParse(input);
-    if (!request.success || request.data.operation !== "PTY_WRITE" || !this.deps.ledger.redactDigests) return;
+    if (!request.success || !["PTY_WRITE", "hostAgents.write"].includes(request.data.operation) || !this.deps.ledger.redactDigests) return;
     const write = terminalChanges.PTY_WRITE.safeParse(params);
     const ended = write.success ? this.deps.port.signInEnded?.(write.data.terminalId) : null;
     if (!write.success || !ended) return;
@@ -811,7 +816,7 @@ export class HostAdapter {
   }
 
   private operationGrant(session: RemotePrincipal, request: RemoteOperationRequest, login: boolean): RemoteGrant | undefined {
-    const grant = this.deps.grant(session.controllerId);
+    const grant = this.hostGrant(session);
     const { destination } = request;
     if (!this.deps.access || !grant || destination.kind === "host") return grant;
     const binding = destination.kind === "workspace" ? this.visibleBinding(session, destination.workspaceId) : undefined;
@@ -923,11 +928,11 @@ export class HostAdapter {
 
     const { target } = decision;
     const capability = login ? "run-agent" : decision.capability;
-    const queued = !this.prompts && this.deps.access && request.operation === "AGENT_PROMPT" && capability !== "prepare-repository";
+    const queued = !this.prompts && this.deps.access && request.operation === "AGENT_PROMPT" && !isRemoteHostPermission(capability);
     let outcome: RemoteOperationOutcome;
     let changed: HostRefusal | undefined;
     try {
-      if (queued) {
+      if (queued && !isRemoteHostPermission(capability)) {
         this.assertAccess(session, capability, target, workspaceId);
         const { chatId } = checked.data as { chatId: string };
         if (target.kind !== "workspace") throw new HostFailure("chat-not-in-workspace");
@@ -1685,6 +1690,12 @@ export class HostAdapter {
       return { ok: true, result: this.administersSignIns(session) ? list : { ...list, agents: list.agents.map(({ lastSignIn: _, ...agent }) => agent) } };
     }
 
+    if (Object.hasOwn(HOST_AGENT_READS, operation)) {
+      if (destination?.kind !== "host") return refuse("invalid-request");
+      if (destination.hostId !== session.hostId) return refuse("wrong-host");
+      return this.readAgents(session, operation as HostAgentRead, params);
+    }
+
     if (destination?.kind !== "workspace") return refuse("invalid-request");
     if (destination.hostId !== session.hostId) return refuse("wrong-host");
     const binding = this.visibleBinding(session, destination.workspaceId);
@@ -1942,14 +1953,32 @@ export class HostAdapter {
     return authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
   }
 
+  /**
+   * Who may sign this computer's agents in and say which run here: on an organization's computer its administrators,
+   * elsewhere the owner's own devices. A device limited to repositories without Run agent may not, whoever holds it. On a
+   * computer nobody enrolled that is all a device says of its owner, so it needs what an agent there needs.
+   */
+  private managesAgents(session: RemotePrincipal): boolean {
+    if (!this.answers(session).ok) return false;
+    const grant = this.deps.grant(session.controllerId)!;
+    const granted = [...Object.values(grant.repositories), ...(grant.preparation ? [grant.preparation.capabilities] : [])];
+    const needed: readonly RemoteCapability[] = this.deps.access ? ["run-agent"] : REMOTE_AGENT_CAPABILITIES;
+    return this.administersSignIns(session) && ((!granted.length && !!this.deps.access) || granted.some(held => needed.every(name => held.includes(name))));
+  }
+
+  private hostGrant(session: RemotePrincipal): RemoteGrant | undefined {
+    const grant = this.deps.grant(session.controllerId);
+    return grant && this.managesAgents(session) ? { ...grant, manageAgents: true } : grant;
+  }
+
   /** `recheck` for any operation, one on the host itself included. */
   private standing(
     session: RemotePrincipal, authority: RemoteCapability | RemoteHostPermission, target: RemoteResolvedTarget, workspaceId: string | null,
   ): Allowed {
-    if (authority !== "prepare-repository") return this.recheck(session, authority, target, workspaceId);
+    if (!isRemoteHostPermission(authority)) return this.recheck(session, authority, target, workspaceId);
     const refused = this.refusedDevice(session);
     if (refused) return { ok: false, reason: refused };
-    return authorizeRemoteHost(this.deps.grant(session.controllerId), session, authority, this.now());
+    return authorizeRemoteHost(this.hostGrant(session), session, authority, this.now());
   }
 
   /** What this host can do. It names no workspace, repository or person, and grants nothing. */
@@ -1961,7 +1990,7 @@ export class HostAdapter {
       scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
-      storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
+      hostAgents: !!port.hostAgents, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
     if (!port.macOwner) return catalog;
@@ -2176,7 +2205,8 @@ export class HostAdapter {
       const { operationId: preparing } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["repository.cancelPrepare"]>;
       return { cancelled: this.deps.port.cancelPreparation?.(session.controllerId, preparing) === true };
     }
-    if (capability === "prepare-repository") throw new HostFailure("host-operation-failed");
+    if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) return this.changeAgents(session, operation as HostAgentChange, params);
+    if (isRemoteHostPermission(capability)) throw new HostFailure("host-operation-failed");
     this.assertAccess(session, capability, target, workspaceId);
     if (operation === "workspace.createFromBranch") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
@@ -2572,6 +2602,34 @@ export class HostAdapter {
 
   private administersSignIns({ controllerId }: RemotePrincipal): boolean {
     return this.deps.access?.administers?.(controllerId) ?? !this.deps.access;
+  }
+
+  private async changeAgents(session: RemotePrincipal, operation: HostAgentChange, params: unknown): Promise<unknown> {
+    const agents = this.deps.port.hostAgents, allowed = () => this.managesAgents(session);
+    if (!allowed()) throw new AccessChanged("capability-not-granted");
+    if (!agents) throw new HostFailure("sign-in-unavailable");
+    let result: unknown;
+    try { result = await agents.change(session, { operation, params } as HostAgentCommand, allowed); }
+    catch { throw new HostFailure(operation === "hostAgents.allow" ? "host-operation-failed" : "sign-in-unavailable"); }
+    if (typeof result === "string") throw new HostFailure(result as HostAgentRefusal);
+    if (result === null) throw new AccessChanged("capability-not-granted");
+    const verified = HOST_AGENT_CHANGES[operation].result.safeParse(result);
+    if (!verified.success) throw new OutcomeUnknown();
+    return verified.data;
+  }
+
+  private async readAgents(session: RemotePrincipal, operation: HostAgentRead, params: unknown): Promise<HostResult> {
+    const agents = this.deps.port.hostAgents;
+    if (!this.managesAgents(session)) return refuse("capability-not-granted");
+    if (!agents) return refuse("not-available");
+    let result: unknown;
+    try {
+      result = await agents.read(session, { operation, params } as HostAgentQuery);
+    } catch { return operation === "hostAgents.terminal" ? refuse("not-available") : hostFailed(); }
+    // Looking for the agents runs their programs. The permission may have ended meanwhile.
+    if (!this.managesAgents(session)) return refuse("capability-not-granted");
+    const verified = HOST_AGENT_READS[operation].result.safeParse(result);
+    return verified.success ? { ok: true, result: verified.data } : hostFailed();
   }
 
   private assertAgentDeviceGrants(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string) {

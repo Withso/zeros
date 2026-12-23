@@ -18,12 +18,14 @@ import {
   parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
   type RemoteDestination, type RemoteWorkspaceTarget,
 } from "@zeros/protocol/remote-host";
+import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { PendingPanelChange, panelFailure, RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { reviewedStatus, remotePanelAction, type PanelActions } from "./remote-panel-actions";
 import { remotePanelRequest } from "./remote-panel-requests";
 import { RemoteTerminals } from "./remote-terminals";
 import { RemoteAgentLists } from "./remote-agent-lists";
+import { RemoteHostAgents } from "./remote-host-agents";
 import { RemoteChatQueues, type RemotePromptAction } from "./remote-chat-queues";
 import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-saved-chats";
 import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
@@ -232,6 +234,9 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
+  "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
+  "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
+  "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
   "chats.queue": RemoteChatQueueSchema,
   "chats.history": RemoteHistoryResultSchema,
   "chats.historyChanges": RemoteHistoryChangesResultSchema,
@@ -386,6 +391,18 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
 
+  readonly hostAgents = new RemoteHostAgents({
+    connected: hostId => this.connectedHost(hostId),
+    catalog: hostId => this.deps.commands.operations(hostId),
+    read: async (hostId, operation, params) => (await this.prepareRead(operation, hostId, { kind: "host", hostId }, params))() as never,
+    change: async (hostId, operation, params) => {
+      const answer = await this.operate({ kind: "host", hostId }, operation, params);
+      if (!answer.ok) throw refusedBy(answer);
+      // Access changed meanwhile: it happened, but what it returned was dropped.
+      if (answer.result === undefined) throw new RemoteRefusedError("host-changed");
+      return answer.result as never;
+    },
+  });
   readonly terminals = new RemoteTerminals(this);
   private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now() });
   private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
@@ -830,12 +847,18 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** Paired, connected and granted, with the gate active; otherwise the request fails closed. */
   private dispatchable(hostId: string): RemoteHostView {
+    const host = this.reachable(hostId);
+    if (!Object.values(host.grant.repositories).some(capabilities => capabilities.length > 0)) throw remoteUnavailableError();
+    return host;
+  }
+
+  /** The same without a repository, which a new computer doesn't have yet: enough to ask about its own agents, and nothing else. */
+  private reachable(hostId: string): RemoteHostView {
     if (!this.live()) throw remoteUnavailableError();
     const host = this.hosts.get(hostId);
     if (!host || !host.connected || host.expired) throw remoteUnavailableError();
     const now = this.deps.now?.() ?? Date.now();
     if (host.grant.expiresAt !== undefined && host.grant.expiresAt <= now) throw remoteUnavailableError();
-    if (!Object.values(host.grant.repositories).some(capabilities => capabilities.length > 0)) throw remoteUnavailableError();
     return host;
   }
 
@@ -1002,7 +1025,8 @@ export class RemoteHostBridge implements RemoteRouter {
   private async prepareRead<R extends RemoteRead>(
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
-    this.dispatchable(hostId);
+    if (Object.hasOwn(HOST_AGENT_READS, operation)) this.reachable(hostId);
+    else this.dispatchable(hostId);
     const deliver = await this.prepareReply(() => destination?.kind === "workspace"
       ? this.connection(destination).read(operation, params)
       : this.deps.commands.read(hostId, operation, destination, params), hostId, "read", destination?.kind === "workspace" ? destination.workspaceId : undefined);
@@ -1124,7 +1148,8 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
-    this.dispatchable(destination.hostId);
+    if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) this.reachable(destination.hostId);
+    else this.dispatchable(destination.hostId);
     const deliver = await this.prepareReply(() => destination.kind === "workspace"
       ? this.connection(destination).operate(operation, params)
       : this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change",

@@ -264,6 +264,18 @@ describe("remote_hosts_* arguments", () => {
       await expect(async () => remoteHostsRead(other, from(app))).rejects.toThrow("Invalid remote host request");
   });
 
+  it("accepts a computer's agents only on the host itself, as reads and as changes", async () => {
+    const hostId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", here = { kind: "host", hostId }, there = { kind: "workspace", hostId, workspaceId: hostId };
+    const read = REMOTE_HOSTS_ARGS.remote_hosts_read!, operate = REMOTE_HOSTS_ARGS.remote_hosts_operate!;
+    expect(read.safeParse({ hostId, operation: "hostAgents.list", destination: here, params: {} }).success).toBe(true);
+    expect(operate.safeParse({ hostId, operation: "hostAgents.allow", destination: here, params: { provider: "codex", allowed: false } }).success).toBe(true);
+    for (const destination of [there, undefined]) {
+      expect(read.safeParse({ hostId, operation: "hostAgents.list", destination, params: {} }).success).toBe(false);
+      expect(operate.safeParse({ hostId, operation: "hostAgents.allow", destination, params: { provider: "codex", allowed: false } }).success).toBe(false);
+    }
+    expect(read.safeParse({ hostId, operation: "agents.signIn", destination: here, params: { signInId: hostId } }).success).toBe(false);
+  });
+
   it("accepts preparing a repository only on the host itself, with admission still required", async () => {
     const host = { kind: "host", hostId: HOST };
     for (const [operation, params] of [["repository.prepare", { source: "https://git.example/web" }], ["repository.cancelPrepare", { operationId: CHAT }]] as const)

@@ -1,3 +1,4 @@
+import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
@@ -117,6 +118,12 @@ export const HOST_OPERATION_PARAMS = {
   /** On the host itself, under its own permission: finds or clones the repository a workspace then starts in. */
   "repository.prepare": RepositoryPrepareV2ParamsSchema,
   "repository.cancelPrepare": RepositoryCancelPrepareParamsSchema,
+  "hostAgents.signIn": HOST_AGENT_CHANGES["hostAgents.signIn"].params,
+  "hostAgents.signInLink": HOST_AGENT_CHANGES["hostAgents.signInLink"].params,
+  "hostAgents.signInCancel": HOST_AGENT_CHANGES["hostAgents.signInCancel"].params,
+  "hostAgents.write": HOST_AGENT_CHANGES["hostAgents.write"].params,
+  "hostAgents.resize": HOST_AGENT_CHANGES["hostAgents.resize"].params,
+  "hostAgents.allow": HOST_AGENT_CHANGES["hostAgents.allow"].params,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
@@ -136,6 +143,9 @@ export const HOST_READ_PARAMS = {
     historyTarget: z.strictObject({ bindingGeneration: z.int().positive(), chatIds: historyChatIds }).optional(),
   }).refine(input => !input.promptTarget || !input.historyTarget),
   "workspace.access": RemoteWorkspaceAccessParamsSchema,
+  "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
+  "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
+  "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,
   "workspace.list": EmptyParams,
   /** The agents the host can run. Host-level, like workspace.list: it names no workspace. */
   "agents.list": RemoteAgentsListParamsSchema,

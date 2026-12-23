@@ -155,7 +155,8 @@ it("opens one in the ordinary panels", async () => {
 it("shows an agent at work there in the row and the tab, and that its computer went away", async () => {
   const page = await app();
   const works = (event: object) => page.evaluate(event => (window as unknown as { works(event: object): void }).works(event), event);
-  const watched = () => page.evaluate(() => (window as unknown as { calls: { op: string; params: { hostIds?: string[] } }[] }).calls.filter(call => call.op === "remote_hosts_watch").at(-1)?.params.hostIds);
+  const watches = () => page.evaluate(() => (window as unknown as { calls: { op: string; params: { hostIds?: string[] } }[] }).calls.filter(call => call.op === "remote_hosts_watch").map(call => call.params.hostIds));
+  const watched = async () => (await watches()).at(-1);
   const picture = async (name: string) => { if (process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, `${name}.png`) }); };
   try {
     const row = list(page).locator("[data-active]").filter({ hasText: "boston" });
@@ -170,10 +171,12 @@ it("shows an agent at work there in the row and the tab, and that its computer w
     await works({ kind: "permission", requestId: id(2), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "Bash: ls" });
     await row.getByText("Needs approval").waitFor({ timeout: 10_000 });
     await picture("remote-needs-approval");
+    const before = (await watches()).length;
     await page.evaluate(() => (window as unknown as { falls(silent: boolean): void }).falls(true));
     await row.getByText("Offline").waitFor({ timeout: 10_000 });
     expect(await row.innerText()).not.toMatch(/Working|Needs/);
-    await expect.poll(watched).toEqual([]);
+    // Its workspace is still open, so main is told to go on trying it.
+    await expect.poll(async () => (await watches()).slice(before)).toEqual([[HOST]]);
     await picture("remote-offline");
   } finally { await page.close(); }
 }, 60_000);

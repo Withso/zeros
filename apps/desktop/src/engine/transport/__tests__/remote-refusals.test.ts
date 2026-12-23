@@ -61,6 +61,10 @@ describe("what each session's version is shown", () => {
       expect(operationForSession({ operation }, true), operation).toEqual({ ok: false, reason: "not-available" });
       expect(operationForSession({ operation }, false, true), operation).toBeNull();
     }
+    for (const operation of ["hostAgents.list", "hostAgents.signInLink", "hostAgents.allow"]) {
+      expect(operationForSession({ operation }, false, true), operation).toEqual({ ok: false, reason: "not-available" });
+      expect(operationForSession({ operation }, true), operation).toBeNull();
+    }
 
     const row = { provider: "codex", signIn: "signed-in", allowed: true, unavailable: [] };
     const list: HostResult = { ok: true, result: { checkedAt: 1, agents: [{ ...row, lastSignIn: { outcome: "signed-in", at: 2 } }, row] } };
