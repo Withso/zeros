@@ -163,13 +163,13 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     check(`RunLocalCommand rows show the laptop and prompt pair, the description and command, waiting only on a held approval (its card in the chat), plain-word endings and no Ran on, never mcp__ names, a tool search row or Error, in ${theme}`, true);
 
     // The turn's current call is on its running line: the words stay whole, the command is cut.
-    for (const [state, said] of [["held", "Waiting for approval"], ["waking", "Waking w-9"], ["mac", "Waiting for approval on Alex's MacBook Pro"]]) {
+    for (const [state, said] of [["held", "Waiting for approval"], ["waking", "Waking w-9"], ["mac", "Waiting for approval on Alex's MacBook Pro"], ["stopped", "Stopped"]]) {
       await open(`view=running&state=${state}`, theme);
       const line = page.locator("[data-running-turn]"), words = line.getByText(said, { exact: true });
       await expect(words).toBeVisible();
       const cut = node => node.scrollWidth > node.clientWidth;
       expect(await line.locator("[data-tool-preview]").evaluate(cut)).toBe(true);
-      expect(await words.evaluate(node => node.getClientRects().length === 1 && node.getBoundingClientRect().right <= node.closest("[role=status]").getBoundingClientRect().right)).toBe(true);
+      expect(await words.evaluate(node => node.getClientRects().length === 1 && node.getBoundingClientRect().right <= node.closest("[role=status], button").parentElement.getBoundingClientRect().right)).toBe(true);
       expect(await color(words, "color")).toBe(await token("--fg2"));
       await shoot(line, `local-command-running-${state}-${theme}`);
     }
