@@ -9,10 +9,7 @@ import type { RelayPairingAdmin } from "./admin";
 import { describeHost, HostAdminChannel } from "./admin-channel";
 import { enrolledAccount } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
-import { askDirectoryAt, DIRECTORY_PROBLEM_TEXT, type AskDirectory } from "./directory-requests";
-import { HostDirectoryStore } from "./directory-store";
-import { enrolledRoom } from "./enrollment";
-import { NamedRoom } from "./named-room";
+import { EnrolledHost } from "./enrollment";
 import { SERVICE_EXIT } from "./service-exit";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import { HostControllerError, OutdatedControllerError, type DeviceApproval } from "./controllers";
@@ -144,24 +141,11 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   let requestStop!: () => void;
   const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const over = new AbortController();
-  let removed = false, named: NamedRoom | undefined, people: HostDirectoryStore | undefined, ask: AskDirectory | undefined;
-  const listed = () => people?.read()?.directory?.members.some(member => member.devices.length > 0) ?? null;
-  let letIn: boolean | null = null;
+  let removed = false;
+  const enrolled = new EnrolledHost({ signal: over.signal, say: line => process.stderr.write(`${line}\n`), removed() { removed = true; requestStop(); } });
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
-    directory: {
-      problem: reason => {
-        process.stderr.write(`${DIRECTORY_PROBLEM_TEXT[reason]}\n`);
-        if (reason === "refused") void named?.tell();
-      },
-      ask(question, signal) {
-        // The answer before this one is saved by now.
-        const before = letIn;
-        letIn = listed();
-        if (letIn === false && before !== false) void named?.tell();
-        return (ask ??= askDirectoryAt(people!.read()!.origin))(question, signal);
-      },
-    },
+    directory: enrolled.directory,
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||
@@ -190,12 +174,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
       sessions.tripwire.addHostKeys({ unlock, store, invitationKey });
-      const own = options.slot ? enrolledRoom(db, store, { roomId, slot: options.slot }, over.signal) : null;
-      if (own) {
-        people = new HostDirectoryStore(db);
-        letIn = listed();
-        named = new NamedRoom({ signal: over.signal, name: own.name, removed() { removed = true; requestStop(); } });
-      }
+      enrolled.open(db, store, options.slot ? { roomId, slot: options.slot } : undefined);
       return { store, enrolled: enrolledAccount(root), relay: controllers => ingress = new RelayIngress({
         link, enabled: true, token, environment, roomId, roomKey, db, controllers, invitationKey,
       }) };
@@ -212,7 +191,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const execute = async (message: z.infer<typeof command>) => {
     switch (message.action) {
       case "publish": await ingress.publish(); break;
-      case "removed": return { removed: await named?.tell() === "removed" };
+      case "removed": return { removed: await enrolled.tell() === "removed" };
       case "invite": return { invitation: await ingress.authority.invite(await ingress.publish()) };
       case "review": return { offer: ingress.authority.review() };
       case "refuse": ingress.authority.cancel(message.invitationId); break;
@@ -291,7 +270,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
         catch { process.stderr.write("Local desktop discovery unavailable. The host still serves through Relay.\n"); }
       }
       reply(id, { ok: true, identity: service.profile.identity });
-      void named?.tell();
+      void enrolled.tell();
       await Promise.race([ended, stopRequested]);
     }
     return removed ? SERVICE_EXIT.ended : SERVICE_EXIT.stopped;

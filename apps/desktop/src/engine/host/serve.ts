@@ -79,6 +79,8 @@ export interface HostServeSteps<P extends HostServeProfile, S extends HostServic
    */
   recoverWorkspaceLifecycles(profile: P): Promise<unknown>;
   composeServices(profile: P): S;
+  /** Asked once the services exist and before any controller is admitted. A rejection stops the start. */
+  mayAdmit?(): Promise<void>;
   /** Undoes installChatWorkspaceResolver. */
   uninstallChatWorkspaceResolver?(profile: P): void;
   /** How often unanswered prompts are checked for expiry. */
@@ -161,6 +163,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     const reconciliation = await services.adapter.reconcileReservations();
     services.adapter.recoverPrompts?.();
     services.directoryRequests?.start();
+    await steps.mayAdmit?.();
     step("admit-controllers");
     transportStarted = true;
     await services.transport.start();
@@ -413,10 +416,12 @@ export function hostServeSteps(options: {
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
   directory?: HostDirectoryOptions;
+  mayAdmit?: () => Promise<void>;
   /** The host's own log of why operations failed (never sent to controllers). */
   diagnostic?: (entry: HostDiagnostic) => void;
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
+    mayAdmit: options.mayAdmit,
     openProfile: () => {
       const profile = openHostProfile({ root: options.root }, { expectRoot: options.expectRoot });
       let identity: HostIdentity;
