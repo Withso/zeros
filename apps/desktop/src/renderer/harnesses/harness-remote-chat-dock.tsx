@@ -133,7 +133,11 @@ const fixture = {
   },
   lose(lost: boolean) { there.loseAnswer = lost; },
   refuse(refused: boolean) { there.refuseChoice = refused; },
-  empty() { there.hers = []; there.mine = []; there.paused = null; bridge.queues.event(chatKey, { kind: "queue" }); bridge.apply({ kind: "prompts", ...chat, ...view() }); },
+  empty() {
+    there.hers = []; there.paused = null; bridge.queues.event(chatKey, { kind: "queue" });
+    // Taken back: one that only left the list would still be starting.
+    for (const { operationId } of there.mine) void bridge.queues.act(chatKey, { do: "cancel", operationId });
+  },
   elsewhere() { there.choice = { modeId: "plan", modelId: null }; bridge.queues.event(chatKey, { kind: "queue" }); },
   drop() { there.failed = [{ operationId: id(12), text: "Refused by the computer" }]; bridge.apply({ kind: "prompts", ...chat, ...view() }); },
   sent() { there.mine = []; bridge.apply({ kind: "prompts", ...chat, ...view() }); },
