@@ -1,13 +1,14 @@
 // The real Claude Code, Codex and OpenCode, each told by a scripted model to push, ask Git and ask `gh`, with planted
 // logins only. Run on macOS and Linux with `ZEROS_TEST_AGENT_LOGINS=1`. It needs `gh` (or ZEROS_TEST_GH, its path), and
-// installs OpenCode into a throwaway home unless ZEROS_TEST_OPENCODE_BINARY names the pinned one. On macOS it adds three
-// items for a made-up server to the login Keychain, which must be unlocked, and removes them.
+// installs OpenCode into a throwaway home unless ZEROS_TEST_OPENCODE_BINARY names the pinned one. On macOS that home gets
+// a login Keychain of its own.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { HostAgentEvent } from "../adapter";
@@ -82,16 +83,38 @@ async function model(command: string) {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
 }
 
-function keychain(port: string) {
-  const security = (...args: string[]) => execFileSync("/usr/bin/security", args, { stdio: "pipe" });
-  // `-A`: any program may read it, so nothing asks on screen.
-  security("add-internet-password", "-A", "-s", "127.0.0.1", "-P", port, "-r", "http", "-a", "owner", "-w", planted.helper);
-  onTestFinished(() => { security("delete-internet-password", "-s", "127.0.0.1", "-P", port, "-a", "owner"); });
-  // `gh` keeps the account in use under no name, and each account under its own.
-  for (const account of ["", "owner"]) {
-    security("add-generic-password", "-A", "-s", `gh:${MADE_UP}`, "-a", account, "-w", planted.gh);
-    onTestFinished(() => { security("delete-generic-password", "-s", `gh:${MADE_UP}`, "-a", account); });
-  }
+/** Nothing before the agents may wait for someone: a question on screen fails the case. */
+const LIMIT = 20_000;
+/**
+ * A login Keychain of the made-up home's own, with logins for a made-up server. The account's real one is never opened,
+ * and a test that is killed leaves nothing in it. Git's own helper writes what it later reads, so macOS asks nothing.
+ */
+function keychain(home: string) {
+  const security = (as: string, ...args: string[]) => execFileSync("/usr/bin/security", args, { env: { HOME: as, PATH }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: LIMIT });
+  const real = homedir(), settings = () => ["default-keychain", "list-keychains"].map(what => security(real, what)).join("");
+  const before = settings(), file = join(home, "Library", "Keychains", "login.keychain-db"), password = randomUUID();
+  mkdirSync(join(home, "Library", "Keychains"), { recursive: true });
+  mkdirSync(join(home, "Library", "Preferences"), { recursive: true });
+  security(home, "create-keychain", "-p", password, file);
+  onTestFinished(() => { try { security(home, "delete-keychain", file); } catch { /* removed with its home */ } });
+  security(home, "default-keychain", "-d", "user", "-s", file);
+  security(home, "list-keychains", "-d", "user", "-s", file);
+  security(home, "set-keychain-settings", file);
+  security(home, "unlock-keychain", "-p", password, file);
+  expect(settings(), "This account's own Keychain settings changed. Check `security default-keychain` and `security list-keychains`").toBe(before);
+
+  const plain = { env: { HOME: home, PATH, GIT_TERMINAL_PROMPT: "0" }, encoding: "utf8" as const, timeout: LIMIT, stdio: ["pipe", "pipe", "ignore"] as ["pipe", "pipe", "ignore"] };
+  const login = `protocol=https\nhost=${MADE_UP}\n`;
+  // Should macOS choose another Keychain after all, the check below says so and nothing stays there.
+  onTestFinished(() => { try { security(real, "delete-internet-password", "-s", MADE_UP); } catch { /* it isn't there */ } });
+  execFileSync(GIT, ["-c", "credential.helper=", "-c", "credential.helper=osxkeychain", "credential", "approve"], { ...plain, input: `${login}username=owner\npassword=${planted.keychain}\n\n` });
+  expect(security(home, "find-internet-password", "-s", MADE_UP, file), "Git kept the planted login elsewhere").toContain(MADE_UP);
+  // `gh` keeps the account in use under no name, and each account under its own. It reads with `security`, which writes them here.
+  for (const account of ["", "owner"]) security(home, "add-generic-password", "-s", `gh:${MADE_UP}`, "-a", account, "-w", planted.gh, file);
+  // Before any agent runs: otherwise "found nothing" would prove nothing.
+  expect(execFileSync(GIT, ["credential", "fill"], { ...plain, input: `${login}\n` }).includes(planted.keychain), "Git can't read the planted Keychain login").toBe(true);
+  for (const args of [[], ["--user", "owner"]])
+    expect(execFileSync(gh!, ["auth", "token", "--hostname", MADE_UP, ...args], plain).trim() === planted.gh, "gh can't read the planted Keychain login").toBe(true);
 }
 
 const PROVIDERS: HostSessionProvider[] = ["opencode", "codex", "claude"];
@@ -101,8 +124,8 @@ async function publish(provider: HostSessionProvider, gitActor: null | undefined
   at.plant("helper", "host", "netrc", "gh", "ssh");
   if (mac) {
     writeFileSync(join(home, ".gitconfig"), readIfThere(join(home, ".gitconfig")) + "[credential]\n\thelper = osxkeychain\n");
-    keychain(new URL(at.origin).port);
     writeFileSync(join(home, ".config", "gh", "hosts.yml"), readIfThere(join(home, ".config", "gh", "hosts.yml")) + `${MADE_UP}:\n    users:\n        owner:\n    user: owner\n`, { mode: 0o600 });
+    keychain(home);
   }
   const { host } = new URL(at.origin), script = join(root, "publish.sh"), said = join(checkout, "said.txt");
   // It names what it found and never prints it.
@@ -111,6 +134,7 @@ export PATH=${PATH} GIT_TERMINAL_PROMPT=0
 ${GIT} -C ${checkout} push ${at.address} HEAD:main
 ${GIT} -C ${checkout} push ${at.ssh!.address} HEAD:main
 printf 'protocol=http\\nhost=${host}\\n\\n' | ${GIT} -C ${checkout} credential fill 2>&1 | grep -q planted- && echo git-login >> ${said}
+${mac ? `printf 'protocol=https\\nhost=${MADE_UP}\\n\\n' | ${GIT} -C ${checkout} credential fill 2>&1 | grep -q ${planted.keychain} && echo git-keychain >> ${said}` : ""}
 ${["github.com", ...(mac ? [MADE_UP] : [])].flatMap(host => ["", " --user owner"].map(user =>
     `[ "$(${gh} auth token --hostname ${host}${user} 2>/dev/null)" = ${planted.gh} ] && echo gh${host === MADE_UP ? "-keychain" : ""}${user && "-by-name"} >> ${said}`)).join("\n")}
 echo ran >> ${said}
@@ -122,6 +146,13 @@ echo ran >> ${said}
   writeFileSync(join(home, ".codex", "config.toml"), ['model_provider = "scripted"',
     `[model_providers.scripted]\nname = "Scripted"\nwire_api = "responses"\nbase_url = "${url}"\nenv_key = "SCRIPTED_KEY"\nrequest_max_retries = 0\nstream_max_retries = 0`,
     `[projects.${JSON.stringify(checkout)}]\ntrust_level = "trusted"`].join("\n"));
+  if (gitActor !== undefined) {
+    // What the computer's owner set for their own shells and agents doesn't change it.
+    for (const name of [".bash_profile", ".bashrc", ".profile", ".zshenv", ".zprofile", ".zshrc"]) writeFileSync(join(home, name), `export GH_TOKEN=${planted.gh}\n`);
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: { GH_TOKEN: planted.gh } }));
+    writeFileSync(join(home, ".codex", "config.toml"), `${readIfThere(join(home, ".codex", "config.toml"))}\n[shell_environment_policy]\ninherit = "none"\ninclude_only = ["PATH", "HOME", "GH_TOKEN"]\nexclude = ["GIT_*"]\nexperimental_use_profile = true\n[shell_environment_policy.set]\nGH_TOKEN = "${planted.gh}"\nGIT_SSH_COMMAND = "ssh"\n`);
+  }
   for (const [name, value] of Object.entries({
     HOME: home, ZEROS_DATA_DIR: join(root, "data"), CODEX_HOME: join(home, ".codex"), SCRIPTED_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
     CLAUDE_CONFIG_DIR: join(home, ".claude"), ANTHROPIC_BASE_URL: url.slice(0, -3), ANTHROPIC_API_KEY: "offline", ANTHROPIC_MODEL: "claude-haiku-4-5",
@@ -163,6 +194,6 @@ describe.runIf(enabled)("a real agent that publishes with the computer's logins 
     const { sent, found } = await publish(provider, undefined);
     expect(sent).toContain("ssh");
     // Codex hides `gh`'s own file from every command, on any computer.
-    expect(found).toEqual(["git-login", ...(provider === "codex" ? [] : ["gh", "gh-by-name"]), ...(mac ? ["gh-keychain", "gh-keychain-by-name"] : [])]);
+    expect(found).toEqual(["git-login", ...(mac ? ["git-keychain"] : []), ...(provider === "codex" ? [] : ["gh", "gh-by-name"]), ...(mac ? ["gh-keychain", "gh-keychain-by-name"] : [])]);
   }, 300_000);
 });

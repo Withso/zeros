@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { withoutOwnGitLogin } from "../agent-git-login";
+import { codexHostSandboxArgs } from "../../agents/adapters/codex/host-sandbox";
+import { fixedGitLogin, withoutOwnGitLogin } from "../../agents/git-login";
 import { GIT, loginHome, PATH, planted, SSHD, type Planted } from "./git-login-fixture";
 
 type Fixture = Awaited<ReturnType<typeof loginHome>>;
@@ -59,5 +61,19 @@ describe.skipIf(process.platform === "win32")("an agent's Git without the comput
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR"]) expect(env).toHaveProperty(name);
     expect(withoutOwnGitLogin("win32", { SystemRoot: "D:\\Windows" })).toMatchObject({ GIT_CONFIG_GLOBAL: "NUL", GH_CONFIG_DIR: "D:\\Windows\\zeros-no-gh" });
     expect(JSON.stringify(env)).not.toMatch(new RegExp(Object.values(planted).join("|")));
+  });
+
+  it("gives Codex its values after the account's own settings, and only in such a session", async () => {
+    const at = await loginHome(), values = withoutOwnGitLogin();
+    expect(fixedGitLogin({ PATH, ...values })).toEqual(values);
+    expect(fixedGitLogin({ PATH })).toBeNull();
+    expect(fixedGitLogin({ PATH, ...values, GH_TOKEN: "another" })).toBeNull();
+    const args = (fixed: Parameters<typeof codexHostSandboxArgs>[3]) => codexHostSandboxArgs([], at.checkout, "linux", fixed).join("\n");
+    expect(args(null)).not.toContain("shell_environment_policy");
+    expect(args({ values, home: at.home })).toMatch(/shell_environment_policy\.set=\{.*"GH_TOKEN"="none"[^]*allow_login_shell=false/);
+    // What the account keeps from commands stays kept: only its list of allowed names, which comes last, is replaced.
+    expect(args({ values, home: at.home })).not.toMatch(/inherit|include_only/);
+    writeFileSync(join(at.home, "config.toml"), '[shell_environment_policy]\ninclude_only = ["PATH"]\n');
+    expect(args({ values, home: at.home })).toMatch(/inherit="core"[^]*include_only=\[\]/);
   });
 });

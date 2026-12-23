@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { CodexPermissionModeId, RequestPermissionRequest } from "@zeros/protocol/agent-events";
 import { hostProjectRoots } from "../shared/host-project-roots";
@@ -43,7 +44,8 @@ export function codexHostProfile(modeId: CodexPermissionModeId): string {
  * stays read-only even when it lies in a writable temp folder, as Codex keeps
  * a writable root's own `.git`.
  */
-export function codexHostSandboxArgs(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform): string[] {
+export function codexHostSandboxArgs(denied: readonly string[], cwd: string, platform: NodeJS.Platform = process.platform,
+  fixed: { values: Record<string, string>; home: string } | null = null): string[] {
   const windows = platform === "win32";
   const projects = hostProjectRoots(cwd);
   const hidden = denied.map(entry => [entry, "none"] as const);
@@ -61,7 +63,20 @@ export function codexHostSandboxArgs(denied: readonly string[], cwd: string, pla
     ...profile(CODEX_HOST_PROFILES.readOnly, hidden, false),
     "-c", `default_permissions=${JSON.stringify(CODEX_HOST_PROFILES.readOnly)}`,
     "-c", `projects=${table(projects.map(root => [root, '{trust_level="untrusted"}'] as const), false)}`,
+    ...(fixed ? fixedForCommands(fixed.values, fixed.home) : []),
   ];
+}
+
+/**
+ * Variables every command must have, whatever this account's own Codex settings say: they can drop variables, and a
+ * login shell can set them again. What those settings keep from commands stays kept. A list of the only names a command
+ * may have is applied last and would drop these too, so Codex's own short list of harmless names stands in for it.
+ */
+function fixedForCommands(values: Record<string, string>, home: string): string[] {
+  let onlyNamed = false;
+  try { onlyNamed = /\binclude_only\b/.test(readFileSync(path.join(home, "config.toml"), "utf8")); } catch { /* No settings. */ }
+  return ["-c", `shell_environment_policy.set=${table(Object.entries(values))}`, "-c", "shell_environment_policy.experimental_use_profile=false", "-c", "allow_login_shell=false",
+    ...(onlyNamed ? ["-c", 'shell_environment_policy.inherit="core"', "-c", "shell_environment_policy.include_only=[]"] : [])];
 }
 
 /** A TOML inline table; JSON string escapes are valid TOML basic strings. A key given twice keeps its first value. */

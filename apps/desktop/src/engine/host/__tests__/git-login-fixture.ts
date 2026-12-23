@@ -1,5 +1,6 @@
 // Logins planted in a throwaway home, and the loopback HTTP and SSH servers that say which of them Git sent.
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -13,11 +14,13 @@ export const SSHD = "/usr/sbin/sshd";
 /** Nothing of the account that runs the test: its own Git, `gh` and SSH logins stay out. */
 export const PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/** Made up at run time: nothing secret-looking is checked in. */
+const made = (name: string) => `planted-${name}-${randomBytes(12).toString("hex")}`;
 export const planted = {
-  helper: "planted-helper-aA1bB2cC3dD4eE5", host: "planted-host-helper-fF6gG7hH8iI9", netrc: "planted-netrc-jJ1kK2lL3mM4nN5",
-  header: "planted-header-oO6pP7qQ8rR9", rewrite: "planted-rewrite-sS1tT2uU3vV4", gh: "gho_plantedwW5xX6yY7zZ8aA9bB1cC2",
+  helper: made("helper"), host: made("host"), netrc: made("netrc"), keychain: made("keychain"), header: made("header"), rewrite: made("rewrite"),
+  gh: `gho_${randomBytes(18).toString("hex")}`,
 };
-export type Planted = keyof typeof planted | "ssh";
+export type Planted = Exclude<keyof typeof planted, "keychain"> | "ssh";
 
 export async function loginHome() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-git-login-"))), home = join(root, "home"), checkout = join(root, "checkout");
@@ -52,7 +55,7 @@ export async function loginHome() {
   });
 
   const settings: Record<Exclude<Planted, "netrc" | "gh">, string> = {
-    helper: `[credential]\n\thelper = "!f() { echo username=owner; echo password=${planted.helper}; }; f"\n`,
+    helper: `[credential]\n\thelper = "!f() { grep -q 127.0.0.1 && echo username=owner && echo password=${planted.helper}; }; f"\n`,
     host: `[credential "${origin}"]\n\thelper = "!f() { echo username=owner; echo password=${planted.host}; }; f"\n`,
     header: `[http "${origin}/"]\n\textraHeader = "X-Planted: ${planted.header}"\n`,
     rewrite: `[url "http://owner:${planted.rewrite}@${origin.slice(7)}/"]\n\tinsteadOf = ${origin}/\n`,
@@ -73,7 +76,7 @@ export async function loginHome() {
     /** Every planted login any server received. */
     sent(): Planted[] {
       const text = seen.join("\n");
-      return [...(Object.keys(planted) as (keyof typeof planted)[]).filter(name => text.includes(planted[name])), ...(ssh?.offered() ? ["ssh" as const] : [])];
+      return [...(Object.keys(planted) as Exclude<Planted, "ssh">[]).filter(name => text.includes(planted[name])), ...(ssh?.offered() ? ["ssh" as const] : [])];
     },
   };
 }

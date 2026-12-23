@@ -1,5 +1,5 @@
 import { gitActorEnvironment } from "../git/host-git-environment";
-import { withoutOwnGitLogin } from "./agent-git-login";
+import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
 import { createHash } from "node:crypto";
 import { BODY } from "@zeros/protocol/relay/records";

@@ -22,5 +22,13 @@ export function withoutOwnGitLogin(platform: NodeJS.Platform = process.platform,
     // looks in its files and the system's key store, so its folder is one that isn't there and only an administrator could make.
     GH_CONFIG_DIR: windows ? `${env.SystemRoot || "C:\\Windows"}\\zeros-no-gh` : "/nonexistent/gh",
     GH_TOKEN: "none", GH_ENTERPRISE_TOKEN: "none", GITHUB_TOKEN: "", GITHUB_ENTERPRISE_TOKEN: "",
+    // A shell reads its own start files after this, and they can export a token. The PATH they give is already here.
+    ...(!windows && { ZDOTDIR: "/nonexistent", BASH_ENV: "" }),
   };
+}
+
+/** Those values out of a session's environment, when it runs without the owner's logins: an agent's own settings must not change them. */
+export function fixedGitLogin(env: Record<string, string> | undefined): Record<string, string> | null {
+  const fixed = withoutOwnGitLogin();
+  return env && Object.entries(fixed).every(([name, value]) => env[name] === value) ? fixed : null;
 }
