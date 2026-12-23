@@ -79,8 +79,10 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   "git.changeCounts": host => host.read("git.changeCounts"),
   "git.changeLineCounts": host => host.read("git.changeLineCounts"),
   "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed }),
+  // Not the workspace's own published branch either, which is there once somebody fetched: nothing merges into itself.
   "git.remoteBranches": async host => ({
-    branches: (await host.read<{ names: string[] }>("git.remoteBranches")).names.filter(name => name.startsWith("origin/") && name !== "origin/HEAD").map(name => ({ name: name.slice("origin/".length) })),
+    branches: (await host.read<{ names: string[] }>("git.remoteBranches")).names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length))
+      .filter(name => name !== "HEAD" && name !== `zeros/${host.target.workspaceId}`).map(name => ({ name })),
   }),
   "git.diff": (host, { filePath }) => diff(host, filePath),
   "messages.window": async (host, { chatId }) => {

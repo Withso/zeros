@@ -10,7 +10,7 @@ function device(options: { supports?: boolean; capabilities?: string[] } = {}) {
   const sent: unknown[] = [];
   const host = {
     target, supports: async () => options.supports ?? true, access: async () => ({ may: { capabilities: options.capabilities ?? ["read", "commit-local"] } }),
-    read: async (operation: string) => operation === "git.target" ? { base } : { names: ["origin/HEAD", "origin/main", "origin/release/2", "zeros/one"], truncated: false },
+    read: async (operation: string) => operation === "git.target" ? { base } : { names: ["origin/HEAD", "origin/main", "origin/release/2", `origin/zeros/${target.workspaceId}`, "zeros/one"], truncated: false },
     change: async (operation: string, params: { base: string; expectedBase: string }) => {
       REMOTE_HOSTS_ARGS.remote_hosts_operate!.parse({ hostId: target.hostId, operation, destination: { kind: "workspace", ...target }, params });
       sent.push(params);
