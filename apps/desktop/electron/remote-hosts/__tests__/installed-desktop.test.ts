@@ -28,6 +28,7 @@ import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, 
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
+import { servedAfterRefusedStart } from "./first-read-proof";
 import { holdsPowerOnlyWhileOn, killedWhileSwitchingOff } from "./power-proof";
 import { beRemoved, removeOther, type Account, type Round, type Seat } from "./removal-proof";
 import { serveThisMac, useOtherMac } from "./two-mac-proof";
@@ -82,8 +83,9 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
     events, invoke, hosts,
     get window() { return win!; },
     get application() { return app!; },
-    async launch(assigned = false) {
+    async launch(assigned = false, started?: (app: ElectronApplication) => Promise<void>) {
       app = await _electron.launch({ executablePath, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
+      await started?.(app);
       if (!assigned) await app.evaluate(({ dialog, shell }) => {
         const real = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<{ response: number; checkboxChecked: boolean }>;
         const asked = (globalThis as { githubQuestions?: unknown[] }).githubQuestions ??= [];
@@ -529,6 +531,21 @@ it.runIf(twoMacs === "killed")("leaves nothing on when it is killed while Remote
       login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin),
       async open() {
         await app.launch();
+        await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
+        return app.window;
+      } });
+  });
+  stage("complete");
+}, 30 * 60_000);
+
+it.runIf(twoMacs === "first-read")("is served again after a start at which the account couldn't be read", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, data, open }) => {
+    stage("sign-in");
+    await open();
+    await servedAfterRefusedStart({ page: app.window, data, app: bundle!, stage, quit: () => app.quit("Quit Completely"),
+      async open(started) {
+        await app.launch(false, started);
         await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
         return app.window;
       } });
