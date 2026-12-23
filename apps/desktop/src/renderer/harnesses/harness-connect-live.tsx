@@ -1,13 +1,15 @@
 // The window's half of the rehearsal of `zeros connect` (connect-live.test.ts).
 // Real: the workspace's details, adding a machine, the question and the
 // machines in Settings, over the rehearsal's own Zeros. Imitated: the way
-// between pages, and the chat, whose agent is the rehearsal.
+// between pages, and the chat, whose agent is the rehearsal. With a second
+// workspace (workspace-live.test.ts) both are what Zeros says of them, and the
+// command's row is the real one.
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 
-type Rehearsal = { user: string; organization: string; workspace: string; title: string };
-type Bridge = { rehearsalNative(command: string, args: unknown): Promise<unknown>; rehearsalAsk(prompt: string): Promise<{ row?: string; said: string }>;
+type Rehearsal = { user: string; organization: string; workspace: string; title: string; other?: string };
+type Bridge = { rehearsalNative(command: string, args: unknown): Promise<unknown>; rehearsalAsk(prompt: string): Promise<{ row?: string; said: string }>; rehearsalStop(): void;
   rehearsal: Rehearsal; rehearsalEmit(event: string, payload: unknown): void };
 const bridge = window as unknown as Bridge, listeners = new Map<string, Set<(payload: unknown) => void>>();
 bridge.rehearsalEmit = (event, payload) => { for (const listener of listeners.get(event) ?? []) listener(payload); };
@@ -33,7 +35,11 @@ async function main() {
   const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
   const { CloudWorkspaceDocumentSchema } = await import("../platform/cloud-workspace-contract");
   const { restoreCloudWorkspaceCatalog } = await import("../state/cloud-workspace-catalog");
-  const { user, organization, workspace: id, title } = bridge.rehearsal;
+  const { getCloudV2Workspace, cloudV2Document } = await import("../platform/cloud-v2");
+  const { cloudScopedId } = await import("../platform/bridge/cloud-workspace-key");
+  const { workspaceNumberName } = await import("../shared/lib/workspace-name");
+  const { EventRowRenderer } = await import("../features/agent/renderers/event-row-renderer");
+  const { user, organization, workspace: id, title, other } = bridge.rehearsal;
   const membership = [{ id: organization, slug: "fixture", name: "Fixture", logo: null, role: "owner" as const, isPersonal: false, defaultTeamId: null,
     workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false as const, canCreate: false as const } }];
   acceptOrganizationSnapshot({ user: { id: user, email: "fixture@example.test", displayName: "Fixture", staffRole: null }, organizations: membership, teams: membership });
@@ -43,10 +49,28 @@ async function main() {
     generation: { number: 1, architecture: "arm64", resources: { cpuMillicores: 4000, memoryMiB: 8192, storageMiB: 65536 }, observedState: "stopped", lastObservedAt: null },
     repository: { forge: "github.com", owner: "example", name: "project", revision: "refs/heads/main" },
     capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null } });
-  restoreCloudWorkspaceCatalog([workspace]);
+  type Document = typeof workspace;
+  const read = async () => Promise.all([id, other!].map(async workspaceId => cloudV2Document(await getCloudV2Workspace({ organizationId: organization, workspaceId }, "harness")) as Document));
+  const first = other ? await read() : [workspace];
+  restoreCloudWorkspaceCatalog(first);
+
+  /** The row of the command a message asks for, as the agent's own call. */
+  const Row = ({ prompt, ended, chat }: { prompt: string; ended?: string; chat: string }) => {
+    const asked = /with workspace "(.+?)" and this exact command, unchanged: (.+?) Set no working directory/.exec(prompt);
+    if (!asked) return ended ? <span>{ended}</span> : null;
+    const message = { kind: "tool", id: prompt, toolCallId: prompt, nativeToolCallId: prompt, title: "mcp__zeros_workspace__RunLocalCommand", toolKind: "mcp", createdAt: 1, updatedAt: 2,
+      status: ended === undefined ? "in_progress" : "completed", rawInput: { workspace: asked[1], command: asked[2] }, content: ended ? [{ type: "content", content: { type: "text", text: ended } }] : [] };
+    return <EventRowRenderer message={message as never} ctx={{ editBaselines: new Map(), chatId: chat } as never} />;
+  };
 
   function Window() {
-    const [page, go] = React.useState<"start" | "home" | "workspace" | "Internal" | "Machines">("start"), [said, say] = React.useState<{ row?: string; said: string }[]>([]), [working, work] = React.useState(0);
+    const [page, go] = React.useState<"start" | "home" | "workspace" | "Internal" | "Machines">("start"), [said, say] = React.useState<{ prompt: string; row?: string; said: string }[]>([]), [working, work] = React.useState<string[]>([]);
+    const [documents, show] = React.useState(first), [opened, open] = React.useState(id), chat = opened === id, shown = documents.find(item => item.id === opened)!;
+    React.useEffect(() => {
+      if (!other) return;
+      const timer = setInterval(() => void read().then(next => { restoreCloudWorkspaceCatalog(next); show(next); }, () => {}), 500);
+      return () => clearInterval(timer);
+    }, []);
     const settings = page === "Internal" || page === "Machines";
     return <main className="bg-bg1 text-fg1 min-h-screen space-y-4 p-8 text-sm">
       {settings ? <button onClick={() => go("start")}>Back</button>
@@ -55,19 +79,20 @@ async function main() {
         <button key={tab} role="tab" aria-selected={page === tab} onClick={() => go(tab)}>{tab}</button>)}</nav>}
       {page === "Internal" && <button role="switch" aria-label="Remote workspaces" aria-checked>On</button>}
       {page === "Machines" && <div className="mx-auto max-w-2xl"><h1>Machines</h1><PairedMachines surfaceActive /></div>}
-      {page === "home" && <button aria-label={`Open ${title}`} onClick={() => go("workspace")}>{title}</button>}
+      {page === "home" && documents.map(item => <button key={item.id} aria-label={`Open ${item.title}`} onClick={() => { open(item.id); go("workspace"); }}>{item.title}</button>)}
       {page === "workspace" && <>
-        <CloudWorkspaceDetails folder={`cloud://${organization}/${id}`} workspace={workspace} title={title} name="w-7" />
-        {said.map((turn, index) => <article key={index} data-agent-message="">{turn.row && <span>{turn.row}</span>}<p>{turn.said}</p></article>)}
-        {working > 0 && <button aria-label="Stop agent">Stop</button>}
-        <div data-composer-ask=""><div contentEditable suppressContentEditableWarning className="min-h-16" onKeyDown={event => {
+        <CloudWorkspaceDetails key={opened} folder={`cloud://${organization}/${opened}`} workspace={shown} title={shown.title ?? title} name={other ? workspaceNumberName(shown)! : "w-7"} />
+        {chat && said.map((turn, index) => <article key={index} data-agent-message="">{turn.row !== undefined && <Row prompt={turn.prompt} ended={turn.row} chat={cloudScopedId({ organizationId: organization, workspaceId: id }, "chat")} />}<p>{turn.said}</p></article>)}
+        {chat && working.map(prompt => <Row key={prompt} prompt={prompt} chat={cloudScopedId({ organizationId: organization, workspaceId: id }, "chat")} />)}
+        {chat && working.length > 0 && <button aria-label="Stop agent" onClick={() => bridge.rehearsalStop()}>Stop</button>}
+        {chat && <div data-composer-ask=""><div contentEditable suppressContentEditableWarning className="min-h-16" onKeyDown={event => {
           if (event.key !== "Enter") return;
           event.preventDefault();
           const prompt = event.currentTarget.textContent ?? "";
           event.currentTarget.textContent = "";
-          work(count => count + 1);
-          void bridge.rehearsalAsk(prompt).then(turn => say(all => [...all, turn])).finally(() => work(count => count - 1));
-        }} /></div>
+          work(all => [...all, prompt]);
+          void bridge.rehearsalAsk(prompt).then(turn => say(all => [...all, { prompt, ...turn }])).finally(() => work(all => all.filter(item => item !== prompt)));
+        }} /></div>}
       </>}
       <LocalCommandApprovalHost />
     </main>;
