@@ -35,9 +35,9 @@ export async function commandInOtherWorkspace(input: { page: Page; workspace: st
   const sleeps = (ms: number) => until(async () => (await status.innerText()).trim() === "Sleeping", ms);
   const putToSleep = () => details(async () => {
     const button = panel.getByRole("button", exact("Stop workspace"));
-    // One that wakes has no Stop yet.
-    await until(async () => await button.isVisible() || (await status.innerText()).trim() === "Sleeping", 6 * minutes);
-    if (await button.isVisible()) await button.click({ timeout });
+    // Opening one that sleeps wakes it, and it has no Stop until it runs.
+    await until(() => button.isVisible(), 6 * minutes);
+    await button.click({ timeout });
     await sleeps(3 * minutes);
   });
   const ask = async (name: string, command: string, shown: string) => {
@@ -78,11 +78,11 @@ export async function commandInOtherWorkspace(input: { page: Page; workspace: st
     await visible("Denied").last().waitFor({ timeout: minutes });
     await over();
     at("declined");
-    await details(() => sleeps(timeout));
-    at("still asleep");
 
-    await openCloudWorkspace(page, workspace);
     const wanted = await ask(name, `echo run >> ${file("yes")}; sleep 20; echo ${printed(run)}-$(wc -l < ${file("yes")})`, "asked again");
+    // The question tells: opening the workspace to look would wake it.
+    await wanted.asleep();
+    at("still asleep");
     await wanted.decide("Yes");
     await waking(name).waitFor({ timeout: 30_000 });
     await picture("waking");
