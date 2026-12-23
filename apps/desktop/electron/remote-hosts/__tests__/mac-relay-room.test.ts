@@ -32,7 +32,7 @@ import { controllerResources } from "../direct-controller";
 import { DesktopMacAccess } from "../mac-access";
 import { MacControl } from "../mac-control";
 import { RemoteNotices } from "../notices";
-import { RemoteHostsService } from "../service";
+import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { localRelay } from "./recovery-fixture";
 
@@ -205,9 +205,13 @@ function laptop(relay: Relay, account: string) {
     } };
     const controller = new RemoteHostController({ ...resources, keys, localOwner: undefined, timeoutMs: 15_000,
       relay: new DevControllerRelay({ account: { origin: relay.origin }, enabled: true, keys, store: resources.store, sealing }) });
+    const steps: Extract<RemoteHostsEvent, { kind: "pairing" }>[] = [];
     const alerts = new Set<string>(), notices = new RemoteNotices({ show: notice => { alerts.add(notice.about); }, close: () => { alerts.clear(); } });
     const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }), notices,
-      authorizer: { entitled: () => true }, emit: (_, event) => setImmediate(() => window.apply(structuredClone(event) as RemoteHostsMessage)) });
+      authorizer: { entitled: () => true }, emit: (_, event) => {
+        if (event.kind === "pairing") steps.push(event);
+        setImmediate(() => window.apply(structuredClone(event) as RemoteHostsMessage));
+      } });
     const window = new RemoteHostBridge({ active: () => true, commands: {
       list: async () => service.hosts(caller), connect: id => service.connect(caller, id), resync: id => service.resync(caller, id),
       open: (...args) => service.openWorkspace(caller, ...args), operations: id => service.read(caller, id, "session.operations", undefined, {}),
@@ -216,7 +220,7 @@ function laptop(relay: Relay, account: string) {
     expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
     const quit = () => { window.close(); controller.shutdown(); };
     onTestFinished(quit);
-    return { controller, service, window, created, alerts, quit };
+    return { controller, service, window, created, alerts, steps, quit };
   };
   /** Whether it holds the pass that outlives the Relay's room. */
   const recovers = () => readdirSync(files, { recursive: true }).some(name => /recovery-[^/]*\.sealed$/.test(String(name)));
@@ -248,17 +252,24 @@ const connected = (device: { controller: RemoteHostController; service: RemoteHo
 
 /** Pairs as people do: `zeros host invite` on the Mac, its line and code on the other computer. */
 async function pair(m: ReturnType<typeof mac>, device: ReturnType<ReturnType<typeof laptop>["launch"]>) {
-  let code!: (value: string) => void, paired!: ReturnType<RemoteHostController["pairRelay"]>;
-  const typed = new Promise<string>(resolve => { code = resolve; });
   const said: string[] = [];
-  const done = await inviteMachine(["--app"], { err: line => said.push(line), prompt: () => typed, out: line => {
-    paired = device.controller.pairRelay({ invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: "Laptop",
-      confirmCode: async view => { m.list(device.created.at(-1)!); code(view.code); return true; } });
+  let code!: Promise<string>;
+  const answer = async () => {
+    await vi.waitFor(() => expect(device.steps.at(-1)?.progress.step).toMatch(/confirm-code|failed/), { timeout: 10_000 });
+    const { pairingId, progress } = device.steps.at(-1)!;
+    if (progress.step !== "confirm-code") throw new Error(JSON.stringify(progress));
+    m.list(device.created.at(-1)!);
+    expect(device.service.answerPairing(caller, pairingId, true)).toEqual({ ok: true });
+    return progress.code.code;
+  };
+  device.steps.length = 0;
+  const done = await inviteMachine(["--app"], { err: line => said.push(line), prompt: () => code, out: line => {
+    expect(device.service.startPairing(caller, { carrier: "relay", invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: "Laptop" })).toMatchObject({ ok: true });
+    code = answer();
   } });
   expect([done, said.at(-1)]).toEqual([0, "Device approved."]);
-  const outcome = await paired;
-  if (!outcome.ok) throw new Error(outcome.reason);
-  return outcome.host.hostId;
+  await vi.waitFor(() => expect(device.steps.at(-1)?.progress.step).toBe("approved"), { timeout: 10_000 });
+  return device.service.hosts(caller).hosts[0]!.hostId;
 }
 
 it("comes online by itself once a room is free, with one word about it, also to zeros host invite", { timeout: 60_000 }, async () => {
@@ -446,7 +457,7 @@ it("ends for somebody else who signs in here, and is back with its room for its 
 const off = (m: ReturnType<typeof mac>) => vi.waitFor(() => expect([m.enabled(), m.state.saved, m.workers.size, runningMacHosts()]).toEqual([false, null, 0, []]), { timeout: 20_000 });
 
 it.each([["while Zeros reaches it", true], ["while Zeros doesn't", false]])("goes off by itself when its owner removes it %s, and comes back as new only by a press", { timeout: 90_000 }, async (_, reached) => {
-  const { m, files, device, hostId } = await paired();
+  const { m, device, hostId } = await paired();
   const [first] = m.zeros.kept;
   expect(first!.room).toMatchObject({ roomId: m.zeros.kept[0]!.room!.roomId });
   m.asked.length = 0;
@@ -455,7 +466,6 @@ it.each([["while Zeros reaches it", true], ["while Zeros doesn't", false]])("goe
   expect(m.asked).not.toContain("machines");
   expect(m.asked).not.toContain("ticket");
   await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 10_000 });
-  await device.quit();
   await m.quit();
   await m.start();
   await off(m);
@@ -464,11 +474,10 @@ it.each([["while Zeros reaches it", true], ["while Zeros doesn't", false]])("goe
   expect(await m.on()).toBeNull();
   expect(m.zeros.kept.map(row => row.removed)).toEqual([true, false]);
   expect(m.zeros.kept[1]!.room).toEqual({ roomId: first!.room!.roomId, slot: m.zeros.kept[1]!.room!.slot });
-  const again = files.launch();
-  expect(await again.service.connect(caller, hostId)).toMatchObject({ ok: false });
-  expect(await again.service.forget(caller, hostId)).toMatchObject({ ok: true });
-  expect(await pair(m, again)).toBe(hostId);
-  expect(await again.service.connect(caller, hostId)).toEqual({ ok: true });
+  expect(device.service.forget(caller, hostId)).toEqual({ ok: true });
+  expect(await pair(m, device)).toBe(hostId);
+  expect(device.service.hosts(caller).hosts).toHaveLength(1);
+  await vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 10_000 });
 });
 
 it("is added again by the first press when the app was killed before its old pairings ended, and by nothing else", { timeout: 60_000 }, async () => {

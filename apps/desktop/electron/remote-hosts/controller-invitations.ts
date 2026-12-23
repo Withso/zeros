@@ -114,16 +114,23 @@ export class DevRelayInvitations {
       const { hostId, roomId } = input.invitation as Invitation;
       this.expire();
       const { store } = this.options;
-      const host = store.get(hostId);
+      let host = store.get(hostId);
       const pending = input.pendingAlias === undefined ? undefined : store.getPending(input.pendingAlias);
       if (input.pendingAlias !== undefined && (host || pending?.carrier !== "relay")) return failure("not-pending");
+      const room = { roomId, environment: relayEndpoint(this.options).environment };
+      if (host && (input.invitation as Invitation).mode === "pair") {
+        const { profileId, hostKey } = openInvitation(input.invitation, room, undefined, Date.now());
+        // Another key under a known id could put a stranger's computer behind a name the person trusts.
+        if (profileId !== host.profileId || hostKey !== host.hostKey || !input.replace?.(hostId)) return failure("already-paired");
+        host = undefined;
+      }
       const previous = host ?? pending;
       const prior = previous?.carriers.relay;
-      const invite = openInvitation(input.invitation, { roomId, environment: relayEndpoint(this.options).environment }, prior?.certificate, Date.now(), previous);
+      const invite = openInvitation(input.invitation, room, prior?.certificate, Date.now(), previous);
       if (invite.mode === "reentry") {
         if (!previous || prior?.roomId !== invite.roomId) return failure("not-paired");
         return await this.run(input, previous, invite);
-      } else if (host) return failure("already-paired");
+      }
       if (store.pending().some(entry => entry.hostId === invite.hostId)) return failure("pairing-pending");
       return await this.run(input, undefined, invite, input.label);
     } catch {

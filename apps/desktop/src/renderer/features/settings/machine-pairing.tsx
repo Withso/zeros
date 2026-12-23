@@ -44,7 +44,7 @@ function failure(reason: string) {
     case "invalid-invitation": return damaged;
     case "expired": return expired;
     case "refused": case "cancelled": case "wrong-code": return "The other computer didn’t accept the code. Make a new invitation and try again.";
-    case "already-paired": return "This machine is already on this Mac.";
+    case "already-paired": return "This machine is already on this Mac. To add it again, forget it first.";
     case "pairing-busy": case "pairing-pending": return "This machine is already being added.";
     case "approval-unknown": return "The connection ended before this Mac heard back. Open Add machine to continue.";
     case "not-authorized": return "Use the window where you started adding this machine.";

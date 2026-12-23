@@ -1990,7 +1990,11 @@ export class RemoteHostsService {
       ? controller.pair({ ...confirmation, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
       : request.carrier === "local" ? controller.pair({ ...confirmation, carrier: "local", profileId: request.profileId })
       : "resume" in request ? controller.resumeRelay(request.resume, confirmation)
-      : controller.pairRelay({ ...request, ...confirmation });
+      : controller.pairRelay({ ...request, ...confirmation, replace: hostId => {
+        // Anything less than the host's own word may pass: its messages wait here and its turns run on.
+        const { state, cause } = controller.status(hostId).reading ?? {};
+        return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member") && this.forget(caller, hostId).ok;
+      } });
     void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };
   }

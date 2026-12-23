@@ -126,6 +126,8 @@ export type RelayPairInput = RelayConfirmation & {
   /** A fresh re-entry invitation after a lost verdict's recovery window. */
   pendingAlias?: string;
   label: string;
+  /** Asked where this computer is already paired: true once its old entry was forgotten because its access had ended. */
+  replace?: (hostId: string) => boolean;
 };
 
 export interface ControllerRelay {

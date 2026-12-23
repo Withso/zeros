@@ -1,10 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { readdirSync, rmSync } from "node:fs";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { FULL, HOST } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import type { RemotePairingProgress } from "../service";
+import { FULL, HOST, repoDestination, tempDir, workspaceDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RemotePairingClient } from "../../../src/renderer/platform/bridge/remote-host-pairing";
 import { RemoteHostController, type PairCodeView, type RelayPairInput } from "../controller";
 import { DevControllerRelay } from "../controller-relay";
-import { profileText, socketCarrier, testController } from "./controller-fixtures";
+import { fixtureSealing, profileText, socketCarrier, testController } from "./controller-fixtures";
 import { relayFixture } from "./relay-fixture";
 
 async function setup() {
@@ -271,6 +273,62 @@ it("admits from the owning window's invitation and restores the Relay connection
   await expect(client.pair({ carrier: "relay", resume: "zeros-" + id, controllerName: "Controller" })).rejects.toThrow();
   service.setEnabled(owner, true);
   expect(service.hosts(owner).hosts).toMatchObject([{ hostId: HOST, carrier: "relay", name: "Linux" }]);
+  expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
+});
+
+it("adds a computer again only in place of an entry whose access that same computer ended", async () => {
+  const [mine, stranger] = [await relayFixture(false, { sharedTurns: true }), await relayFixture()];
+  const { internalController } = await import("../internal-controller");
+  const { RemoteHostsService } = await import("../service");
+  const dir = tempDir("zra-"), owner = { contents: 1, document: 3, appWindow: true }, sealing = fixtureSealing(), said: RemotePairingProgress[] = [];
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const service = new RemoteHostsService({
+    controller: account => internalController(dir, account, sealing, { port: mine.port }),
+    identity: () => ({ account: "current", session: "1" }), authorizer: { entitled: () => true },
+    emit(_, event) {
+      if (event.kind !== "pairing") return;
+      said.push(event.progress);
+      if (event.progress.step === "confirm-code") service.answerPairing(owner, event.pairingId, true);
+    },
+  });
+  onTestFinished(() => { service.setEnabled(owner, false); });
+  service.setEnabled(owner, true);
+  const add = async ({ authority, cert }: typeof mine) => {
+    said.length = 0;
+    const invitation = await authority.invite(cert);
+    expect(service.startPairing(owner, { carrier: "relay", invitation, controllerName: "Controller", label: "Studio", source: "copied-text" })).toMatchObject({ ok: true });
+    await expect.poll(() => said.at(-1)?.step === "failed" || authority.review()).toSatisfy(row => row === true || row?.confirmed === true);
+    const offer = authority.review(), code = said.flatMap(step => step.step === "confirm-code" ? [step.code.code] : [])[0];
+    if (offer?.state === "connected") authority.approve(offer.pairingId, code!, { repositories: { web: FULL } });
+    await expect.poll(() => said.at(-1)?.step).toMatch(/approved|failed/);
+    return said.at(-1);
+  };
+  const rows = () => service.hosts(owner).hosts, already = { step: "failed", reason: "already-paired" };
+  expect(await add(mine)).toMatchObject({ step: "approved" });
+  expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
+  const first = rows();
+  const { workspaceId } = (await service.operate(owner, HOST, "workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const chatId = randomUUID(), waiting = () => service.devicePrompts(owner, { hostId: HOST, workspaceId, chatId }, { do: "list" });
+  await service.operate(owner, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+  await service.openWorkspace(owner, HOST, workspaceId);
+  service.disconnect(owner, HOST);
+  await expect.poll(() => rows()[0]?.connected).toBe(false);
+  expect(await service.devicePrompts(owner, { hostId: HOST, workspaceId, chatId }, { do: "save", operationId: randomUUID(), text: "Later" })).toMatchObject({ ok: true });
+
+  expect(await add(mine)).toMatchObject(already);
+  expect(await add(stranger)).toMatchObject(already);
+  expect(await waiting()).toMatchObject({ result: { prompts: [{ text: "Later" }] } });
+
+  const [{ controllerId }] = mine.h.controllers.list();
+  expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
+  mine.h.controllers.revoke(controllerId);
+  await expect.poll(rows).toMatchObject([{ state: "access-revoked" }]);
+  expect(await add(stranger)).toMatchObject(already);
+  expect(rows()).toMatchObject([{ pairing: first[0]!.pairing, state: "access-revoked" }]);
+
+  expect(await add(mine)).toMatchObject({ step: "approved" });
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]!.pairing).not.toBe(first[0]!.pairing);
   expect(await service.connect(owner, HOST)).toMatchObject({ ok: true });
 });
 
