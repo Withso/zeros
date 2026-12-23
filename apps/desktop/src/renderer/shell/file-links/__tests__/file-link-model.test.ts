@@ -9,18 +9,22 @@ const several = (number: number, ...repositories: Array<[string, string]>) => wo
   repository, checkoutPath: `/home/user/shop/${repository.split("/")[1]}`, branch: "work", baseBranch: "main",
   github: { repositoryId, branch: "work", baseBranch: "main", headSha: null, prNumber: null, prState: null, prUrl: null } })) });
 
+/** What every workspace of an organization says of itself to its own creator. */
+const own = { createdByUserId: me, viewerRole: "creator", readOnly: false, canManage: true, following: false, pinned: false, followerIds: [], followerCount: 0 };
+
 it("offers the person's other workspaces with the same repository, newest first", () => {
   const github = { repositoryId: "5", branch: null, baseBranch: "main", headSha: null, prNumber: null, prState: null, prUrl: null };
   const source = workspace(7, "New API", { github });
   const docs = [source, workspace(8, "Older"), workspace(9, "Fix export", { github, status: "stopped" }), workspace(10, "Renamed", { github, repository: { forge: "github.com", owner: "example", name: "old-name", revision: "main" } }),
     workspace(11, "Another repository", { github: { ...github, repositoryId: "6" } }), workspace(12, "Archived", { status: "archived" }), workspace(13, "A teammate's", { ownerUserId: id(1) }),
     workspace(14, "Another organization", { organizationId: id(2) }), workspace(15, "Older server", { capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null } }),
-    workspace(16, "Shared", { sharing: { createdByUserId: me, viewerRole: "creator", readOnly: false, canManage: true, following: false, pinned: false, followerIds: [], followerCount: 0 } }),
+    workspace(16, "The team writes in it", { sharing: { ...own, teamWriting: true, canExecute: true } }), workspace(18, "Read by the team", { github, sharing: own }),
     several(17, ["example/web", "4"], ["example/app", "5"])];
   const request = linkFilesRequest(source, "", "src/api", true)!;
   expect(request).toEqual({ source: { workspaceId: id(7) }, path: "src/api", folder: true });
-  expect(fileLinkTargets(docs, me, request).map(target => target.end)).toEqual([{ workspaceId: id(17), repository: { position: 1, repositoryId: "5", folder: "app" } },
+  expect(fileLinkTargets(docs, me, request).map(target => target.end)).toEqual([{ workspaceId: id(18) }, { workspaceId: id(17), repository: { position: 1, repositoryId: "5", folder: "app" } },
     { workspaceId: id(10) }, { workspaceId: id(9) }, { workspaceId: id(8) }]);
+  expect(fileLinkTargets(docs, me, { source: { workspaceId: id(18) } }).map(target => target.doc.number)).toEqual([17, 10, 9, 8, 7]);
   expect(fileLinkTargets(docs, null, request)).toEqual([]);
   expect(fileLinkTargets(docs, me, { source: { workspaceId: id(16) } })).toEqual([]);
 });
