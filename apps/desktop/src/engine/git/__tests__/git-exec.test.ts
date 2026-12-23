@@ -42,6 +42,7 @@ import {
   setGitCredentialSourceForTesting,
   withoutAgentGitCredentialBroker,
 } from "../credential-broker";
+import * as gitPrograms from "../git-programs";
 import { cloneRepo } from "../init-clone";
 import {
   answerGithubHttpsOffer,
@@ -371,6 +372,9 @@ describe("classifyGitTransportError", () => {
 });
 
 describe("runFile — Bun native subprocess boundary", () => {
+  // These count the processes of one call. ./git-programs.test.ts covers Git's program folder.
+  beforeEach(() => { vi.spyOn(gitPrograms, "gitProgramFolder").mockResolvedValue("/programs"); });
+
   it("carries fixed permission remediation through the renderer's existing Git error contract", async () => {
     const spawn = vi.fn((command: string[]) => {
       const failed = command.includes("--no-pager");
@@ -386,6 +390,7 @@ describe("runFile — Bun native subprocess boundary", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("uses Bun.spawn with bounded pipes, timeout, env, and binary stdin", async () => {
@@ -479,21 +484,21 @@ describe("runFile — Bun native subprocess boundary", () => {
       finish = resolve;
     });
     const kill = vi.fn(() => finish(137));
-    vi.stubGlobal("Bun", {
-      spawn: vi.fn(() => ({
-        stdout: new Response("").body,
-        stderr: new Response("").body,
-        exited,
-        signalCode: "SIGKILL",
-        killed: true,
-        kill,
-      })),
-    });
+    const spawn = vi.fn(() => ({
+      stdout: new Response("").body,
+      stderr: new Response("").body,
+      exited,
+      signalCode: "SIGKILL",
+      killed: true,
+      kill,
+    }));
+    vi.stubGlobal("Bun", { spawn });
     const controller = new AbortController();
     const running = runFile("git", ["fetch", "origin"], {
       signal: controller.signal,
     });
 
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
     controller.abort(new Error("capability revoked"));
 
     await expect(running).rejects.toThrow("capability revoked");
