@@ -274,6 +274,7 @@ async function main() {
         onTool: (content: unknown) => { answers++; files.write(`answer-${answers}.json`, { text: JSON.stringify(content) } satisfies Answered); } });
       model = await scriptedOpenCodeModel({ folder: home, profile, executable: managedOpenCode(home)!.executable }, project ? message =>
         message.includes(PULL.again) ? asks(PULL.second) : message.includes(PULL.empty) ? asks(PULL.nothing) : message.includes(PULL.ask) ? asks(PULL.title)
+          : message.includes("Commit all changes.") ? { command: shellCommand("git add -A && git commit -q -m Walk"), lines: 0 }
           : message.includes(promptFor("allow")) ? writes(written) : message.includes(promptFor("revoke")) ? writes(randomUUID()) : { command: "", lines: 1 } : options.clicks ? message =>
         message.includes(promptFor("allow")) ? writes(written)
           : message.includes("Commit all changes.") ? { command: shellCommand("git add -A && git commit -q -m Walk"), lines: 0 } : { command: "", lines: 1 } : undefined);
@@ -281,6 +282,8 @@ async function main() {
     step("make a repository and a host profile");
     if (project) {
       run("git", ["clone", "-q", "--no-hardlinks", resolve(options.repository!), repo], 2 * minutes);
+      // A copy of a clone knows only its own branches, not those of GitHub.
+      git("fetch", "-q", resolve(options.repository!), "+refs/remotes/origin/*:refs/remotes/origin/*");
       git("remote", "set-url", "origin", `https://github.com/${project}.git`);
       if (!git("ls-files", EDITED).trim()) throw new Failed(`The clone has no ${EDITED}.`);
     } else {

@@ -19,7 +19,7 @@ import { branchChange, observeBranches, rememberBranches } from "./observed-bran
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
-import { branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
+import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
 import type { PublishOutcome } from "./publish-tool";
@@ -37,6 +37,7 @@ import {
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
+import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
 import {
@@ -520,7 +521,8 @@ export class RealHostEnginePort implements HostEnginePort {
         proof = this.shapeUnder(nativeWorkspaceId, repositoryId, root);
         if (!proof || !(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return unproven;
         const status = await runGitRead(ws.path, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { timeoutMs: 30_000 });
-        if (!options.discardChanges && (status.stdout || (await unseenSubmodules(ws.path)).length)) return { state: "dirty" };
+        if (!options.discardChanges && (status.stdout || (await unseenSubmodules(ws.path)).length ||
+          (await submodulesWithOwnCommits(ws.path, () => allChangesFloor(ws))).length)) return { state: "dirty" };
       }
       const branchRef = () => runGitRead(root, ["for-each-ref", "--format=%(refname)", "refs/heads/" + ws.branch], { timeoutMs: 15_000 })
         .then(found => found.stdout.trim() === "refs/heads/" + ws.branch);
@@ -986,7 +988,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }, () => {
       const workspaceId = hostWorkspaceId(nativeWorkspaceId);
       return workspaceId ? this.repositories.refs.stashes({ workspaceId, repositoryId }) : new Set<string>();
-    }, this.shown(proof.path, repositoryId, seen), allowed);
+    }, this.shown(proof.path, repositoryId, seen), allowed, getWorkspaceById(nativeWorkspaceId)?.baseBranch);
     return this.stillOwned(proof) && current() && (!allowed || untracked()) ? result : null;
   }
 
@@ -1069,6 +1071,13 @@ export class RealHostEnginePort implements HostEnginePort {
       if (request.operation === "checkout.create") {
         const { path: name } = request.params;
         return create(name, bufferContent("text" in request.params ? Buffer.from(request.params.text) : Buffer.from(request.params.base64, "base64")));
+      }
+      if (request.operation === "git.setTarget") {
+        const { base, expectedBase } = request.params;
+        if (!await branchKnown(proof.path, this.shown(proof.path, repositoryId, scope?.seen), base)) throw new CheckoutRefused("branch-missing");
+        if (!this.stillInPlace(proof) || !authorize() || getWorkspaceById(nativeWorkspaceId)?.baseBranch !== expectedBase) return null;
+        updateWorkspace(nativeWorkspaceId, { baseBranch: base });
+        return { base };
       }
 
       const index = worktreeIndexIdentity(proof);

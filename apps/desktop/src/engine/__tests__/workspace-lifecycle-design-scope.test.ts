@@ -109,7 +109,7 @@ function holdArchive(state: Internals) {
 }
 
 describe("workspace lifecycle Design scope", () => {
-  it.each([{ archiveInUse: true }, { unpushedHead: "a".repeat(40) }])(
+  it.each([{ archiveInUse: true }, { unpushedHead: "a".repeat(40) }, { unsavedSubmodules: ["vendor/lib"] }])(
     "delivers archive retry and confirmation fields to the desktop client (%j)",
     async (context) => {
       const state = engine(29_971);

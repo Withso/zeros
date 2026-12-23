@@ -5,6 +5,7 @@ import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, Reque
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
 import { GithubDeclined, panelFailure } from "@/renderer/platform/bridge/remote-unavailable";
+import { expectRemotePullRequest } from "../../shell/pr/remote-pull-request";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { PermissionCard } from "../agent/permission-card";
 import { QuestionCard } from "../agent/question-card";
@@ -73,7 +74,10 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
     if ("text" in response && response.text.length > MAX_ANSWER) return again(`Keep it under ${MAX_ANSWER.toLocaleString("en")} characters.`);
     const bridge = activeRemoteHostBridge();
     void (bridge ? bridge.answer(hostId, { destination: { hostId, workspaceId }, requestId, resolverEpoch, turnId, kind } as never, response) : Promise.reject(new Error("off"))).then(result => {
-      if (result.ok) return;
+      if (result.ok) {
+        if (asked.kind === "permission" && asked.publish && "decision" in response && response.decision === "allow") expectRemotePullRequest(remoteWorkspaceKey(target));
+        return;
+      }
       // Whatever became of it is in the chat, from the host itself.
       if (OVER.has(result.reason ?? "")) toast.info("That request is no longer waiting.", { id: `remote-answer-${requestId}` });
       else if (asked.kind === "permission" && asked.publish) {

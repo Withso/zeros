@@ -19,7 +19,7 @@ chats.upsert messages.window AGENT_PROMPT answer connect PTY_CREATE PTY_WRITE PT
 workspace.startRun workspace.runInfo workspace.runLog workspace.stopRun git.fetch git.push git.status git.diff git.discard
 git.clean git.commit git.changeCounts git.changeLineCounts git.restore git.hasChanges git.show git.blame git.log git.stage
 git.unstage git.stageHunk git.unstageHunk git.discardHunk git.stashSave git.stashList git.stashApply git.stashPop git.stashDrop
-git.tagCreate git.createBranch git.branches git.tagList git.listAllBranches git.remoteBranches git.tagDelete git.renameBranch
+git.tagCreate git.createBranch git.branches git.tagList git.listAllBranches git.remoteBranches git.tagDelete git.renameBranch git.target git.setTarget
 git.checkoutBranch git.deleteBranch git.reset git.cherryPick git.revert git.merge git.rebase git.abort git.continue`.split(/\s+/));
 const reasons = new Set(`failed host-operation-failed invalid-response invalid-params invalid-request wrong-host wrong-profile
 wrong-controller revoked expired stale-grant repository-not-granted capability-not-granted not-turn-owner identity-changed

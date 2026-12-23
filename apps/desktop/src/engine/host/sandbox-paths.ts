@@ -51,8 +51,8 @@ export function hostSandboxDenied(
     ...named(home, /^\.zeros/i),
     ...[containers.appData, containers.cache, containers.logs].flatMap(dir => named(dir, ZEROS_NAMED)),
     ...(env.ZEROS_DATA_DIR ? [env.ZEROS_DATA_DIR] : []),
-    ...providerCredentialSources(env, home).flatMap(source => source.watch),
     ...HOME_CREDENTIALS.map(file => path.join(home, file)),
+    ...providerCredentialSources(env, home).flatMap(source => source.watch),
     ...gitCredentialSources(env, home, platform).flatMap(source => source.watch),
     ...(sshEntries === null ? [ssh] : sshEntries.filter(name => !SSH_PUBLIC.test(name)).map(name => path.join(ssh, name))),
   ];

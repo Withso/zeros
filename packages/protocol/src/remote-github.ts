@@ -105,6 +105,18 @@ export const RemoteGithubReplySchema = z.discriminatedUnion('state', [
 ]);
 export type RemoteGithubReply = z.infer<typeof RemoteGithubReplySchema>;
 
+/**
+ * What a signed-in person asks Zeros about the pull request of one workspace's branch, on a computer they may use now.
+ * Zeros looks on GitHub as them. The host takes no part and hears nothing.
+ */
+export const RemotePullRequestLookSchema = z.strictObject({ hostId: uuid, project: RemoteGithubProjectSchema, head: RemotePublishedBranchSchema });
+export type RemotePullRequestLook = z.infer<typeof RemotePullRequestLookSchema>;
+/** The open one, or else the newest. Never its title or text. */
+export const RemotePullRequestStateSchema = z.strictObject({
+  pullRequest: z.strictObject({ number: z.int().positive(), state: z.enum(['open', 'draft', 'merged', 'closed']) }).nullable(),
+});
+export type RemotePullRequestState = z.infer<typeof RemotePullRequestStateSchema>;
+
 export const remoteGithubSigned = (context: keyof typeof REMOTE_GITHUB_CONTEXTS, payload: string) =>
   new TextEncoder().encode(`${REMOTE_GITHUB_CONTEXTS[context]}\0${payload}`);
 

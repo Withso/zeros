@@ -29,3 +29,6 @@
  *  visible "Skips in m:ss" countdown for the final stretch (QuestionRequest.
  *  expiresAt is stamped from this constant), so a skip is never a surprise. */
 export const PERMISSION_RESPONSE_TIMEOUT_MS = 30 * 60_000;
+
+/** Where an error's message goes on with what the agent's process printed on stderr. */
+export const STDERR_TAIL = "\nstderr tail:\n";
