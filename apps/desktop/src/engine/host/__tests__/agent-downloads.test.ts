@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -15,7 +15,10 @@ it.runIf(process.env.ZEROS_TEST_AGENT_DOWNLOADS === "1")("installs every agent f
     rmSync(home, { recursive: true, force: true, maxRetries: 4 });
   });
   for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, home);
-  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"]) vi.stubEnv(name, undefined);
+  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"]) vi.stubEnv(name, undefined);
+  // On Windows Codex finds the real profile whatever USERPROFILE says.
+  mkdirSync(join(home, ".codex"));
+  vi.stubEnv("CODEX_HOME", join(home, ".codex"));
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const inventory = hostAgentInventory(() => [], undefined, home), installs = new HostInstalls(inventory);
   onTestFinished(() => installs.stop());

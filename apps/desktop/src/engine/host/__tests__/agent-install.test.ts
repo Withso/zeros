@@ -50,6 +50,15 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     expect([asked.length, left(at)]).toEqual([1, ""]);
   });
 
+  it("lets the new program write only into a folder that is removed, when it is asked for its version", async () => {
+    const at = home(), body = `#!/bin/sh\nfor folder in "$HOME" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR" "$TMPDIR"; do touch "$folder/written" || exit 1; done\necho "$HOME" > "${at}/said"\necho "2.0.0 (Claude Code)"\n`;
+    maker({ "https://maker.invalid/2.0.0/claude": () => new Response(body) });
+    await install(at, [single("2.0.0", body)]);
+    const folder = readFileSync(join(at, "said"), "utf8").trim();
+    expect(folder).toMatch(/agent-runtimes\/claude\/2\.0\.0\/\.install-/);
+    expect([existsSync(folder), left(at)]).toEqual([false, ""]);
+  });
+
   it("follows the maker's own redirects and no other", async () => {
     const at = home(), release = single("2.0.0"), to = (location: string) => () => new Response(null, { status: 302, headers: { location } });
     const answers = { "https://maker.invalid/2.0.0/claude": to("https://files.maker.invalid/x"), "https://files.maker.invalid/x": () => new Response(program("2.0.0")) };
