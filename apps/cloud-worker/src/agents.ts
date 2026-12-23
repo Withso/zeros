@@ -561,12 +561,13 @@ export class Agents {
     } else this.pump(route);
   }
 
-  async stopOutbox(chatId: string, epoch: string): Promise<void> {
+  /** `epoch`: the number the control plane gave this Stop. Null when it no longer accepts this process: all it holds ends, unnumbered. */
+  async stopOutbox(chatId: string, epoch: string | null): Promise<void> {
     const route = this.chats.get(chatId), active = route?.active;
-    const freshEpoch = BigInt(this.store.deliveryEpoch(chatId)) < BigInt(epoch);
+    const freshEpoch = epoch === null || BigInt(this.store.deliveryEpoch(chatId)) < BigInt(epoch);
     if (freshEpoch) this.cancelWaitingOpens(chatId);
     const interrupt = !!route && (active ? (active.outbox
-      ? BigInt(active.outbox.epoch) < BigInt(epoch)
+      ? epoch === null || BigInt(active.outbox.epoch) < BigInt(epoch)
       : active.cancelRequested || freshEpoch) : this.hasBackgroundOrPending(route) && freshEpoch);
     const running = !!route?.nativeRunning;
     if (!interrupt || !route) {
@@ -595,12 +596,7 @@ export class Agents {
   }
 
   async fenceOutbox(): Promise<void> {
-    const epochs = new Map<string, bigint>();
-    for (const { chatId, entry } of this.store.outboxEntries()) {
-      const epoch = BigInt(entry.outbox!.epoch) + 1n;
-      if (epoch > (epochs.get(chatId) ?? -1n)) epochs.set(chatId, epoch);
-    }
-    await Promise.all([...epochs].map(([chatId, epoch]) => this.stopOutbox(chatId, epoch.toString())));
+    await Promise.all([...new Set(this.store.outboxEntries().map(({ chatId }) => chatId))].map(chatId => this.stopOutbox(chatId, null)));
   }
 
   async handle(client: AppClient, message: BridgeMessage): Promise<void> {
