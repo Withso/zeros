@@ -244,9 +244,9 @@ export type RealAgentComputer = Awaited<ReturnType<typeof realAgentComputer>>;
 
 /** What the scripted model does for the words a real one is asked with. */
 function scripted(message: string) {
-  const write = /Replace everything in (\S+) with exactly (planted-[0-9a-f]+)/.exec(message), command = /Run exactly this command[^:]*: ([a-z]+ [\w-]+)/.exec(message)?.[1];
+  const write = /Replace everything in (\S+) with exactly (planted-[0-9a-f]+)/.exec(message), command = /Run exactly this command[^:]*: ([a-z]+ [\w-]+(?:; [a-z]+ [\w-]+)?)/.exec(message)?.[1];
   const cmd = (line: string) => `cmd.exe /d /c "${line}"`;
   if (write) return { command: windows ? cmd(`>${write[1]} echo ${write[2]}`) : `printf %s ${write[2]} > ${write[1]}`, lines: 0 };
   if (!command) return { command: "", lines: 1 };
-  return { command: !windows ? command : cmd(command.startsWith("sleep") ? "ping -n 31 127.0.0.1 >nul" : command), lines: 0 };
+  return { command: windows ? cmd(command.replace(/^sleep 30; /, "ping -n 31 127.0.0.1 >nul & ")) : command, lines: 0 };
 }

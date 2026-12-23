@@ -209,7 +209,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
     await step("4 stop, with a message waiting", async () => {
       const from = ends().length;
       const tools = () => told().filter(event => event.kind === "update" && event.update.sessionUpdate === "tool_call").length, used = tools();
-      await send("Run exactly this command in the shell, once, wait until it has finished, and do nothing else: sleep 30");
+      await send("Run exactly this command in the shell, once, wait until it has finished, and do nothing else: sleep 30; mkdir late");
       // An agent may know this command as harmless and run it without asking.
       await expect.poll(async () => await card().isVisible() || tools() > used, { timeout: 60_000 }).toBe(true);
       await page.waitForTimeout(1_000);
@@ -224,15 +224,18 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       const waiting = page.locator("[data-queued-messages]").filter({ has: page.locator("[data-queued-id]") }).first();
       await waiting.waitFor();
       await button("Stop agent").click();
+      const stoppedAt = Date.now();
       await expect.poll(() => ends().slice(from), { timeout: 30_000 }).toEqual(["cancelled"]);
       await waiting.getByText("Paused by you").waitFor();
       await page.waitForTimeout(1_500);
       expect(ends()).toHaveLength(from + 1);
-      const still = computer.processes().includes("sleep");
       expect(placeholders()).toEqual([]);
       await waiting.getByRole("button", { name: "Resume" }).click();
       await finish(from + 1, null);
-      return `${contained === null ? "" : `its sandbox was ${contained ? "on" : "OFF"}, `}after Stop the command ${still ? "still ran" : "was not seen running"}`;
+      // Stop ends the command too: what comes after the wait never happens.
+      await page.waitForTimeout(Math.max(0, stoppedAt + 35_000 - Date.now()));
+      expect(existsSync(join(tree(), "late"))).toBe(false);
+      return `${contained === null ? "" : `its sandbox was ${contained ? "on" : "OFF"}, `}the stopped command did nothing more`;
     });
     const sessions = () => agent === "opencode" ? 1 : [...filesIn(agent === "claude" ? computer.at(".claude", "projects") : computer.at(".codex", "sessions"))].filter(file => file.endsWith(".jsonl") && !/subagents|agent-/.test(file)).length;
     await step("5 it still knows the first message", async () => { await turn("Which file did you change first in this chat? Reply with its name only. Use no tool.", null); return `${sessions()} session files`; });
