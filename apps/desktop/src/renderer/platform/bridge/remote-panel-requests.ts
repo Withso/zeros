@@ -46,6 +46,7 @@ const PANEL_PARAMS = {
   "git.changeCounts": z.strictObject(workspace),
   "git.changeLineCounts": z.strictObject(workspace),
   "git.hasChanges": z.strictObject(workspace),
+  "git.remoteBranches": z.strictObject(workspace),
   "git.diff": z.strictObject({
     ...workspace, filePath: z.string().optional(), oldFilePath: z.string().optional(), mode: z.literal("worktree-vs-head").optional(), against: z.literal("HEAD").optional(),
     base: z.undefined().optional(), head: z.undefined().optional(), rawPatch: flag, fullContext: flag, summaryLimit: z.int().nonnegative().optional(),
@@ -78,6 +79,11 @@ const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O
   "git.changeCounts": host => host.read("git.changeCounts"),
   "git.changeLineCounts": host => host.read("git.changeLineCounts"),
   "git.hasChanges": async host => ({ hasChanges: (await host.read<{ changed: boolean }>("git.hasChanges")).changed }),
+  // Not the workspace's own published branch either, which is there once somebody fetched: nothing merges into itself.
+  "git.remoteBranches": async host => ({
+    branches: (await host.read<{ names: string[] }>("git.remoteBranches")).names.filter(name => name.startsWith("origin/")).map(name => name.slice("origin/".length))
+      .filter(name => name !== "HEAD" && name !== `zeros/${host.target.workspaceId}`).map(name => ({ name })),
+  }),
   "git.diff": (host, { filePath }) => diff(host, filePath),
   "messages.window": async (host, { chatId }) => {
     const { messages, opening } = await host.latest(chatIn(host, chatId));

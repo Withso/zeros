@@ -15,7 +15,7 @@ import { ClientCompatibility, createClientCompatibilityMiddleware } from "./clie
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
 import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
-import { githubRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
+import { githubRoute, pullRequestRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
 import type { RemoteMachines } from "./remote-hosts/machines.js";
 import { createAuthMiddleware } from "./auth.js";
@@ -492,7 +492,10 @@ export function createApp(
       app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
   }
 
-  if (dependencies.remoteMachines) app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
+  if (dependencies.remoteMachines) {
+    app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
+    if (dependencies.remoteGithub) app.route("/", pullRequestRoute(dependencies.remoteGithub));
+  }
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));

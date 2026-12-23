@@ -2058,6 +2058,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "git.stashPop":
     case "git.stashDrop":
       return (result as { stashRef: string }).stashRef === (params as { expectedStash: string }).expectedStash;
+    case "git.setTarget":
+      return (result as { base: string }).base === (params as { base: string }).base;
     case "git.renameBranch": {
       const ref = result as { name: string; sha: string };
       const input = params as { to: string; expectedTarget: string };

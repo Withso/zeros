@@ -1,5 +1,6 @@
 // An agent on another computer opens a pull request, by clicks in the app's
-// window: a new one, one more commit on it, and one with nothing to open.
+// window: a new one with Commit, Push and Create PR, one more commit on it, and
+// one with nothing to open.
 //
 // On a real Dev preview, with a real repository on GitHub:
 //   ZEROS_TEST_PULL_REQUEST=<private folder> ZEROS_TEST_PREVIEW=<slot>/<lease> ZEROS_TEST_RELAY=<origin>
@@ -46,8 +47,11 @@ function rehearsedGithub(root: string, project: string) {
   writeFileSync(join(clone, "README.md"), "original\n");
   git(clone, "add", "README.md");
   git(clone, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "seed");
-  git(clone, "push", "-q", "origin", "HEAD:main");
-  return { bare, clone, opened, answer(signed: string): object {
+  git(clone, "push", "-q", "origin", "HEAD:main", "HEAD:release");
+  return { bare, clone, opened, look(asked: string): object {
+    const { head } = JSON.parse(asked) as { head: string }, number = opened.get(head);
+    return { pullRequest: number ? { number, state: "open" } : null };
+  }, access(signed: string): object {
     const request = JSON.parse((JSON.parse(signed) as { payload: string }).payload) as { intent: { payload: string }; pullRequest?: { head: string; base: string } };
     expect(JSON.parse(request.intent.payload)).toMatchObject({ project });
     if (!request.pullRequest) return { state: "token", token: randomBytes(20).toString("hex"), expiresInMs: 600_000 };
@@ -68,7 +72,7 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("le
   mkdirSync(appHome, { mode: 0o700 });
 
   const github = LIVE ? null : rehearsedGithub(root, project), relay = LIVE ? null : await localRelay({ minutes: 14, answering: false });
-  const local = relay && await livePreview(relay.issuer, LEASE, DATABASE!, github!.answer);
+  const local = relay && await livePreview(relay.issuer, LEASE, DATABASE!, github!);
   if (local) {
     onTestFinished(() => local.close());
     process.env.ZEROS_JOURNEY_PREVIEW = local.url;
@@ -161,11 +165,28 @@ it.runIf(!!FOLDER && process.platform !== "win32" && (!!LIVE || !!DATABASE))("le
       await clicks.approve();
       await clicks.chat("Finished").waitFor({ timeout: 40_000 });
     });
+    if (github) await step("change the target branch, and back", async () => {
+      await clicks.tab("Changes");
+      for (const branch of ["release", "main"]) {
+        await clicks.button("Change target branch").click();
+        await page.getByRole("option", { name: branch, exact: true }).click();
+        await clicks.button("Change target branch").getByText(`origin/${branch}`, { exact: true }).waitFor();
+      }
+    });
+    await step("commit and push it", async () => {
+      await clicks.commit();
+      await clicks.button("Push").click();
+      await clicks.button("Create PR").waitFor({ timeout: 90_000 });
+    });
     result.opened = await step("open a pull request", async () => {
-      await clicks.send(PULL.ask);
-      return number(await press(PULL.title, "Commit 1 file and push"), "Opened pull request");
+      await clicks.button("Create PR").click();
+      return number(await press(PULL.title, "Push"), "Opened pull request");
     });
     expect(result.opened).toBeGreaterThan(0);
+    // A preview's GitHub may not answer this one yet.
+    result.badge = await page.getByRole("link", { name: `Open PR #${String(result.opened)}` }).first().waitFor({ timeout: 20_000 }).then(() => true, () => false);
+    await picture("badge");
+    if (github) expect(result.badge).toBe(true);
     await step("let the agent edit again", async () => {
       await clicks.send(promptFor("revoke"));
       await clicks.approve();
