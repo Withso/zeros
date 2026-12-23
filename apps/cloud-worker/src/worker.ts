@@ -54,7 +54,7 @@ import { githubAuthenticationError } from "./credentials/github-failure";
 import { GithubCredentialRecovery } from "./credentials/github-recovery";
 import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
-import { Terminals, type TerminalPeople } from "./terminals/service";
+import { Terminals, type TerminalPeople, withoutApi } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_GITHUB_CAPABILITY, DIRECT_READ_REFUSED_CODE, DirectGithubPrReadParamsSchema, isDirectGithubFrame, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
 import { readDirectGithubPr } from "./github/direct-pr-read.js";
@@ -1331,7 +1331,7 @@ export class CloudWorker {
       };
       if (this.options.transport.workspaceCommand && !config.botParent) commands = new WorkspaceCommands({ call: this.options.transport.workspaceCommand,
         admit: () => this.runtimeGate.admit(), changed: () => { this.runtimeGate.activity(); void this.reportIdle(); },
-        run: async (command, signal) => runCommand(command, { signal, env: workerChildEnvironment(process.env, currentGitEnvironment(), applicationAt(command.cwd), workspaceApi.variables()),
+        run: async (command, signal) => runCommand(command, { signal, env: workerChildEnvironment(process.env, currentGitEnvironment(), applicationAt(command.cwd), this.acting ? withoutApi(workspaceApi.variables()) : workspaceApi.variables()),
           redact: text => [...repositories.values()].reduce((value, entry) => entry.application.text(value), application.text(text)) }) });
       terminals = new Terminals(rootScope, { currentGitEnvironment, currentApplicationEnvironment: applicationAt,
         zerosEnvironment: () => workspaceApi.variables(), redact: text => application.text(text),
