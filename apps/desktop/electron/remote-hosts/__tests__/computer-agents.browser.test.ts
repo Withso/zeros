@@ -104,7 +104,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
     out: line => { const code = /enter ([A-Z]{4}-[A-Z]{4})/.exec(line)?.[1]; if (code) preview.approve(code, "a"); } })).toBe(0);
   const main = peer({ home, lease: LEASE, login: own, account: preview.people.a.id, relay: relay.origin, ask: async () => false });
   onTestFinished(() => main.close());
-  const { page, operated } = await appWindow({ main, preview, lease: LEASE, personal: randomUUID() });
+  const { page, commands, operated } = await appWindow({ main, preview, lease: LEASE, personal: randomUUID() });
   let shot = 0;
   const picture = async (name: string) => {
     for (const colorScheme of ["light", "dark"] as const) {
@@ -144,6 +144,11 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
     if (invite.text().includes("Allow a full terminal?")) invite.type("");
     await dialog().waitFor({ state: "hidden", timeout: 30_000 });
     await page.getByText("Online", { exact: true }).waitFor({ timeout: 20_000 });
+  });
+  await step("take its only repository away, so this Mac may use none there", async () => {
+    host.cli("host", "repositories", "retire", "web");
+    await expect.poll(async () => (await commands.remote_hosts_list!({} as never) as { hosts: { connected: boolean; grant: { repositories: object } }[] }).hosts
+      .map(({ connected, grant }) => connected && Object.keys(grant.repositories).length), { timeout: 30_000 }).toEqual([0]);
   });
   await step("open its page, and see which agents it has", async () => {
     await page.getByRole("button", { name: /Online$/ }).click();
