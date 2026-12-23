@@ -412,8 +412,9 @@ it.each(["renew", "adopt", "ended", "ended-remembered", "ended-service", "logout
     expect(delays).toEqual([30000]);
     expect(calls.filter(call => !call.startsWith("end-current"))).toEqual(["me " + first, "device " + first, "grant " + first]);
     expect(lines.at(-1)).toBe(kind === "logout" ? "Signed out. Run zeros login again. Then run zeros disconnect --cloud for this workspace."
-      : "This computer's sign-in ran out. Run zeros login to go on copying." + ({ ended: " Then run this command again with a new folder.",
-        "ended-remembered": " Then run this command again with --resume." }[scenario] ?? ""));
+      : "This computer's sign-in ran out. Run zeros login" + { ended: " to go on copying. Then run this command again with a new folder.",
+        "ended-remembered": " to go on copying. Then run this command again with --resume.",
+        "ended-service": ", then zeros connect with --resume to go on copying in this folder." }[scenario]);
     expect(await run("whoami")).toBe(1);
     expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
   }
@@ -1490,6 +1491,39 @@ it("starts a service mirror from the stored CLI login key, and stops for good wi
   expect(await runCloudCli(service.filter(flag => flag !== "--service"), unattended)).toBe(1);
   expect(prompts).toEqual([]);
 }, onWindows ? 240_000 : undefined);
+
+it("goes on with a service mirror's folder after a new sign-in, by the command its last line names", async () => {
+  const { args, account, deps, runCloudCli, dial, lines, folder, home, setTime, session, grant, text, round } = await mirrorFixture();
+  // As the control plane does: a mirror belongs to the sign-in it was made with (cli-mirror.integration.test.ts).
+  const held = new Map<string, { registrationId: string; instanceId: string; revoked?: true }>(), codes = [
+    { device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 }, { fixture: true }];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    if (url.endsWith("/grant")) return Response.json({ ...grant, expiresAt: new Date(10_000_000).toISOString() });
+    if (!url.includes("/sync/")) return Response.json(codes.shift());
+    const row = held.get(session.sessionId);
+    if (url.endsWith("/disconnect")) { if (row) row.revoked = true; return new Response(null, { status: 204 }); }
+    const { relink, takeover } = JSON.parse(String(init.body));
+    if (relink && (!row || row.revoked || takeover.registrationId !== row.registrationId)) return Response.json({ error: { code: "mirror_ended", message: "ended" } }, { status: 409 });
+    held.set(session.sessionId, { registrationId: randomUUID(), instanceId: randomUUID() });
+    const { registrationId, instanceId } = held.get(session.sessionId)!;
+    return Response.json({ deviceId: randomUUID(), registrationId, instanceId });
+  });
+  const mirror = (flag: string, waited: () => void) => {
+    const stop = new AbortController();
+    return runCloudCli([...args.slice(0, -1), flag], { ...deps, dial, signal: stop.signal, wait: async () => { waited(); if (flag !== "--service" || held.size > 1) stop.abort(); } });
+  };
+  deps.client.refresh.mockImplementation((async () => ({ status: "terminal", reason: "invalid_grant" })) as never);
+  expect(await mirror("--service", () => setTime(400_000))).toBe(5);
+  expect(lines.at(-1)).toBe("This computer's sign-in ran out. Run zeros login, then zeros connect with --resume to go on copying in this folder.");
+  Object.assign(session, { sessionId: "second", accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 9_000_000 });
+  expect(await runCliAccount(["login", "--preview", preview], { ...deps, home })).toBe(0);
+  expect(await mirror("--service", () => {})).toBe(6);
+  const before = round();
+  expect(await mirror("--resume", () => {})).toBe(0);
+  expect(round()).toBeGreaterThan(before);
+  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + round());
+});
 
 const unavailable = (seconds: number) => new Response(JSON.stringify({ error: { code: "authentication_temporarily_unavailable" } }),
   { status: 503, headers: { "content-type": "application/json", "retry-after": String(seconds) } });

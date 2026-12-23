@@ -262,8 +262,8 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   const out = deps.out ?? console.log;
   const now = deps.now ?? Date.now;
   const loginEnded = (error: CliLoginEnded, next = "") => new LoginEnded(!folder || error.message !== LOGIN_EXPIRED ? error.message + next
-    : "This computer's sign-in ran out. Run zeros login to go on copying." + (service ? ""
-      : persistence ? " Then run this command again with --resume." : " Then run this command again with a new folder."));
+    : "This computer's sign-in ran out. Run zeros login" + (service ? ", then zeros connect with --resume to go on copying in this folder."
+      : ` to go on copying. Then run this command again with ${persistence ? "--resume" : "a new folder"}.`));
   const end = async (requestId?: string) => {
     const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch((error: unknown) => {
       if (error instanceof CliLoginEnded) throw loginEnded(error, " Then run zeros disconnect --cloud for this workspace.");

@@ -14,7 +14,7 @@ zeros logout --preview <slot>/<lease>
 
 Enter the temporary sign-in code only at the address printed by the CLI. The preview verifies the account before it can be saved. The CLI stores an encrypted login per lease under the user's home in `.zeros-cli-dev`. It never imports desktop credentials. A new sign-in requires signing out of the old one first. Sign out while the preview is still running. An unsuccessful server revocation leaves the encrypted record in place for retry. Signing out of the CLI does not revoke separate host grants.
 
-A CLI login lasts as long as its Zeros sign-in. From 14 days before it ends, `whoami` and each Cloud mirror start print `This CLI login ends on <date> UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in.`, and a `--service` mirror repeats it once a day. The exit status does not change. A preview that does not report the end prints nothing.
+A CLI login lasts as long as its Zeros sign-in. From 14 days before it ends, `whoami` and each Cloud mirror start print `This CLI login ends on <date> UTC. Mirrors using it stop then until you sign in again. Hosts keep running; registering a Relay room again needs a new sign-in.`, and a `--service` mirror repeats it once a day. The exit status does not change. A preview that does not report the end prints nothing. After the new sign-in, run `zeros connect` with `--resume` to go on with a mirror's folder. A mirror service can't take its earlier link up again.
 
 ### Store the CLI login key
 
