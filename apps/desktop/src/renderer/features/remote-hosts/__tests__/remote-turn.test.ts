@@ -36,8 +36,8 @@ function open() {
   const parent = document.createElement("div"), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); setRemoteRouter(null); vi.unstubAllGlobals(); });
   function Turn({ chatId, messages, leading }: { chatId: string; messages: AgentMessage[]; leading?: AgentMessage }) {
-    const { running, asking } = useRemoteTurn(chatId, messages, true, leading);
-    return `${running ? "running" : "over"}${asking ? ", asking" : ""}`;
+    const { running, paused } = useRemoteTurn(chatId, messages, true, leading);
+    return `${running ? "running" : "over"}${paused ? ", paused" : ""}`;
   }
   const show = (chatId: string, ...messages: AgentMessage[]) => act(async () => root.render(createElement(Turn, { chatId, messages })));
   const showFrom = (leading: AgentMessage, ...messages: AgentMessage[]) =>
@@ -56,13 +56,25 @@ it("runs from its prompt until the computer ends it, also while it waits for an 
   await t.show(chatId, said("before"), said(TURN));
   expect(t.text()).toBe("running");
   await t.event({ kind: "permission", requestId: REQUEST, resolverEpoch: 1, expiresAt: Date.now() + 60_000, title: "Bash: ls" });
-  expect(t.text()).toBe("running, asking");
+  expect(t.text()).toBe("running, paused");
   // As last seen, while the app connects again.
   await t.connection({ connected: false, reconnects: true });
-  expect(t.text()).toBe("running, asking");
+  expect(t.text()).toBe("running, paused");
   await t.connection({ reconnects: true });
   await t.event({ kind: "done", stopReason: "end_turn" });
   expect(t.text()).toBe("over");
+});
+
+it("doesn't say that something works on a computer that is offline, and goes on once it is back", async () => {
+  const t = open();
+  await t.sync();
+  await t.show(remoteScopedId(target, CHAT), said(TURN));
+  await t.event({ kind: "text", text: "On it" });
+  expect(t.text()).toBe("running");
+  await t.connection({ connected: false, reconnects: true });
+  expect(t.text()).toBe("running, paused");
+  await t.connection({ reconnects: true });
+  expect(t.text()).toBe("running");
 });
 
 it("runs also when its prompt can't be shown, or is above the messages shown", async () => {

@@ -1040,7 +1040,7 @@ function AgentChatBody({
       pendingQuestionToolCallIds: transcriptReadOnly
         ? NO_PENDING_QUESTION_TOOL_CALL_IDS
         : stablePendingQuestionToolCallIds,
-      hasBlockingQuestion: remoteTurn.asking || (!transcriptReadOnly && hasBlockingQuestion),
+      hasBlockingQuestion: remoteTurn.paused || (!transcriptReadOnly && hasBlockingQuestion),
       pendingPermission: transcriptReadOnly ? null : session.pendingPermission,
       respondToPermission: respondToPermissionThroughRef,
       retrySafetyReview: retrySafetyReviewThroughRef,
@@ -1077,7 +1077,7 @@ function AgentChatBody({
       respondToQuestionThroughRef,
       stablePendingQuestionToolCallIds,
       hasBlockingQuestion,
-      remoteTurn.asking,
+      remoteTurn.paused,
       session.pendingPermission,
       respondToPermissionThroughRef,
       retrySafetyReviewThroughRef,
