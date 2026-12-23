@@ -3,12 +3,13 @@
 // machines in Settings, over the rehearsal's own Zeros. Imitated: the way
 // between pages, and the chat, whose agent is the rehearsal. With a second
 // workspace (workspace-live.test.ts) both are what Zeros says of them, and the
-// command's row is the real one.
+// command's row is the real one. With `files` (file-link-live.test.ts) a file's
+// menu and the links are real; the list of files and the terminal are imitated.
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 
-type Rehearsal = { user: string; organization: string; workspace: string; title: string; other?: string };
+type Rehearsal = { user: string; organization: string; workspace: string; title: string; other?: string; files?: true };
 type Bridge = { rehearsalNative(command: string, args: unknown): Promise<unknown>; rehearsalAsk(prompt: string): Promise<{ row?: string; said: string }>; rehearsalStop(): void;
   rehearsal: Rehearsal; rehearsalEmit(event: string, payload: unknown): void };
 const bridge = window as unknown as Bridge, listeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -39,7 +40,10 @@ async function main() {
   const { cloudScopedId } = await import("../platform/bridge/cloud-workspace-key");
   const { workspaceNumberName } = await import("../shared/lib/workspace-name");
   const { EventRowRenderer } = await import("../features/agent/renderers/event-row-renderer");
-  const { user, organization, workspace: id, title, other } = bridge.rehearsal;
+  const { FileItemContextMenu } = await import("../shell/workbench/file-item-menu");
+  const { LinkFilesDialogHost } = await import("../shell/file-links/link-files-dialog");
+  const { Toaster } = await import("../shared/ui/primitives/elements");
+  const { user, organization, workspace: id, title, other, files } = bridge.rehearsal;
   const membership = [{ id: organization, slug: "fixture", name: "Fixture", logo: null, role: "owner" as const, isPersonal: false, defaultTeamId: null,
     workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false as const, canCreate: false as const } }];
   acceptOrganizationSnapshot({ user: { id: user, email: "fixture@example.test", displayName: "Fixture", staffRole: null }, organizations: membership, teams: membership });
@@ -63,6 +67,26 @@ async function main() {
     return <EventRowRenderer message={message as never} ctx={{ editBaselines: new Map(), chatId: chat } as never} />;
   };
 
+  const Files = ({ workspaceId }: { workspaceId: string }) => {
+    const [seen, see] = React.useState<{ files: string[]; screens: Record<string, string> }>({ files: [], screens: {} }), [listed, list] = React.useState(false), [menu, offer] = React.useState(false);
+    const [terminals, add] = React.useState<string[]>([]), typed = React.useRef("");
+    React.useEffect(() => {
+      const timer = setInterval(() => void bridge.rehearsalNative("rehearsal_seen", { workspaceId, terminals }).then(next => see(next as typeof seen)), 200);
+      return () => clearInterval(timer);
+    }, [workspaceId, terminals]);
+    return <>
+      <div><button onClick={() => list(true)}>Files</button> <button aria-label="New tab" onClick={() => offer(true)}><svg className="lucide-plus size-3" /></button></div>
+      {menu && <div role="menu"><button role="menuitem" onClick={() => { offer(false); list(false); add(all => [...all, crypto.randomUUID()]); }}>Terminal</button></div>}
+      {listed ? seen.files.map(path => <FileItemContextMenu key={path} cwd={`cloud://${organization}/${workspaceId}`} path={path} folder={path.endsWith("/")}><div data-item-path={path}>{path}</div></FileItemContextMenu>)
+        : terminals.slice(-1).map(terminal => <div key={terminal} className="xterm" tabIndex={0} onKeyDown={event => {
+          if (event.key.length === 1) typed.current += event.key;
+          if (event.key !== "Enter") return;
+          void bridge.rehearsalNative("rehearsal_type", { workspaceId, terminal, line: typed.current });
+          typed.current = "";
+        }}><div className="xterm-rows">{(seen.screens[terminal] ?? "$").split("\n").map((row, index) => <div key={index}>{row}</div>)}</div></div>)}
+    </>;
+  };
+
   function Window() {
     const [page, go] = React.useState<"start" | "home" | "workspace" | "Internal" | "Machines">("start"), [said, say] = React.useState<{ prompt: string; row?: string; said: string }[]>([]), [working, work] = React.useState<string[]>([]);
     const [documents, show] = React.useState(first), [opened, open] = React.useState(id), chat = opened === id, shown = documents.find(item => item.id === opened)!;
@@ -82,10 +106,11 @@ async function main() {
       {page === "home" && documents.map(item => <button key={item.id} aria-label={`Open ${item.title}`} onClick={() => { open(item.id); go("workspace"); }}>{item.title}</button>)}
       {page === "workspace" && <>
         <CloudWorkspaceDetails key={opened} folder={`cloud://${organization}/${opened}`} workspace={shown} title={shown.title ?? title} name={other ? workspaceNumberName(shown)! : "w-7"} />
-        {chat && said.map((turn, index) => <article key={index} data-agent-message="">{turn.row !== undefined && <Row prompt={turn.prompt} ended={turn.row} chat={cloudScopedId({ organizationId: organization, workspaceId: id }, "chat")} />}<p>{turn.said}</p></article>)}
+        {files && <Files key={`files ${opened}`} workspaceId={opened} />}
+        {!files && chat && said.map((turn, index) => <article key={index} data-agent-message="">{turn.row !== undefined && <Row prompt={turn.prompt} ended={turn.row} chat={cloudScopedId({ organizationId: organization, workspaceId: id }, "chat")} />}<p>{turn.said}</p></article>)}
         {chat && working.map(prompt => <Row key={prompt} prompt={prompt} chat={cloudScopedId({ organizationId: organization, workspaceId: id }, "chat")} />)}
         {chat && working.length > 0 && <button aria-label="Stop agent" onClick={() => bridge.rehearsalStop()}>Stop</button>}
-        {chat && <div data-composer-ask=""><div contentEditable suppressContentEditableWarning className="min-h-16" onKeyDown={event => {
+        {!files && chat && <div data-composer-ask=""><div contentEditable suppressContentEditableWarning className="min-h-16" onKeyDown={event => {
           if (event.key !== "Enter") return;
           event.preventDefault();
           const prompt = event.currentTarget.textContent ?? "";
@@ -95,6 +120,7 @@ async function main() {
         }} /></div>}
       </>}
       <LocalCommandApprovalHost />
+      {files && <><LinkFilesDialogHost /><Toaster /></>}
     </main>;
   }
   document.documentElement.dataset.theme = "dark";

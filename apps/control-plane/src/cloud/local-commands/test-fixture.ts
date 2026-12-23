@@ -6,6 +6,7 @@ import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { resetMigratedTestDatabase } from "../../test-database.js";
 import { grantTestPro } from "../../test-pro.js";
+import type { CloudFileLinks } from "../file-links/store.js";
 import { CloudV2Store } from "../store.js";
 import { CloudV2Computers } from "../computer.js";
 import { createCloudV2Routes } from "../routes.js";
@@ -22,7 +23,7 @@ import { CloudNotifyUser } from "../notify-user/store.js";
 
 /** `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
 export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool; presenceLease?: ProcessLease;
-  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean; workspaceCommands?: boolean } = {}) {
+  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean; workspaceCommands?: boolean; fileLinks?: CloudFileLinks } = {}) {
   await resetMigratedTestDatabase(pool);
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
@@ -73,7 +74,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
         ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
-      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines, ...(workspaces ? { workspaces } : {}) } } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines, ...(workspaces ? { workspaces } : {}) } } : {}), ...(options.fileLinks ? { fileLinks: options.fileLinks } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
     return app;
   };
   const app = routes();

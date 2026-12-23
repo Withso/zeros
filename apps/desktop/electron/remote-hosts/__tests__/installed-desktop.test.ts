@@ -25,6 +25,7 @@ import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } fro
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { connectFromCloudChat } from "./connect-live-app";
+import { linkFilesBetweenWorkspaces } from "./file-link-live-app";
 import { commandInOtherWorkspace } from "./workspace-live-app";
 import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
@@ -550,6 +551,21 @@ it.runIf(twoMacs === "workspaces")("asks for commands in the person's other Clou
     await open();
     const outcome = await commandInOtherWorkspace({ page: app.window, workspace, other, stage, picture: picturesOf(app.window, `${process.env.ZEROS_TEST_HANDOVER!}-pictures`) });
     console.log(`[workspace-live] ${JSON.stringify(outcome)}`);
+    expect(outcome).toEqual({ ok: true, step: "done" });
+  });
+  stage("complete");
+}, 60 * 60_000);
+
+// The preview needs CLOUD_V2_FILE_LINKS on. Both workspaces hold the same repository.
+it.runIf(twoMacs === "links")("links files between the person's two Cloud workspaces", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  const workspace = process.env.ZEROS_TEST_CLOUD_WORKSPACE ?? "", other = process.env.ZEROS_TEST_OTHER_WORKSPACE ?? "";
+  expect(!!workspace && !!other && workspace !== other && !!process.env.ZEROS_TEST_HANDOVER, "ZEROS_TEST_CLOUD_WORKSPACE, ZEROS_TEST_OTHER_WORKSPACE and ZEROS_TEST_HANDOVER").toBe(true);
+  await installedApp(async ({ app, open }) => {
+    stage("sign-in");
+    await open();
+    const outcome = await linkFilesBetweenWorkspaces({ page: app.window, workspace, other, stage, picture: picturesOf(app.window, `${process.env.ZEROS_TEST_HANDOVER!}-pictures`) });
+    console.log(`[file-link-live] ${JSON.stringify(outcome)}`);
     expect(outcome).toEqual({ ok: true, step: "done" });
   });
   stage("complete");
