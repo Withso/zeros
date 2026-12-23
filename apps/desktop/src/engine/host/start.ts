@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
-import { HostUpdatingError, openUpdate, type Installation } from "./update-gate";
+import type { Installation } from "./installation";
+import { HostUpdatingError, openUpdate } from "./update-gate";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";

@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describeHost, HostAdminChannel } from "./admin-channel";
 import { readHostIdentity } from "./host-db";
+import type { Installation } from "./installation";
 import { removePrivateFile, writePrivateFile } from "./private-file";
 import { canonicalHostPath } from "./profile";
 import { openHostProfile, type OpenHostProfileDeps } from "./start";
-import { openUpdate, updaterRuns, type Installation } from "./update-gate";
+import { openUpdate, updaterRuns } from "./update-gate";
 import { PENDING_UPDATE, UPDATE_WAIT } from "./update-record";
 
 /**

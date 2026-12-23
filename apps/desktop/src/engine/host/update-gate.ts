@@ -1,7 +1,8 @@
 // While Zeros is being updated here, no host lets anyone in: what a new version wrote before its updater accepted it is undone if it fails.
 import { lstatSync, readdirSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { ownerAlive, readRegularFile } from "../../../../../scripts/exclusive-file-lock.mjs";
+import { runningInstallation, type Installation } from "./installation";
 import { hostProfileLayout } from "./profile";
 import { readPrivateFile } from "./private-file";
 import { HOST_SERVICE_PREFIX, isMigrationCopy, loadPendingUpdate, PENDING_UPDATE, type PendingUpdate } from "./update-record";
@@ -11,13 +12,6 @@ const UNREADABLE = "An unfinished update of Zeros on this computer can't be read
 
 export class HostUpdatingError extends Error {
   constructor(message = HOST_UPDATING) { super(message); }
-}
-
-/** The folder of installed versions this program runs from, and its own version. Null for a build that no updater manages. */
-export interface Installation { root: string; version: number }
-export function runningInstallation(dir = __dirname): Installation | null {
-  const version = /^build-([1-9]\d*)$/.exec(basename(dir))?.[1];
-  return version ? { root: dirname(dir), version: Number(version) } : null;
 }
 
 /** An unfinished update whose new version is this one. `copies`: the profile's migration copies from before it. */
