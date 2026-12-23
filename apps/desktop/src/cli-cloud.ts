@@ -264,7 +264,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   // The ended login is gone by now, and with it the key of a record sealed under a stored login key.
   const resumable = () => { try { return !!(persistence || service) && !!storage?.read(); } catch { return false; } };
   const loginEnded = (error: CliLoginEnded, next = "") => new LoginEnded(!folder || error.message !== LOGIN_EXPIRED ? error.message + next
-    : "This computer's sign-in ran out. Run zeros login" + (service ? `, then zeros connect with ${resumable() ? "--resume to go on copying in this folder." : "a new folder to go on copying."}`
+    : "This computer's sign-in ran out. Run zeros login" + (service ? `, then zeros connect with ${resumable() ? "--resume to go on copying in this folder." : "a new folder, then enable its service again."}`
       : ` to go on copying. Then run this command again with ${resumable() ? "--resume" : "a new folder"}.`));
   const end = async (requestId?: string) => {
     const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch((error: unknown) => {
