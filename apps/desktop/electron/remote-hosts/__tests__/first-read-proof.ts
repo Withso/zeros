@@ -1,5 +1,7 @@
 // A start at which Zeros answers nobody who the account is. Remote access is on, and nobody clicks until this Mac is served again.
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ElectronApplication, Page } from "@playwright/test";
@@ -10,12 +12,38 @@ import { connector, exact, until } from "./own-mac-proof";
 const timeout = 20_000, minute = 60_000, ACCOUNT = "/v1/me";
 const REFUSAL = { status: 503, body: JSON.stringify({ error: { code: "unavailable", message: "Unavailable" } }) };
 
+/** The window's way out, closed from its very first request until `open`: a route set after the launch comes too late for that one. */
+export async function closedNetwork() {
+  let closed = true, refused = 0;
+  const server = createServer((_request, response) => response.destroy());
+  server.on("connect", (request, client, head) => {
+    client.on("error", () => client.destroy());
+    if (closed) {
+      refused += 1;
+      return void client.destroy();
+    }
+    const [host, port] = request.url!.split(":");
+    const out = connect(Number(port), host, () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      out.write(head);
+      out.pipe(client).pipe(out);
+    });
+    out.on("error", () => client.destroy());
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  return {
+    args: [`--proxy-server=http://127.0.0.1:${(server.address() as AddressInfo).port}`],
+    refused: () => refused,
+    open() { closed = false; },
+    close() { server.closeAllConnections(); server.close(); },
+  };
+}
+
 type Reads = { refusing: boolean; refused: number; read: number };
 
 /** Answers every read of the account with an error, from main and from the window, until `allow`. */
 export async function refuseAccount(app: ElectronApplication) {
-  const inWindow: Reads = { refusing: true, refused: 0, read: 0 };
-  // Main first: it can ask before there is a window.
+  const inWindow = { read: 0 };
   await app.evaluate((_electron, { path, refusal }) => {
     const reads = (globalThis as { accountReads?: Reads }).accountReads = { refusing: true, refused: 0, read: 0 }, { fetch } = globalThis;
     globalThis.fetch = async (input, init) => {
@@ -29,18 +57,9 @@ export async function refuseAccount(app: ElectronApplication) {
       return response;
     };
   }, { path: ACCOUNT, refusal: REFUSAL });
-  const context = app.context(), asks = (url: URL) => url.pathname === ACCOUNT;
-  await context.route(asks, async route => {
-    if (inWindow.refusing) {
-      inWindow.refused += 1;
-      return route.fulfill({ ...REFUSAL, contentType: "application/json", headers: { "access-control-allow-origin": "*" } });
-    }
-    return route.continue();
-  });
-  context.on("response", response => { if (!inWindow.refusing && asks(new URL(response.url())) && response.ok()) inWindow.read += 1; });
+  app.context().on("response", response => { if (new URL(response.url()).pathname === ACCOUNT && response.ok()) inWindow.read += 1; });
   return {
     async allow() {
-      inWindow.refusing = false;
       await app.evaluate(() => { (globalThis as { accountReads?: Reads }).accountReads!.refusing = false; });
     },
     reads: async () => ({ window: { ...inWindow }, main: await app.evaluate(() => ({ ...(globalThis as { accountReads?: Reads }).accountReads! })) }),
@@ -49,7 +68,7 @@ export async function refuseAccount(app: ElectronApplication) {
 
 interface Seat {
   page: Page; data: string; app: string; stage(step: string): void;
-  quit(): Promise<void>; open(started: (app: ElectronApplication) => Promise<void>): Promise<Page>;
+  quit(): Promise<void>; open(started: (app: ElectronApplication) => Promise<void>, args: string[]): Promise<Page>;
 }
 export async function servedAfterRefusedStart({ data, app, stage, quit, open, ...seat }: Seat) {
   let { page } = seat;
@@ -80,28 +99,32 @@ export async function servedAfterRefusedStart({ data, app, stage, quit, open, ..
   await until(() => !writer() && !runningMacHosts().length, minute);
   stage("quit");
   let account!: Awaited<ReturnType<typeof refuseAccount>>;
-  page = await open(async started => { account = await refuseAccount(started); });
-  stage("started-while-refused");
-  for (const end = Date.now() + timeout; Date.now() < end; await sleep(500)) {
-    const early = missing();
-    // The first read came before it could be refused, so this start proves nothing.
-    if (!early) throw new Error("Served before the account could be read");
-  }
-  const { window, main } = await account.reads();
-  stage(`refused-window-${window.refused}-main-${main.refused}`);
-  if (!window.refused || !main.refused) throw new Error(`Nothing to refuse from ${window.refused ? "main" : "the window"}`);
-  await account.allow();
-  const allowed = Date.now();
-  stage("let-through");
-  await within(minute + 15_000, async () => {
-    const reads = await account.reads();
-    if (!reads.window.read) return "account-in-the-window";
-    if (!reads.main.read) return "account-in-main";
-    return missing();
-  });
-  stage(`served-again-after-${Math.round((Date.now() - allowed) / 1_000)}-s`);
-  await showMachines(page);
-  await toggle().waitFor({ timeout });
-  await until(() => toggle().isChecked(), timeout).catch(() => { throw new Error("Served again, and the switch shows off"); });
-  stage("switch-on");
+  const network = await closedNetwork();
+  try {
+    page = await open(async started => { account = await refuseAccount(started); }, network.args);
+    stage("started-while-refused");
+    for (const end = Date.now() + timeout; Date.now() < end; await sleep(500)) {
+      const early = missing();
+      // The first read came before it could be refused, so this start proves nothing.
+      if (!early) throw new Error("Served before the account could be read");
+    }
+    const { main } = await account.reads();
+    stage(`refused-window-${network.refused()}-main-${main.refused}`);
+    if (!network.refused()) throw new Error("Nothing to refuse from the window");
+    network.open();
+    await account.allow();
+    const allowed = Date.now();
+    stage("let-through");
+    await within(minute + 15_000, async () => {
+      const reads = await account.reads();
+      if (!reads.window.read) return "account-in-the-window";
+      if (!reads.main.read) return "account-in-main";
+      return missing();
+    });
+    stage(`served-again-after-${Math.round((Date.now() - allowed) / 1_000)}-s`);
+    await showMachines(page);
+    await toggle().waitFor({ timeout });
+    await until(() => toggle().isChecked(), timeout).catch(() => { throw new Error("Served again, and the switch shows off"); });
+    stage("switch-on");
+  } finally { network.close(); }
 }

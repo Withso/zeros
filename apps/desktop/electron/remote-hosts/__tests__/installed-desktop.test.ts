@@ -83,8 +83,8 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
     events, invoke, hosts,
     get window() { return win!; },
     get application() { return app!; },
-    async launch(assigned = false, started?: (app: ElectronApplication) => Promise<void>) {
-      app = await _electron.launch({ executablePath, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
+    async launch(assigned = false, started?: (app: ElectronApplication) => Promise<void>, args: string[] = []) {
+      app = await _electron.launch({ executablePath, args, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
       await started?.(app);
       if (!assigned) await app.evaluate(({ dialog, shell }) => {
         const real = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<{ response: number; checkboxChecked: boolean }>;
@@ -544,8 +544,8 @@ it.runIf(twoMacs === "first-read")("is served again after a start at which the a
     stage("sign-in");
     await open();
     await servedAfterRefusedStart({ page: app.window, data, app: bundle!, stage, quit: () => app.quit("Quit Completely"),
-      async open(started) {
-        await app.launch(false, started);
+      async open(started, args) {
+        await app.launch(false, started, args);
         await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
         return app.window;
       } });
