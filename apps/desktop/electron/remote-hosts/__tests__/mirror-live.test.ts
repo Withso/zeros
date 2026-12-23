@@ -231,6 +231,6 @@ rm -rf "$2" "$6"`, "sh", String(process.pid), work, process.execPath, f.workspac
   text = "four";
   await service("start").ended();
   const stopped = await status(/not running, not connected\.[^]*Stopped at /);
-  say(stopped.slice(stopped.indexOf("Stopped at ")).trim().replaceAll(work, "…"));
+  expect(stopped).toContain("This computer is signed out. Run zeros login");
   expect(readFileSync(join(folder, "note.txt"), "utf8")).toBe("three");
 }, 10 * MINUTES);

@@ -77,6 +77,9 @@ const LEASE_NAME = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})-[0-9a-f]{12}$/;
  * opens its mirror records. No sign-in token. */
 const keptFile = (root: string, lease: string) => join(root, lease + ".kept");
 const KEPT_MS = 90 * 24 * 60 * 60_000;
+/** Whether this vault has the login, or what stays of one that ran out. Reads no key and takes no lock. */
+export const holdsLogin = (root: string, lease: string) =>
+  [join(root, lease + ".sealed"), keptFile(root, lease)].some(file => !!lstatSync(file, { throwIfNoEntry: false }));
 const loginBinding = (lease: string) => "zeros.cli.login.v1/" + lease;
 
 export function vaultRoot(home: string) {
