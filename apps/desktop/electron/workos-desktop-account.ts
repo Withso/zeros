@@ -151,6 +151,26 @@ export interface WorkOSDesktopAccount {
   staffRole: string | null;
 }
 
+/** Waits before asking a busy server again. */
+const BUSY_WAITS_MS = [1_000, 2_000, 4_000];
+
+/** Asks again while the server is busy or restarting. What came before it, a
+ * finished browser page or a spent proof, can't be repeated. */
+export async function askWhileBusy<T>(ask: () => Promise<T>, { wanted = () => true, sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) }: {
+  wanted?: () => boolean; sleep?: (ms: number) => Promise<void>;
+} = {}): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await ask();
+    } catch (error) {
+      const wait = BUSY_WAITS_MS[attempt], status = (error as { status?: unknown } | null)?.status;
+      if (wait === undefined || (status !== 502 && status !== 503 && status !== 504) || !wanted()) throw error;
+      await sleep(wait);
+      if (!wanted()) throw error;
+    }
+  }
+}
+
 export async function resolveWorkOSDesktopAccountId(
   accessToken: string,
   fetchImpl: typeof fetch = globalThis.fetch,

@@ -90,6 +90,23 @@ describe("Zeros Dev desktop fixture session import", () => {
     }
   });
 
+  it("keeps the session of a spent proof while the server is busy, and gives up after a few tries", async () => {
+    const busy = (status: number) => Object.assign(new Error("busy"), { status });
+    resolveAccountId.mockRejectedValueOnce(busy(503)).mockRejectedValueOnce(busy(502));
+    expect(await importDevWorkOSDesktopSession(deps())).toBe("completed");
+    expect(resolveAccountId).toHaveBeenCalledTimes(3);
+    expect(sleep.mock.calls).toEqual([[1_000], [2_000]]);
+    expect(revokeSession).not.toHaveBeenCalled();
+    await writeFile(file, JSON.stringify(assignment), { mode: 0o600 });
+    for (let n = 0; n < 4; n++) resolveAccountId.mockRejectedValueOnce(busy(503));
+    expect(await importDevWorkOSDesktopSession(deps())).toBe("rejected");
+    expect(resolveAccountId).toHaveBeenCalledTimes(7);
+    expect(revokeSession).toHaveBeenCalledOnce();
+    resolveAccountId.mockRejectedValueOnce(busy(403));
+    expect(await importDevWorkOSDesktopSession(deps())).toBe("rejected");
+    expect(resolveAccountId).toHaveBeenCalledTimes(8);
+  });
+
   it("waits for the agent to register the challenge, then stops at the deadline", async () => {
     request.mockResolvedValueOnce(new Response(null, { status: 403 }))
       .mockRejectedValueOnce(new Error("offline"))

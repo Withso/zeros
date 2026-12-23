@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { joinBasePath } from "../shared/base-url";
 import { previewAppBase } from "./dev-workos-auth-policy";
+import { askWhileBusy } from "./workos-desktop-account";
 
 import type {
   WorkOSDesktopClient,
@@ -417,7 +418,8 @@ export class WorkOSDesktopAuthorizationFlow {
       }
       let accountId: string;
       try {
-        accountId = await this.deps.resolveAccountId(session.accessToken);
+        const { accessToken } = session;
+        accountId = await askWhileBusy(() => this.deps.resolveAccountId(accessToken), { wanted: () => this.pending === pending });
       } catch (error) {
         logSignInFailure("account lookup", error);
         const failure = accountFailure(error);
