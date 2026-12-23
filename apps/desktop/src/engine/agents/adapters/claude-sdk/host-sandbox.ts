@@ -154,6 +154,27 @@ export function claudeHostReadPath(toolName: string, input: Record<string, unkno
   return target === resolved ? null : { input: { ...input, [field]: target } };
 }
 
+/** Claude's tools that act on nothing by themselves; a subagent's own calls ask. */
+const HARMLESS_TOOLS = /^(Agent|AskUserQuestion|EnterPlanMode|ExitPlanMode|Task(Create|Get|List|Output|Stop|Update)?|TodoWrite|ToolSearch)$/;
+
+/**
+ * Whether a tool asks first on a host where Claude has no sandbox: every one
+ * does, also one the host doesn't know, except those that act on nothing and
+ * a read or search of the checkout.
+ */
+export function claudeHostAsksUnsandboxed(toolName: string, input: Record<string, unknown>, cwd: string): boolean {
+  if (HARMLESS_TOOLS.test(toolName)) return false;
+  const field = READ_TOOLS[toolName];
+  if (!field) return true;
+  const named = input[field] ?? cwd;
+  // Claude expands `~`, trims a path and takes a Glob pattern that leads elsewhere, so these can name another file than here.
+  const plain = (name: unknown): name is string => typeof name === "string" && name === name.trim() && !name.startsWith("~");
+  if (toolName === "Glob" && !(plain(input.pattern) && !path.isAbsolute(input.pattern) && !/\.\.|:/.test(input.pattern))) return true;
+  const target = plain(named) ? landing(path.resolve(cwd, named)) : null;
+  const checkout = landing(path.resolve(cwd));
+  return target === null || checkout === null || !within(target, checkout);
+}
+
 /** Where a path lands once its existing part is followed; null when a link on the way can't be followed. */
 function landing(at: string): string | null {
   const rest: string[] = [];
