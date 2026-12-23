@@ -22,7 +22,8 @@ import { lstatSync } from "node:fs";
 import { archiveContext } from "../files/archived-contexts";
 import { changedSubmodules } from "./git-programs";
 import { allChangesFloor } from "./diff";
-import { submodulesWithOwnCommits, unseenSubmodules } from "./submodules";
+import { submodulesWithOwnCommits } from "./submodule-commits";
+import { unseenSubmodules } from "./submodules";
 import { writeGitTemporaryFile } from "./git-temporary";
 
 import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
