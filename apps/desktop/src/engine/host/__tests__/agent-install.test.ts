@@ -117,6 +117,9 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     writeFileSync(file, program("2.0.0", "echo changed"));
     await install(at, [release]);
     expect([readFileSync(file, "utf8"), asked.length, left(at)]).toEqual([program("2.0.0"), 2, ""]);
+    chmodSync(file, 0o444);
+    await install(at, [release]);
+    expect([statSync(file).mode & 0o777, asked.length]).toEqual([0o555, 3]);
   });
 
   it("keeps the last version beside the new one, and an older one only while it runs", async () => {

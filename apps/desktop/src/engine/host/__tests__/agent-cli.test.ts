@@ -9,6 +9,7 @@ import { openCodeRuntime } from "../../agents/adapters/opencode/runtime";
 import { HostAgentInventory } from "../agent-inventory";
 import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
 import { hostAgentRulesFile, readForbiddenAgents } from "../agent-settings";
+import * as pins from "../agent-releases";
 import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
 
 function harness() {
@@ -20,6 +21,60 @@ function harness() {
   const options = { home, out: (s: string) => lines.push(s), interactive: true };
   return { options, bin, lines };
 }
+
+describe.skipIf(process.platform === "win32")("Claude Code and Codex installed by Zeros", () => {
+  /** A Claude whose sign-in its own file decides, as one version's program. */
+  const program = (version: string, reads = true) => `#!/bin/sh
+case "$1" in
+  --version) echo "${version} (Claude Code)";;
+  auth) if [ "$2" = login ]; then echo "$DISABLE_UPDATES" > "$HOME/updates"; elif ${reads ? '[ -e "$HOME/signed-in" ]' : "false"}; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; exit 1; fi;;
+esac
+`;
+  function prepare(body: string) {
+    const { options, bin, lines } = harness(), { home } = options, [release] = pins.agentReleases("claude");
+    onTestFinished(() => { execFileSync("chmod", ["-R", "u+rwX", home]); });
+    const pinned = { ...release!, bytes: Buffer.byteLength(body), digest: ["sha256", createHash("sha256").update(body).digest("hex")] as const, executableSha256: createHash("sha256").update(body).digest("hex") };
+    const releases = vi.spyOn(pins, "agentReleases").mockImplementation(provider => provider === "claude" ? [pinned] : []);
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
+    onTestFinished(() => { fetch.mockRestore(); releases.mockRestore(); });
+    const own = (version: string) => { writeFileSync(join(bin, "claude"), program(version), { mode: 0o700 }); return join(bin, "claude"); };
+    return { home, options, lines, fetch, own, version: pinned.version, install: () => agentCli(["install", "claude"], options) };
+  }
+  const { version } = pins.agentReleases("claude")[0]!;
+
+  it("installs its own beside one that is too old, signs in with it, and keeps it from updating itself", async () => {
+    const { home, options, lines, own, install } = prepare(program(version));
+    const theirs = own("0.9.0"), before = readFileSync(theirs, "utf8");
+    expect(await install()).toBe(0);
+    expect(lines).toEqual([`Claude ${version} installed. Run zeros agents login claude to sign in.`]);
+    expect(await agentCli(["login", "claude"], options)).toBe(0);
+    expect([readFileSync(join(home, "updates"), "utf8").trim(), readFileSync(theirs, "utf8")]).toEqual(["1", before]);
+  });
+
+  it("leaves one alone that this host can run, also when the owner chose it", async () => {
+    const { options, lines, own, install, fetch } = prepare(program(version));
+    const theirs = own("9.0.0");
+    expect(await install()).toBe(0);
+    expect(await agentCli(["use", "claude", theirs], options)).toBe(0);
+    expect(await install()).toBe(0);
+    expect(lines.filter(line => line.includes("already available"))).toHaveLength(2);
+    own("0.9.0");
+    expect(await install()).toBe(1);
+    expect(lines.at(-1)).toContain("zeros agents use claude --clear");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old one when the new one no longer reads its sign-in", async () => {
+    const { home, lines, own, install, fetch } = prepare(program(version, false));
+    own("0.9.0");
+    writeFileSync(join(home, "signed-in"), "");
+    expect(await install()).toBe(1);
+    expect(lines).toEqual(["The new version did not start here. What was installed before stays."]);
+    rmSync(join(home, "signed-in"));
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});
 
 const target = openCodeRuntime.targets[process.platform + "-" + process.arch];
 
@@ -37,11 +92,12 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     writeFileSync(join(home, "package", "bin", "opencode"), source);
     const tar = execFileSync("tar", ["-czf", "-", target!.executablePath], { cwd: home });
     const original = target!.integrity;
-    const executableSha256 = target!.executableSha256;
+    const { executableSha256, archiveBytes } = target!;
+    target!.archiveBytes = tar.length;
     target!.executableSha256 = createHash("sha256").update(source).digest("hex");
     target!.integrity = "sha512-" + createHash("sha512").update(tar).digest("base64");
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array(tar)));
-    onTestFinished(() => { target!.integrity = original; target!.executableSha256 = executableSha256; fetch.mockRestore(); });
+    onTestFinished(() => { target!.integrity = original; target!.executableSha256 = executableSha256; target!.archiveBytes = archiveBytes; fetch.mockRestore(); });
     const install = () => agentCli(["install", "opencode"], options);
     const file = join(home, ".zeros-host", "agent-runtimes", "opencode", version, process.platform + "-" + process.arch, target!.executablePath);
     return { home, options, bin, lines, source, fetch, install, file };
@@ -78,17 +134,20 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("refuses changed managed bytes before install, status or login even when the version still matches", async () => {
+  it("refuses changed managed bytes before status or login even when the version still matches, and install replaces them", async () => {
     const { options, home, fetch, install, source, file } = prepare();
     expect(await install()).toBe(0);
     const marker = join(home, "probed");
     chmodSync(file, 0o700);
     writeFileSync(file, source.replace("#!/bin/sh", `#!/bin/sh\ntouch "${marker}"`));
     chmodSync(file, 0o555);
-    expect(await install()).toBe(1);
     expect(await agentCli(["status", "opencode"], options)).toBe(1);
     expect(await agentCli(["login", "opencode"], options)).toBe(1);
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(readFileSync(file, "utf8")).toBe(source);
+    expect(await agentCli(["login", "opencode"], options)).toBe(0);
     expect(() => statSync(marker)).toThrow();
   });
 
@@ -109,7 +168,6 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     const other = join(bin, "opencode");
     writeFileSync(other, source, { mode: 0o700 });
     chmodSync(file, 0o444);
-    expect(await install()).toBe(1);
     expect(await agentCli(["login", "opencode"], options)).toBe(1);
     const inventory = new HostAgentInventory({ home, searchPath: async () => "", signIn: async () => "configured",
       search: async name => ({ filename: name === "opencode" ? other : null, untrusted: false }), managed: () => undefined });
@@ -165,8 +223,8 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("refuses an existing redirected runtime without executing it", async () => {
-    const { home, fetch, install } = prepare();
+  it("replaces an existing redirected runtime without executing it or touching what it led to", async () => {
+    const { home, fetch, install, options, source, file } = prepare();
     const marker = join(home, "ran");
     const root = join(home, ".zeros-host", "agent-runtimes", "opencode", openCodeRuntime.version, process.platform + "-" + process.arch);
     mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -174,8 +232,11 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     writeFileSync(installed, '#!/bin/sh\ntouch "' + marker + '"\necho ' + openCodeRuntime.version);
     chmodSync(installed, 0o700);
     symlinkSync(join(home, "package"), join(root, "package"));
-    expect(await install()).toBe(1);
-    expect(fetch).not.toHaveBeenCalled();
+    const led = readFileSync(installed, "utf8");
+    expect(await agentCli(["login", "opencode"], options)).toBe(1);
+    expect(await install()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect([realpathSync(file), readFileSync(file, "utf8"), readFileSync(installed, "utf8")]).toEqual([file, source, led]);
     expect(() => statSync(marker)).toThrow();
   });
 
@@ -198,16 +259,18 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("rejects a script with an untrusted interpreter before status, install or login", async () => {
+  it("rejects a script with an untrusted interpreter before status or login, and installs its own beside it", async () => {
     const { home, bin, install, options } = prepare();
     const interpreter = join(home, "helper");
     const marker = join(home, "ran");
     writeFileSync(interpreter, '#!/bin/sh\ntouch "' + marker + '"\necho ' + openCodeRuntime.version);
     chmodSync(interpreter, 0o777);
     writeFileSync(join(bin, "opencode"), "#!" + interpreter + "\n", { mode: 0o700 });
-    expect(await install()).toBe(1);
     expect(await agentCli(["login", "opencode"], options)).toBe(1);
     expect(await agentCli(["status", "opencode"], options)).toBe(1);
+    expect(await install()).toBe(0);
+    expect(await agentCli(["login", "opencode"], options)).toBe(0);
+    expect(readFileSync(join(bin, "opencode"), "utf8")).toBe("#!" + interpreter + "\n");
     expect(() => statSync(marker)).toThrow();
   });
 

@@ -2,7 +2,7 @@ import type { HostAgentChange, HostAgentRead, HOST_AGENT_CHANGES, HOST_AGENT_REA
 import { RemoteAgentLinkProviderSchema, type RemoteAgentProvider } from "@zeros/protocol/remote-agents";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import type { z } from "zod";
-import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
+import { knowsOpenCode } from "./agent-releases";
 import type { HostAgentInventory } from "./agent-inventory";
 import { setAgentAllowed } from "./agent-settings";
 import type { HostSignIns } from "./agent-sign-in";
@@ -60,8 +60,8 @@ export class HostAgents {
   private ways(provider: RemoteAgentProvider): HostAgentRow["ways"] {
     const target = this.signIns.available && HostSignInProviderSchema.or(RemoteAgentLinkProviderSchema).safeParse(provider).success
       ? this.inventory.signInTarget(provider) : undefined;
-    // Its sign-in command is known for this version alone.
-    if (!target || (provider === "opencode" && target.runtime.version !== openCodeRuntime.version)) return [];
+    // Its sign-in command is known for these versions alone.
+    if (!target || (provider === "opencode" && !knowsOpenCode(target.runtime.version))) return [];
     return [...(RemoteAgentLinkProviderSchema.safeParse(provider).success ? ["link" as const] : []), ...(HostSignInProviderSchema.safeParse(provider).success ? ["terminal" as const] : [])];
   }
 

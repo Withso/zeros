@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { spawn } from "node-pty";
 import { callHostAdmin } from "../../../src/engine/host/admin-channel";
-import { managedOpenCode } from "../../../src/engine/host/agent-cli";
+import { managedOpenCode } from "../../../src/engine/host/__tests__/managed-opencode";
 import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { stagingTarget } from "../../../../relay/src/staging-proof";
 import { before, CUES, GRANT, handover, pause, printOf, REPOSITORY, TYPED, type Confirmed, type Invited, type Pasted } from "./relay-journey-handover";

@@ -7,7 +7,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAcpRuntime } from "../../agents/adapters/acp/runtime";
 import { openCodeHostRuntime, openCodeRuntime } from "../../agents/adapters/opencode/runtime";
 import { HostAgentInventory } from "../agent-inventory";
-import { managedOpenCode } from "../agent-cli";
+import { managedOpenCode } from "./managed-opencode";
 import { inspectWindowsManagedFile, prepareWindowsManagedFolder, windowsManagedRoot, windowsTar } from "../windows-managed-runtime";
 import { assertWindowsStorage, inspectWindowsStorage } from "../windows-profile";
 
@@ -47,6 +47,8 @@ describe("OpenCode's Windows x64 host runtime", () => {
       executablePath: "package/bin/opencode.exe",
       integrity: "sha512-8Hvn4pQEMA3eomp4q9yh6JARa2erqI0ViOWVSUWSvIZfG/4+8tujsbpsG/dcmMfzX7FzoX940xQMHTzR7sjkjg==",
       executableSha256: "09325decbff4915a45a2ec626b32eccfdee5579db088a6e8271c3d3ec11db824",
+      archiveBytes: 132_981_893,
+      executableBytes: 270_011_272,
     });
     for (const platform of Object.keys(openCodeRuntime.targets))
       expect(openCodeHostRuntime.targets[platform]).toBe(openCodeRuntime.targets[platform]);

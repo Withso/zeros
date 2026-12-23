@@ -53,12 +53,6 @@ const codex: Record<string, readonly [target: string, bytes: number, sha256: str
   "win32-x64": ["x86_64-pc-windows-msvc", 207_424_517, "8de841b1c6a3615a95f573ea20825d8b1f7f3c545a8dc6ebc5c1e0fcb0c1cf16", 575_167_209, "a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213"],
 };
 
-/** The size of each archive that `openCodeHostRuntime` names, and of the program in it. */
-const openCodeBytes: Record<string, readonly [bytes: number, unpacked: number]> = {
-  "darwin-arm64": [115_524_048, 231_611_392], "darwin-x64": [115_637_613, 234_326_240], "linux-arm64": [128_630_228, 261_082_104],
-  "linux-x64": [130_485_529, 266_795_184], "win32-x64": [132_981_893, 270_011_272],
-};
-
 /** The program and what it starts beside itself. Its voice parts stay out: no host uses them. */
 function codexMembers(system: string): string[] {
   const windows = system.startsWith("win32"), name = (file: string) => windows ? `${file}.exe` : file;
@@ -100,8 +94,13 @@ export function agentReleases(provider: InstallableAgent, system = agentSystem()
     return [{ version: CODEX, system: plain, url: `https://github.com/openai/codex/releases/download/rust-v${CODEX}/codex-package-${target}.tar.gz`, bytes, digest: ["sha256", sha256],
       members, unpackedBytes, executable: members[0]!, executableSha256, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"] }];
   }
-  const target = openCodeHostRuntime.targets[plain], size = openCodeBytes[plain];
-  if (!target || !size) return [];
-  return [{ version: openCodeHostRuntime.version, system: plain, url: target.archiveUrl, bytes: size[0], digest: ["sha512", Buffer.from(target.integrity.replace(/^sha512-/, ""), "base64").toString("hex")],
-    members: [target.executablePath], unpackedBytes: size[1], executable: target.executablePath, executableSha256: target.executableSha256, hosts: ["registry.npmjs.org"] }];
+  const target = openCodeHostRuntime.targets[plain];
+  if (!target) return [];
+  return [{ version: openCodeHostRuntime.version, system: plain, url: target.archiveUrl, bytes: target.archiveBytes, digest: ["sha512", Buffer.from(target.integrity.replace(/^sha512-/, ""), "base64").toString("hex")],
+    members: [target.executablePath], unpackedBytes: target.executableBytes, executable: target.executablePath, executableSha256: target.executableSha256, hosts: ["registry.npmjs.org"] }];
 }
+
+export const isInstallableAgent = (provider: string): provider is InstallableAgent => (INSTALLABLE_AGENTS as readonly string[]).includes(provider);
+
+/** An OpenCode whose commands this host knows: one it would install, or would have before. */
+export const knowsOpenCode = (version: string | null) => version !== null && agentReleases("opencode").some(release => release.version === version);

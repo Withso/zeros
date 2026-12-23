@@ -19,7 +19,9 @@ import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
 import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
-import { installedManagedOpenCode, managedOpenCode, searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
+import { managedAgent } from "./agent-install";
+import { isInstallableAgent } from "./agent-releases";
+import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { hostAgentRulesVersion, hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
 import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
@@ -170,14 +172,14 @@ const bareName = (filename: string) => basename(filename).replace(/\.exe$/i, "")
 
 /**
  * The agents this host can run for a controller. A CLI the host owner chose
- * with `zeros agents use` comes first and alone. Next comes the account's
- * managed OpenCode installation, then packaged and profile runtimes, then
+ * with `zeros agents use` comes first and alone. Next comes the copy Zeros
+ * installed for this account, then packaged and profile runtimes, then
  * standard folders and the session PATH. The PATH excludes relative entries
  * and folders inside the host profile or a repository.
  * A script is pinned with the interpreter it runs under; an npm Codex wrapper
  * is replaced by its native binary; a Windows npm shim is never run.
  *
- * The account's managed OpenCode must keep its release digest. Other
+ * A copy Zeros installed must keep its release's digest. Other
  * runtimes are pinned by SHA-256 when first seen and hashed again only
  * when their files change. A change at the same path is pinned again only when
  * the file is still the host account's or root's, nothing else can write it
@@ -373,7 +375,7 @@ export class HostAgentInventory {
 
     let runtime: { source: Source; path: string; observed: Observed } | null = null;
     const chosen = settings?.executables[provider];
-    const managed = provider === "opencode" && !chosen ? await installedManagedOpenCode(options.home) : undefined;
+    const managed = isInstallableAgent(provider) && !chosen ? await managedAgent(options.home, provider) : undefined;
     if (provider === "cursor") {
       // The Cursor SDK runs inside the host process: a packaged copy is part of the host package itself.
       const packaged = options.packaged?.cursor;
@@ -421,7 +423,7 @@ export class HostAgentInventory {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
-      ...(provider === "opencode" && this.windowsStore && observed.launch.executable === managedOpenCode(options.home)?.executable
+      ...(this.windowsStore && isInstallableAgent(provider) && observed.launch.executable === (await managedAgent(options.home, provider))?.executable
         ? { windowsStore: this.windowsStore } : {}),
     });
     else if (cursorSha256) runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
@@ -492,7 +494,7 @@ export class HostAgentInventory {
     const identities = async () => (await Promise.all(files.map(file => identityOf(file).catch(() => null)))).join("\n");
     const identity = await identities();
     const pinned = this.pins.get(key);
-    const managed = provider === "opencode" ? managedOpenCode(this.options.home) : undefined;
+    const managed = isInstallableAgent(provider) ? await managedAgent(this.options.home, provider) : undefined;
     const fixed = managed?.executable === filename;
     if (fixed && this.windowsStore) {
       try { await (this.options.windowsStorage ?? inspectWindowsManagedFile)(this.windowsStore, filename); }

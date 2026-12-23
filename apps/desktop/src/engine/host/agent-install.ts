@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { agentReleases, type AgentRelease, type InstallableAgent } from "./agent-releases";
 import { hostAgentSettingsFile } from "./agent-settings";
-import { trustedPath } from "./trusted-executable";
+import { trustedExecutable, trustedPath } from "./trusted-executable";
 import { prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
 
 /** Why an agent isn't there afterwards. `not-started`: the new program didn't run, or could no longer read the sign-in. */
@@ -52,6 +52,15 @@ export async function installedReleases(home: string, provider: InstallableAgent
   return releases.filter((_, index) => there[index]);
 }
 
+/** The copy of Zeros' own that this host uses: the newest whose folder is there, whatever became of its content. */
+export async function managedAgent(home: string, provider: InstallableAgent): Promise<{ executable: string; sha256: string; release: AgentRelease } | undefined> {
+  for (const release of agentReleases(provider)) {
+    const there = await lstat(agentFolder(home, provider, release)).then(() => true, (error: NodeJS.ErrnoException) => error.code !== "ENOENT");
+    if (there) return { executable: agentExecutable(home, provider, release), sha256: release.executableSha256, release };
+  }
+  return undefined;
+}
+
 async function digestOf(file: string, algorithm = "sha256"): Promise<string | null> {
   const hash = createHash(algorithm);
   try { await pipeline(createReadStream(file), hash); } catch { return null; }
@@ -68,7 +77,8 @@ export async function installAgent(provider: InstallableAgent, options: InstallO
     await prepareFolder(home, dirname(root));
     unlock = await turn(join(runtimes(home), `${provider}.lock`), signal);
     const before = (await installedReleases(home, provider, releases)).find(({ version }) => version !== release.version)?.version ?? null;
-    if (await digestOf(executable) !== release.executableSha256) await place(provider, release, root, options);
+    const whole = await trustedExecutable(executable, provider) && await digestOf(executable) === release.executableSha256;
+    if (!whole) await place(provider, release, root, options);
     await removeOthers(provider, releases, options);
     return { release, replaced: before };
   } catch (error) {
@@ -165,7 +175,7 @@ async function fetchTo(file: string, release: AgentRelease, { signal, progress, 
 async function followed(release: AgentRelease, signal: AbortSignal): Promise<Response> {
   for (let url = new URL(release.url), hops = 0; hops < 6; hops++) {
     if (url.protocol !== "https:" || !release.hosts.includes(url.hostname) || url.username || url.port) break;
-    const response = await fetch(url, { signal, redirect: "manual" });
+    const response = await fetch(url.href, { signal, redirect: "manual" });
     const next = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
     if (!next) {
       if (response.ok && response.body) return response;

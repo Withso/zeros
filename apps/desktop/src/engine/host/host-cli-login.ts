@@ -9,7 +9,7 @@ import { parseAntigravityUsage, USAGE_MAX_STDOUT_BYTES, USAGE_TIMEOUT_MS } from 
 import { openBoundedFileSync, readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
-import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
+import { knowsOpenCode } from "./agent-releases";
 
 /**
  * `path`: the PATH a session gets, for a CLI that is a script; otherwise the
@@ -34,7 +34,7 @@ function loginCommand(target: Target): string[] | undefined {
     case "codex": return ["login", "status"];
     // An older CLI can treat an unknown command as a prompt.
     case "antigravity": return antigravitySupportsUsage(target.version) ? ["usage", "--json"] : undefined;
-    case "opencode": return target.version === openCodeRuntime.version ? ["auth", "list", "--format", "json", "--standalone"] : undefined;
+    case "opencode": return knowsOpenCode(target.version) ? ["auth", "list", "--format", "json", "--standalone"] : undefined;
   }
 }
 

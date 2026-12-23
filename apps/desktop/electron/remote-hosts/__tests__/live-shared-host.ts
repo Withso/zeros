@@ -23,7 +23,7 @@ import { parseArgs, stripVTControlCharacters } from "node:util";
 import Database from "better-sqlite3";
 import { spawn } from "node-pty";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
-import { managedOpenCode } from "../../../src/engine/host/agent-cli";
+import { managedOpenCode } from "../../../src/engine/host/__tests__/managed-opencode";
 import { HostDirectoryStore } from "../../../src/engine/host/directory-store";
 import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
 import { stagingTarget } from "../../../../relay/src/staging-proof";
