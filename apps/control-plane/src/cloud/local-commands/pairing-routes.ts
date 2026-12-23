@@ -10,9 +10,9 @@ import { localBody, localDeviceHeaders, localRouteError, localUuid } from "./rou
 /** Device pairing from a Cloud chat (CLOUD_V2_DEVICE_PAIRING, Dev previews only). The app's routes sit under its
  * workspace; the device's under /device-pairings, where only the login that redeemed a code reads or confirms it. */
 export function createCloudDevicePairingRoutes(pairings: CloudDevicePairings): Hono {
-  const app = new Hono(), device = "/v1/cloud-v2/device-pairings", issued = "/v1/cloud-v2/workspaces/:id/device-pairings";
+  const app = new Hono(), device = "/v1/cloud-v2/device-pairings", issued = "/v1/cloud-v2/workspaces/:id/device-pairings", machines = "/v1/cloud-v2/workspaces/:id/machines";
   app.onError(localRouteError);
-  for (const prefix of [device, `${device}/*`, issued, `${issued}/*`]) app.use(prefix, async (c, next) => {
+  for (const prefix of [device, `${device}/*`, issued, `${issued}/*`, machines, `${machines}/*`]) app.use(prefix, async (c, next) => {
     c.header("Cache-Control", "no-store");
     await next();
     if (c.res.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After", "60");
@@ -35,12 +35,21 @@ export function createCloudDevicePairingRoutes(pairings: CloudDevicePairings): H
     return c.body(null, 204);
   });
 
+  app.get(machines, rateLimit("workspace-machines", 60, 60_000), async c => c.json(await pairings.machines(c.get("user"), localUuid(c.req.param("id")))));
+  app.delete(`${machines}/:machineId`, rateLimit("workspace-machine-disconnect", 30, 60_000), async c => {
+    await localBody(c, empty, true);
+    await pairings.disconnect(c.get("user"), localUuid(c.req.param("id")), localUuid(c.req.param("machineId")));
+    return c.body(null, 204);
+  });
+
   // A code is 130 random bits, so guessing is hopeless; these bound a stuck or hostile client all the same.
   app.post(`${device}/redeem`, rateLimit("device-pairing-redeem-address", 10, 60_000, c => clientAddress(name => c.req.header(name))),
     rateLimit("device-pairing-redeem", 10, 600_000),
     async c => c.json(await pairings.redeem(c.get("user"), await localBody(c, DevicePairingRedeemRequestSchema))));
   app.get(`${device}/:pairingId`, rateLimit("device-pairing-read", 120, 60_000), async c =>
     c.json(await pairings.readForDevice(c.get("user"), localUuid(c.req.param("pairingId")))));
+  app.get(`${device}/:pairingId/about`, rateLimit("device-pairing-read", 120, 60_000), async c =>
+    c.json(await pairings.aboutForDevice(c.get("user"), localUuid(c.req.param("pairingId")))));
   app.post(`${device}/:pairingId/confirm`, rateLimit("device-pairing-confirm", 30, 60_000), async c =>
     c.json(await pairings.confirmDevice(c.get("user"), localUuid(c.req.param("pairingId")), await localBody(c, DevicePairingConfirmRequestSchema))));
   app.post(`${device}/:pairingId/nonce`, rateLimit("device-pairing-confirm", 30, 60_000), async c =>

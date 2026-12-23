@@ -52,6 +52,18 @@ describe("Connected Macs", () => {
     expect(render()).toContain('aria-expanded="false"');
   });
 
+  it("lists paired computers with their end and Add machine, only where Zeros pairs any", () => {
+    const paired = { onAdd: () => {}, onDisconnect: () => {}, machines: [
+      { machineId: "m1", name: "build-box", platform: "linux" as const, reachable: true, expiresAt: new Date(now + 11 * 3600_000 + 60_000).toISOString() },
+      { machineId: "m2", name: "Tower", platform: "win32" as const, reachable: false, expiresAt: new Date(now + 60_000).toISOString() }] };
+    expect(text(render({ macs: [macs[0]!, macs[3]!], paired }))).toEqual(["Connected machines", "Alex's MacBook Pro", "This Mac", "Not connected", "Connect",
+      "build-box", "Connected · expires in 11 h", "Disconnect", "Tower", "Connected · expires in 1 min · offline", "Disconnect", "Other machines (1)", "Add machine"]);
+    expect(text(render({ macs: [], paired: { ...paired, machines: [] } }))).toEqual(["Connected machines", "No machines yet.", "Add machine"]);
+    const drawn = render({ macs: [macs[0]!], paired });
+    expect([drawn.split("lucide-server").length - 1, drawn.split("lucide-laptop").length - 1]).toEqual([2, 1]);
+    expect(render()).not.toContain("Add machine");
+  });
+
   it("folds a machine's unconnected registrations into one row and marks online machines", async () => {
     const { groupMacMachines } = await import("../conversation/mac-machines");
     const air = "a".repeat(64), vm1 = "b".repeat(64), vm2 = "c".repeat(64);

@@ -5,6 +5,7 @@ import { isElectron } from "../../platform/runtime";
 import { SYNC_CHOOSE_ERRORS, chooseWorkspaceSyncFolder, enableWorkspaceSync, openWorkspaceSyncTerminal, revealWorkspaceSyncFolder, setWorkspaceSyncWanted,
   startWorkspaceSyncStatus, stopWorkspaceSync, useWorkspaceSyncStatus } from "../../platform/workspace-sync";
 import { toast } from "../../shared/ui/primitives/elements";
+import { disconnectWorkspaceMachine, listWorkspaceMachines, type WorkspaceMachine } from "../../platform/paired-machines";
 import type { ConnectedMac, ThisMacSync } from "./connected-macs";
 
 export function toConnectedMac(mac: LocalCommandMac, thisDeviceId: string | null): ConnectedMac {
@@ -20,6 +21,7 @@ export function useWorkspaceMacs(workspaceId: string | null, active: boolean, la
   const [state, setState] = useState<{ key: string; macs: ConnectedMac[] } | null>(null);
   const [busy, setBusy] = useState<string | undefined>();
   const [syncBusy, setSyncBusy] = useState(false);
+  const [paired, setPaired] = useState<{ key: string; machines: readonly WorkspaceMachine[] | null } | null>(null);
   const syncStatus = useWorkspaceSyncStatus(workspaceId);
   // This Mac's sync status is live only while the popup is open.
   useEffect(() => active && isElectron() ? startWorkspaceSyncStatus() : undefined, [active]);
@@ -31,6 +33,7 @@ export function useWorkspaceMacs(workspaceId: string | null, active: boolean, la
     if (!active || !workspaceId || !isElectron()) return;
     let cancelled = false;
     void load(workspaceId).then(macs => { if (!cancelled) setState({ key: workspaceId, macs }); }, () => {});
+    void listWorkspaceMachines(workspaceId).then(machines => { if (!cancelled) setPaired({ key: workspaceId, machines }); }, () => {});
     return () => { cancelled = true; };
   }, [active, workspaceId, load]);
   const act = (deviceId: string, action: () => Promise<unknown>) => {
@@ -66,6 +69,12 @@ export function useWorkspaceMacs(workspaceId: string | null, active: boolean, la
     sync,
     macs: state && state.key === workspaceId ? state.macs : null, busyDeviceId: busy,
     connect: (deviceId: string) => act(deviceId, () => connectThisMac(workspaceId!)),
+    machines: paired && paired.key === workspaceId ? paired.machines : null,
+    disconnectMachine: (machineId: string) => act(machineId, async () => {
+      const key = workspaceId!;
+      try { await disconnectWorkspaceMachine(key, machineId); } catch { toast.error("Couldn’t disconnect this machine."); return; }
+      setPaired(current => current?.key === key && current.machines ? { key, machines: current.machines.filter(row => row.machineId !== machineId) } : current);
+    }),
     disconnect: (deviceId: string) => act(deviceId, () => disconnectMac(workspaceId!, deviceId)),
     setWanted: (deviceId: string, wanted: boolean) => act(deviceId, async () => {
       const result = await setWorkspaceSyncWanted(workspaceId!, deviceId, wanted);

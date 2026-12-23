@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { rateLimit } from "../../ratelimit.js";
-import { DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema } from "./machine-contract.js";
+import { DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema, MACHINE_PRESENCE_FEATURE } from "./machine-contract.js";
 import type { CloudDeviceMachines } from "./machines.js";
 import { localBody, localRouteError, localUuid } from "./routes.js";
 
@@ -15,7 +15,8 @@ export function createCloudDeviceMachineRoutes(machines: CloudDeviceMachines): H
     await next();
     if (c.res.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After", "60");
   }, bodyLimit({ maxSize: 16 * 1024, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } }, 413) }));
-  app.get(root, rateLimit("device-machines", 60, 60_000), async c => c.json(await machines.list(c.get("user"))));
+  app.get(root, rateLimit("device-machines", 60, 60_000), async c => c.json(await machines.list(c.get("user"),
+    (c.req.header("X-Zeros-Client-Features") ?? "").split(",").some(value => value.trim() === MACHINE_PRESENCE_FEATURE))));
   app.post(`${path}/challenge`, rateLimit("device-machine-challenge", 30, 60_000), async c => {
     await localBody(c, z.object({}).strict(), true);
     return c.json(await machines.challenge(c.get("user"), localUuid(c.req.param("machineId"))));

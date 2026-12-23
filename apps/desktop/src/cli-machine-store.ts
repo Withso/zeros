@@ -42,9 +42,9 @@ export type MachineRead =
   /** The platform store is not ready yet (a locked Keychain, systemd starting); retrying later may work. */
   | { kind: "retry"; message: string };
 
-/** Another zeros command holds this computer's machine identity (a pairing in progress). */
+/** Another zeros command holds this computer's machine identity: a pairing in progress, or `zeros connect` while it serves. */
 export class MachineBusyError extends Error {
-  constructor() { super("Another zeros command is using this computer's machine identity. Let it finish, then retry."); }
+  constructor() { super("Another zeros command is using this computer. If zeros connect is running, stop it there with Ctrl-C, then run this again."); }
 }
 
 const WORDS = { thing: "machine key", aThing: "a machine key", owner: "paired machine", act: "act as this paired machine",

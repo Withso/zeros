@@ -281,6 +281,55 @@ database("pairing a device from a Cloud chat", () => {
     await expect(pool.query("UPDATE cloud_v2_device_pairings SET approver_nonce=$2 WHERE id=$1", [other.pairingId, na])).rejects.toThrow();
   });
 
+  it("lists a workspace's paired computers to its creator, and ends one there only", async () => {
+    const path = `/v1/cloud-v2/workspaces/${f.workspaceId}/machines`;
+    const list = async (user = f.owner) => { const reply = await f.call(path, "GET", undefined, as(user)); return [reply.status, await reply.json()]; };
+    expect(await list()).toEqual([200, { machines: [] }]);
+    const pairing = await issued();
+    await redeem(redeemBody(pairing.code)); await exchange(pairing.pairingId);
+    await deviceConfirm(pairing.pairingId); await appConfirm(pairing.pairingId);
+    const { machineId } = await appView(pairing.pairingId);
+    const [status, body] = await list();
+    expect([status, wire("WorkspaceMachinesReplySchema", body)]).toEqual([200, { machines: [{ machineId, name: "Build box", platform: "linux", reachable: false,
+      expiresAt: expect.any(String) }] }]);
+    expect(Date.parse(body.machines[0].expiresAt) - Date.now()).toBeGreaterThan(11.9 * 3_600_000);
+    expect((await list(f.other))[0]).toBe(404);
+    // Shared with the organization: an administrator there still learns nothing of its creator's computers.
+    await pool.query("UPDATE organization_members SET role='admin' WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.other.id]);
+    await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [f.workspaceId]);
+    expect((await pool.query("SELECT role FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.other.id])).rows).toEqual([{ role: "admin" }]);
+    expect((await list())[1]).toEqual(body);
+    expect((await list(f.other))[0]).toBe(404);
+    expect((await f.call(`${path}/${machineId}`, "DELETE", undefined, as(f.other))).status).toBe(404);
+    // The same computer in a second workspace stays there.
+    const second = await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.owner.id, name: "Second",
+      repository: "example/project", branch: "second", baseBranch: "main", computerBuildId: null });
+    await pool.query("INSERT INTO cloud_v2_machine_links(workspace_id,user_id,machine_id) VALUES($1,$2,$3)", [second.id, f.owner.id, machineId]);
+    for (let again = 0; again < 2; again++) expect((await f.call(`${path}/${machineId}`, "DELETE", undefined, as(f.owner))).status).toBe(204);
+    expect(await list()).toEqual([200, { machines: [] }]);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_machine_links WHERE workspace_id=$1 AND disconnected_at IS NULL", [second.id])).rowCount).toBe(1);
+    // Twelve hours after its last use it is no target any more, and isn't listed.
+    await pool.query("UPDATE cloud_v2_machine_links SET disconnected_at=NULL,connected_at=now()-interval '13 hours',last_used_at=now()-interval '13 hours' WHERE workspace_id=$1", [f.workspaceId]);
+    expect(await list()).toEqual([200, { machines: [] }]);
+  });
+
+  it("tells the device whose account and organization it is about to join, and nobody else", async () => {
+    const pairing = await issued(), about = (user = cli) => f.call(`/v1/cloud-v2/device-pairings/${pairing.pairingId}/about`, "GET", undefined, as(user));
+    expect((await about()).status).toBe(404);
+    await redeem(redeemBody(pairing.code));
+    const { rows: [names] } = await pool.query("SELECT u.email AS account,o.name AS organization FROM users u,organizations o WHERE u.id=$1 AND o.id=$2",
+      [f.owner.id, f.organizationId]);
+    expect(wire("DevicePairingAboutSchema", await (await about()).json())).toEqual(names);
+    expect((await about(f.owner)).status).toBe(404);
+    expect((await about(f.other)).status).toBe(404);
+    await f.call(`/v1/cloud-v2/device-pairings/${pairing.pairingId}`, "DELETE", undefined, as(cli));
+    expect(await (await about()).json()).toEqual(code("not_found"));
+    const late = await issued("late");
+    await redeem(redeemBody(late.code));
+    await pool.query("UPDATE cloud_v2_device_pairings SET created_at=created_at-interval '11 minutes',expires_at=expires_at-interval '11 minutes' WHERE id=$1", [late.pairingId]);
+    expect((await f.call(`/v1/cloud-v2/device-pairings/${late.pairingId}/about`, "GET", undefined, as(cli))).status).toBe(404);
+  });
+
   it("erases a pairing a day after it ended", async () => {
     const pairing = await issued();
     await pool.query("UPDATE cloud_v2_device_pairings SET created_at=created_at-interval '25 hours',expires_at=expires_at-interval '25 hours' WHERE id=$1", [pairing.pairingId]);
