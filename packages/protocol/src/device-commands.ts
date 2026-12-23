@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LocalCommandApprovalStatementSchema, LocalCommandInputSchema } from "./local-commands";
+import { WorkspaceCommandApprovalViewSchema } from "./workspace-commands";
 import { remoteComparisonCode, type RemoteCryptoSuite } from "./remote-pairing";
 
 // A paired machine (a CLI on Linux, Windows or a Mac) and the proofs its key gives the control plane. The control plane
@@ -194,7 +195,9 @@ export const DeviceApprovalElsewhereSchema = z.object({ requestId: uuid, workspa
 export type DeviceApprovalElsewhere = z.infer<typeof DeviceApprovalElsewhereSchema>;
 /** `elsewhere`: only for a client that names APPROVALS_ELSEWHERE_FEATURE, from a server that knows it. */
 export const DeviceApprovalsReplySchema = z.object({ approvals: z.array(DeviceApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed),
-  elsewhere: z.array(DeviceApprovalElsewhereSchema).max(DEVICE_APPROVAL_LIMITS.listed).optional() }).strict();
+  elsewhere: z.array(DeviceApprovalElsewhereSchema).max(DEVICE_APPROVAL_LIMITS.listed).optional(),
+  /** Commands for another workspace: only for an app that registered with WORKSPACE_COMMAND_APPROVALS_FEATURE. */
+  workspaces: z.array(WorkspaceCommandApprovalViewSchema).max(DEVICE_APPROVAL_LIMITS.listed).optional() }).strict();
 /** The person's approver keys that were revoked. A machine only removes these pins; nothing here can add one. */
 export const DeviceApproverRevocationsReplySchema = z.object({ revoked: z.array(DeviceApproverKeyIdSchema).max(DEVICE_APPROVAL_LIMITS.revocations) }).strict();
 

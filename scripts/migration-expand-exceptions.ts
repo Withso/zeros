@@ -2,6 +2,13 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0354_cloud_workspace_commands.sql": {
+    "widen-check": [`ALTER TABLE local_command_requests
+  DROP CONSTRAINT local_command_requests_check1,
+  ADD CONSTRAINT local_command_requests_open_target CHECK (phase='terminal' OR (sender_user_id IS NOT NULL AND message_sequence IS NOT NULL
+    AND chat_epoch IS NOT NULL AND binding_generation IS NOT NULL AND (target_kind='workspace' AND target_workspace_id IS NOT NULL
+      OR target_kind<>'workspace' AND target_device_id IS NOT NULL AND target_registration_id IS NOT NULL AND target_instance_id IS NOT NULL))) NOT VALID;`],
+  },
   "0352_cloud_v2_prompt_rights_interrupted.sql": {
     "prompt-fence-interrupted": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER

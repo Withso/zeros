@@ -31,7 +31,9 @@ import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, E
 import type { RuntimeAdoption } from "./runtime-adoption.js";
 import type { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { CloudRuntimeUpdateRequestSchema } from "./runtime-update-contract.js";
-import { DEVICE_COMMANDS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LocalCommandIdSchema, LocalCommandTargetsRequestSchema, type LocalCommandReceipt } from "./local-commands/contract.js";
+import { DEVICE_COMMANDS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LocalCommandIdSchema, LocalCommandTargetsRequestSchema, LocalMacResultSchema, type LocalCommandReceipt } from "./local-commands/contract.js";
+import { WORKSPACE_COMMANDS_FEATURE, WorkspaceCommandStartSchema } from "./local-commands/workspace-contract.js";
+import type { CloudWorkspaceCommands } from "./local-commands/workspace-commands.js";
 import { LocalCommandSubmissionSchema, localUnavailable, type CloudLocalCommands } from "./local-commands/requests.js";
 import { localBody, localUuid, localRouteError } from "./local-commands/routes.js";
 import { requestSignal, type CloudLocalCommandSignals } from "./local-commands/signals.js";
@@ -90,7 +92,7 @@ export type CloudV2WorkerRouteDeps = {
   checkoutUpstream?: boolean;
   /** CLOUD_V2_DIRECT_GITHUB_ENABLED: config.directGithub for a creator-only workspace's worker that advertises direct-github-v1. */
   directGithub?: boolean;
-  localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals };
+  localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals; workspaces?: CloudWorkspaceCommands };
   notifications?: CloudNotifyUser;
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
   /** workspace-repositories-v1: a repository after the first reports its own setup status. */
@@ -343,6 +345,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(localCommandsEnabled ? { localCommands: 1 } : {}),
         ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
         ...(localCommandsEnabled && features.has(DEVICE_COMMANDS_FEATURE) && deps.localCommands?.requests.machineTargets ? { deviceCommands: 1 } : {}),
+        ...(localCommandsEnabled && features.has(WORKSPACE_COMMANDS_FEATURE) && deps.localCommands?.requests.workspaceTargets ? { workspaceCommands: 1 } : {}),
         ...(!before.botParent && features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
         ...(environment ? { environment } : {}),
         ...(!before.botParent && !active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
@@ -530,12 +533,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (!workerFeatures(c).has(DEVICE_COMMANDS_FEATURE)) throw new HttpError(404,"not_found","Not found");
       // A model in a loop must not hammer it: per worker and chat, as fixed as the create budget.
       await rateLimit("local-command-targets",TARGETS_PER_MINUTE,60_000,() => `${targetsKey(auth.token)}:${input.chatId}`)(c,async () => {});
-      return c.json(await requests.targets(auth.token,auth.bootId,input.chatId,input.contextId));
+      return c.json(await requests.targets(auth.token,auth.bootId,input.chatId,input.contextId,workerFeatures(c).has(WORKSPACE_COMMANDS_FEATURE)));
     });
     local.post(path, async c => {
       const auth = await authority(c), input = await localBody(c,LocalCommandSubmissionSchema);
       // Only a worker that offers paired computers may name one.
       if (input.input.device !== undefined && !workerFeatures(c).has(DEVICE_COMMANDS_FEATURE)) throw new HttpError(400,"invalid_request","Invalid local command");
+      if (input.input.workspace !== undefined && !workerFeatures(c).has(WORKSPACE_COMMANDS_FEATURE)) throw new HttpError(400,"invalid_request","Invalid local command");
       const result = await requests.create(auth.token,auth.bootId,input);
       return c.json(readable(c,result.receipt),result.replay ? 200 : 201);
     });
@@ -575,6 +579,36 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const auth = await authority(c); await localBody(c,empty,true);
       await requests.ack(auth.token,auth.bootId,localUuid(c.req.param("requestId"))); return c.body(null,204);
     });
+    const { workspaces } = deps.localCommands;
+    if (workspaces) {
+      const runs = `${CLOUD_V2_WORKER_API}/workspace-commands`, one = `${runs}/:workspaceId/:requestId`;
+      const runner = async (c: Context) => {
+        if (!workerFeatures(c).has(WORKSPACE_COMMANDS_FEATURE)) throw unauthorized();
+        return authority(c);
+      };
+      local.use(`${runs}*`, bodyLimit({ maxSize: 16*1024*1024, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } },413) }));
+      local.post(`${runs}/start`, async c => {
+        const auth = await runner(c);
+        return c.json(await workspaces.start(auth.token,auth.bootId,(await localBody(c,WorkspaceCommandStartSchema)).startId));
+      });
+      local.get(one, async c => {
+        const auth = await runner(c), workspaceId = localUuid(c.req.param("workspaceId")), requestId = localUuid(c.req.param("requestId"));
+        try { await signals.start(); } catch { throw localUnavailable(); }
+        const waiter = signals.wait(requestSignal(workspaceId,requestId),25_000,c.req.raw.signal);
+        try {
+          const state = await workspaces.running(auth.token,auth.bootId,workspaceId,requestId);
+          if (!state.running) return c.json(state);
+          await waiter.wait;
+          if (!signals.healthy() || c.req.raw.signal.aborted) throw localUnavailable();
+          return c.json(await workspaces.running(auth.token,auth.bootId,workspaceId,requestId));
+        } finally { waiter.dispose(); }
+      });
+      local.post(`${one}/result`, async c => {
+        const auth = await runner(c);
+        await workspaces.result(auth.token,auth.bootId,localUuid(c.req.param("workspaceId")),localUuid(c.req.param("requestId")),await localBody(c,LocalMacResultSchema));
+        return c.body(null,204);
+      });
+    }
     app.route("/",local);
   }
   if (deps.botConversations) app.post(`${CLOUD_V2_WORKER_API}/bot-source`, bodyLimit({ maxSize: 16 * 1024 }), async c => {
@@ -600,7 +634,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         features.has(DIRECT_READS_FEATURE), features.has(DIRECT_GRANT_LIFE_FEATURE), features.has(SYNC_REPOSITORIES_FEATURE))) throw unauthorized();
       if (deps.store.chatEdits && !await deps.store.chatEdits.advertise(token, input.bootId, features.has("chat-edit-v1"), handoff, tx)) throw unauthorized();
       if (deps.localCommands && features.has(LOCAL_COMMANDS_FEATURE)
-        && !await deps.localCommands.requests.advertise(token, input.bootId, true, handoff, tx)) throw unauthorized();
+        && !await deps.localCommands.requests.advertise(token, input.bootId, true, handoff, tx, features.has(WORKSPACE_COMMANDS_FEATURE))) throw unauthorized();
     };
     const handoff = c.req.header("x-zeros-runtime-handoff");
     if (handoff) {
@@ -1121,7 +1155,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (waitMs && !waiter) waiter = deps.waitForPrompts?.(workspaceId, waitMs, c.req.raw.signal, { id: auth.bootId.toLowerCase(), requestOrder });
       };
       if (!fold) register(auth.workspace.id);
-      const options = (mode: "new" | "due") => ({ ...(features.has("chat-edit-v1") ? { chatEdits: mode } : {}), settle: !!waitMs && !!deps.waitForPrompts });
+      const options = (mode: "new" | "due") => ({ ...(features.has("chat-edit-v1") ? { chatEdits: mode } : {}), settle: !!waitMs && !!deps.waitForPrompts,
+        commands: !!deps.localCommands?.workspaces && features.has(WORKSPACE_COMMANDS_FEATURE) });
       const afterSession = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply & { settled?: boolean }> => {
         if (auth.workspace.recoveryAttemptId && deps.recovery) {
           const state = await deps.recovery.pull(auth.token, auth.bootId, auth.workspace.recoveryAttemptId);
@@ -1160,7 +1195,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       };
       try {
         const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
-        if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
+        if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery || first.commands) return await reply(first);
         await heldOpen(waiter.wait);
         // The worker ended its own poll: its relay attached, so delivery moved to the push channel (HybridTransport aborts
         // held polls then), or it stopped. Nobody reads this answer; the first read claimed nothing, so it reads nothing

@@ -7,6 +7,7 @@ import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
 import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_MAY_HAVE_RUN_HEADER, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
+import { WORKSPACE_COMMAND_APPROVALS_FEATURE } from "./workspace-contract.js";
 import { DeviceCommandReceivedRequestSchema, DeviceMachineClaimRequestSchema } from "./machine-contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
 import type { CloudLocalDevices } from "./devices.js";
@@ -94,7 +95,8 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   app.put(path, rateLimit("local-device-registration", 30, 60_000), async c => {
     // A malformed machine id only costs this Mac its grouping, never its registration.
     const machineId = LocalMachineIdSchema.safeParse(c.req.header(LOCAL_MACHINE_HEADER)).data ?? null;
-    return c.json(await deps.devices.register(c.get("user"), localUuid(c.req.param("deviceId")), await localBody(c, LocalDeviceRegistrationSchema), machineId));
+    return c.json(await deps.devices.register(c.get("user"), localUuid(c.req.param("deviceId")), await localBody(c, LocalDeviceRegistrationSchema), machineId,
+      (c.req.header("X-Zeros-Client-Features") ?? "").split(",").some(value => value.trim() === WORKSPACE_COMMAND_APPROVALS_FEATURE)));
   });
   app.delete(path, async c => {
     await localBody(c, empty, true); await deps.devices.unregister(c.get("user"), binding(c)); return c.body(null, 204);

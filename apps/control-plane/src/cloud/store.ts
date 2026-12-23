@@ -1183,6 +1183,18 @@ export class CloudV2Store {
     });
   }
 
+  /** The person's yes to a command that needs this workspace awake: their own Start, also when it is still stopping.
+   * The caller holds the row lock. */
+  async wakeForCommand(tx: Tx, id: string, user: AuthedUser): Promise<void> {
+    const authority = this.prompts.execution?.deps.authority, active = await this.prompts.execution?.active(id, tx, user.id);
+    const admission = active ? await authority!.admit(id, user.id, { user, transaction: tx }) : undefined;
+    const row = await ownedRow(tx, id, user.id);
+    await this.lifecycleIntent(tx, id, row, row.state === "stopping" ? "restart" : "start", active ? user.id : undefined,
+      admission ? executionIntentAuthority(admission) : undefined, { cause: "user" });
+    await tx.query("UPDATE cloud_v2_workspaces SET active_at=clock_timestamp(),machine_person_activity_at=clock_timestamp() WHERE id=$1", [id]);
+    if (admission) await authority!.assert(admission, tx, true);
+  }
+
   async requestExecutionLifecycle(id: string, userId: string, action: "start" | "stop" | "archive" | "restart", proof?: ExecutionAdmission,
     user?: AuthedUser, unarchived = false, ownership = true, options: LifecycleOptions = {}): Promise<{ workspace: CloudV2Workspace; moved: boolean }> {
     const authority = this.prompts.execution!.deps.authority;
