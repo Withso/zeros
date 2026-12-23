@@ -28,6 +28,7 @@ import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, 
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
+import { holdsPowerOnlyWhileOn } from "./power-proof";
 import { beRemoved, removeOther, type Account, type Round, type Seat } from "./removal-proof";
 import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
@@ -500,6 +501,16 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
   });
   stage("complete");
 }, 40 * 60_000);
+
+it.runIf(twoMacs === "power" && process.platform === "darwin")("keeps this Mac awake only while Remote access is on", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, data, open }) => {
+    stage("sign-in");
+    await open();
+    await holdsPowerOnlyWhileOn({ page: app.window, engine: packagedWriter(data, bundle!).pid, stage, quit: () => app.quit() });
+  });
+  stage("complete");
+}, 20 * 60_000);
 
 it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });
