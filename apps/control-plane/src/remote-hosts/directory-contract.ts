@@ -18,7 +18,7 @@ export const REMOTE_DIRECTORY_CONTEXTS = Object.freeze({
   key: "zeros.remote.directory.v1/key",
   request: "zeros.remote.directory.v1/request",
 });
-export const REMOTE_DIRECTORY_FORMATS = Object.freeze({ oldest: 1, newest: 1 });
+export const REMOTE_DIRECTORY_FORMATS = Object.freeze({ oldest: 1, newest: 2 });
 export const REMOTE_DIRECTORY_MAX_BYTES = 2 * 1024 * 1024;
 export const REMOTE_DIRECTORY_MIN_AGE_MS = 15 * 60_000;
 export const REMOTE_DIRECTORY_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
@@ -30,6 +30,7 @@ const member = z.strictObject({
   fullTerminal: z.boolean(),
   git: z.strictObject({ githubUserId: z.string().regex(/^[1-9][0-9]{0,19}$/), name: label, email: z.email().max(320) }).nullable(),
   devices: z.array(RemoteDeviceKeySchema).max(20),
+  agentsMayControl: z.boolean().optional(),
   projects: z.array(z.strictObject({
     projectId: uuid,
     revision: positive,
@@ -37,11 +38,19 @@ const member = z.strictObject({
       .refine(names => unique(names, name => name) && (!names.includes("run-agent") || names.includes("read")), "Run agent needs Read"),
     otherWorkspaces: z.boolean(),
     workspaceLimit: z.int().nonnegative().max(1000).nullable(),
+    agentsMayControl: z.boolean().optional(),
   })).max(200),
 });
 
+/** Whether something in it can only be said in format 2. */
+export const needsFormatTwo = ({ machine, members }: {
+  machine: { automaticUpdates?: boolean | undefined };
+  members: readonly { agentsMayControl?: boolean | undefined; projects: readonly { agentsMayControl?: boolean | undefined }[] }[];
+}): boolean => machine.automaticUpdates !== undefined ||
+  members.some(person => person.agentsMayControl !== undefined || person.projects.some(project => project.agentsMayControl !== undefined));
+
 export const RemoteDirectorySchema = z.strictObject({
-  format: z.literal(1),
+  format: z.union([z.literal(1), z.literal(2)]),
   audience: z.strictObject({ hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema }),
   revision: positive,
   nonce: b64url(32),
@@ -52,6 +61,7 @@ export const RemoteDirectorySchema = z.strictObject({
     ownerId: uuid,
     trustedPeople: z.boolean(),
     offlineHistory: z.enum(["allowed", "prohibited"]),
+    automaticUpdates: z.boolean().optional(),
   }),
   projects: z.array(z.strictObject({ projectId: uuid, name: label })).max(200),
   members: z.array(member).max(200),
@@ -65,7 +75,10 @@ export const RemoteDirectorySchema = z.strictObject({
     "Trust needs a machine that allows it, and a full terminal needs trust")
   .refine(({ machine, members, projects, maxAgeMs }) => machine.kind === "organization" ? maxAgeMs !== null
     : projects.length === 0 && members.length === 1 && members[0]!.accountId === machine.ownerId,
-  "An organization machine has an age limit, and a personal one only its owner and no projects");
+  "An organization machine has an age limit, and a personal one only its owner and no projects")
+  .refine(({ machine, members }) => machine.kind === "personal" ? members.every(person => person.projects.length === 0)
+    : members.every(person => person.agentsMayControl === undefined), "Agents are allowed per project on an organization machine")
+  .refine(directory => directory.format === 2 || !needsFormatTwo(directory), "Format 1 has no such field");
 export type RemoteDirectory = z.infer<typeof RemoteDirectorySchema>;
 
 export const RemoteSignedTextSchema = z.strictObject({

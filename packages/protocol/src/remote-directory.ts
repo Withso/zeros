@@ -25,10 +25,13 @@ export const REMOTE_DIRECTORY_CONTEXTS = Object.freeze({
 /**
  * The formats this code reads, sent with every request. A strict document
  * cannot gain a field, so any new one is a new format. The control plane signs
- * the newest a host reads. What that format cannot say, it leaves out as less
- * access: a host is never sent a permission without the limit that came with it.
+ * the oldest that says everything, up to the newest a host reads. What a format
+ * cannot say, it leaves out as less access: a host is never sent a permission
+ * without the limit that came with it.
+ *
+ * Format 2 adds `automaticUpdates` and `agentsMayControl`. Anything after that is format 3.
  */
-export const REMOTE_DIRECTORY_FORMATS = Object.freeze({ oldest: 1, newest: 1 });
+export const REMOTE_DIRECTORY_FORMATS = Object.freeze({ oldest: 1, newest: 2 });
 /** Two hundred people in twenty projects each take about 900 KB. An edit that would pass this is refused to the administrator. */
 export const REMOTE_DIRECTORY_MAX_BYTES = 2 * 1024 * 1024;
 export const REMOTE_DIRECTORY_MIN_AGE_MS = 15 * 60_000;
@@ -44,6 +47,8 @@ const member = z.strictObject({
   /** The identity their commits take; null when they connected no GitHub account. */
   git: z.strictObject({ githubUserId: z.string().regex(/^[1-9][0-9]{0,19}$/), name: label, email: z.email().max(320) }).nullable(),
   devices: z.array(RemoteDeviceKeySchema).max(20),
+  /** Format 2, on a personal machine: agents there may work on the owner's other machines. Absent: no. */
+  agentsMayControl: z.boolean().optional(),
   projects: z.array(z.strictObject({
     projectId: uuid,
     /** Moves each time what this person may read of this project changes, so losing and regaining it is never the same access. */
@@ -53,11 +58,20 @@ const member = z.strictObject({
     /** Off: only what the same device started. */
     otherWorkspaces: z.boolean(),
     workspaceLimit: z.int().nonnegative().max(1000).nullable(),
+    /** Format 2, on an organization machine: this person's agents in this project may work on other machines. Absent: no. */
+    agentsMayControl: z.boolean().optional(),
   })).max(200),
 });
 
+/** Whether something in it can only be said in format 2. */
+export const needsFormatTwo = ({ machine, members }: {
+  machine: { automaticUpdates?: boolean | undefined };
+  members: readonly { agentsMayControl?: boolean | undefined; projects: readonly { agentsMayControl?: boolean | undefined }[] }[];
+}): boolean => machine.automaticUpdates !== undefined ||
+  members.some(person => person.agentsMayControl !== undefined || person.projects.some(project => project.agentsMayControl !== undefined));
+
 export const RemoteDirectorySchema = z.strictObject({
-  format: z.literal(1),
+  format: z.union([z.literal(1), z.literal(2)]),
   audience: z.strictObject({ hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema }),
   /** Moves with every change to what follows it, and never back. */
   revision: positive,
@@ -75,6 +89,8 @@ export const RemoteDirectorySchema = z.strictObject({
     trustedPeople: z.boolean(),
     /** Whether a device may keep this machine's chats after it disconnects. */
     offlineHistory: z.enum(['allowed', 'prohibited']),
+    /** Format 2: whether it installs new versions of Zeros by itself. Absent: yes. */
+    automaticUpdates: z.boolean().optional(),
   }),
   projects: z.array(z.strictObject({ projectId: uuid, name: label })).max(200),
   members: z.array(member).max(200),
@@ -88,7 +104,10 @@ export const RemoteDirectorySchema = z.strictObject({
     'Trust needs a machine that allows it, and a full terminal needs trust')
   .refine(({ machine, members, projects, maxAgeMs }) => machine.kind === 'organization' ? maxAgeMs !== null
     : projects.length === 0 && members.length === 1 && members[0]!.accountId === machine.ownerId,
-  'An organization machine has an age limit, and a personal one only its owner and no projects');
+  'An organization machine has an age limit, and a personal one only its owner and no projects')
+  .refine(({ machine, members }) => machine.kind === 'personal' ? members.every(person => person.projects.length === 0)
+    : members.every(person => person.agentsMayControl === undefined), 'Agents are allowed per project on an organization machine')
+  .refine(directory => directory.format === 2 || !needsFormatTwo(directory), 'Format 1 has no such field');
 export type RemoteDirectory = z.infer<typeof RemoteDirectorySchema>;
 
 /** Exact text, the key that signed it, and an Ed25519 signature over `<context>\0<text>`. */

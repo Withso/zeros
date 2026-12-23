@@ -60,6 +60,8 @@ const ownClock: DirectoryClock = { wall: Date.now, awake: () => performance.now(
 export class HostDirectory implements HostAccessDirectory {
   /** Devices whose own access changed, once the new state already decides. */
   onChange: (controllerIds: readonly string[]) => void = () => undefined;
+  /** Another answer decides from here on. */
+  onTaken: () => void = () => undefined;
   /** This host may work longer again without another answer. */
   onRenewed: () => void = () => undefined;
   private people = new Map<string, Person>();
@@ -94,6 +96,9 @@ export class HostDirectory implements HostAccessDirectory {
   get expired(): boolean {
     return !!this.held && !this.age.within(this.held.maxAgeMs);
   }
+
+  /** Whether Zeros may install its new versions here by itself. */
+  get updatesItself(): boolean { return this.held?.machine.automaticUpdates !== false; }
 
   /** No device is let in here by Zeros. */
   get unlisted(): boolean { return this.held !== null && this.people.size === 0; }
@@ -370,6 +375,7 @@ export class HostDirectory implements HostAccessDirectory {
       this.store.saveAnswer({ trust, directory: answer.directory, age: age.save() });
       if (answer.changed) this.dropLostShares();
     } finally {
+      this.onTaken();
       this.tell();
       this.onRenewed();
     }

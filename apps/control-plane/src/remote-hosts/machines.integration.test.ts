@@ -145,7 +145,7 @@ suite("computers people control from another device", () => {
     expect(await status(w.question(null, { hostId: randomUUID() }))).toBe(403);
     expect(await status({ ...w.question(null), payload: w.question(null).payload })).toBe(403);
     expect(await status(w.question(null, { at: w.now() - 11 * 60_000 }))).toBe(409);
-    expect(await status(w.question(null, { formats: { oldest: 2, newest: 3 } }))).toBe(409);
+    expect(await status(w.question(null, { formats: { oldest: 3, newest: 4 } }))).toBe(409);
     expect(await status(w.question(null, { extra: 1 }))).toBe(400);
     expect(await status("x")).toBe(400);
     expect(await status({ ...w.question(null), payload: " ".repeat(5000) })).toBe(400);
@@ -384,6 +384,45 @@ suite("computers people control from another device", () => {
     expect((await rule(w.owner, { offlineHistory: "allowed", expected: { offlineHistory: "prohibited" } })).status).toBe(204);
     expect((await detail()).settings).toEqual({ trustedPeople: false, offlineHistory: "allowed", maxAgeMs: 3_600_000 });
     expect((await rule(w.owner, { expected: { maxAgeMs: 3_600_000 } })).status).toBe(400);
+  });
+
+  it("says in format 2 that a computer may not update by itself, only to one that reads it, and in format 1 again once it may", async () => {
+    const w = await setup(), machineId = await w.enrolled(), reads = { formats: { oldest: 1, newest: 2 } };
+    await w.as(w.admin, "PUT", `/${machineId}/people/${w.priya}`, plain(project(w.web)));
+    const text = async (after: number | null, change = {}) => {
+      const answer = await (await w.send(w.question(after, change))).json() as { state: string; directory?: { payload: string } };
+      return answer.directory ? answer.directory.payload.replace(/"nonce":"[^"]+"/, "") : answer.state;
+    };
+    // Whoever asks, as long as nothing needs it: the text from before there was a format 2.
+    const before = await text(null), { revision } = JSON.parse(before.replace(/,,/, ",")) as RemoteDirectory;
+    expect(before).toMatch(/^\{"format":1,/);
+    expect(before).not.toMatch(/automaticUpdates|agentsMayControl/);
+    expect(await text(null, reads)).toBe(before);
+
+    const rule = (body: unknown, who = w.admin) => w.as(who, "PATCH", `/${machineId}`, body);
+    const waiting = w.ask(revision, reads);
+    expect((await rule({ automaticUpdates: false, expected: { automaticUpdates: true } })).status).toBe(204);
+    const off = await waiting as RemoteDirectory;
+    expect(off).toMatchObject({ format: 2, machine: { automaticUpdates: false } });
+    expect(off.revision).toBeGreaterThan(revision);
+    expect(await rule({ automaticUpdates: false, expected: { automaticUpdates: true } }, w.owner)).toMatchObject({ status: 409, body: { error: { code: "machine_changed" } } });
+
+    // One that reads only format 1 is told everything else as before, under a number of its own.
+    const older = await directory(w);
+    expect(older).toMatchObject({ format: 1, members: off.members });
+    expect(older.machine).not.toHaveProperty("automaticUpdates");
+    const again = await w.ask(older.revision, reads) as RemoteDirectory;
+    expect([again.format, again.revision > older.revision]).toEqual([2, true]);
+
+    await rule({ automaticUpdates: true });
+    const on = await w.ask(again.revision, reads) as RemoteDirectory;
+    expect([on.format, on.revision > again.revision, on.machine]).toEqual([1, true, older.machine]);
+    // A later computer that no longer reads format 1.
+    const later = await w.ask(on.revision, { formats: { oldest: 2, newest: 3 } }) as RemoteDirectory;
+    expect([later.format, later.revision > on.revision]).toEqual([2, true]);
+    // The app that asks for the rule gets it. An older one reads the answer strictly.
+    expect((await w.as(w.admin, "GET", `/${machineId}?updates=1`)).body!.settings).toMatchObject({ automaticUpdates: true });
+    expect((await w.as(w.admin, "GET", `/${machineId}`)).body!.settings).not.toHaveProperty("automaticUpdates");
   });
 
   it("allows trust on the machine in the same step as the first person trusted, and never against an administrator who has since ended it", async () => {

@@ -19,6 +19,8 @@ import {
   type RemoteDestination, type RemoteWorkspaceTarget,
 } from "@zeros/protocol/remote-host";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
+import { RemoteHostUpdate } from "./remote-host-update";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { PendingPanelChange, panelFailure, RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 import { reviewedStatus, remotePanelAction, type PanelActions } from "./remote-panel-actions";
@@ -234,6 +236,7 @@ const READ_RESULTS = {
   ...checkoutReadResults,
   PTY_LIST: terminalView,
   "agents.list": RemoteAgentsListResultSchema,
+  "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -401,6 +404,14 @@ export class RemoteHostBridge implements RemoteRouter {
       // Access changed meanwhile: it happened, but what it returned was dropped.
       if (answer.result === undefined) throw new RemoteRefusedError("host-changed");
       return answer.result as never;
+    },
+  });
+  readonly hostUpdate = new RemoteHostUpdate({
+    catalog: hostId => this.deps.commands.operations(hostId),
+    show: async hostId => (await this.prepareRead("hostUpdate.show", hostId, { kind: "host", hostId }))(),
+    change: async (hostId, operation) => {
+      const answer = await this.operate({ kind: "host", hostId }, operation, {});
+      if (!answer.ok) throw refusedBy(answer);
     },
   });
   readonly terminals = new RemoteTerminals(this);
@@ -1028,7 +1039,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private async prepareRead<R extends RemoteRead>(
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<() => z.infer<(typeof READ_RESULTS)[R]>> {
-    if (Object.hasOwn(HOST_AGENT_READS, operation)) this.reachable(hostId);
+    if (Object.hasOwn(HOST_AGENT_READS, operation) || Object.hasOwn(HOST_UPDATE_READS, operation)) this.reachable(hostId);
     else this.dispatchable(hostId);
     const deliver = await this.prepareReply(() => destination?.kind === "workspace"
       ? this.connection(destination).read(operation, params)
@@ -1151,7 +1162,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
-    if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) this.reachable(destination.hostId);
+    if (Object.hasOwn(HOST_AGENT_CHANGES, operation) || Object.hasOwn(HOST_UPDATE_CHANGES, operation)) this.reachable(destination.hostId);
     else this.dispatchable(destination.hostId);
     const deliver = await this.prepareReply(() => destination.kind === "workspace"
       ? this.connection(destination).operate(operation, params)

@@ -33,7 +33,7 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
   const members = useOrganizationMembers(machine.organizationId, surfaceActive);
   const [busy, setBusy] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ kind: "add" } | { kind: "projects" | "remove"; person: MachinePerson } | null>(null);
-  const offline = useId(), chats = useId();
+  const offline = useId(), chats = useId(), updates = useId();
   const detail = read.data;
 
   if (detail === null) return <SettingsGroup aria-label="People"><SettingsEmpty title={NO_ACCESS} /></SettingsGroup>;
@@ -117,6 +117,12 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
           <Switch id={chats} checked={settings.offlineHistory === "allowed"} disabled={busy !== null} onCheckedChange={allowed => void save("chats", () =>
             controlPlane.setMachineRules(machine.machineId, { offlineHistory: allowed ? "allowed" : "prohibited", expected: { offlineHistory: settings.offlineHistory } }))} />
         </SettingsRow>
+        {settings.automaticUpdates !== undefined && (
+          <SettingsRow label="Update automatically" htmlFor={updates} hint="At night, when nothing runs.">
+            <Switch id={updates} checked={settings.automaticUpdates} disabled={busy !== null} onCheckedChange={automaticUpdates => void save("updates", () =>
+              controlPlane.setMachineRules(machine.machineId, { automaticUpdates, expected: { automaticUpdates: !automaticUpdates } }))} />
+          </SettingsRow>
+        )}
       </SettingsGroup>
       {dialog?.kind === "add" && organization && (
         <PersonDialog organization={organization} others={others} members={members} onClose={() => setDialog(null)} onSave={(accountId, projects) =>

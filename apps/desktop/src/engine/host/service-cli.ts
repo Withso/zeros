@@ -2,7 +2,7 @@
 // platform's service manager. Internal builds only. The supervisor
 // (`host service run`) starts `host start --stored-unlock` as a child, which
 // loads the stored unlock key itself; the supervisor never handles the key.
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -22,6 +22,8 @@ import {
   type SupervisorOwner, type SupervisorRunDeps,
 } from "./service-runner";
 import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
+import type { ServiceInventoryDeps } from "./service-inventory";
+import { installUpdater, removeUnusedUpdater, updaterSpec } from "./updater-service";
 import { canonicalHostPath, hostProfileLayout } from "./profile";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { checkedProfileRoot } from "./unlock-cli";
@@ -46,6 +48,7 @@ const Config = z.strictObject({
 type Config = z.infer<typeof Config>;
 
 export interface ServiceCliDeps {
+  inventory?: ServiceInventoryDeps;
   io?: { out(line: string): void; err(line: string): void };
   install?: ServiceInstallDeps;
   store?: HostUnlockStoreDeps;
@@ -103,6 +106,12 @@ function exists(file: string) {
 
 function openHeld(root: string): OpenHostProfile {
   return openHostProfile({ root }, { expectRoot: lstatSync(root, { bigint: true }) });
+}
+
+/** The installation a launcher belongs to, when `zeros update` manages it. */
+function managedInstallation(launcher: string): string | null {
+  const root = path.dirname(launcher);
+  try { return path.basename(launcher) === "zeros.cjs" && readdirSync(root).some(name => /^build-[1-9]\d*$/.test(name)) ? root : null; } catch { return null; }
 }
 
 const defaultStopHost = async (root: string) => {
@@ -179,6 +188,13 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       } finally { profile.release(); }
       installService(hostServiceSpec(root, config), deps.install);
       out("Host service enabled. It starts this host now and whenever you sign in.");
+      const installation = managedInstallation(launcher);
+      if (installation) {
+        try {
+          installUpdater(updaterSpec(installation, node, path.join(root, "logs")), deps.install);
+          out("The updater is set up too. It runs when you sign in and once at night, and ends by itself.");
+        } catch { err("Automatic updates could not be set up. The host works without them. Run host service enable again to retry."); }
+      }
       if ((deps.install?.platform ?? process.platform) === "win32")
         out("At each sign-in a console window opens for a moment while the service starts in the background.");
       if ((deps.install?.platform ?? process.platform) === "linux") {
@@ -274,6 +290,8 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       removePrivateFile(root, SERVICE_CONFIG_FILE);
       clearServiceMarker(root);
     } finally { held.release(); }
+    const installation = managedInstallation(config.launcher);
+    if (installation) removeUnusedUpdater(installation, deps.install, deps.inventory);
     out("Host service disabled. The stored unlock key was removed; starting this host needs the phrase again.");
     return 0;
   } catch (error) {

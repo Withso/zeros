@@ -1,4 +1,5 @@
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { REMOTE_HISTORY_READS } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { terminalChanges, terminalQuery } from "../../../shared/remote-terminal-contract";
@@ -129,6 +130,8 @@ export const HOST_OPERATION_PARAMS = {
   "hostAgents.allow": HOST_AGENT_CHANGES["hostAgents.allow"].params,
   "hostAgents.install": HOST_AGENT_CHANGES["hostAgents.install"].params,
   "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].params,
+  "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].params,
+  "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].params,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
@@ -148,6 +151,7 @@ export const HOST_READ_PARAMS = {
     historyTarget: z.strictObject({ bindingGeneration: z.int().positive(), chatIds: historyChatIds }).optional(),
   }).refine(input => !input.promptTarget || !input.historyTarget),
   "workspace.access": RemoteWorkspaceAccessParamsSchema,
+  "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].params,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].params,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].params,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].params,

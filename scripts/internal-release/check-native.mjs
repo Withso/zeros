@@ -51,7 +51,7 @@ echo "$1" >> "$LOG"
 case "$1" in
   prepare) echo '{"ok":true,"storage":"keychain","bootstrap":true,"service":true}' ;;
   cycle) echo '{"ok":true,"beforeSession":1,"afterSession":'"$AFTER"'}' ;;
-  verify) echo '{"ok":true,"updated":true,"rolledBack":true,"resumed":true,"power":true}' ;;
+  verify) echo '{"ok":true,"updated":true,"rolledBack":true,"resumed":true,"pressed":true,"power":true}' ;;
   cleanup) echo '{"ok":true}' ;;
   *) exit 1 ;;
 esac
