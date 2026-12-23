@@ -13,7 +13,7 @@ vi.mock("node:child_process",async original=>{
     return child;
   })};
 });
-import {renewCodexNativeAuth} from "./codex-auth-keeper.js";
+import {codexRenewalFailure,renewCodexNativeAuth} from "./codex-auth-keeper.js";
 afterEach(async()=>{for(const directory of state.directories)await rm(directory,{recursive:true,force:true});});
 describe("trusted native Codex keeper launch failure",()=>{
   it("handles failed spawn, erases private cache and frees slots without signalling a nonexistent PID",async()=>{
@@ -21,5 +21,10 @@ describe("trusted native Codex keeper launch failure",()=>{
     for(let i=0;i<3;i++)await expect(renewCodexNativeAuth(syntheticCodexCache(),dispatch)).rejects.toThrow("Codex authentication renewal is unavailable");
     expect(dispatch).toHaveBeenCalledTimes(3);expect(state.listeners).toHaveLength(3);expect(state.listeners.every(n=>n>0)).toBe(true);
     for(const directory of state.directories)await expect(access(directory)).rejects.toMatchObject({code:"ENOENT"});
+  });
+  it("tells a renewal that changed nothing from one that ended early",()=>{
+    expect(codexRenewalFailure("",true)).toBe("unchanged");
+    expect(codexRenewalFailure("",false)).toBe("ended early");
+    expect(codexRenewalFailure("ERROR codex_login::auth::manager: Failed to refresh token: a sentence of a later version",true)).toBe("refused");
   });
 });
