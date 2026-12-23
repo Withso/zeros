@@ -53,6 +53,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "keep_awake_activity",
   // Local commands: main owns decisions and execution; these relay choices and read state.
   "local_commands_approvals",
+  "local_commands_elsewhere",
   "local_commands_decide",
   "local_commands_notify",
   "local_commands_always_get",

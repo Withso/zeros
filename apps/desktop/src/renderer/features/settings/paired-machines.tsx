@@ -1,6 +1,6 @@
 import { Ellipsis, Server } from "lucide-react";
 import { useState } from "react";
-import { listPairedMachines, removePairedMachine, type DeviceMachine } from "../../platform/paired-machines";
+import { askEachTime, listPairedMachines, removePairedMachine, type DeviceMachine } from "../../platform/paired-machines";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
@@ -9,10 +9,11 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { CONTROL_PLANE_URL } from "../team/control-plane";
 import { getOrganizationStoreGeneration } from "../team/team-store";
 import { RemoveDevice } from "./machine-pairing";
-import { lastSeen, machineName } from "./machine-text";
+import { MACHINE_OFFLINE, lastSeen, machineName } from "./machine-text";
 import { SettingsGroup, SettingsRow } from "./settings-ui";
 
 const paired = new KeyedAsyncCache<readonly DeviceMachine[]>({ maxEntries: 4 });
+const CONFIRMED_WITHIN = [500, 1_500, 3_000, 5_000];
 const PLATFORM = { darwin: "macOS", linux: "Linux", win32: "Windows" };
 
 /** The person's computers that agents in Cloud chats may ask to run commands on. */
@@ -31,6 +32,16 @@ export function PairedMachines({ surfaceActive }: { surfaceActive: boolean }) {
       return false;
     }
   };
+  const endAlways = async ({ machineId }: DeviceMachine) => {
+    try { await askEachTime(machineId); } catch { toast.error("Couldn’t change this machine."); }
+    // The computer confirms it itself, so the row follows the list and never the press.
+    for (const delay of CONFIRMED_WITHIN) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      const rows = await listPairedMachines().catch(() => null);
+      if (rows) paired.setData(key, rows);
+      if (rows && !rows.some(row => row.machineId === machineId && row.alwaysAllowed && row.online)) return;
+    }
+  };
   if (!data.length) return null;
   return (
     <>
@@ -39,12 +50,13 @@ export function PairedMachines({ surfaceActive }: { surfaceActive: boolean }) {
           const name = machineName(machine.name);
           return (
             <SettingsRow key={machine.machineId} leading={<Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />} label={<bdi>{name}</bdi>}
-              hint={PLATFORM[machine.platform] + lastSeen(machine.lastSeenAt, machine.online)}>
+              hint={PLATFORM[machine.platform] + lastSeen(machine.lastSeenAt, machine.online) + (machine.alwaysAllowed ? " · Always allowed" : "")}>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <IconButton size="inline" label={`More actions for ${name}`}><Ellipsis /></IconButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  {machine.alwaysAllowed && <DropdownMenuItem disabledReason={machine.online ? null : MACHINE_OFFLINE} onSelect={() => void endAlways(machine)}>Ask each time</DropdownMenuItem>}
                   <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(machine)}>Remove</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>

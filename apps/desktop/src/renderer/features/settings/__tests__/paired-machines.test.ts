@@ -61,6 +61,32 @@ it("keeps the row and says so when removing fails, and takes one that is gone al
   expect(error).toHaveBeenCalledOnce();
 });
 
+it("ends Always allow only once the computer confirmed it, and not while it is offline", async () => {
+  machines = [{ ...box, alwaysAllowed: true }, { ...tower, alwaysAllowed: true }];
+  await show();
+  expect(document.body.textContent).toBe("Used by Cloud chatsbuild-boxLinux · Online · Always allowedTowerWindows · Last seen 1 minute ago · Always allowed");
+  const open = (name: string) => act(async () => { labelled(`More actions for ${name}`).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  await open("Tower");
+  expect(named('[role="menuitem"]', "Ask each time").getAttribute("aria-disabled")).toBe("true");
+  await act(async () => { named('[role="menuitem"]', "Ask each time").click(); });
+  await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(zeros.request.mock.calls.filter(([, , input]) => input)).toEqual([]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await open("build-box");
+    await act(async () => named('[role="menuitem"]', "Ask each time").click());
+    expect(zeros.request.mock.calls.filter(([, , input]) => input)).toMatchObject([[`/v1/cloud-v2/machines/${box.machineId}/ask-each-time`, {}, { body: {} }]]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(document.body.textContent).toContain("Linux · Online · Always allowed");
+    machines = [{ ...box, alwaysAllowed: false }, tower];
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+    expect(document.body.textContent).not.toContain("Always allowed");
+    const reads = zeros.request.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(zeros.request.mock.calls.length).toBe(reads);
+  } finally { vi.useRealTimers(); }
+});
+
 it("shows nothing without one, without pairing, before an answer, or for another account", async () => {
   await show(false);
   expect(zeros.request).not.toHaveBeenCalled();

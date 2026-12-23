@@ -6,7 +6,7 @@ import { isElectron } from "../../platform/runtime";
 import { SYNC_CHOOSE_ERRORS, chooseWorkspaceSyncFolder, enableWorkspaceSync, openWorkspaceSyncTerminal, revealWorkspaceSyncFolder, setWorkspaceSyncWanted,
   startWorkspaceSyncStatus, stopWorkspaceSync, useWorkspaceSyncStatus } from "../../platform/workspace-sync";
 import { toast } from "../../shared/ui/primitives/elements";
-import { disconnectWorkspaceMachine, listWorkspaceMachines, type WorkspaceMachine } from "../../platform/paired-machines";
+import { connectWorkspaceMachine, disconnectWorkspaceMachine, listWorkspaceMachines, type WorkspaceMachine } from "../../platform/paired-machines";
 import type { ConnectedMac, ThisMacSync } from "./connected-macs";
 
 export function toConnectedMac(mac: LocalCommandMac, thisDeviceId: string | null): ConnectedMac {
@@ -57,6 +57,14 @@ export function useWorkspaceMacs(workspaceId: string | null, active: boolean, la
     void action().then(() => load(key)).then(macs => setState(current => current?.key === key || !current ? { key, macs } : current), () => {})
       .finally(() => setBusy(undefined));
   };
+  /** The list is read again either way: a refusal usually means that it changed. */
+  const machineAct = (machineId: string, action: (workspaceId: string, machineId: string) => Promise<unknown>, failed: string) => {
+    if (!workspaceId) return;
+    const key = workspaceId;
+    setBusy(machineId);
+    void action(key, machineId).catch(() => { toast.error(failed); }).then(() => listWorkspaceMachines(key))
+      .then(machines => setPaired(current => current?.key === key || !current ? { key, machines } : current), () => {}).finally(() => setBusy(undefined));
+  };
   const syncAct = (action: () => Promise<unknown>) => {
     if (!workspaceId) return;
     const key = workspaceId;
@@ -84,11 +92,8 @@ export function useWorkspaceMacs(workspaceId: string | null, active: boolean, la
     macs: state && state.key === workspaceId ? state.macs : null, busyDeviceId: busy,
     connect: (deviceId: string) => act(deviceId, () => connectThisMac(workspaceId!)),
     machines: paired && paired.key === workspaceId ? paired.machines : null,
-    disconnectMachine: (machineId: string) => act(machineId, async () => {
-      const key = workspaceId!;
-      try { await disconnectWorkspaceMachine(key, machineId); } catch { toast.error("Couldn’t disconnect this machine."); return; }
-      setPaired(current => current?.key === key && current.machines ? { key, machines: current.machines.filter(row => row.machineId !== machineId) } : current);
-    }),
+    connectMachine: (machineId: string) => machineAct(machineId, connectWorkspaceMachine, "Couldn’t connect this machine."),
+    disconnectMachine: (machineId: string) => machineAct(machineId, disconnectWorkspaceMachine, "Couldn’t disconnect this machine."),
     disconnect: (deviceId: string) => act(deviceId, () => disconnectMac(workspaceId!, deviceId)),
     setWanted: (deviceId: string, wanted: boolean) => act(deviceId, async () => {
       const result = await setWorkspaceSyncWanted(workspaceId!, deviceId, wanted);
