@@ -682,9 +682,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(deviceTopicHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOPIC_HEARTBEAT must be off or on");
   const deviceHeldHeartbeat = env.CLOUD_V2_DEVICE_HELD_HEARTBEAT?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceHeldHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_HELD_HEARTBEAT must be off or on");
-  const devicePairing = env.CLOUD_V2_DEVICE_PAIRING?.trim().toLowerCase() || "off";
+  const devicePairing = env.CLOUD_V2_DEVICE_PAIRING?.trim().toLowerCase() || (preview ? "on" : "off");
   if (!["off", "on"].includes(devicePairing)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PAIRING must be off or on");
-  const deviceCommands = env.CLOUD_V2_DEVICE_COMMANDS?.trim().toLowerCase() || "off";
+  const deviceCommands = env.CLOUD_V2_DEVICE_COMMANDS?.trim().toLowerCase() || (preview ? "on" : "off");
   if (!["off", "on"].includes(deviceCommands)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_COMMANDS must be off or on");
   const fileLinks = env.CLOUD_V2_FILE_LINKS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(fileLinks)) throw new Error("Invalid environment: CLOUD_V2_FILE_LINKS must be off or on");
