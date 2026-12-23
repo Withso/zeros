@@ -89,6 +89,12 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
         const asked = (globalThis as { githubQuestions?: unknown[] }).githubQuestions ??= [];
         dialog.showMessageBox = (async (...args: unknown[]) => {
           const { message, detail, buttons } = args.at(-1) as { message: string; detail: string; buttons: string[] };
+          if (message === "Allow remote access to this Mac?") {
+            const questions = (globalThis as { macQuestions?: string[] }).macQuestions ??= [], n = questions.push("asked") - 1;
+            const answer = await real(...args);
+            questions[n] = buttons[answer.response]!;
+            return answer;
+          }
           if (!message.startsWith("Use GitHub on ")) return real(...args);
           // macOS draws this one, and a person answers it.
           asked.push({ message, detail, buttons });
@@ -493,6 +499,7 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
     if (twoMacs === "remover") return removeOther({ ...seat, page: app.window, round });
     await beRemoved({ ...seat, page: app.window, round, data, app: bundle!,
       login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin), appPid: () => app.application!.process().pid!,
+      questions: () => app.application!.evaluate(() => (globalThis as { macQuestions?: string[] }).macQuestions ?? []),
       quit: () => app.quit("Quit Completely"),
       async open() {
         await app.launch();
