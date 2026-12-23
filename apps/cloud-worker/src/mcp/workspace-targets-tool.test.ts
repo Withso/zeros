@@ -23,7 +23,8 @@ it("offers workspace only when the configuration does, and otherwise leaves the 
   expect(JSON.stringify(definitions(off))).not.toMatch(/workspaces|"workspace":/);
   expect(await off.text()).toContain("INVALID_INPUT"); expect(off.run).not.toHaveBeenCalled();
   expect(await listed(off)).toBe("No Macs or paired computers are available for this chat's latest sender.");
-  expect(definitions(on)[0]!.inputSchema.properties).toHaveProperty("workspace");
+  expect(definitions(on)[0]!.inputSchema.properties).toHaveProperty("workspace.description",
+    expect.stringMatching(/If that workspace is shared, the command there has no GitHub access and none of the person's own variables\.$/));
   expect(await on.text()).toBe("outcome: completed\nworkspace: w-9\nexit code: 0\n");
   expect(on.run.mock.calls[0]![0]).toEqual({ command: "ls", workspace: "w-9" });
   for (const other of [{ mac: "Studio" }, { device: "Box" }]) expect(await on.text(undefined, { command: "ls", workspace: "w-9", ...other })).toContain("INVALID_INPUT");

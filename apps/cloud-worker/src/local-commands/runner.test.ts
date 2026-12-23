@@ -42,6 +42,13 @@ it("ends the whole process group at the time limit, on Stop and when the shell l
   await expect.poll(async () => alive(Number(await written("pid")))).toBe(false);
 });
 
+it("ends at the time limit although a child in a session of its own keeps the output open, as a daemon does", async () => {
+  const daemon = "const child = require('child_process').spawn('sleep', ['300'], { detached: true, stdio: 'inherit' }); require('fs').writeFileSync('pid', String(child.pid)); child.unref()";
+  try {
+    expect(await run(`"${process.execPath}" -e "${daemon}"; echo done`, { timeoutMs: 1_500 })).toMatchObject({ outcome: "command_timed_out", timedOut: true, stdout: "done\n" });
+  } finally { process.kill(Number(await written("pid")), "SIGKILL"); }
+});
+
 it("keeps each stream within its limit as text, whatever the bytes are", async () => {
   expect(await run("printf '\\377\\377\\377\\377'; printf 'a\\303\\251\\303\\251' >&2", { streamBytes: 4 }))
     .toMatchObject({ stdout: "\ufffd", stdoutTruncated: true, stderr: "a\u00e9", stderrTruncated: true });

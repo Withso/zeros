@@ -3,7 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { LOCAL_COMMAND_LIMITS, type LocalCommandMacResult } from "@zeros/protocol/local-commands";
 
-const KILL_GRACE_MS = 2_000;
+const KILL_GRACE_MS = 2_000, CLOSE_GRACE_MS = 500;
 
 /** `text` within `limit` bytes of UTF-8, never ending inside a character. */
 function clip(text: string, limit: number): string {
@@ -49,7 +49,11 @@ export async function runCommand(input: { command: string; cwd: string; timeoutM
     const end = (reason: "command_timed_out" | "cancelled") => {
       if (ended) return;
       ended = reason; group("SIGTERM");
-      killer = setTimeout(() => group("SIGKILL"), KILL_GRACE_MS);
+      killer = setTimeout(() => {
+        group("SIGKILL");
+        // A child that left the group can keep the output open for good. Without this its workspace would never be idle again.
+        killer = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, CLOSE_GRACE_MS);
+      }, KILL_GRACE_MS);
     };
     const timer = setTimeout(() => end("command_timed_out"), input.timeoutMs), abort = () => end("cancelled");
     options.signal.addEventListener("abort", abort, { once: true });
