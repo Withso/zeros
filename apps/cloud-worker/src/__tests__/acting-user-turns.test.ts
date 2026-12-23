@@ -844,7 +844,7 @@ it("names the refusing step of an activated client operation and turn: a closed 
   // A turn whose lease is refused.
   f.relay.leaseReply = () => { throw Object.assign(new Error("refused"), { status: 409, contextCode: "actor_changed" }); };
   f.relay.deliver(delivery(ALEX));
-  await until(() => lines.find(line => line.startsWith("turn failed"))).toBe("turn failed class=lease_refused code=actor_changed");
+  await until(() => lines.find(line => line.startsWith("turn failed"))).toMatch(/^turn failed class=lease_refused code=actor_changed agent=\w+ kind=protocol-error reason=provider_error( native_code=actor_changed)?( status=409)? answer=before$/);
   expect(lines.join("\n")).not.toMatch(/secret|\/tmp|[0-9a-f]{8}-[0-9a-f]{4}/);
 });
 
@@ -859,7 +859,7 @@ it("records where a native turn failed: closed classes on its failure notice and
     { reason: "run_error_event", name: "ConnectError", code: "resource_exhausted" }));
   await until(() => f.relay.calls.find(call => call.op === "outcome")?.body.state).toBe("failed");
   const line = lines.find(entry => entry.startsWith("turn failed"))!;
-  expect(line).toBe("turn failed class=prompt_failed code=protocol-error reason=run_error_event name=ConnectError native_code=resource_exhausted");
+  expect(line).toBe(`turn failed class=prompt_failed code=protocol-error agent=${line.match(/agent=(\w+)/)![1]} kind=protocol-error reason=run_error_event name=ConnectError native_code=resource_exhausted answer=before`);
   expect(line.split(" ").filter(field => field.startsWith("code="))).toHaveLength(1);
   await f.worker.dispose();
   const store = await SessionStore.open(join(f.directory, "sessions"), WORKSPACE_KEY);

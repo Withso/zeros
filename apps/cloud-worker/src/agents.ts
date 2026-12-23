@@ -12,7 +12,7 @@ import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/intera
 import { randomUUID } from "node:crypto";
 import { cloudModeId, cloudPermissionMode, cloudSessionModes, type CloudPermissionMode, type AttentionUpdate, type BackgroundTasksUpdate, type InitializeResponse, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import { createMessage, type AgentCompactMessage, type AgentLoadSessionMessage, type AgentNewSessionMessage, type AgentPromptMessage, type AgentSteerMessage, type BridgeAgentFailure, type BridgeMessage, type SteerOutcome } from "@zeros/protocol/messages";
-import { cloudFailureMessage, type CloudMcpFailure, type CloudV2Actor, type CloudV2Agent, type CloudV2ContextReason, type CloudV2TurnLease, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
+import { cloudFailureMessage, type CloudV2TurnFailure, type CloudMcpFailure, type CloudV2Actor, type CloudV2Agent, type CloudV2ContextReason, type CloudV2TurnLease, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Driver, CodexCatalog } from "./drivers/driver";
 import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timings";
@@ -33,7 +33,7 @@ import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-t
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
-import { providerAvailability, providerFailure } from "./provider-failure";
+import { nativeFailure, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
 import type { WorkspaceApiEnvironment } from "./credentials/workspace-api";
@@ -83,6 +83,8 @@ interface Runtime {
   waiters: Map<string, Waiter[]>;
   turnTiming?: TimingSpan;
   turnFailureNotice?: BridgeAgentFailure;
+  /** The agent wrote, thought or used a tool in the running turn. */
+  answered?: boolean;
   outboxSteering?: Promise<void>;
   checkpointTurnId?: string;
   backgroundCheckpointTurnId?: string;
@@ -354,7 +356,9 @@ export class Agents {
   }
 
   /** Team sharing slice B: where an activated turn's lease comes from. */
-  setExecutionContexts(contexts?: ExecutionContexts, personal?: PersonalEnvironments, log?: (line: string) => void): void { this.contexts = contexts; this.personal = personal; this.log = log; }
+  setExecutionContexts(contexts?: ExecutionContexts, personal?: PersonalEnvironments, log?: (line: string) => void,
+    onTurnFailure?: (failure: CloudV2TurnFailure) => void): void { this.contexts = contexts; this.personal = personal; this.log = log; this.onTurnFailure = onTurnFailure; }
+  private onTurnFailure?: (failure: CloudV2TurnFailure) => void;
   /** Worker journal: closed classes and codes only. */
   private log?: (line: string) => void;
   /** An activated workspace: every turn runs as the person the control plane names, never as the config's login. */
@@ -1085,10 +1089,13 @@ export class Agents {
           active.outbox.accepted = true;
           void this.store.acceptOutbox(route.chatId, active.requestId).catch(() => this.stop(route));
         }
+        let noticeCode: string | undefined;
+        if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(notification.update.sessionUpdate)) route.answered = true;
         if (notification.update.sessionUpdate === "error_notice" && notification.update.severity === "error" && !notification.update.recoverable) {
           const update = notification.update;
           const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
-          const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.providerCode ?? failure.kind;
+          noticeCode = failure.providerCode;
+          const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.cloud ? failure.kind : failure.providerCode ?? failure.kind;
           notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
             ...(failure.cloud ? { cloud: failure.cloud } : {}),
             ...(active && !update.parentToolId && !update.turnFailure ? { turnFailure: { turnId: active.userMessageId, kind: failure.kind } } : {}) };
@@ -1102,8 +1109,9 @@ export class Agents {
         }
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
-            (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
-              { code: notification.update.code, cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
+            (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = {
+          ...providerFailure(route.agentId, { code: notification.update.code, message: notification.update.message, cloud: notification.update.cloud }, "prompt", notification.update.failureKind),
+          ...(noticeCode ? { providerCode: noticeCode } : {}) };
         let backgroundTurnId: string | undefined;
         if (notification.update.sessionUpdate === "workflow_progress_update") {
           route.workflowRunning = notification.update.workflows.some(workflow => workflow.status === "running");
@@ -1550,13 +1558,13 @@ export class Agents {
         if (!entry) break;
         route.turnTiming = agentTiming(route.agentId, route.chatId, "turn", this.onTiming, route.waiters.get(entry.requestId)?.[0]?.receivedAt);
         route.idleInputStop = false; route.blockedInputTools = undefined;
-        route.active = entry; route.turnFailureNotice = undefined; this.activity(); this.markUsed(route);
+        route.active = entry; route.turnFailureNotice = undefined; route.answered = false; this.activity(); this.markUsed(route);
         if (!entry.outbox) {
           await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
           await this.turnState(route, entry, "running");
         }
         let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined, failedUsage: PromptResponse["usage"];
-        let failedAt: TurnFailureDiagnostics | undefined;
+        let failedAt: TurnFailureDiagnostics | undefined, failedClass: ClosedFailure | undefined, native: NativeFailure | undefined;
         // Activated: the step a failed turn stopped at, for one journal line (closed classes only).
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
@@ -1730,8 +1738,8 @@ export class Agents {
           if (typeof raw === "string") this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(raw)}`);
           // Where a driver says the native turn failed (closed classes), for the notice and the journal.
           failedAt = turnFailureOf(error);
-          const where = failedAt ? ` ${turnFailureFields(failedAt)}` : "";
-          if (stage || failedAt) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage ?? "prompt_failed", errorCode(error))) + where);
+          failedClass = classOf(error) ?? new ClosedFailure(stage ?? "prompt_failed", errorCode(error));
+          native = nativeFailure(route.agentId, error);
         }
         finally {
           route.nativeRunning = false;
@@ -1748,6 +1756,16 @@ export class Agents {
           await Promise.all([...route.steers.values()]);
           await route.outboxSteering;
           failure = route.turnFailureNotice ?? failure;
+          if (failure && !entry.cancelRequested && response?.stopReason !== "cancelled") {
+            // One line for each failed turn, of closed words only: the agent's own text never enters this machine's log.
+            const code = failedAt?.code ?? native?.code ?? failure.providerCode, status = failedAt?.status ?? native?.status;
+            const step = failedClass ?? new ClosedFailure("reported_by_agent"), cloud = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
+            const at = { ...(failedAt ?? { reason: "provider_error" }), ...(code ? { code } : {}), ...(status !== undefined ? { status } : {}) };
+            this.log?.([failureLine("turn", step), `agent=${route.agentId}`, `kind=${failure.kind}`, cloud && `cloud=${cloud}`, turnFailureFields(at),
+              `answer=${route.answered ? "after" : "before"}`].filter(Boolean).join(" "));
+            this.onTurnFailure?.({ agent: route.agentId, kind: failure.kind, step: step.failure, reason: at.reason, ...(cloud ? { cloud } : {}),
+              ...(code ? { code } : {}), ...(status !== undefined ? { status } : {}), answered: !!route.answered });
+          }
           const error = failure ? sanitizeProviderDisplayText(failure.message) || "The turn failed." : undefined;
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
