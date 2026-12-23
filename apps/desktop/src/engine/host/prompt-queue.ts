@@ -48,6 +48,9 @@ type QueueHooks = {
   newId(): string;
 };
 
+/** Messages that never come leave nothing behind for long. */
+const MAX_OVERTAKEN = 256;
+
 export class HostPromptQueue {
   private readonly chats = new Map<string, QueueState>();
   private closed = false;
@@ -58,6 +61,8 @@ export class HostPromptQueue {
   private readonly revoked = new Set<string>();
   /** Messages the host is still checking, in no queue yet. `stopped`: who pressed Stop since they arrived. */
   private readonly arriving = new Map<string, { chatId: string; stopped?: HostSender }>();
+  /** Sent before a Stop that overtook them, and in no queue yet. */
+  private readonly overtaken = new Map<string, { chatId: string; stopped: HostSender }>();
 
   constructor(private readonly store: HostPromptStore, private readonly hooks: QueueHooks) {}
 
@@ -128,11 +133,24 @@ export class HostPromptQueue {
 
   close(): void { this.closed = true; }
 
-  arrives(chatId: string, operationId: string): void { this.arriving.set(operationId, { chatId }); }
+  arrives(chatId: string, operationId: string, controllerId: string): void {
+    const overtaken = this.overtaken.get(operationId);
+    const mine = overtaken?.chatId === chatId && overtaken.stopped.controllerId === controllerId;
+    this.arriving.set(operationId, { chatId, ...(mine && { stopped: overtaken.stopped }) });
+  }
   arrived(operationId: string): void { this.arriving.delete(operationId); }
+  /** Only the device that presses Stop knows what it had sent before. */
+  expect(chatId: string, operationIds: readonly string[], stopped: HostSender): void {
+    for (const operationId of operationIds) this.overtaken.set(operationId, { chatId, stopped });
+    for (const operationId of this.overtaken.keys()) {
+      if (this.overtaken.size <= MAX_OVERTAKEN) break;
+      this.overtaken.delete(operationId);
+    }
+  }
   /** Stop also holds what was sent before it. Without `by`, somebody goes on. */
   private hold(chatId: string, by?: Actor & { operationId?: string }): void {
     for (const [operationId, message] of this.arriving) if (message.chatId === chatId) message.stopped = by && { operationId, ...by };
+    if (!by) for (const [operationId, message] of this.overtaken) if (message.chatId === chatId) this.overtaken.delete(operationId);
   }
 
   send(message: HostPrompt) {
@@ -148,6 +166,7 @@ export class HostPromptQueue {
     const waiting = first ? [message, ...chat.waiting] : [...chat.waiting, message];
     if (!stopped) this.hold(chatId);
     const result = this.advance({ ...chat, waiting, pause: stopped && { reason: "stopped", by: stopped } }, [], message);
+    this.overtaken.delete(sender.operationId);
     const active = this.active(message);
     if (active?.sender.operationId === sender.operationId)
       return { state: "started" as const, turnId: active.turnId };

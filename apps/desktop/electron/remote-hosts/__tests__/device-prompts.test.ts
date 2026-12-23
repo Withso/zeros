@@ -158,6 +158,26 @@ describe("prompts this device keeps for a chat on another computer", () => {
     await expect.poll(w.view).toEqual({ here: [], failed: [] });
   });
 
+  it("wait there as well when Stop overtook them on their way", async () => {
+    const w = await world();
+    await w.save(1);
+    await w.view();
+    let checked!: () => void;
+    const checking = new Promise<void>(resolve => { checked = resolve; });
+    const open = w.service.openPromptQueue.bind(w.service);
+    vi.spyOn(w.service, "openPromptQueue").mockImplementationOnce(async (...args) => { await checking; return open(...args); });
+    await w.save(2);
+    const stop = { chatId: w.chatId, turnId: w.running()[0], before: [id(2)] };
+    expect(await w.service.operate(OWNER, HOST, "AGENT_CANCEL", w.at, stop)).toMatchObject({ ok: true, result: { cancelled: true } });
+    await expect.poll(w.running).toEqual([]);
+    expect(w.sends()).toEqual([id(1)]);
+    checked();
+    expect(await w.view()).toEqual({ here: ["prompt 2: waiting"], failed: [] });
+    expect(w.prompts()).toEqual(["prompt 1"]);
+    expect(await w.service.operate(OWNER, HOST, "AGENT_RESUME_QUEUE", w.at, { chatId: w.chatId })).toMatchObject({ result: { resumed: true } });
+    await expect.poll(w.prompts).toEqual(["prompt 1", "prompt 2"]);
+  });
+
   it("stop at a full chat, which hands one back, and follow once there is room", async () => {
     const w = await world();
     await w.offline();
