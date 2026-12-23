@@ -60,7 +60,7 @@ async function main() {
     if (!asked) return ended ? <span>{ended}</span> : null;
     const message = { kind: "tool", id: prompt, toolCallId: prompt, nativeToolCallId: prompt, title: "mcp__zeros_workspace__RunLocalCommand", toolKind: "mcp", createdAt: 1, updatedAt: 2,
       status: ended === undefined ? "in_progress" : "completed", rawInput: { workspace: asked[1], command: asked[2] }, content: ended ? [{ type: "content", content: { type: "text", text: ended } }] : [] };
-    return <EventRowRenderer message={message as never} ctx={{ editBaselines: new Map(), chatId: chat } as never} />;
+    return <EventRowRenderer message={message as never} ctx={{ isStreaming: ended === undefined, editBaselines: new Map(), chatId: chat } as never} />;
   };
 
   function Window() {
