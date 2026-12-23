@@ -62,6 +62,7 @@ import { useFavoritesSync } from "./features/agent/connected-agent-models";
 import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
+import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
@@ -1378,6 +1379,7 @@ export function AppShell() {
         <UpdateNotifications />
         <ReleaseCandidatesSync />
         <RemoteWorkspacesSync />
+        <RemoteAttention />
         <KeepAwakeController />
         <QuitConfirmController />
         <InviteDeepLinkHandler />

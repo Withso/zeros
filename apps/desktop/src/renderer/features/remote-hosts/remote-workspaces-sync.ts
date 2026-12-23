@@ -4,23 +4,19 @@
 // document for an account it entitles, and refuses every remote_hosts_* call
 // and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
-import { createElement, Fragment, useEffect, useSyncExternalStore } from "react";
+import { createElement, useEffect, useSyncExternalStore } from "react";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
 import { onRemoteRouterChange, setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
   activeRemoteHostBridge,
   RemoteHostBridge,
-  watchRemoteActivity,
   type RemoteHostCommands,
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
 import { myUserId } from "../../platform/team-sharing-state";
 import { forgetTyped, retainCreates } from "./remote-create-here";
-import { useShellTabs } from "../../shell/shell-tabs-store";
-import { remoteProjectForFolder } from "../../state/remote-workspace-catalog";
-import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
 import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats } from "./open-remote-workspace";
@@ -222,30 +218,6 @@ export function subscribeActiveRemotePairing(listener: () => void): () => void {
   return () => pairingListeners.delete(listener);
 }
 
-const subscribeVisibility = (changed: () => void) => {
-  document.addEventListener("visibilitychange", changed);
-  return () => document.removeEventListener("visibilitychange", changed);
-};
-const documentVisible = () => document.visibilityState !== "hidden";
-const watchHosts = (hostIds: string[]) => nativeInvoke("remote_hosts_watch", { hostIds });
-
-/** Tells main whose silence matters now: a visible window's, with a workspace open there or an agent at work. */
-export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: string[]) => Promise<unknown> }) {
-  const machines = useRemoteMachines(), { tabs } = useShellTabs();
-  const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
-  const busy = useSyncExternalStore(watchRemoteActivity, () => activeRemoteHostBridge()?.busyHosts().join(" ") ?? "");
-  const open = new Set(busy.split(" "));
-  for (const { destination } of tabs) if (destination.kind === "workspace") {
-    const project = remoteProjectForFolder(destination.folder);
-    if (project) open.add(parseRemoteWorkspaceKey(project.id)!.hostId);
-  }
-  const watched = visible ? machines.filter(({ hostId, connected }) => connected && open.has(hostId)).map(({ hostId }) => hostId).join(" ") : "";
-  useEffect(() => {
-    void watch(watched ? watched.split(" ") : []).catch(() => {});
-  }, [watch, watched]);
-  return null;
-}
-
 export function RemoteWorkspacesSync() {
   const active = useInternalFeatureActive("remoteWorkspaces");
   useEffect(() => {
@@ -257,5 +229,5 @@ export function RemoteWorkspacesSync() {
     }
     return startRemoteWorkspaces();
   }, [active]);
-  return active && isElectron() ? createElement(Fragment, null, createElement(MachinePermissionPrompt), createElement(RemoteAttention)) : null;
+  return active && isElectron() ? createElement(MachinePermissionPrompt) : null;
 }
