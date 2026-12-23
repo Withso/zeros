@@ -95,7 +95,7 @@ export async function openCloudWorkspace(page: Page, title: string, picture?: (n
       const cards = await page.getByRole("button", { name: /^Open / }).filter({ visible: true }).count();
       throw new Error(`No organization lists the Cloud workspace. ${index} organizations, ${cards} workspaces on screen`);
     }
-    await picture?.(`organization ${index}`);
+    await picture?.(`organization ${"abcdefgh"[index]}`);
     await owners.nth(index).click({ timeout });
   }
   await card.click({ timeout });
