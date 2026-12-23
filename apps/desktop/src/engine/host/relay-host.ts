@@ -37,6 +37,7 @@ import { parseAllowedSource } from "./repository-source";
 import { SERVICE_EXIT } from "./service-exit";
 import { askFullTerminal } from "./full-terminal";
 import { openHostProfile } from "./start";
+import { fileProblem } from "./file-problem";
 import { HostUpdatingError } from "./update-gate";
 import { waitForUpdate } from "./update-wait";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
@@ -211,7 +212,7 @@ export function failed(error: unknown, err: (line: string) => void, otherwise: s
     err(error.message);
     return SERVICE_EXIT.retryLater;
   }
-  err(otherwise);
+  err(fileProblem(error) ?? otherwise);
   return SERVICE_EXIT.failed;
 }
 

@@ -26,6 +26,7 @@ import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
 import { manageUnlockKey, offerToStoreUnlock, storedStartExit, storedUnlockFor, unlockExitCode, visibleLine } from "./unlock-cli";
 import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
+import { fileProblem } from "./file-problem";
 import { HostUpdatingError } from "./update-gate";
 import { waitForUpdate } from "./update-wait";
 import { createPrivateWindowsProfile } from "./windows-profile";
@@ -301,7 +302,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     }
     err(error instanceof HostProfileRealPathError || error instanceof HostPackageIncompleteError ||
       (stored && error instanceof HostProfileBusyError) ? error.message
-      : "Host unavailable. Check the private profile, platform and unlock phrase.");
+      : fileProblem(error) ?? "Host unavailable. Check the private profile, platform and unlock phrase.");
     // Unattended, only a failure that can clear on its own is worth restarting.
     return stored ? storedStartExit(root, error) : 1;
   } finally {
