@@ -346,6 +346,26 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     expect(bodies.join("\n")).not.toContain("CHECKOUT-CONFIG-LOADED");
   }, 60_000);
 
+  it("may skip the question for a command the account's own rule allows, never the sandbox, and reads no rule of the checkout", async () => {
+    const accountRules = path.join(home, ".codex", "rules");
+    const checkoutRules = path.join(checkout, ".codex", "rules");
+    for (const [dir, command] of [[accountRules, "cat"], [checkoutRules, "touch"]] as const) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "default.rules"), `prefix_rule(pattern=["${command}"], decision="allow")\n`);
+    }
+    try {
+      const { asked, outputs } = await turn([
+        { cmd: "cat README.md" }, { cmd: `cat ${profile}/unlock-key` }, { cmd: `cat ${home}/.netrc` }, { cmd: "touch allowed-by-checkout.txt" },
+      ], "decline");
+      expect(outputs[0]).toContain("fixture");
+      for (const secret of SECRETS) expect(outputs.join("\n")).not.toContain(secret);
+      expect(asked.map(request => (request.toolCall.rawInput as { command?: string }).command)).toEqual([expect.stringContaining("touch")]);
+      expect(existsSync(path.join(checkout, "allowed-by-checkout.txt"))).toBe(false);
+    } finally {
+      for (const dir of [accountRules, checkoutRules]) rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it.each([["a linked worktree", () => checkout], ["a plain clone", () => clone]])(
     "can't replace, remove or configure the Git data of %s", async (_name, where) => {
       const cwd = where();

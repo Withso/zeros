@@ -206,7 +206,7 @@ describe.skipIf(!binary)("OpenCode 2.4.4 in Ask first, with the pinned binary", 
 
   it("gives every agent the pinned rules", async () => {
     const plugin = await prepareOpenCodePermissions(join(root, "zeros"));
-    const launch = openCodeLaunchEnvironment({ ...env, PATH: "/usr/bin:/bin" }, plugin);
+    const launch = openCodeLaunchEnvironment({ ...env, PATH: "/usr/bin:/bin" }, [plugin]);
     const { stdout } = await execute(binary!, ["debug", "agents", "--standalone"], { cwd: checkout, env: launch, maxBuffer: 1024 * 1024, timeout: 30_000 });
     const agents = (JSON.parse(stdout) as Array<{ id: string; mode: string; permissions: Array<Record<string, string>> }>).map(({ id, mode, permissions }) => ({
       id, mode, permissions: permissions.map(({ action, resource, effect }) => ({ action, resource: resource!.replace(env.HOME!, "<home>"), effect })),

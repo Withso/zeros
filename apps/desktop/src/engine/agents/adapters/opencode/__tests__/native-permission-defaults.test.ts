@@ -38,7 +38,7 @@ it.skipIf(!binary)("places fallback rules below native files, inline rules, plug
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
         plugins: [pathToFileURL(userPlugin).href], permission: { bash: { "cat note.txt": "allow" } },
       }),
-    }, installed);
+    }, [installed]);
     const { stdout } = await execute(binary!, ["debug", "agents", "--standalone"], {
       cwd, env, maxBuffer: 1024 * 1024, timeout: 30_000,
     }).catch(() => { throw new Error("The pinned OpenCode agent policy probe failed."); });

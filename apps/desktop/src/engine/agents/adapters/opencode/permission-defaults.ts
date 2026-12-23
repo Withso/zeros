@@ -5,14 +5,18 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { zerosDataDir } from "../../../db/paths";
 
+/** Set in a host session's environment: a person answers there, whatever the account's own rules allow. */
+export const OPENCODE_HOST_QUESTIONS_ENV = "ZEROS_OPENCODE_HOST_QUESTIONS";
+
 // These two files are embedded in the engine bundle. OpenCode loads a server
 // plugin from a directory, including its package manifest for entry resolution.
-const files = {
-  "package.json": JSON.stringify({
-    name: "zeros-opencode-permission-defaults", version: "1.0.0", type: "module",
-    exports: { "./server": "./index.mjs", ".": "./index.mjs" },
-  }) + "\n",
-  "index.mjs": `const asked = ["shell", "edit", "webfetch", "websearch", "external_directory"];
+const pluginFiles = (name: string, source: string) => ({
+  "package.json": JSON.stringify({ name, version: "1.0.0", type: "module", exports: { "./server": "./index.mjs", ".": "./index.mjs" } }) + "\n",
+  "index.mjs": source,
+});
+type PluginFiles = ReturnType<typeof pluginFiles>;
+
+const defaults = pluginFiles("zeros-opencode-permission-defaults", `const asked = ["shell", "edit", "webfetch", "websearch", "external_directory"];
 const ask = action => ({ action, resource: "*", effect: "ask" });
 
 export default {
@@ -41,14 +45,54 @@ export default {
     });
   }
 };
-`,
+`);
+
+const hostQuestions = pluginFiles("zeros-opencode-host-questions", `import { lstatSync, realpathSync } from "node:fs";
+import path from "node:path";
+
+const reads = new Set(["read", "glob", "grep"]);
+// These act on nothing by themselves: a subagent's own tools ask.
+const harmless = new Set(["question", "todowrite", "subagent"]);
+// OpenCode's other tools of its own never ask: they plan work for when nobody is there, make worktrees, read and change its
+// other sessions and reach its other machines. So they aren't offered. A connected (MCP) server's tools are, and ask.
+const known = new Set([...reads, ...harmless, "shell", "edit", "write", "patch", "webfetch", "websearch", "skill"]);
+const own = /^(automation|browser|machine|opencode)(\\.|$)/;
+const root = () => realpathSync(process.cwd());
+
+function inside(name) {
+  let at = path.resolve(name);
+  for (;;) {
+    try {
+      const relative = path.relative(root(), realpathSync(at));
+      return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+    } catch (error) {
+      // A name that isn't there reads nothing: its folder decides. A link to nothing may lead anywhere.
+      if (error.code !== "ENOENT" || at === path.dirname(at) || lstatSync(at, { throwIfNoEntry: false })) return false;
+      at = path.dirname(at);
+    }
+  }
+}
+
+export default {
+  id: "zeros-opencode-host-questions",
+  async setup(context) {
+    // OpenCode 2.4.4 asks this last, after every rule and saved approval. What one of them denies never gets here.
+    await context.permission.hook("evaluate", event => {
+      if (event.effect !== "allow" || harmless.has(event.action)) return;
+      const names = event.action === "read" ? event.resources : [event.metadata?.path ?? "."];
+      if (!reads.has(event.action) || !names.every(inside)) event.effect = "ask";
+    });
+    await context.tool.transform(draft => {
+      for (const { id, options } of draft.list()) if (options?.namespace ? own.test(options.namespace) : !known.has(id)) draft.remove(id);
+    });
+  }
 };
+`);
 
 const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
-const generation = digest(JSON.stringify(files));
 const integrityError = "OpenCode permission defaults are missing or damaged. Restore the Zeros-managed plugin before starting OpenCode.";
 
-async function verify(directory: string): Promise<void> {
+async function verify(directory: string, files: PluginFiles): Promise<void> {
   const info = await lstat(directory);
   if (!info.isDirectory() || (info.mode & 0o222)) throw new Error(integrityError);
   for (const [name, source] of Object.entries(files)) {
@@ -61,17 +105,20 @@ async function verify(directory: string): Promise<void> {
   }
 }
 
-export async function prepareOpenCodePermissions(dataDir = zerosDataDir()): Promise<string> {
+export const prepareOpenCodePermissions = (dataDir = zerosDataDir()) => install("permission-defaults", defaults, dataDir);
+export const prepareOpenCodeHostQuestions = (dataDir = zerosDataDir()) => install("host-questions", hostQuestions, dataDir);
+
+async function install(name: string, files: PluginFiles, dataDir: string): Promise<string> {
   let parent = dataDir;
   await mkdir(parent, { recursive: true, mode: 0o700 });
-  for (const part of ["agent-runtimes", "opencode", "permission-defaults"]) {
+  for (const part of ["agent-runtimes", "opencode", name]) {
     parent = join(parent, part);
     await mkdir(parent, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EEXIST") throw error;
     });
     if (!(await lstat(parent)).isDirectory()) throw new Error(integrityError);
   }
-  const directory = join(parent, generation);
+  const directory = join(parent, digest(JSON.stringify(files)));
   const installed = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     return undefined;
@@ -79,8 +126,8 @@ export async function prepareOpenCodePermissions(dataDir = zerosDataDir()): Prom
   if (!installed) {
     const stage = await mkdtemp(join(parent, ".install-"));
     try {
-      for (const [name, source] of Object.entries(files))
-        await writeFile(join(stage, name), source, { mode: 0o444, flag: "wx" });
+      for (const [file, source] of Object.entries(files))
+        await writeFile(join(stage, file), source, { mode: 0o444, flag: "wx" });
       await chmod(stage, 0o555);
       await rename(stage, directory).catch(async (error: NodeJS.ErrnoException) => {
         // macOS may report EACCES when the concurrent winner is read-only.
@@ -96,6 +143,6 @@ export async function prepareOpenCodePermissions(dataDir = zerosDataDir()): Prom
     }
   }
   // A damaged installed generation must never silently run without its policy.
-  try { await verify(directory); } catch { throw new Error(integrityError); }
+  try { await verify(directory, files); } catch { throw new Error(integrityError); }
   return pathToFileURL(directory).href;
 }
