@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { LOCAL_COMMAND_LIMITS, LocalCommandReceiptSchema, LocalCommandTargetsReplySchema, type LocalCommandInput, type LocalCommandReceipt, type LocalCommandResult, type LocalCommandTarget } from "@zeros/protocol/local-commands";
+import { LocalCommandReceiptSchema, LocalCommandTargetsReplySchema, localCommandWaitMs, type CommandTarget, type LocalCommandInput, type LocalCommandReceipt, type LocalCommandResult } from "@zeros/protocol/local-commands";
 
 /** One worker control-plane call (W credential, boot and feature headers). */
 export type LocalCommandCall = (method: "GET" | "POST", path: string, body: unknown, timeoutMs: number, signal?: AbortSignal) => Promise<Record<string, unknown>>;
@@ -13,7 +13,7 @@ export class LocalCommandUnknownError extends Error {
 const POLL_WAIT_MS = 25_000, POLL_TIMEOUT_MS = 35_000, CALL_TIMEOUT_MS = 10_000, AFTER_CANCEL_MS = 10_000;
 const status = (error: unknown) => (error as { status?: unknown } | null)?.status;
 /** A 4xx other than 408 and 429 is the server's final word on this request. */
-const refused = (error: unknown) => typeof status(error) === "number" && (status(error) as number) >= 400 && (status(error) as number) < 500 && status(error) !== 408 && status(error) !== 429;
+export const refusedCall = (error: unknown) => typeof status(error) === "number" && (status(error) as number) >= 400 && (status(error) as number) < 500 && status(error) !== 408 && status(error) !== 429;
 
 export async function requestLocalCommand(call: LocalCommandCall, request: { chatId: string; executionId: string; input: LocalCommandInput; contextId?: string }, signal: AbortSignal,
   options: { requestId?: string; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ result: LocalCommandResult; acknowledge(): Promise<void> }> {
@@ -21,7 +21,7 @@ export async function requestLocalCommand(call: LocalCommandCall, request: { cha
   const requestId = options.requestId ?? randomUUID();
   const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const ceiling = new AbortController();
-  const timer = setTimeout(() => ceiling.abort(), LOCAL_COMMAND_LIMITS.approvalMs + (request.input.timeoutMs ?? LOCAL_COMMAND_LIMITS.defaultTimeoutMs) + 30_000);
+  const timer = setTimeout(() => ceiling.abort(), localCommandWaitMs(request.input));
   const stopping = AbortSignal.any([signal, ceiling.signal]);
   const parse = (value: Record<string, unknown>) => {
     const receipt = LocalCommandReceiptSchema.parse(value);
@@ -39,7 +39,7 @@ export async function requestLocalCommand(call: LocalCommandCall, request: { cha
     while (!receipt && !stopping.aborted) {
       try { receipt = parse(await call("POST", "local-commands", { requestId, ...request }, CALL_TIMEOUT_MS, stopping)); }
       catch (error) {
-        if (error instanceof LocalCommandUnknownError || refused(error)) throw error instanceof LocalCommandUnknownError ? error : new LocalCommandUnknownError("The control plane refused the local command request.");
+        if (error instanceof LocalCommandUnknownError || refusedCall(error)) throw error instanceof LocalCommandUnknownError ? error : new LocalCommandUnknownError("The control plane refused the local command request.");
         if (!stopping.aborted) await backoff();
       }
     }
@@ -47,7 +47,7 @@ export async function requestLocalCommand(call: LocalCommandCall, request: { cha
     while (receipt && receipt.state !== "terminal" && !stopping.aborted) {
       try { receipt = parse(await call("GET", `local-commands/${requestId}?waitMs=${POLL_WAIT_MS}`, undefined, POLL_TIMEOUT_MS, stopping)); attempt = 0; }
       catch (error) {
-        if (error instanceof LocalCommandUnknownError || refused(error)) throw error instanceof LocalCommandUnknownError ? error : new LocalCommandUnknownError();
+        if (error instanceof LocalCommandUnknownError || refusedCall(error)) throw error instanceof LocalCommandUnknownError ? error : new LocalCommandUnknownError();
         if (!stopping.aborted) await backoff();
       }
     }
@@ -58,7 +58,7 @@ export async function requestLocalCommand(call: LocalCommandCall, request: { cha
     const settle = settling.signal;
     for (let tries = 0; tries < 3 && !settle.aborted; tries++) {
       try { receipt = parse(await call("POST", `local-commands/${requestId}/cancel`, {}, CALL_TIMEOUT_MS, settle)); break; }
-      catch (error) { if (refused(error)) throw new LocalCommandUnknownError(); await sleep(250); }
+      catch (error) { if (refusedCall(error)) throw new LocalCommandUnknownError(); await sleep(250); }
     }
     while (receipt && receipt.state !== "terminal" && !settle.aborted) {
       try { receipt = parse(await call("GET", `local-commands/${requestId}?waitMs=5000`, undefined, CALL_TIMEOUT_MS, settle)); }
@@ -76,7 +76,7 @@ export class LocalCommandTargetsLimitedError extends Error {
 }
 
 /** device-commands-v1: where RunLocalCommand can run for the chat's latest sender (one call, no retry). */
-export async function requestLocalCommandTargets(call: LocalCommandCall, request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly LocalCommandTarget[]> {
+export async function requestLocalCommandTargets(call: LocalCommandCall, request: { chatId: string; contextId?: string }, signal: AbortSignal): Promise<readonly CommandTarget[]> {
   try { return LocalCommandTargetsReplySchema.parse(await call("POST", "local-commands/targets", request, CALL_TIMEOUT_MS, signal)).targets; }
   catch (error) { throw status(error) === 429 ? new LocalCommandTargetsLimitedError() : error; }
 }
