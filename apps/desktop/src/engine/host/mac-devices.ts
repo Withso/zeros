@@ -18,6 +18,10 @@ export function macDevices(db: Database.Database, identity: HostIdentity, servin
     const rows = db.prepare(`SELECT controller_id AS id, display_name AS name, device_key AS key, issued_at AS addedAt FROM host_controllers
       WHERE host_id = ? AND profile_id = ? AND credential_kind = 'device' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
       ORDER BY issued_at, controller_id`).all(identity.hostId, identity.profileId, Date.now()) as Array<Omit<MacDevices["devices"][number], "connected">>;
-    return { machineId: new HostDirectoryStore(db).read()?.machineId ?? null, devices: rows.map(row => ({ ...row, connected: !!live?.transport.connected(row.id) })) };
+    const { machineId = null, directory } = new HostDirectoryStore(db).read() ?? {};
+    // One that was signed out elsewhere, or forgot this Mac itself, is no longer on Zeros' list. The list may be older than a new pairing.
+    const gone = ({ key, addedAt }: { key: string; addedAt: number }) => !!directory && addedAt < directory.issuedAt &&
+      !directory.members.some(member => member.devices.includes(key));
+    return { machineId, devices: rows.filter(row => !gone(row)).map(row => ({ ...row, connected: !!live?.transport.connected(row.id) })) };
   };
 }

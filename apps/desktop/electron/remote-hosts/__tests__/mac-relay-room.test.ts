@@ -759,3 +759,13 @@ it("shows nobody else who signs in here the first person's devices", { timeout: 
   await m.signIn(m.owner, null);
   expect(await rows(m)).toEqual([["Laptop", false]]);
 });
+
+it("shows no device that Zeros no longer lists, also while remote access is off", { timeout: 60_000 }, async () => {
+  const { m, device, hostId } = await paired();
+  await vi.waitFor(async () => expect(await rows(m)).toEqual([["Laptop", true]]), { timeout: 5_000 });
+  m.list();
+  await vi.waitFor(async () => expect(await rows(m)).toEqual([]), { timeout: 5_000 });
+  expect(await device.service.read(caller, hostId, "workspace.list", undefined, {})).toEqual({ ok: false, reason: "not-a-member" });
+  await m.off();
+  expect(await rows(m)).toEqual([]);
+});
