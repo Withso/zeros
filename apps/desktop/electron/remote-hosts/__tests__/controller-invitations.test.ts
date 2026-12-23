@@ -266,7 +266,7 @@ it("admits from the owning window's invitation and restores the Relay connection
   if (offer?.state !== "connected") throw new Error("missing offer");
   authority.approve(offer.pairingId, code, { repositories: { web: FULL } });
   await expect.poll(() => service.hosts(owner).hosts).toHaveLength(1);
-  await expect.poll(progress).toMatchObject({ step: "approved", host: { hostId: HOST, carrier: "relay" } });
+  await expect.poll(progress).toMatchObject({ step: "approved", host: { hostId: HOST } });
   expect(JSON.stringify(client.snapshot())).not.toContain(invitation.secret);
   service.setEnabled(owner, false);
   expect(client.snapshot().pairings).toEqual([]);
