@@ -71,10 +71,17 @@ function signerOf(seed: Buffer): MachineSigner {
  * `store`: the platform storage of the key seed; tests pass a Linux user-file store.
  */
 export function openMachineStore(home: string, lease: string, store: SealedKeyStoreDeps = {}) {
+  return machineStoreAt(home, lease, store, true);
+}
+/** Without the lock, which `zeros connect` holds for as long as it serves. */
+export function readMachineIdentity(home: string, lease: string, store: SealedKeyStoreDeps = {}): Promise<MachineRead> {
+  return machineStoreAt(home, lease, store, false).read();
+}
+function machineStoreAt(home: string, lease: string, store: SealedKeyStoreDeps, locked: boolean) {
   if (!LEASE_NAME.test(lease)) throw new Error("Invalid preview");
   const { root, check } = vaultRoot(home);
-  let lock: { release(): void };
-  try { lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, lease + ".machine.lock") }); } catch (error) {
+  let lock: { release(): void } | undefined;
+  if (locked) try { lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, lease + ".machine.lock") }); } catch (error) {
     throw error instanceof HostProfileBusyError ? new MachineBusyError() : error;
   }
   const keys = keyStore(lease);
@@ -146,7 +153,7 @@ export function openMachineStore(home: string, lease: string, store: SealedKeySt
       try { return keys.stored(root, store); } catch { return null; }
     },
     protection: keys.protection,
-    release: () => lock.release(),
+    release: () => lock?.release(),
   };
 }
 export type MachineStore = ReturnType<typeof openMachineStore>;
