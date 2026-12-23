@@ -40,7 +40,7 @@ Share only the single JSON line. A successful run has `ok: true`, `cleaned: true
 node scripts/internal-release/native-ubuntu.mjs --reboot-disposable-ubuntu "$ADMIN_ALIAS" "$TEST_USER" "$GUEST_REPO" "$GUEST_NODE" "$EXPECTED_MACHINE_ID"
 ```
 
-The controller verifies the Ubuntu VM and machine ID, enables lingering only if needed and waits for a different kernel boot ID. It checks the registered unit from the admin session before running a program as the test user. It then checks the same host and profile on a different boot, pairs a test controller, reads a unique checkout file in the real terminal, upgrades to version 2 and exercises automatic rollback from a signed version 3 with a deliberate start failure. It restores the original lingering setting.
+The controller verifies the Ubuntu VM and machine ID, enables lingering only if needed and waits for a different kernel boot ID. It checks the registered unit from the admin session before running a program as the test user. It then checks the same host and profile on a different boot, pairs a test controller, reads a unique checkout file in the real terminal, upgrades to version 2 and exercises automatic rollback from a signed version 3, which migrates both databases, empties their tables and then fails to start. Every table must be as before. Version 4 does the same and its updater is killed on the way back; the next `update` finishes it. This adds about three minutes. It restores the original lingering setting.
 
 ## Mac
 

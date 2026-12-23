@@ -231,6 +231,8 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     } catch { return null; }
   };
   const run = (target: Target, verb: string) => cli(target.command(verb));
+  /** A host that keeps failing can't say that it is idle. One that never served has nobody's work to wait for. */
+  const end = (target: Target) => cli(target.command("stop").filter(arg => arg !== "--if-idle"));
   const stateOf = (target: Target) => {
     const status = run(target, "status");
     if (status.status !== 0 && (target.host || status.status !== 3)) return "unknown";
@@ -478,7 +480,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   }
   if (!rollingBack) goBack("rollback");
   // Every restarted service stops before the version under it is removed.
-  const stillRunning = stopped.filter(target => !withheld.has(target) && run(target, "stop").status !== 0);
+  const stillRunning = stopped.filter(target => !withheld.has(target) && end(target).status !== 0);
   let removed = false;
   if (!stillRunning.length) {
     try { published.reject(); removed = true; } catch { /* reported below */ }
@@ -496,7 +498,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   const { unverified, used } = undo();
   const previous = stopped.filter(target => !unverified.includes(target) && !used.some(entry => entry.target === target));
   const down = restart(previous);
-  for (const target of down) run(target, "stop");
+  for (const target of down) end(target);
   if (!down.length && !unverified.length && !used.length) clear();
   const removedText = `Version ${published.version} did not serve for the ${names(failed)}, so it was removed.`;
   if (unverified.length || used.length || down.length) {

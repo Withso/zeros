@@ -144,7 +144,7 @@ describe("updating with host services", () => {
       "Version 2 did not serve for the host service for /srv/a, so it was removed and the services run the previous version again. " +
       "A later update skips version 2 unless it is given --retry."));
     // The previous version must serve as well before the run reports it.
-    expect(m.calls.slice(-6)).toEqual(["host status --profile /srv/a", "host service status --profile /srv/a", "host service stop --if-idle --profile /srv/a",
+    expect(m.calls.slice(-6)).toEqual(["host status --profile /srv/a", "host service status --profile /srv/a", "host service stop --profile /srv/a",
       "reject 2", "host service start --profile /srv/a", "host status --profile /srv/a"]);
     expect(m.version()).toBe(1);
     expect(m.running.has("/srv/a")).toBe(true);
@@ -157,7 +157,7 @@ describe("updating with host services", () => {
     expect(refused).toBeInstanceOf(UpdateRefused);
     expect((refused as UpdateRefused).exit).toBe(8);
     expect((refused as UpdateRefused).message).toMatch(/^Version 2 did not serve for the host service for \/srv\/a and could not be removed\. The services stay stopped .*zeros\.cjs update --roll-back, then start each again: zeros host service start --profile \/srv\/a\.$/);
-    expect(m.calls.at(-1)).toBe("host service stop --if-idle --profile /srv/a");
+    expect(m.calls.at(-1)).toBe("host service stop --profile /srv/a");
     expect(m.running.has("/srv/a")).toBe(false);
   });
 
@@ -169,6 +169,13 @@ describe("updating with host services", () => {
     expect(() => serviceAwareUpdate(root, () => { throw new Error("bad package"); }, n.deps)).toThrow("bad package");
     expect(n.calls.at(-1)).toBe("host service start --profile /srv/a");
     expect(n.running.has("/srv/a")).toBe(true);
+  });
+
+  it("goes back from a version whose host keeps failing and can't say that it is idle", () => {
+    const m = machine({ serves: (_, version) => version === 1 }), cli = m.deps.cli!;
+    m.deps.cli = args => args.includes("--if-idle") && m.version() === 2 ? { status: 1, output: "Update deferred." } : cli(args);
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/run the previous version again/);
+    expect([m.version(), m.running.has("/srv/a")]).toEqual([1, true]);
   });
 
   it("puts the data back that the new version migrated, before the previous version starts", () => {
@@ -195,7 +202,7 @@ describe("updating with host services", () => {
     expect((refused as UpdateRefused).exit).toBe(8);
     expect((refused as UpdateRefused).message).toMatch(/host service for \/srv\/a did not serve on the previous version either.*zeros host service start --profile \/srv\/a/s);
     expect(m.calls.slice(-4)).toEqual(["host service start --profile /srv/a", "host status --profile /srv/a",
-      "host service status --profile /srv/a", "host service stop --if-idle --profile /srv/a"]);
+      "host service status --profile /srv/a", "host service stop --profile /srv/a"]);
     expect(m.running.has("/srv/a")).toBe(false);
   });
 

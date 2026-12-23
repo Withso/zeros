@@ -654,13 +654,13 @@ installed("checks local policy before download, stages while busy and activates 
   expect(f.events()).not.toContain("off start");
 }, 30000);
 
-installed.each(["protocol", "schema", "remote", "tampered", "disabled"])(
+installed.each(["protocol", "schema", "hostSchema", "remote", "tampered", "disabled"])(
   "keeps the installed service running when the automatic release is %s", async cause => {
     const f = await automatic();
     f.configure();
     if (cause === "tampered") fs.writeFileSync(join(f.source, "host.cjs"), "tampered");
     else if (cause === "disabled") f.disableDuringTransfer();
-    else f.metadata(f.source, { [cause]: cause === "remote" ? [3] : 99 });
+    else f.metadata(f.source, { [cause]: cause === "remote" ? [3] : cause === "protocol" ? 99 : 1 });
     const result = await f.tick();
     expect(f.requested).toContain("update.json");
     expect(result.status).toBe(cause === "disabled" ? 0 : 1);
@@ -668,6 +668,14 @@ installed.each(["protocol", "schema", "remote", "tampered", "disabled"])(
     expect(f.active()).toEqual(["a", "b"]);
     expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
   }, 30000);
+
+installed("installs an automatic release that changes both databases", async () => {
+  const f = await automatic();
+  f.configure();
+  f.metadata(f.source, { schema: 57, hostSchema: 19 });
+  expect(await f.tick()).toMatchObject({ status: 0 });
+  expect([f.active(), fs.existsSync(join(f.root, "build-2"))]).toEqual([["a", "b"], true]);
+}, 30000);
 
 installed("rolls back a failed automatic activation and respects its rejection", async () => {
   const f = await automatic();

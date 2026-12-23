@@ -409,7 +409,8 @@ async function download(port: number, name: string, limit: number, signal: Abort
 
 function compatible(active: Compatibility, next: Compatibility) {
   return active.node === 24 && active.node === next.node && active.protocol === next.protocol &&
-    active.schema === next.schema && active.hostSchema === next.hostSchema &&
+    // A version that migrates a database and fails is undone, so a newer schema needs nobody there.
+    active.schema <= next.schema && active.hostSchema <= next.hostSchema &&
     active.remote.every(version => next.remote.includes(version));
 }
 

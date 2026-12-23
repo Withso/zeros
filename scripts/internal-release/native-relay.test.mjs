@@ -87,7 +87,7 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
   const issuer = relayIssuer(randomBytes(32), "staging");
   await mf.dispose();
   await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
-    RUN_UNTIL: String(Date.now() + 10 * 60000) });
+    RUN_UNTIL: String(Date.now() + 20 * 60000) });
   const origin = "http://127.0.0.1:" + (await mf.ready).port;
   const account = randomUUID(), phrase = random(), access = random();
   mark("account vault");
@@ -210,10 +210,10 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
     mark("ready signal");
     writeFileSync(signal + ".ready", summary.label, { flag: "wx" });
     mark("login cycle");
-    await expect.poll(() => existsSync(signal + ".returned"), { timeout: 600000, interval: 1000 }).toBe(true);
+    await expect.poll(() => existsSync(signal + ".returned"), { timeout: 1200000, interval: 1000 }).toBe(true);
     expect(readFileSync(signal + ".returned", "utf8")).toBe("yes");
     await verify(undefined, reconnect);
-    expect(summary.updated && summary.rolledBack).toBe(true);
+    expect(summary.updated && summary.rolledBack && summary.resumed).toBe(true);
     expect(summary.relay && summary.terminal && summary.service && summary.storage === "dpapi").toBe(true);
     mark("cleanup");
   } finally {
