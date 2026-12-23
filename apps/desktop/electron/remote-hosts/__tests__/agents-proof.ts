@@ -2,6 +2,7 @@
 // opened through its own app. The clicks are the same in the installed Mac app and in the rehearsal's window.
 // Nothing here says a link, a code or what a terminal shows: a failure names its step and nothing else.
 import type { Page } from "@playwright/test";
+import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { packagedEngine, showMachines } from "./installed-own-mac";
 import { exact, pasteInvitation, terminalInvite, until } from "./own-mac-proof";
 import type { Confirmed, Handover, Pasted } from "./relay-journey-handover";
@@ -149,6 +150,8 @@ export async function serveForAgents({ page, app, files, stage, waitMs }: { page
   stage("confirm");
   if (!await toggle().isChecked()) await toggle().click({ timeout });
   await until(() => toggle().isChecked(), 150_000);
+  // Switched on is not reachable yet: an invitation needs the second one.
+  await until(() => runningMacHosts().length > 0, 3 * minutes);
   const term = terminalInvite(packagedEngine(app)), heard = () => files.take<ToMac>("code.json", AbortSignal.timeout(waitMs));
   try {
     files.write("shared.json", { line: await term.line() } satisfies FromMac);
