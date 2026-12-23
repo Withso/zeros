@@ -100,3 +100,15 @@ it("serves a workspace of several exactly the repository the grant names, and re
   await f.open(CLIENT_C, "source");
   expect(await f.request(CLIENT_C, "sync.readPaths", { paths: ["notes.md"], contents: false })).toMatchObject({ type: "WORKSPACE_ERROR", code: "SYNC_REPOSITORY_CHANGED" });
 });
+
+it("lists a folder for a source whose grant names it, and nothing else", async () => {
+  const f = await fixture(["api"]);
+  await mkdir(join(f.root, "api", "src")); await writeFile(join(f.root, "api", "src", "[id].tsx"), "page\n");
+  const open = (clientId: string, role: "source" | "destination") => f.relay.receive({ t: "open", clientId, link: { id: LINK, role, userId: USER, epoch: "1", v: 2, folders: ["src"] } });
+  await open(CLIENT_A, "source"); await open(CLIENT_B, "destination");
+  expect(await f.request(CLIENT_A, "sync.listFolder", { folder: "src" })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { state: "ready", files: ["src/[id].tsx"], refused: [] } });
+  for (const [client, op, params] of [[CLIENT_A, "sync.listFolder", { folder: "docs" }], [CLIENT_A, "sync.listFolder", { folder: "src/deep" }], [CLIENT_B, "sync.listFolder", { folder: "src" }],
+    [CLIENT_A, "sync.readPaths", { paths: ["src/[id].tsx"], contents: false }], [CLIENT_B, "file.write", { path: "src/new.ts", mirrorText: "x", expectedMissing: true }]] as const)
+    expect(await f.request(client, op, params), `${op}`).toMatchObject({ type: "WORKSPACE_ERROR", code: "FILE_LINK_REFUSED" });
+  expect(f.worker.runtimeCensus.clients).toBe(false);
+});

@@ -128,3 +128,66 @@ it("waits while Git has work in progress or a requested path is unmerged", async
 function once(child: ReturnType<typeof execFile>): Promise<void> {
   return new Promise((resolve, reject) => { child.on("exit", code => code === 0 ? resolve() : reject(new Error(`exit ${code}`))); });
 }
+
+it("lists a folder as Git sees it, entering no link and no repository inside, and names what a link doesn't copy", async () => {
+  const f = await fixture(), put = async (path: string | Buffer, text = "x") => {
+    const full = Buffer.concat([Buffer.from(`${f.root}/`), Buffer.from(path)]);
+    await mkdir(full.subarray(0, full.lastIndexOf(47)), { recursive: true }); await writeFile(full, text);
+  };
+  for (const path of ["src/kept.ts", "src/deep/[id].tsx", "src/deep/(shop)/@app/page.tsx", "src/gone.ts", "src/.gitignore", "src-other/no.ts", "src/s1/also.ts"]) await put(path);
+  await put("src/.gitignore", "build/\n*.log\n");
+  await f.git("add", "."); await f.git("commit", "-m", "files");
+  await rm(join(f.root, "src/gone.ts"));
+  for (const path of ["src/new ü.ts", "src/build/out.js", "src/a.log", "src/.env", "src/prod.key", "src/line\nbreak.ts", "src/back\\slash.ts", "src/end."]) await put(path);
+  await put(Buffer.from([...Buffer.from("src/bad-"), 0xff]));
+  await symlink("../outside", join(f.root, "src/away"));
+  await mkdir(join(f.root, "src/inner")); await exec("git", ["init"], { cwd: join(f.root, "src/inner"), env: workerChildEnvironment() });
+  await put("src/inner/theirs.ts");
+  const listed = await f.files.list("src");
+  if (listed.state !== "ready") throw new Error(listed.state);
+  expect([...listed.files].sort()).toEqual(["src/away", "src/deep/(shop)/@app/page.tsx", "src/deep/[id].tsx", "src/inner", "src/kept.ts", "src/new ü.ts", "src/s1/also.ts"].sort());
+  expect([...listed.refused].sort()).toEqual(["src/.env", "src/.gitignore", "src/back\\slash.ts", "src/bad-\ufffd", "src/end.", "src/line\\u{a}break.ts", "src/prod.key"].sort());
+  // The link and the repository are answered for when they are read.
+  expect(await f.files.read({ paths: ["src/away", "src/inner"], contents: false }, true)).toEqual({ state: "ready", files: [{ path: "src/away", kind: "unsupported" }, { path: "src/inner", kind: "unsupported" }] });
+  // Never a pattern: each folder is that folder.
+  await put("src/[s]/one.ts");
+  expect(await f.files.list("src/[s]")).toEqual({ state: "ready", files: ["src/[s]/one.ts"], refused: [] });
+  for (const folder of ["src/away", "src/away/deeper", "src/kept.ts", "src/inner"]) expect(await f.files.list(folder), folder).toEqual({ state: "unsupported" });
+  expect(await f.files.list("src/nowhere")).toEqual({ state: "missing" });
+});
+
+it("treats a submodule as one entry of its folder", async () => {
+  const f = await fixture(), other = join(f.outside, "module");
+  await mkdir(other); const there = (...args: string[]) => exec("git", args, { cwd: other, env: workerChildEnvironment() });
+  await there("init"); await there("-c", "user.name=F", "-c", "user.email=f@example.invalid", "commit", "--allow-empty", "-m", "one");
+  await f.git("-c", "protocol.file.allow=always", "submodule", "add", other, "libs/module");
+  await writeFile(join(f.root, "libs/own.ts"), "x");
+  const listed = await f.files.list("libs");
+  expect(listed).toEqual({ state: "ready", files: expect.arrayContaining(["libs/module", "libs/own.ts"]), refused: [] });
+  expect((listed as { files: string[] }).files).toHaveLength(2);
+  expect(await f.files.list("libs/module")).toEqual({ state: "unsupported" });
+});
+
+it("ends the listing at one file too many, however large the folder is", async () => {
+  const f = await fixture();
+  await mkdir(join(f.root, "src"));
+  const add = (from: number, to: number) => Promise.all(Array.from({ length: to - from }, (_, i) => writeFile(join(f.root, "src", `f${from + i}.ts`), "")));
+  await add(0, 500);
+  expect(await f.files.list("src")).toMatchObject({ state: "ready", files: { length: 500 } });
+  await add(500, 501);
+  expect(await f.files.list("src")).toEqual({ state: "too-many" });
+  await rm(join(f.root, "src", "f7.ts"));
+  expect(await f.files.list("src")).toMatchObject({ state: "ready" });
+});
+
+it("answers a file that changes while it is read for that file only, to a client of the newer kind", async () => {
+  const f = await fixture();
+  await writeFile(join(f.root, "b.md"), "beta\n");
+  const files = f.files as unknown as { content(dir: unknown, name: string, info: unknown): Promise<Buffer> }, content = files.content.bind(f.files);
+  let changes = true;
+  files.content = async (dir, name, info) => { if (changes && name === "a.md") await writeFile(join(f.root, "a.md"), `${Math.random()}\n`); return content(dir, name, info); };
+  expect(await f.files.read({ paths: ["a.md", "b.md"], contents: false })).toEqual({ state: "changing" });
+  expect(await f.files.read({ paths: ["a.md", "b.md"], contents: false }, true)).toMatchObject({ state: "ready", files: [{ path: "a.md", kind: "changing" }, { path: "b.md", kind: "text" }] });
+  changes = false;
+  expect(await f.files.read({ paths: ["a.md", "b.md"], contents: false }, true)).toMatchObject({ state: "ready", files: [{ kind: "text" }, { kind: "text" }] });
+});

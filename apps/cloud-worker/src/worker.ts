@@ -92,7 +92,7 @@ import { RecoveryQuiesce } from "./recovery-quiesce";
 import { openRecoveryTurnHold, releaseRecoveryTurnHold } from "./recovery-turn-hold";
 import type { RuntimePermit } from "./runtime-permit";
 import { ExecutionContexts } from "./sharing/execution-contexts";
-import { FILE_LINK_READ_OP, FILE_LINK_REFUSED, FILE_LINK_WRITE_OP, FileLinkReadParamsSchema, FileLinkWriteParamsSchema, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
+import { FILE_LINK_LIST_OP, FILE_LINK_READ_OP, FILE_LINK_REFUSED, FILE_LINK_WRITE_OP, FileLinkListParamsSchema, FileLinkReadParamsSchema, FileLinkWriteParamsSchema, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
 import { FileLinkFiles } from "./workspace/file-links";
 
 const ENVIRONMENT_POLL_MIN_MS = 1000;
@@ -155,7 +155,7 @@ interface Client extends AppClient { rejected: boolean; passive?: boolean; devic
   /** The control plane's own id for this client (inbound bridge): what its terminal and client leases name; id is the carrier's local routing id. */
   authorityId?: string;
   /** file-link-v1: a link client (inbound bridge, verified grant); like passive, never activity and never in the census. */
-  link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; repository?: SyncRepositoryClaim; reads: number; writes: number } }
+  link?: { id: string; role: FileLinkRole; paths: ReadonlySet<string>; folders: ReadonlySet<string>; each: boolean; repository?: SyncRepositoryClaim; reads: number; writes: number } }
 
 const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
@@ -765,7 +765,7 @@ export class CloudWorker {
       const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
-        ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), reads: 0, writes: 0,
+        ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
           ...(message.link.repository ? { repository: message.link.repository } : {}) } } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
@@ -1770,7 +1770,7 @@ export class CloudWorker {
     if (!sameRepository(entry.identity, wanted)) throw repositoryChanged();
     return entry.service;
   }
-  /** file-link-v1: a link client's one request. Only its role's operations on exactly its grant's paths; anything else
+  /** file-link-v1: a link client's one request. Only its role's operations on exactly its grant's paths or folders; anything else
    * answers FILE_LINK_REFUSED. Never activity: no admission, no checkout touch for reads, no mutation count. Errors are
    * closed codes with fixed copy, never a path or content. */
   private async linkRequest(client: Client, frame: NonNullable<ReturnType<typeof safeParseClientBridgeMessage>>): Promise<void> {
@@ -1779,12 +1779,14 @@ export class CloudWorker {
       client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op, code, message }));
     const read = frame.op === FILE_LINK_READ_OP ? FileLinkReadParamsSchema.safeParse(frame.params ?? {}) : undefined;
     const write = frame.op === FILE_LINK_WRITE_OP && link.role === "destination" ? FileLinkWriteParamsSchema.safeParse(frame.params ?? {}) : undefined;
+    const list = frame.op === FILE_LINK_LIST_OP && link.role === "source" ? FileLinkListParamsSchema.safeParse(frame.params ?? {}) : undefined;
     const paths = read?.success ? read.data.paths : write?.success ? [write.data.path] : undefined;
-    if (!paths || paths.some(path => !link.paths.has(path))) return void await fail(FILE_LINK_REFUSED, "This file link may not do that.");
+    if (list?.success ? !link.folders.has(list.data.folder) : !paths || paths.some(path => !link.paths.has(path))) return void await fail(FILE_LINK_REFUSED, "This file link may not do that.");
     try {
       const { files, refresh } = this.linkCheckout(link);
       let result: unknown;
-      if (read?.success) { result = await files.read(read.data); link.reads++; }
+      if (list?.success) { result = await files.list(list.data.folder); link.reads++; }
+      else if (read?.success) { result = await files.read(read.data, link.each); link.reads++; }
       else {
         // As every checkout write: no automatic fast-forward moves the checkout from under it. Not activity.
         await refresh?.touch(); this.assertCheckoutActive();
