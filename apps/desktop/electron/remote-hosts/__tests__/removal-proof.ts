@@ -236,8 +236,6 @@ export async function removeOther({ page, files, stage, become, accounts, round 
     answer({ code });
     await approved(4 * minutes);
     await listed("Online", 90_000);
-    // Its menu offers "Remove from account" once the page has read the account's computers again.
-    await readAgain();
   };
   const remove = async (menu = row()) => {
     const before = await rows().count();
