@@ -1,3 +1,4 @@
+import { isMacMessage } from "../shared/mac-access";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import {
@@ -1464,7 +1465,7 @@ async function doSpawnEngine(
           }
           return;
         }
-        if (controlValue.type === "engine.macAccess" || controlValue.type === "engine.macOutcome" || controlValue.type === "engine.macRequest") {
+        if (isMacMessage(controlValue)) {
           if (attachedOwner?.child === child) macControl?.(controlValue);
           return;
         }

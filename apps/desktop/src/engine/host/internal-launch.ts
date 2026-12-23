@@ -9,10 +9,11 @@ import { RealHostEnginePort } from "./engine-port";
 import { hostAgentInventory, hostPrivateRoots } from "./agent-inventory";
 import { hostSessions, HostPackageIncompleteError } from "./agent-gateway";
 import { HostSignIns } from "./agent-sign-in";
-import { DIRECTORY_PROBLEM_TEXT } from "./directory-requests";
+import { EnrolledHost } from "./enrollment";
 import { HostRepositories } from "./repositories";
 import { ensureHostIdentity, readHostIdentity } from "./host-db";
 import { linuxBubblewrap, manageBubblewrap } from "./bubblewrap-setting";
+import { MachineRemovedError } from "./named-room";
 import { linuxWorkspaceShell } from "./linux-workspace-shell";
 import { macWorkspaceShell } from "./mac-workspace-shell";
 import { assertHostProfileIsolated, assertHostProfilePathsSafe, assertHostRealPath, assertNoDesktopOverlap, HostProfileRealPathError,
@@ -196,6 +197,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     return 2;
   }
   let held: Buffer | undefined;
+  const over = new AbortController();
   try {
     const layout = hostProfileLayout(root);
     assertHostProfileIsolated(layout);
@@ -250,26 +252,33 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       if (phrase.length < 12 || phrase.length > 1024) throw new Error();
       unlockFor = profileId => hostUnlockKey(phrase, profileId);
     }
+    let endRemoved!: () => void;
+    const removed = new Promise<void>(resolve => { endRemoved = resolve; });
+    const enrolled = new EnrolledHost({ signal: over.signal, say: err, removed: endRemoved });
     // Confirmed once the host holds its profile; only its owner reads why terminals can't start.
     const bubblewrap = terminal && process.platform === "linux" ? await linuxBubblewrap(root, err, deps.bubblewrap) : undefined;
     return await runHostCli(args.slice(0, 3), {
       ...deps,
+      removed,
       // Another start can take the profile between reading the key and serving.
       ...(stored && { busyExit: SERVICE_EXIT.retryLater }),
       launch: {
         expectRoot: identity,
-        directory: { problem: reason => err(DIRECTORY_PROBLEM_TEXT[reason]) },
+        directory: enrolled.directory,
         deviceAdmission(_, db) {
           const id = readHostIdentity(db);
           if (!id) throw new Error();
           const unlock = unlockFor(id.profileId);
           try {
-            const keys = protectedHostKeys(db, unlock, "resume");
-            sessions.tripwire.addHostKeys({ unlock, store: keys.store });
-            keys.invitationKey.fill(0);
-            return { store: keys.store };
+            const { store, invitationKey } = protectedHostKeys(db, unlock, "resume");
+            sessions.tripwire.addHostKeys({ unlock, store });
+            invitationKey.fill(0);
+            enrolled.open(db, store, null);
+            return { store };
           } finally { unlock.fill(0); }
         },
+        // A personal computer's list never expires, so one removed while it was off would let its old devices in.
+        async mayAdmit() { if (await enrolled.tell() === "removed") throw new MachineRemovedError(); },
         createPort(repos, emit) {
           const shell = terminal && (process.platform === "darwin" ? macWorkspaceShell()
             : bubblewrap ? linuxWorkspaceShell(bubblewrap.confirm()) : undefined);
@@ -287,6 +296,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
     // Unattended, only a failure that can clear on its own is worth restarting.
     return stored ? storedStartExit(root, error) : 1;
   } finally {
+    over.abort();
     held?.fill(0);
   }
 }

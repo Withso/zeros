@@ -28,6 +28,7 @@ import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, 
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
+import { beRemoved, removeOther, type Account, type Round, type Seat } from "./removal-proof";
 import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { clickJourney } from "./relay-clicks-desktop";
@@ -46,7 +47,7 @@ interface Installed {
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
 const ownMac = process.env.ZEROS_TEST_OWN_MAC === "1";
-/** With two Macs of one person: "serve" on the one whose work is opened, "open" on the other. */
+/** With two Macs of one person: "serve" on the one whose work is opened, "open" on the other. Or "removed" and "remover". */
 const twoMacs = ownMac ? process.env.ZEROS_TEST_TWO_MACS : undefined;
 /** The names the hosts were started with, such as `linux,windows`. */
 const relayHosts = process.env.ZEROS_TEST_RELAY_HOSTS?.split(",") ?? [];
@@ -326,7 +327,7 @@ it.runIf(!bundle && !!archive)("opens a headless host's earlier work over the ap
 
 type InstalledApp = ReturnType<typeof desktop>;
 /** The signed-in installed app under a profile of its own, both gone again afterwards. */
-async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<void> }) => Promise<void>, model?: Model) {
+async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<Account | undefined> }) => Promise<void>, model?: Model) {
   expect(process.platform).toBe("darwin");
   const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
@@ -354,17 +355,19 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
       owned: [fixture.data, dirname(fixture.project), workspaces, join(homedir(), "Library", "Logs", basename(fixture.data))],
       async open() {
         step("install, launch and sign in");
+        let account: Account | undefined;
         if (ownMac) {
           if (ownMacSignIn() === "account") {
             await app.launch();
-            await app.signIn(await handedOver<{ email: string; password: string }>("account.json", 15 * 60_000));
+            account = await handedOver<Account>("account.json", 15 * 60_000);
+            await app.signIn(account);
           } else {
             await app.launch(true);
           }
           await app.window.locator("[data-app-rail]").waitFor({ timeout: 15 * 60_000 });
           await showMachines(app.window);
           await expect.poll(async () => (await app.hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true);
-          return;
+          return account;
         }
         await app.launch();
         await app.signIn(await handedOver("account.json", 15 * 60_000));
@@ -373,6 +376,7 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
         await app.quit();
         await app.launch();
         await app.turnOnRemote();
+        return account;
       },
     });
   } catch (error) {
@@ -468,6 +472,34 @@ it.runIf(twoMacs === "open")("opens another Mac's own work", async () => {
   });
   stage("complete");
 }, 60 * 60_000);
+
+it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the person's account, or removes the other one", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), round = (process.env.ZEROS_TEST_REMOVAL_RUN ?? "1") as Round;
+  expect(round).toMatch(/^[123]$/);
+  await installedApp(async ({ app, data, open }) => {
+    stage("sign-in");
+    const account = await open(), accounts = [account!];
+    if (round === "3") accounts.push(await handedOver<Account>("account-2.json", 15 * 60_000));
+    const seat: Omit<Seat, "page"> = { files: handover(process.env.ZEROS_TEST_HANDOVER!), stage, accounts, async become(next) {
+      const page = app.window, profile = page.locator("[data-rail-profile]");
+      if (!await profile.isVisible()) await page.getByRole("button", { name: "Back", exact: true }).click();
+      await profile.click();
+      await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
+      await page.getByRole("button", { name: "Sign in" }).first().waitFor({ timeout: 60_000 });
+      await app.signIn(next);
+    } };
+    if (twoMacs === "remover") return removeOther({ ...seat, page: app.window, round });
+    await beRemoved({ ...seat, page: app.window, round, data, app: bundle!,
+      login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin), appPid: () => app.application!.process().pid!,
+      quit: () => app.quit("Quit Completely"),
+      async open() {
+        await app.launch();
+        await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
+        return app.window;
+      } });
+  });
+  stage("complete");
+}, 40 * 60_000);
 
 it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });

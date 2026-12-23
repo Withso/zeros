@@ -2,7 +2,6 @@ import { hkdfSync } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { MacRefusedError } from "../../../shared/mac-access";
 import { claimProfile, inspectProfileOwner } from "../profile-owner";
 import { hostDeviceSigner, readHostDeviceKey } from "./device-key-store";
 import { ensureHostIdentity, openHostStateDb, readHostLedgerId } from "./host-db";
@@ -15,11 +14,26 @@ import type { Room } from "./relay-room";
 const binding = z.strictObject({ ledgerId: z.uuid(), accountId: z.uuid() });
 const refused = () => new Error("This Mac's remote profile is unavailable.");
 
+const heldBy = (root: string) => {
+  const record = readPrivateFile(hostProfileLayout(root).runtimeDir, "ledger.json", 1024);
+  return record && binding.parse(JSON.parse(record)).accountId;
+};
+/**
+ * Each account has its own pairings here, in its own folder. The first to use
+ * remote access on this Mac has `remote`, which is all an older app knows.
+ */
+export function macProfile(data: string, accountId: string) {
+  const first = join(data, "remote"), holder = heldBy(first);
+  if (holder === null || holder === accountId) return { root: first, exists: holder !== null };
+  const root = join(data, "remote-" + accountId);
+  return { root, exists: heldBy(root) === accountId };
+}
+
 export function openMacLedger(data: string, accountId: string, profileKey: Buffer) {
   const owner = inspectProfileOwner(data);
   if (owner?.mode !== "service" || owner.pid !== process.pid || !z.uuid().safeParse(accountId).success || profileKey.length !== 32)
     throw refused();
-  const layout = hostProfileLayout(join(data, "remote"));
+  const layout = hostProfileLayout(macProfile(data, accountId).root);
   for (const path of [layout.root, layout.dataDir, layout.runtimeDir]) {
     mkdirSync(path, { recursive: true, mode: 0o700 });
     const dir = lstatSync(path);
@@ -32,7 +46,7 @@ export function openMacLedger(data: string, accountId: string, profileKey: Buffe
     const raw = readPrivateFile(layout.runtimeDir, "ledger.json", 1024);
     const prior = raw && binding.parse(JSON.parse(raw));
     const file = hostStateDbFile(layout);
-    if (prior && prior.accountId !== accountId) throw new MacRefusedError("other-account");
+    if (prior && prior.accountId !== accountId) throw refused();
     if (!prior) {
       try { closeSync(openSync(file, "wx", 0o600)); }
       catch (error) {

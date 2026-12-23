@@ -102,7 +102,13 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }, of: Pick<Aw
   vault.save(CLI_PHRASE, { account: accountId, session: { accessToken: "access", refreshToken: "refresh",
     providerSubject: "subject", sessionId: "session", expiresAt: Date.now() + 3_600_000 } });
   vault.release();
-  const calls: string[] = [];
+  const calls: string[] = [], relayed: Array<Record<string, string>> = [];
+  let latest: { roomId: string; slot: string } | undefined;
+  /** As the person's other computer does after a removal. */
+  const free = async () => {
+    const { body, proof } = issuer.request("remove", issuer.owner(accountId), latest!.roomId, latest!.slot);
+    expect((await fetch(origin + "/issuer/remove", { method: "POST", body, headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": proof } })).status).toBe(204);
+  };
   let staff = true;
   // The account whose rooms the preview signs for; another login holds other rooms.
   let signer: string = accountId;
@@ -115,6 +121,9 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }, of: Pick<Aw
     if (!staff) return Response.json({ ok: false }, { status: 403 });
     const body = JSON.parse(String(init.body));
     const owner = issuer.owner(signer);
+    if (!path.endsWith("/remove")) relayed.push({ ...body });
+    if (body.slot) latest = body;
+    delete body.machine;
     if (path === "/v1/remote-hosts/relay/reserve") return Response.json({ request: issuer.request("reserve", owner, body.roomId, body.roomKey) });
     if (path === "/v1/remote-hosts/relay/ticket") return Response.json({ ticket: issuer.ticket(owner, body), expiresAt: body.issuedAt + 600_000 });
     if (path === "/v1/remote-hosts/relay/remove") return Response.json({ request: issuer.request("remove", owner, body.roomId, body.slot) });
@@ -156,7 +165,7 @@ async function setup(live?: { issuer: RelayIssuer; origin: string }, of: Pick<Aw
       headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": request.proof } });
     expect(await reply.json()).toMatchObject({ status: "issued" });
   };
-  return { origin: origin!, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, errors, output, storeUnlock, expiring,
+  return { origin: origin!, target, dir, root, repo, base, init, run, remove, reserveElsewhere, calls, relayed, free, errors, output, storeUnlock, expiring,
     setStaff: (value: boolean) => { staff = value; }, signAs: (id: string) => { signer = id; }, accountId };
 }
 
@@ -318,6 +327,35 @@ it.runIf(olderCheckout).each(["without", "with"])("works on an older release's h
   expect(await listed()).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
   expect(accepted).not.toContain(true);
 }, 100_000);
+
+it.each(["its list of devices", "Relay"])("ends for good when its owner removes the computer and it hears of that from %s first", async first => {
+  const w = await setup(), opened = openHostProfile({ root: w.root }), device = generateDeviceKey().signer.publicKey;
+  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
+  try {
+    const { hostId, profileId } = readHostIdentity(opened.hostDb)!, machineId = randomUUID(), owner = randomUUID();
+    plane = await loopbackDirectory({ hostId, profileId, hostKey: readHostDeviceKey(opened.hostDb)! }, {
+      revision: 1, maxAgeMs: null, projects: [], machine: { machineId, kind: "personal", ownerId: owner, trustedPeople: false, offlineHistory: "prohibited" },
+      members: [{ accountId: owner, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [device], projects: [] }],
+    });
+    onTestFinished(() => plane.close());
+    new HostDirectoryStore(opened.hostDb).enroll({ machineId, personalOwner: owner, origin: plane.origin, trust: plane.trust }, Date.now());
+  } finally { opened.release(); }
+  plane.rooms("kept");
+  const args = [...w.base, "--preview", LEASE], running = w.run(args);
+  onTestFinished(async () => { await running.stop(); });
+  await expect.poll(() => w.output.some(line => line.includes("is online through Relay")), { timeout: 30_000 }).toBe(true);
+  // Before it had a room, and once it serves in one.
+  await expect.poll(() => plane.named, { timeout: 15_000 }).toEqual([null, { roomId: expect.any(String), slot: expect.any(String) }]);
+  expect(w.relayed.map(body => "machine" in body)).toEqual([true, true]);
+  plane.rooms("removed");
+  const gone = "This computer was removed from your Zeros account. Run zeros host release --this-computer-only, then enroll it again.";
+  if (first === "Relay") await w.free();
+  else plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [] })) });
+  expect([await running.done, w.errors.at(-1)]).toEqual([SERVICE_EXIT.ended, gone]);
+  expect(w.errors.join("\n")).not.toContain("Relay room expired");
+  // A service started again by hand, and the owner with a login: neither brings it back.
+  for (const again of [w.base, args]) expect([await w.run(again).done, w.errors.at(-1)]).toEqual([SERVICE_EXIT.ended, gone]);
+}, 90_000);
 
 it("tells a device over Relay why an enrolled host refuses it", async () => {
   const w = await setup(), owner = terminal();

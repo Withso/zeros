@@ -17,6 +17,8 @@ import { HostProfileBusyError } from "./profile-lock";
 import { HostRepositories, type RepositoryState } from "./repositories";
 import { holdPower, type PowerAssertion } from "../power-assertion";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
+import { MachineRemovedError } from "./named-room";
+import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile } from "./start";
 import { DesktopAttachment } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
@@ -30,10 +32,12 @@ export interface HostCliIo {
 
 export interface HostCliDeps {
   platform?: NodeJS.Platform;
-  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory">;
+  launch?: Pick<Parameters<typeof hostServeSteps>[0], "expectRoot" | "deviceAdmission" | "createPort" | "directory" | "mayAdmit">;
   io?: HostCliIo;
   /** Resolves when a foreground host should stop; by default SIGINT or SIGTERM. */
   untilStopped?: () => Promise<void>;
+  /** Resolves once this computer's owner removed it, which ends the host for good. */
+  removed?: Promise<void>;
   /** Told once the host serves and its admin channel listens. */
   onReady?: (status: HostStatus) => void;
   /** Asks the owner one question at the terminal; `pairing review` needs it. Resolves to the typed line. */
@@ -307,6 +311,10 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return await preparationChange(command.profile, command.controllerId, null, io);
     }
   } catch (error) {
+    if (error instanceof MachineRemovedError) {
+      io.err(error.message);
+      return SERVICE_EXIT.ended;
+    }
     io.err(error instanceof HostProfileBusyError
       ? "This host profile is in use by another host process that is starting or stopping. Try again in a moment."
       : `zeros host: ${error instanceof Error ? error.message : "failed"}`);
@@ -342,6 +350,8 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
   });
   let unregister: (() => void) | undefined;
   let power: PowerAssertion | undefined;
+  let removed = false;
+  void deps.removed?.then(() => { removed = true; requestStop(); });
   try {
     try {
       await admitting.start();
@@ -376,6 +386,7 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
   } finally {
     await running.stop();
   }
+  if (removed) throw new MachineRemovedError();
   io.out("Zeros host stopped.");
   return HOST_CLI_EXIT.ok;
 }

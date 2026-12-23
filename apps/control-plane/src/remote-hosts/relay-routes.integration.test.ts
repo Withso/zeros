@@ -105,6 +105,41 @@ suite("the Dev preview's Relay issuer", () => {
     expect((await w.post("ticket", reservation())).status).toBe(403);
   });
 
+  it("notes the room of a computer it tickets, and gives a removed one neither a reservation nor a ticket", async () => {
+    const w = await setup(), hosts = [0, 1].map(() => ({ hostId: randomUUID(), profileId: randomUUID() }));
+    const enroll = async (host: typeof hosts[number], owner = w.userId) => (await withSystemTx(pool, tx => tx.query(`INSERT INTO remote_machines
+      (id, owner_user_id, host_id, profile_id, host_key, name, offline_history) VALUES ($1, $2, $3, $4, $5, 'Mac', 'allowed') RETURNING id`,
+    [randomUUID(), owner, host.hostId, host.profileId, id(32)]))).rows[0].id as string;
+    const rooms = async () => new Map((await pool.query("SELECT id, room_id, room_slot FROM remote_machines")).rows.map(row => [row.id, [row.room_id, row.room_slot]]));
+    const room = { roomId: Buffer.from(randomBytes(16)).toString("base64url"), roomKey: id(32) };
+    const both = async (machine: unknown, slot = id(16)) => [(await w.post("reserve", { ...room, machine })).status,
+      (await w.post("ticket", { ...room, slot, issuedAt: w.now(), machine })).status];
+    // One Zeros doesn't know is as before.
+    expect(await both(hosts[0])).toEqual([200, 200]);
+    const first = await enroll(hosts[0]!), second = await enroll(hosts[1]!), slot = id(16);
+    expect((await w.post("reserve", { ...room, machine: hosts[0] })).status).toBe(200);
+    expect((await rooms()).get(first)).toEqual([null, null]);
+    expect(await both(hosts[0], slot)).toEqual([200, 200]);
+    expect((await rooms()).get(first)).toEqual([room.roomId, slot]);
+    expect(await both(hosts[1], slot)).toEqual([200, 200]);
+    expect([...(await rooms()).entries()].sort()).toEqual([[first, [null, null]], [second, [room.roomId, slot]]].sort());
+    await pool.query("UPDATE remote_machines SET released_at = now(), name = NULL WHERE id = $1", [second]);
+    for (const [path, body] of [["reserve", room], ["ticket", { ...room, slot: id(16), issuedAt: w.now() }]] as const) {
+      const refused = await w.post(path, { ...body, machine: hosts[1] });
+      expect([refused.status, await refused.json()]).toEqual([410, { ok: false, error: { code: "machine_released" } }]);
+      expect((await w.post(path, body)).status).toBe(200);
+    }
+    expect((await rooms()).get(second)).toEqual([room.roomId, slot]);
+    const again = await enroll(hosts[1]!);
+    expect(await both(hosts[1], slot)).toEqual([200, 200]);
+    expect((await rooms()).get(again)).toEqual([room.roomId, slot]);
+    expect((await w.post("reserve", { ...room, machine: { ...hosts[0], name: "x" } })).status).toBe(400);
+    const { userId: stranger } = await seedCredentialOwner(pool), theirs = { hostId: randomUUID(), profileId: randomUUID() };
+    await enroll(theirs, stranger);
+    await pool.query("UPDATE remote_machines SET released_at = now(), name = NULL WHERE owner_user_id = $1", [stranger]);
+    expect(await both(theirs)).toEqual([200, 200]);
+  });
+
   it("serves only an active staff session, with JSON bodies of the exact shape", async () => {
     const w = await setup();
     const valid = { roomId: id(16), roomKey: id(32) };

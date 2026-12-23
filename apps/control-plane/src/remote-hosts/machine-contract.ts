@@ -15,6 +15,7 @@ const label = z.string().regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,100}$/u).refine(v
 export const REMOTE_MACHINE_CONTEXTS = Object.freeze({
   host: "zeros.remote.machine.v1/host",
   device: "zeros.remote.machine.v1/device",
+  room: "zeros.remote.machine.v1/room",
 });
 export const REMOTE_MACHINE_PROOF_MS = 10 * 60_000;
 export const REMOTE_PERSONAL_MACHINE_LIMIT = 20;
@@ -25,6 +26,14 @@ export const remoteMachineDeviceProof = (value: { accountId: string; machineId: 
 
 export const RemoteMachineEnrollSchema = z.strictObject({
   organizationId: uuid.nullable(), hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema, name: label, at, signature,
+});
+const relayId = z.string().regex(/^[A-Za-z0-9_-]{21}[AQgw]$/);
+export const RemoteMachineRoomSchema = z.strictObject({
+  hostId: uuid, profileId: uuid, room: z.strictObject({ roomId: relayId, slot: relayId }).nullable(), at,
+});
+export const RemoteMachineReleaseSchema = z.strictObject({ freed: z.literal(true).optional() });
+export const RemoteMachineReleasedSchema = z.strictObject({
+  removal: z.strictObject({ body: z.string().max(1024), proof: signature }).nullable(),
 });
 export const RemoteMachineEnrolledSchema = z.strictObject({
   machineId: uuid, trust: z.strictObject({ sequence: z.int().positive(), key: RemoteDeviceKeySchema }),

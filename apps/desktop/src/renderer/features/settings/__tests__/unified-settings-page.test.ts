@@ -73,7 +73,7 @@ vi.mock("../experimental-features", async (original) => ({
 }));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
   connectMachine: vi.fn(), disconnectMachine: vi.fn(),
-  useRemoteMachines: () => !state.paired ? [] : [
+  useOwnHosts: () => [], useRemoteMachines: () => !state.paired ? [] : [
     { name: "studio-linux", hostId: "a", pairing: "first", connected: true },
     { name: "build-pc", hostId: "b", pairing: "second", connected: false },
   ],

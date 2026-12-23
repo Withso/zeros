@@ -4,18 +4,21 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MAC_REFUSALS, type MacRefusal } from "../../../../../shared/mac-access";
 import { toast } from "../../../shared/ui/primitives/elements";
-import { MacRemoteAccess } from "../mac-remote-access";
+import { MacRemoteAccess, useMacAccess } from "../mac-remote-access";
 
-const state = vi.hoisted(() => ({ gate: true, invoke: vi.fn() }));
+const state = vi.hoisted(() => ({ gate: true, invoke: vi.fn(), changed: undefined as (() => void) | undefined }));
 vi.mock("../internal-features", () => ({ useInternalFeatureActive: () => state.gate }));
-vi.mock("../../../platform/runtime", () => ({ nativeInvoke: state.invoke }));
+vi.mock("../../../platform/runtime", () => ({
+  nativeInvoke: state.invoke, nativeListen: async (_name: string, changed: () => void) => { state.changed = changed; return () => { state.changed = undefined; }; },
+}));
 
 const off = { enabled: false, selection: "all", projects: [] };
+const Row = () => createElement(MacRemoteAccess, useMacAccess(true));
 const mount = async () => {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   const root = createRoot(parent);
-  await act(async () => root.render(createElement(MacRemoteAccess, { active: true })));
+  await act(async () => root.render(createElement(Row)));
   return async () => act(() => root.unmount());
 };
 afterEach(() => {
@@ -86,8 +89,7 @@ it("goes back and says the update failed when the switch itself did", async () =
 });
 
 it.each([
-  ["other-account", "Remote access on this Mac belongs to another Zeros account."],
-  ["machine-limit", "Your account already has 20 computers, the most it can have."],
+  ["machine-limit", "Your account already has 20 computers, the most it can have. Remove one in Machines first."],
 ])("goes back and says once why it stays off: %s", async (refused, words) => {
   const error = vi.spyOn(toast, "error").mockImplementation(() => "");
   state.invoke.mockImplementation(async (_command: string, { action }: { action: string }) => action === "enable" ? { ...off, refused } : off);
@@ -106,4 +108,18 @@ it("says nothing about a Mac that was already on", async () => {
   const close = await mount();
   expect(state.invoke.mock.calls).toEqual([["remote_hosts_mac_access", { action: "read" }]]);
   await close();
+});
+
+it("goes off by itself, without a word, when its owner removed this Mac", async () => {
+  const error = vi.spyOn(toast, "error").mockImplementation(() => "");
+  state.invoke.mockResolvedValueOnce({ ...off, enabled: true }).mockResolvedValue(off);
+  const close = await mount();
+  const toggle = document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  await act(async () => state.changed!());
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(error).not.toHaveBeenCalled();
+  await close();
+  expect(state.changed).toBeUndefined();
+  error.mockRestore();
 });

@@ -7,8 +7,11 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { VerifiedCliAccount } from "../../cli-account";
 import type { HostDirectory } from "./host-directory";
 import { HostDirectoryStore } from "./directory-store";
-import { withImmediate, type HostIdentity } from "./host-db";
+import { hostDeviceSigner, type HostKeyStore } from "./device-key-store";
+import { readHostIdentity, withImmediate, type HostIdentity } from "./host-db";
 import { canEdit, mayReceive } from "./launch-decision";
+import { askDirectoryAt, DIRECTORY_PROBLEM_TEXT, type AskDirectory, type DirectoryProblem } from "./directory-requests";
+import { NamedRoom, nameRoom } from "./named-room";
 
 /** A reason written for the person at the terminal. */
 export class EnrollmentError extends Error {}
@@ -189,4 +192,51 @@ async function ask(account: EnrollmentAccount, method: Method, path: string, bod
   if (reply.status >= 200 && reply.status < 300) return reply.data;
   if (reply.status === 404 && !reply.code) throw new EnrollmentError("This Zeros server does not enroll computers.");
   throw new EnrollmentError((reply.code && REFUSED[reply.code]) ?? "Zeros did not confirm that. Try again.");
+}
+
+/** How this computer tells Zeros its Relay room, and hears whether it was removed. Null: nobody enrolled it. */
+export function enrolledRoom(db: Database.Database, keys: HostKeyStore, room: { roomId: string; slot: string } | null, signal: AbortSignal) {
+  const enrolled = new HostDirectoryStore(db).read(), identity = readHostIdentity(db);
+  if (!enrolled || !identity) return null;
+  const signer = hostDeviceSigner(db, keys);
+  return { machine: { hostId: identity.hostId, profileId: identity.profileId }, name: () => nameRoom({ origin: enrolled.origin, identity, signer, room, signal }) };
+}
+
+/** The questions of a host that runs by itself: it also hears there that its owner removed the computer. */
+export class EnrolledHost {
+  private named?: NamedRoom;
+  private people?: HostDirectoryStore;
+  private send?: AskDirectory;
+  private letIn: boolean | null = null;
+
+  constructor(private readonly deps: { say(line: string): void; removed(): void; signal: AbortSignal }) {}
+
+  readonly directory = {
+    problem: (reason: DirectoryProblem) => {
+      this.deps.say(DIRECTORY_PROBLEM_TEXT[reason]);
+      if (reason === "refused") void this.tell();
+    },
+    ask: (...[question, signal]: Parameters<AskDirectory>) => {
+      // The answer before this one is saved by now.
+      const before = this.letIn;
+      this.letIn = this.listed();
+      if (this.letIn === false && before !== false) void this.tell();
+      return (this.send ??= askDirectoryAt(this.people!.read()!.origin))(question, signal);
+    },
+  };
+
+  /** With this start's Relay room, or none. Undefined: a room nobody can name. */
+  open(db: Database.Database, keys: HostKeyStore, room: { roomId: string; slot: string } | null | undefined) {
+    const { signal, removed } = this.deps;
+    this.people = new HostDirectoryStore(db);
+    if (room === undefined) return;
+    const own = enrolledRoom(db, keys, room, signal);
+    if (!own) return;
+    this.letIn = this.listed();
+    this.named = new NamedRoom({ signal, name: own.name, removed });
+  }
+
+  async tell() { return this.named?.tell(); }
+
+  private listed() { return this.people?.read()?.directory?.members.some(member => member.devices.length > 0) ?? null; }
 }

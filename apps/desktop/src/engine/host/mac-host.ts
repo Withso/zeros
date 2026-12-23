@@ -22,6 +22,8 @@ type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   signer: RemoteDeviceSigner;
   askDirectory: AskDirectory;
   relay(controllers: HostControllers): ControllerListener;
+  /** Zeros lets no device in here any more, or doesn't answer this Mac: its owner may have removed it. */
+  doubted(): void;
 };
 
 /** Attach to the existing profile writer. Only waiting messages need durable
@@ -32,7 +34,7 @@ export function composeMacHost(options: Options) {
   const controllers: HostControllers = port.controllers(db, identity, () => directory);
   const directory = HostDirectory.open({ db, identity, signer, devices: controllers });
   if (!directory) throw new Error("This Mac needs its own signed directory.");
-  const requests = new DirectoryRequests(directory, options.askDirectory);
+  const requests = new DirectoryRequests(directory, options.askDirectory, { problem: reason => { if (reason === "refused") options.doubted(); } });
   const bindings = new HostWorkspaceBindings(db);
   const adapter: HostAdapter = new HostAdapter({
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
@@ -104,7 +106,13 @@ export function composeMacHost(options: Options) {
     checking.add(check);
     void check.finally(() => checking.delete(check));
   });
-  directory.onRenewed = () => transport.accessRenewed();
+  let { unlisted } = directory;
+  directory.onRenewed = () => {
+    transport.accessRenewed();
+    const before = unlisted;
+    ({ unlisted } = directory);
+    if (unlisted && !before) options.doubted();
+  };
   directory.onChange = ids => { for (const id of ids) controllers.accessChanged(id); };
   return {
     adapter, port, controllers, directory, transport, refresh,

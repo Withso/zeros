@@ -3,7 +3,6 @@ import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -11,7 +10,7 @@ import { INVITE_WORDS } from "./own-mac-diagnostics";
 import type { Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
-import { openCodeState, packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
+import { openCodeState, packagedEngine, packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
 import { offlineOpenCode } from "./scripted-opencode-model";
 
 export function connectorPid(listing: string, parent: number, engine: string) {
@@ -284,7 +283,7 @@ export async function runOwnMacProof(input: {
   stage(step: string): void;
 }) {
   const { page, data, app, owner, localWorkspace, chatId, model, login, stage } = input;
-  const engine = realpathSync(join(app, "Contents", "Resources", "zeros-engine"));
+  const engine = packagedEngine(app);
   const local = page.locator(`[data-workspace-tab][data-workspace-id="${localWorkspace}"]`);
   const toggle = page.getByRole("switch", exact("Remote access"));
   await showMachines(page);

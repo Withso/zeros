@@ -4,6 +4,8 @@ import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import { registerDevRoom } from "../../../electron/remote-hosts/relay-connector";
 import { relayEndpoint, relayHeaders, type TestRelayTarget } from "../../../electron/remote-hosts/relay-target";
 import { deviceSigner, generateDeviceKey } from "./device-keys";
+import { issuerPost } from "./issuer-post";
+import { MACHINE_REMOVED } from "./named-room";
 import { SERVICE_EXIT } from "./service-exit";
 
 export const room = z.strictObject({
@@ -22,14 +24,7 @@ const ticketReply = z.strictObject({ ticket: z.string().max(1024), expiresAt: z.
 
 /** A refusal the owner reads, with the exit code a service manager acts on. */
 export class Refused extends Error {
-  constructor(message: string, readonly exit: number = SERVICE_EXIT.failed, readonly limit?: "room-limit" | "ticket-limit") { super(message); }
-}
-
-export function issuerPost(origin: string, path: "/issuer/reserve" | "/issuer/remove", signed: { body: string; proof: string }, signal?: AbortSignal) {
-  return fetch(origin + path, {
-    method: "POST", redirect: "error", body: signed.body, signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]),
-    headers: { "Content-Type": "application/json", "X-Zeros-Issuer-Proof": signed.proof },
-  });
+  constructor(message: string, readonly exit: number = SERVICE_EXIT.failed, readonly limit?: "room-limit" | "ticket-limit" | "unsigned") { super(message); }
 }
 
 /**
@@ -62,6 +57,7 @@ export async function provisionRoom(ask: RoomIssuer, target: TestRelayTarget, sa
   const relay = async (action: "reserve" | "ticket" | "remove", input: unknown) => {
     signal.throwIfAborted();
     const reply = await ask(action, input);
+    if (reply.status === 410) throw new Refused(MACHINE_REMOVED, SERVICE_EXIT.ended);
     if (reply.status === 403) throw new Refused("This Zeros login cannot reserve a Relay room.", SERVICE_EXIT.needsAttention);
     if (reply.status !== 200) throw new Refused("Zeros did not issue a Relay room. Retry later.", SERVICE_EXIT.retryLater);
     return reply.data;
@@ -71,7 +67,7 @@ export async function provisionRoom(ask: RoomIssuer, target: TestRelayTarget, sa
     const response = await issuerPost(origin, "/issuer/reserve", request);
     if (response.status !== 200) {
       await response.body?.cancel().catch(() => {});
-      throw new Refused("Relay did not reserve a room.");
+      throw new Refused("Relay did not reserve a room.", SERVICE_EXIT.failed, response.status === 401 ? "unsigned" : undefined);
     }
     return await response.json() as { status?: unknown };
   };

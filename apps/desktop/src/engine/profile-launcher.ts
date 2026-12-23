@@ -11,8 +11,8 @@ import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
 import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
 import { lazyMacAccess } from "./host/mac-access-loader";
 import type { LocalEnginePorts } from "./local-orchestration/engine-ports";
-import { holdPower } from "./power-assertion";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
+import { ServingPower } from "./serving-power";
 
 declare const __ZEROS_INSTALLED_DEV_ENGINE__: Record<string, string> | undefined;
 
@@ -53,11 +53,12 @@ async function serve(options: Launch) {
   const engine = new ZerosEngine({ ...options, independent: true, ownerBootId: owner.bootId });
   await engine.start();
   owner.verify();
-  const mac = lazyMacAccess(async (ports: LocalEnginePorts) => {
+  const power = new ServingPower();
+  const mac = lazyMacAccess(data, async (ports: LocalEnginePorts) => {
     const { MacAccess } = await import("./host/mac-access");
-    return new MacAccess({ data, profileKey: endpoint.key, ports });
+    return new MacAccess({ data, profileKey: endpoint.key, ports, changed: power.serving });
   });
-  const runtime = engine.desktopEndpoint(installedDevProfile() ? mac.accept : undefined);
+  const runtime = engine.desktopEndpoint(installedDevProfile() ? mac.accept : undefined, power.engine);
   const server = await listenForDesktop(endpoint, owner, {
     ...runtime,
     async shutdown() {
@@ -73,7 +74,6 @@ async function serve(options: Launch) {
     },
     finished: clean => process.exit(clean ? 0 : 1),
   });
-  const power = holdPower();
   // Never try to recover or unlink files on a replacement volume.
   const guard = setInterval(() => {
     try { owner.verify(); } catch { process.exit(1); }

@@ -5,7 +5,8 @@ import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readRoom, ROOM_FILE, roomCipher, writeRoom } from "./relay-room-store";
-import { issuerPost, provisionRoom, Refused, roomKnown, signedRequest, type Room } from "./relay-room";
+import { issuerPost } from "./issuer-post";
+import { provisionRoom, Refused, roomKnown, signedRequest, type Room } from "./relay-room";
 export { Refused };
 import { RemoteCapabilitySchema, type RemoteCapability } from "@zeros/protocol/remote-host";
 import { randomToken } from "@zeros/protocol/relay/credentials";
@@ -29,6 +30,8 @@ import {
 } from "./profile";
 import { protectedHostKeys } from "./protected-host";
 import { enrolledAccount, recordEnrolledAccount } from "./desktop-attachment";
+import { enrolledRoom } from "./enrollment";
+import { MACHINE_REMOVED } from "./named-room";
 import { clockSkew, RelayRetry, type RelayAttempt } from "./relay-retry";
 import { parseAllowedSource } from "./repository-source";
 import { SERVICE_EXIT } from "./service-exit";
@@ -304,6 +307,12 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
             "to reserve one; --stored-unlock never asks for a phrase.", SERVICE_EXIT.needsAttention);
         }
         const prior = saved;
+        const { store, invitationKey } = protectedHostKeys(opened.profile.hostDb, unlock, "resume");
+        invitationKey.fill(0);
+        const enrolled = enrolledRoom(opened.profile.hostDb, store, prior && !prior.expired ? prior : null, stop.signal);
+        const named = await enrolled?.name();
+        if (named === "removed") throw new Refused(MACHINE_REMOVED, SERVICE_EXIT.ended);
+        const machine = named === "kept" ? { machine: enrolled!.machine } : {};
         const save = (value: Room) => writeRoom(options.root, roomKey!, profileId, value);
         let provisioned: Room | undefined;
         const code = await runCliAccount(["whoami", "--preview", options.lease], { ...deps.account, out: line => err(line) }, async account => {
@@ -312,7 +321,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
             if (owner && owner !== account.accountId)
               throw new Refused("Sign in with the account that reserved this host's Relay room.", SERVICE_EXIT.needsAttention);
           }
-          provisioned = await provisionRoom((action, input) => account.relay(action, input), options.target, prior, record => {
+          provisioned = await provisionRoom((action, input) => account.relay(action, action === "remove" ? input : { ...input as object, ...machine }), options.target, prior, record => {
             save(record);
             recordEnrolledAccount(options.root, account.accountId);
           }, stop.signal);
@@ -336,7 +345,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     const admin = childAdmin(child);
     const link = new RelayChildLink(child);
     const started = await admin.send("start", { mode: "resume", root: options.root, unlock, token, environment,
-      roomId: saved.roomId, roomKey: signer.publicKey, terminal: options.terminal,
+      roomId: saved.roomId, slot: saved.slot, roomKey: signer.publicKey, terminal: options.terminal,
       ...(options.ownWorkspaces && { ownWorkspaces: true }) });
     unlock.fill(0);
     unlock = undefined;
@@ -384,6 +393,13 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
             if (!record.registered) {
               err("Relay has not confirmed this reservation. Retry with --preview <slot>/<lease>.");
               unconfirmed = true;
+              stop.abort();
+              break;
+            }
+            // Whoever removed this computer also freed its room. The child ends by itself then.
+            const said = await admin.send("removed").catch(() => null);
+            if (!said) await Promise.race([admin.exited, sleep(6000)]);
+            if (said?.removed || child!.exitCode === SERVICE_EXIT.ended) {
               stop.abort();
               break;
             }
@@ -502,6 +518,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
     link.close();
     if (unconfirmed) return SERVICE_EXIT.retryLater;
     if (gone) return RELAY_ROOM_GONE_EXIT;
+    if (child.exitCode === SERVICE_EXIT.ended) throw new Refused(MACHINE_REMOVED, SERVICE_EXIT.ended);
     return child.exitCode === 0 ? 0 : 1;
   } catch (error) {
     if (child && child.exitCode === null) child.kill();

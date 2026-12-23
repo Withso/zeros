@@ -8,13 +8,15 @@ import type { MachineRequest } from "./device-registration";
 const reply = z.strictObject({
   type: z.literal("engine.macAccess"), id: z.uuid(), ok: z.boolean(),
   projects: z.array(z.strictObject({ id: z.uuid(), name: z.string().max(1024) })).max(1000).optional(),
-  refused: z.enum(MAC_STAYS_OFF).optional(),
+  refused: z.enum(MAC_STAYS_OFF).optional(), hostId: z.uuid().nullable().optional(),
 });
+const removed = z.strictObject({ type: z.literal("engine.macRemoved"), account: z.uuid() });
 const outcome = z.strictObject({
   type: z.literal("engine.macOutcome"), id: z.uuid(), refused: z.enum(Object.keys(MAC_REFUSALS) as MacRefusal[]).nullable(),
 });
 const id = z.uuid(), account = z.uuid();
-const room = z.strictObject({ roomId: encoded(16), roomKey: encoded(32) });
+const room = z.strictObject({ roomId: encoded(16), roomKey: encoded(32),
+  machine: z.strictObject({ hostId: z.uuid(), profileId: z.uuid() }).optional() });
 const request = z.discriminatedUnion("path", [
   z.strictObject({ id, account, path: z.literal("/v1/remote-hosts/machines"), body: RemoteMachineEnrollSchema.extend({ organizationId: z.null() }) }),
   z.strictObject({ id, account, path: z.literal("/v1/remote-hosts/relay/reserve"), body: room }),
@@ -40,6 +42,9 @@ export class MacControl {
     settled(): Promise<void>;
     send(message: Record<string, unknown>): boolean;
     outcome(refused: MacRefusal | null): void;
+    identified(hostId: string | null): void;
+    /** The account's owner removed this Mac: it is off here, and stays off. */
+    removed(): void;
   }) {}
 
   private async allowed() {
@@ -47,15 +52,16 @@ export class MacControl {
     return this.deps.current();
   }
 
-  async apply(selection: MacSelection | null) {
+  /** `pressed`: only then may this Mac be added to the account. */
+  async apply(selection: MacSelection | null, pressed = false) {
     const turn = ++this.turn;
     if (selection !== null && !this.deps.current() && (!await this.allowed() || turn !== this.turn)) throw new Error("Remote access unavailable");
-    return this.tell(selection);
+    return this.tell(selection, pressed);
   }
 
-  private tell(selection: MacSelection | null) {
+  private tell(selection: MacSelection | null, pressed: boolean) {
     const { account, origin, base } = this.deps;
-    const config = selection === null ? null : { account, origin, base, selection };
+    const config = selection === null ? null : { account, origin, base, selection, ...(pressed && { pressed: true }) };
     this.active = !!config;
     // The engine gives the room back after it stopped, and acknowledged that.
     this.releasable = config ? 0 : Date.now() + RELEASE_MS;
@@ -71,14 +77,20 @@ export class MacControl {
       };
       const timeout = setTimeout(() => finish(), 25_000);
       this.pending.set(id, finish);
-      if (!this.deps.send({ type: "host.macAccess", id, config })) finish();
+      if (!this.deps.send({ type: "host.macAccess", id, account, config })) finish();
     });
   }
 
   async accept(message: unknown) {
     const result = reply.safeParse(message);
     if (result.success) {
+      if (result.data.hostId !== undefined) this.deps.identified(result.data.hostId);
       this.pending.get(result.data.id)?.(result.data.ok ? result.data.projects : undefined, result.data.refused);
+      return;
+    }
+    const gone = removed.safeParse(message);
+    if (gone.success) {
+      if (gone.data.account === this.deps.account && await this.allowed()) this.deps.removed();
       return;
     }
     const first = outcome.safeParse(message);
