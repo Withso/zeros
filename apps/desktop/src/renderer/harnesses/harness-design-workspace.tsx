@@ -1333,6 +1333,12 @@ async function main() {
   }
   if (layoutGestureHarness)
     (window as Window & { __zerosHarnessHomeSource?: () => string }).__zerosHarnessHomeSource = () => currentHomeSource;
+  if (selectionReferencesHarness)
+    // The app reads its canvas again whenever it needs to, so frames a test puts there have to be this engine's too.
+    (window as Window & { __zerosHarnessUseFrames?: (frames: typeof currentWorkspaceSnapshot.frames) => void }).__zerosHarnessUseFrames = (frames) => {
+      currentWorkspaceSnapshot = { ...currentWorkspaceSnapshot, frames, pages: undefined };
+      designWorkspaceSnapshotCache.setData(workspaceId, currentWorkspaceSnapshot);
+    };
   let nestedFrameCounter = 0;
   let styleGenerationCounter = 0;
   let textTransactionCounter = 0;

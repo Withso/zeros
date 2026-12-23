@@ -77,7 +77,7 @@ export function preflightZerosDb(): void {
   finally { handle.close(); }
 }
 
-export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}): Database.Database {
+export function openZerosDb(options: { requireMigrationBackup?: boolean; copiesBeforeUpdate?: readonly string[] } = {}): Database.Database {
   if (runtimeHandoffSealed) throw new Error("SQLite is sealed for runtime handoff");
   if (unclosed) throw new Error("An earlier database handle could not be closed; no new handle is opened until it is.");
   if (db) return db;
@@ -95,7 +95,7 @@ export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}):
     handle.pragma("foreign_keys = ON");
     handle.pragma("busy_timeout = 5000");
     if (options.requireMigrationBackup) {
-      const backup = prepareMigrationBackup(handle, file, latestSchemaVersion());
+      const backup = prepareMigrationBackup(handle, file, latestSchemaVersion(), undefined, options.copiesBeforeUpdate);
       if (backup.outcome === "failed")
         throw new MigrationBackupRequiredError(`The database was not migrated because its backup failed: ${backup.error.message}`);
       if (backup.outcome === "unrecognized")

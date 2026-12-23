@@ -9,7 +9,8 @@ import { z } from "zod";
 import { callHostAdmin, HostNotRunningError } from "./admin-channel";
 import { readHostIdentity } from "./host-db";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
-import { HostProfileBusyError } from "./profile-lock";
+import { acquireHostProfileLock, HostProfileBusyError, type HostProfileOwnership } from "./profile-lock";
+import { HostUpdatingError } from "./update-gate";
 import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
 import {
@@ -21,6 +22,7 @@ import {
   type SupervisorOwner, type SupervisorRunDeps,
 } from "./service-runner";
 import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
+import { canonicalHostPath, hostProfileLayout } from "./profile";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { checkedProfileRoot } from "./unlock-cli";
 import { removeHostUnlock, storedHostUnlock, type HostUnlockStoreDeps } from "./unlock-store";
@@ -158,7 +160,7 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
       }
       let profile: OpenHostProfile;
       try { profile = openHeld(root); } catch (error) {
-        err(error instanceof HostProfileBusyError ? "This host is running. Stop it first, then rerun this command." : "Host service unavailable. Check the profile.");
+        err(error instanceof HostUpdatingError ? error.message : error instanceof HostProfileBusyError ? "This host is running. Stop it first, then rerun this command." : "Host service unavailable. Check the profile.");
         return 1;
       }
       let config: Config;
@@ -258,18 +260,20 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
     // disable: remove the definition, stop gracefully, then the key and settings.
     uninstallService(label, deps.install);
     await stopSupervisor(root, deps);
-    let profile: OpenHostProfile | undefined;
-    for (let attempt = 0; !profile; attempt++) {
-      try { profile = openHeld(root); } catch (error) {
+    // Only the lock: its owner can disable it during an update too, when no command opens the databases.
+    const layout = hostProfileLayout(canonicalHostPath(root));
+    let held: HostProfileOwnership | undefined;
+    for (let attempt = 0; !held; attempt++) {
+      try { held = acquireHostProfileLock(layout); } catch (error) {
         if (!(error instanceof HostProfileBusyError) || attempt >= 60) throw error;
         await new Promise(resolve => setTimeout(resolve, 500));
       }
     }
     try {
-      removeHostUnlock(profile, deps.store);
+      removeHostUnlock({ layout }, deps.store);
       removePrivateFile(root, SERVICE_CONFIG_FILE);
       clearServiceMarker(root);
-    } finally { profile.release(); }
+    } finally { held.release(); }
     out("Host service disabled. The stored unlock key was removed; starting this host needs the phrase again.");
     return 0;
   } catch (error) {

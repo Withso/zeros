@@ -37,6 +37,9 @@ import { parseAllowedSource } from "./repository-source";
 import { SERVICE_EXIT } from "./service-exit";
 import { askFullTerminal } from "./full-terminal";
 import { openHostProfile } from "./start";
+import { fileProblem } from "./file-problem";
+import { HostUpdatingError } from "./update-gate";
+import { waitForUpdate } from "./update-wait";
 import { storedStartExit, storedUnlockFor, unlockExitCode } from "./unlock-cli";
 import type { HostUnlockStoreDeps } from "./unlock-store";
 
@@ -178,6 +181,7 @@ export async function unlocked(options: Pick<Options, "root" | "storedUnlock">, 
   try { return await unlockProfile(options.root, source); } catch (error) {
     if (error instanceof Refused) throw error;
     // Another run holding the profile lets go of it again; a service retries later.
+    if (error instanceof HostUpdatingError) throw new Refused(error.message, SERVICE_EXIT.retryLater);
     if (error instanceof HostProfileBusyError) throw new Refused("This host is already running. Stop it first.", SERVICE_EXIT.retryLater);
     // Unattended, a missing folder may be a disk not mounted yet, and a profile it refuses needs the owner.
     throw new Refused(error instanceof HostProfileRealPathError ? error.message
@@ -204,7 +208,11 @@ export function failed(error: unknown, err: (line: string) => void, otherwise: s
     err("The Zeros login could not be renewed yet. Retry later.");
     return SERVICE_EXIT.retryLater;
   }
-  err(otherwise);
+  if (error instanceof HostUpdatingError) {
+    err(error.message);
+    return SERVICE_EXIT.retryLater;
+  }
+  err(fileProblem(error) ?? otherwise);
   return SERVICE_EXIT.failed;
 }
 
@@ -288,6 +296,7 @@ export async function runRelayHost(args: readonly string[], deps: RelayHostDeps 
   let roomKey: Buffer | undefined;
   let child: ChildProcess | undefined;
   try {
+    if (!await waitForUpdate(options.root, { say: err, signal: stop.signal })) return SERVICE_EXIT.stopped;
     const opened = await unlocked(options, deps);
     unlock = opened.unlock;
     const { profileId } = opened;

@@ -26,6 +26,9 @@ import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
 import { manageUnlockKey, offerToStoreUnlock, storedStartExit, storedUnlockFor, unlockExitCode, visibleLine } from "./unlock-cli";
 import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
+import { fileProblem } from "./file-problem";
+import { HostUpdatingError } from "./update-gate";
+import { waitForUpdate } from "./update-wait";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
 
@@ -151,7 +154,7 @@ async function manageWorkspaces(args: readonly string[], deps: Options): Promise
     if (!lstatSync(hostStateDbFile(layout)).isFile() || !lstatSync(hostLedgerMarkerFile(layout)).isFile()) throw new Error();
     answer = await askRunningHost(command) ?? await answerOffline(command);
   } catch (error) {
-    err(error instanceof HostProfileRealPathError ? error.message : error instanceof HostProfileBusyError
+    err(error instanceof HostProfileRealPathError || error instanceof HostUpdatingError ? error.message : error instanceof HostProfileBusyError
       ? "Another host process holds this profile without an admin channel, such as an older Relay host. Stop it, then rerun this command."
       : error instanceof HostAdminChannelError
         ? "The running host did not accept this command. Update it, or stop it and rerun this command."
@@ -229,6 +232,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       err("Direct SSH hosting requires macOS or Linux.");
       return stored ? SERVICE_EXIT.usage : 1;
     }
+    if (!await waitForUpdate(root, { say: err })) return SERVICE_EXIT.stopped;
     // Before the unlock: a host that can't run agents says so, and asks for nothing.
     const sessions = hostSessions();
     const identity = lstatSync(root, { bigint: true });
@@ -292,9 +296,13 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       },
     });
   } catch (error) {
+    if (error instanceof HostUpdatingError) {
+      err(error.message);
+      return stored ? SERVICE_EXIT.retryLater : 1;
+    }
     err(error instanceof HostProfileRealPathError || error instanceof HostPackageIncompleteError ||
       (stored && error instanceof HostProfileBusyError) ? error.message
-      : "Host unavailable. Check the private profile, platform and unlock phrase.");
+      : fileProblem(error) ?? "Host unavailable. Check the private profile, platform and unlock phrase.");
     // Unattended, only a failure that can clear on its own is worth restarting.
     return stored ? storedStartExit(root, error) : 1;
   } finally {

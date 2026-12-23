@@ -170,14 +170,13 @@ export async function runDesignSelectionLimitSmoke({ page, check }) {
     const cache = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     const { DESIGN_RUNTIME_SOURCE } = await import("/packages/protocol/src/design-runtime.ts");
-    const snapshot = cache.designWorkspaceSnapshotCache.peekSnapshot("ws_design_harness").data;
     const frames = Array.from({ length: 40 }, (_, index) => ({ file: `probe-${String(index).padStart(2, "0")}.html`, title: `Probe ${index}`, width: 130, height: 100, x: index % 8 * 150, y: Math.floor(index / 8) * 120, z: index, nodeCount: 1, modifiedAt: 1, sourceVersion: "c".repeat(24) }));
     for (const frame of frames) {
       const source = `<html><body style="margin:0"><main data-oid="node-${frame.z}" style="height:100px;background:white">Frame ${frame.z}</main></body></html>`;
       const srcDoc = source.replace("</body>", `<script>window.__zerosDesignSourceVersion=${JSON.stringify(frame.sourceVersion)};${DESIGN_RUNTIME_SOURCE}</script></body>`);
       cache.designFrameDocumentCache.setData(cache.designFrameDocumentKey("ws_design_harness", frame.file, frame.sourceVersion), { ...frame, source, srcDoc, tree: [] });
     }
-    cache.designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot, frames, pages: undefined });
+    window.__zerosHarnessUseFrames(frames);
     const store = useDesignWorkspaceUiStore.getState();
     store.setSelectedTargets("ws_design_harness", []);
     store.setPanels("ws_design_harness", { propertiesOpen: false, layersDrawerOpen: false });
