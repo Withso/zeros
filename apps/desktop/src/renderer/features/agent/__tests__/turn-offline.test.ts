@@ -11,6 +11,8 @@ vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 
+Element.prototype.animate ??= () => ({ cancel() {}, finish() {}, addEventListener() {}, finished: Promise.resolve() }) as unknown as Animation;
+
 const started = Date.now() - 90_000;
 const call = (id: string, toolKind: string, title: string, rawInput: unknown, status = "in_progress") => ({
   id, kind: "tool", toolCallId: id, toolKind, title, status, rawInput, createdAt: started, updatedAt: started + 48_000,
@@ -27,14 +29,14 @@ function turn(...events: unknown[]) {
     act(() => root.render(createElement(TurnEventList, {
       events: events as AgentMessage[], isActive: true, isStreaming: true,
       ctx: {
-        isStreaming: true, lastMessageId: null, activeTurnStartedAt: started, editBaselines: new Map(), respondToQuestion() {}, pendingPermission: null,
+        isStreaming: true, lastMessageId: (events.at(-1) as AgentMessage).id, activeTurnStartedAt: started, editBaselines: new Map(), respondToQuestion() {}, pendingPermission: null,
         pendingQuestionToolCallIds: new Set(), respondToPermission() {}, retrySafetyReview: async () => {}, recordPolicy() {}, chatId: "chat",
         setMode: null, subagentChildren: new Map(), editAndResubmit() {}, offline,
       } as unknown as RendererContext,
     })));
     return {
       text: parent.textContent ?? "",
-      working: [...parent.querySelectorAll("[aria-label]")].map(at => at.getAttribute("aria-label")!).filter(label => /^(Agent working|Working|Compacting$)/.test(label)),
+      working: [...parent.querySelectorAll("[aria-label]:not(button)")].map(at => at.getAttribute("aria-label")!).filter(label => /^(Agent working|Working|Compacting$|Creating plan$|Reconnecting agent$)/.test(label)),
     };
   };
 }
@@ -45,6 +47,7 @@ it.each([
   ["another agent", [said, helper], ["I split the work.", "Review the diff"]],
   ["several agents", [said, helper, { ...helper, id: "second", toolCallId: "second" }], ["I split the work.", "Worked for 48s"]],
   ["a shorter context", [call("shorter", "compaction", "Compacting", {})], ["Compacting.."]],
+  ["a plan being written", [said, call("plan", "other", "Creating plan", { plan: "Do it" })], ["I split the work.", "Creating plan"]],
 ])("says that nothing works while the computer is offline: %s", (_name, events, kept) => {
   const show = turn(...events);
   const before = show(false);
@@ -54,4 +57,17 @@ it.each([
   expect(offline.text).not.toContain("Working for");
   for (const text of kept) expect(offline.text).toContain(text);
   expect(show(false).working).toEqual(before.working);
+});
+
+it("turns no icon for a retry of the agent while its computer is offline", () => {
+  vi.useFakeTimers({ now: Date.now() });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const show = turn(said, { id: "retry", kind: "error_notice", code: "api_retry", severity: "warning", recoverable: true, message: "Temporary connection problem", createdAt: started });
+  show(false);
+  act(() => { vi.advanceTimersByTime(4_000); });
+  expect(show(false).working).toContain("Reconnecting agent");
+  const offline = show(true);
+  expect(offline.working).toEqual([]);
+  expect(offline.text).toContain("I split the work.");
+  expect(show(false).working).toContain("Reconnecting agent");
 });

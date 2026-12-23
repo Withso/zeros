@@ -145,7 +145,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
     // row from event-meta, so a settled transcript never shimmers.
     if (
       isTransientConnectionNotice(message) &&
-      ctx.isStreaming &&
+      ctx.isStreaming && !ctx.offline &&
       ctx.lastMessageId === message.id
     ) {
       return <ReconnectingNoticeRow message={message} settled={<EventRowRenderer message={message} ctx={{ ...ctx, isStreaming: false }} />} />;
