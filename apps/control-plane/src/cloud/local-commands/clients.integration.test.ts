@@ -178,7 +178,7 @@ database("real desktop and worker local-command clients against the router and P
     expect(sent.status).toBe(201);
     const stream = await channel(), { done } = command();
     const notice = await stream.event("request", data => data.state === "pending");
-    expect(notice).toMatchObject({ workspace: { id: f.workspaceId }, chat: { id: "chat" }, input: { command: "printf fixture" }, mac: "Studio", isDefaultTarget: true });
+    expect(notice).toMatchObject({ workspace: { id: f.workspaceId, name: "w-1", title: null }, chat: { id: "chat" }, input: { command: "printf fixture" }, mac: "Studio", isDefaultTarget: true });
     expect(await control.received(mac, notice.requestId)).toMatchObject({ state: "pending" });
     expect(await control.claim(mac, notice.requestId, "approve")).toMatchObject({ state: "claimed" });
     const result = { outcome: "completed", code: 0, stdout: "fixture output", stderr: "", cwd: "/fixture" };

@@ -29,7 +29,7 @@ type PairingRow = { id: string; user_id: string; workspace_id: string; chat_id: 
   machine_ref: string | null; device_confirmed_at: Date | null; app_confirmed_at: Date | null; app_signature: string | null; failed_redeems: number;
   approver_key: string; approver_device_id: string; workspace_name: string;
   approver_commitment: string | null; machine_nonce: string | null; approver_nonce: string | null };
-const SELECT_PAIRING = `SELECT p.*,p.expires_at>clock_timestamp() AS live,k.public_key AS approver_key,k.device_id AS approver_device_id,w.name AS workspace_name
+const SELECT_PAIRING = `SELECT p.*,p.expires_at>clock_timestamp() AS live,k.public_key AS approver_key,k.device_id AS approver_device_id,coalesce('w-'||w.number||coalesce(' · '||nullif(btrim(w.title),''),''),w.name) AS workspace_name
   FROM cloud_v2_device_pairings p JOIN cloud_v2_approver_keys k ON k.user_id=p.user_id AND k.key_id=p.approver_key_id
   JOIN cloud_v2_workspaces w ON w.id=p.workspace_id`;
 const open = (row: PairingRow) => row.state === "pending" || row.state === "redeemed";

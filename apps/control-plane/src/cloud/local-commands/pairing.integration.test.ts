@@ -108,7 +108,7 @@ database("pairing a device from a Cloud chat", () => {
     const redeemed = await redeem(body);
     expect(redeemed.status).toBe(200);
     const reply = await redeemed.json();
-    expect(reply).toMatchObject({ pairingId: pairing.pairingId, state: "redeemed", workspace: { id: f.workspaceId, name: "Fixture" }, chatId: "chat",
+    expect(reply).toMatchObject({ pairingId: pairing.pairingId, state: "redeemed", workspace: { id: f.workspaceId, name: "w-1" }, chatId: "chat",
       approverKey: approver.publicKey, deviceConfirmed: false, appSignature: null, machineId: null });
     // The same request replays; any other redeem finds it used, and another person still finds nothing.
     expect(await (await redeem(body)).json()).toEqual(reply);
@@ -117,6 +117,13 @@ database("pairing a device from a Cloud chat", () => {
     expect((await f.call("/v1/cloud-v2/device-pairings/redeem", "POST", redeemBody(pairing.code, f.other), { "x-test-actor": f.other.id, "x-real-ip": "198.51.100.252" })).status).toBe(404);
     // Only the login that redeemed it reads it as the device.
     expect(await deviceView(pairing.pairingId, f.owner)).toEqual(code("not_found"));
+  });
+
+  it("names the workspace as the app does: its number, and its title once it has one", async () => {
+    const pairing = await issued(); await redeem(redeemBody(pairing.code));
+    expect((await deviceView(pairing.pairingId)).workspace.name).toBe("w-1");
+    await pool.query("UPDATE cloud_v2_workspaces SET title='Fix export' WHERE id=$1", [f.workspaceId]);
+    expect((await deviceView(pairing.pairingId)).workspace.name).toBe("w-1 · Fix export");
   });
 
   it("stops a code 10 minutes after it was issued", async () => {

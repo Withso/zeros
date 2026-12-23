@@ -76,7 +76,7 @@ export type LocalRequestRow = {
 // bound N-1 writers, but this current snapshot is the execution authority.
 const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_allowed AS enabled,mm.public_key AS machine_key,mm.provider_session_id AS machine_session_id,
   mm.platform AS machine_platform,mm.shell AS machine_shell,
-  w.name AS workspace_name,w.title AS workspace_title,coalesce(h.row->>'title','') AS chat_title,p.sender_device_id AS default_device_id,
+  coalesce('w-'||w.number,w.name) AS workspace_name,w.title AS workspace_title,coalesce(h.row->>'title','') AS chat_title,p.sender_device_id AS default_device_id,
   coalesce(${DEVICE_REACHABLE},false) AS reachable,
   d.instance_id IS DISTINCT FROM r.target_instance_id AS instance_changed,
   coalesce(d.reason_instance_id=d.instance_id,false) AS reason_supported,
