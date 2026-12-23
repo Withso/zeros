@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  RemoteGithubIntentSchema, RemoteGithubProjectSchema, RemoteGithubReplySchema, RemoteGithubRequestSchema, remoteGithubIntent, remoteGithubSigned,
+  RemoteGithubIntentSchema, RemoteGithubProjectSchema, RemoteGithubReplySchema, RemoteGithubRequestSchema, RemotePullRequestSchema, remotePullRequestText, remoteGithubIntent, remoteGithubSigned,
   type RemoteGithubIntent,
 } from '../remote-github';
 
@@ -37,7 +37,7 @@ describe('asking for GitHub access', () => {
   });
 
   it('names no branch, commit, workspace or path', () => {
-    expect(Object.keys(RemoteGithubIntentSchema.shape).sort()).toEqual(['at', 'format', 'hostId', 'operationId', 'profileId', 'project', 'use']);
+    expect(Object.keys(RemoteGithubIntentSchema.shape).sort()).toEqual(['at', 'format', 'hostId', 'operationId', 'profileId', 'project', 'pullRequest', 'use']);
     expect(RemoteGithubRequestSchema.safeParse({ format: 1, hostId: uuid(1), profileId: uuid(2), intent: signed() }).success).toBe(true);
     expect(RemoteGithubRequestSchema.safeParse({ format: 1, hostId: uuid(1), profileId: uuid(2), intent: signed(), workspaceId: uuid(4) }).success).toBe(false);
   });
@@ -55,5 +55,22 @@ describe('asking for GitHub access', () => {
     expect(RemoteGithubReplySchema.safeParse({ state: 'token', token: token + '\r\nX: 1', expiresInMs: 1 }).success).toBe(false);
     expect(RemoteGithubReplySchema.safeParse({ state: 'refused', reason: 'repository-refused', token }).success).toBe(false);
     expect(RemoteGithubReplySchema.safeParse({ state: 'refused', reason: 'github-unavailable' }).success).toBe(false);
+  });
+
+  it('signs a digest for a pull request, and only for one', () => {
+    const pullRequest = 'p'.repeat(43);
+    const own = { ...intent, use: 'pull-request' as const, pullRequest };
+    expect(remoteGithubIntent(signed(own), { ...asked, use: 'pull-request', pullRequest })).toEqual(own);
+    expect(remoteGithubIntent(signed(own), { ...asked, use: 'pull-request', pullRequest: 'q'.repeat(43) })).toBeNull();
+    for (const bad of [{ ...intent, pullRequest }, { ...intent, use: 'pull-request' }]) expect(RemoteGithubIntentSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it('takes a pull request from the workspace’s own branch, with one line as its title', () => {
+    const pull = { head: `zeros/${uuid(4)}`, base: 'release/1.2', title: 'Fix the login', body: '', draft: true };
+    expect(RemotePullRequestSchema.safeParse(pull).success).toBe(true);
+    for (const change of [{ head: 'main' }, { base: '../main' }, { base: '-x' }, { base: 'a b' }, { title: '' }, { title: 'a\nb' }, { title: ' a' }, { body: 'b'.repeat(8_001) }, { labels: [] }])
+      expect(RemotePullRequestSchema.safeParse({ ...pull, ...change }).success).toBe(false);
+    // Whatever order its fields came in.
+    expect(remotePullRequestText(Object.fromEntries(Object.entries(pull).reverse()) as never)).toBe(remotePullRequestText(pull));
   });
 });

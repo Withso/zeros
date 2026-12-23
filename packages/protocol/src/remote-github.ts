@@ -2,10 +2,11 @@ import { z } from 'zod';
 import { RemoteDeviceKeySchema } from './remote-pairing';
 
 /**
- * GitHub access for one push or fetch on an enrolled host. The device signs
- * what its person asked for, the host adds its own signature, and the control
- * plane answers with a token for that one repository. A host can therefore
- * never reach GitHub as someone who did not ask.
+ * GitHub access for one push, fetch or pull request on an enrolled host. The
+ * device signs what its person asked for and the host adds its own signature.
+ * For a push or fetch the control plane answers with a token for that one
+ * repository; it opens a pull request itself, so the host never gets that
+ * right. A host can therefore never reach GitHub as someone who did not ask.
  */
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
@@ -24,6 +25,19 @@ export const REMOTE_GITHUB_TOKEN_MS = 10 * 60_000;
 export const RemoteGithubProjectSchema = z.string().max(140)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/).refine(value => !/\.(?:git)?$/i.test(value));
 
+/** The branch a host publishes a workspace on. */
+export const RemotePublishedBranchSchema = z.string().regex(/^zeros\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+/** What a pull request says on GitHub, in that person's name. */
+export const RemotePullRequestSchema = z.strictObject({
+  head: RemotePublishedBranchSchema,
+  base: z.string().min(1).max(255).regex(/^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\.lock$|[/.]$))[^\s~^:?*[\\\p{Cc}]+$/u),
+  title: z.string().max(256).refine(value => value.trim() === value && value.length > 0 && !/\p{Cc}/u.test(value), 'Use one line of text'),
+  body: z.string().max(8_000).refine(value => !value.includes('\0')), draft: z.boolean(),
+});
+export type RemotePullRequest = z.infer<typeof RemotePullRequestSchema>;
+/** The text whose SHA-256 the device signs, so that a host can't change a word after the press. */
+export const remotePullRequestText = ({ base, body, draft, head, title }: RemotePullRequest) => JSON.stringify({ base, body, draft, head, title });
+
 /**
  * `project` is the one the host names in `workspace.access`, and only after
  * this device's person agreed to it for that repository on that host: a host
@@ -33,9 +47,11 @@ export const RemoteGithubIntentSchema = z.strictObject({
   format: z.literal(1), hostId: uuid, profileId: uuid,
   /** The operation it travels with. The control plane answers each one once. */
   operationId: uuid,
-  use: z.enum(['push', 'fetch']), project: RemoteGithubProjectSchema,
+  use: z.enum(['push', 'fetch', 'pull-request']), project: RemoteGithubProjectSchema,
   at: z.int().nonnegative(),
-});
+  /** For a pull request: the SHA-256 of `remotePullRequestText`. */
+  pullRequest: b64url(32).optional(),
+}).refine(intent => (intent.use === 'pull-request') === (intent.pullRequest !== undefined));
 export type RemoteGithubIntent = z.infer<typeof RemoteGithubIntentSchema>;
 
 /** The intent's exact text, and the pairing's device key over `<context>\0<text>`. */
@@ -47,6 +63,8 @@ export type RemoteSignedIntent = z.infer<typeof RemoteSignedIntentSchema>;
 /** Sent as `RemoteSignedText`, signed by the host's key, as a directory request is. */
 export const RemoteGithubRequestSchema = z.strictObject({
   format: z.literal(1), hostId: uuid, profileId: uuid, intent: RemoteSignedIntentSchema,
+  /** Beside an intent for one. The control plane compares it with the digest the device signed. */
+  pullRequest: RemotePullRequestSchema.optional(),
 });
 export type RemoteGithubRequest = z.infer<typeof RemoteGithubRequestSchema>;
 
@@ -63,7 +81,10 @@ export const RemoteGithubReplySchema = z.discriminatedUnion('state', [
     state: z.literal('token'), token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/),
     expiresInMs: z.int().positive().max(REMOTE_GITHUB_TOKEN_MS),
   }),
-  z.strictObject({ state: z.literal('refused'), reason: z.enum(['not-a-member', 'not-allowed', 'github-app-required', 'repository-refused', 'device-clock-wrong']) }),
+  /** `existing`: this branch already had an open one, which stays as it is. */
+  z.strictObject({ state: z.literal('pull-request'), number: z.int().positive(), url: z.url({ protocol: /^https$/ }).max(512), existing: z.boolean() }),
+  z.strictObject({ state: z.literal('refused'), reason: z.enum(['not-a-member', 'not-allowed', 'github-app-required', 'repository-refused', 'device-clock-wrong',
+    'pull-request-empty', 'pull-request-refused']) }),
 ]);
 export type RemoteGithubReply = z.infer<typeof RemoteGithubReplySchema>;
 
@@ -77,5 +98,5 @@ export function remoteGithubIntent(signed: RemoteSignedIntent, asked: Omit<Remot
   const parsed = RemoteGithubIntentSchema.safeParse(value);
   if (!parsed.success || signed.deviceKey !== asked.deviceKey) return null;
   const intent = parsed.data;
-  return (['hostId', 'profileId', 'operationId', 'use', 'project'] as const).every(name => intent[name] === asked[name]) ? intent : null;
+  return (['hostId', 'profileId', 'operationId', 'use', 'project', 'pullRequest'] as const).every(name => intent[name] === asked[name]) ? intent : null;
 }
