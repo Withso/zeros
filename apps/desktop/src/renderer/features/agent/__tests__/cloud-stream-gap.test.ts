@@ -168,7 +168,7 @@ function machine(window: () => AgentMessage[] | Promise<AgentMessage[]>) {
 // Both orders recorded with a real computer: the chat opens while it sleeps, the message goes out by itself, and the turn
 // already waits with its call when this app reaches the computer.
 it.each([
-  ["the call goes out before the app has reached the computer", "early"],
+  ["its own row, \"running\" and the call go out before the app has reached the computer", "early"],
   ["\"running\" comes while the history is on its way", "during"],
   ["\"running\" comes after the history", "after"],
 ] as const)("shows the first message's running call after opening a chat: %s", async (_, order) => {
@@ -186,7 +186,8 @@ it.each([
     return [...before, prompt, tool("ask", "in_progress", 2_000, "echo run")];
   });
   const opened = m.open();
-  if (order === "early") { m.say(running); m.say({ sessionUpdate: "tool_call", toolCallId: "ask", title: "Bash", kind: "execute", status: "in_progress" }); }
+  // The recorded order: message, "running" and call all go out before the client listens.
+  if (order === "early") { m.say({ sessionUpdate: "user_message_recorded", message: prompt }); m.say(running); m.say({ sessionUpdate: "tool_call", toolCallId: "ask", title: "Bash", kind: "execute", status: "in_progress" }); }
   await opened.reach();
   await m.h.settle();
   if (order !== "during") m.say(running);
