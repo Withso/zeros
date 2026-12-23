@@ -10,6 +10,7 @@ import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
 import { controlPlaneFetch } from "../features/update/control-plane-fetch";
 import { getOrganizationStoreGeneration } from "../features/team/team-store";
 import { accountCloudOrganizations } from "../features/team/cloud-owner";
+import { catalogMembershipKey } from "../state/cloud-catalog-events";
 import {
   CONTROL_PLANE_URL,
   ControlPlaneError,
@@ -207,7 +208,9 @@ export async function listCloudWorkspaceCatalogSnapshot(organizationId?: string)
   let complete = true;
   for (const id of organizations) {
     const page = await listCloudV2Workspaces(id);
-    if (generation !== getOrganizationStoreGeneration() || organizationId === undefined && me !== getTeamStoreState().me)
+    // Every read of the account is a new object, often several right after a sign-in. Only what it says can end this list.
+    if (generation !== getOrganizationStoreGeneration() ||
+        organizationId === undefined && catalogMembershipKey(me) !== catalogMembershipKey(getTeamStoreState().me))
       throw new Error("Cloud organization memberships changed while loading");
     // Keep omitted rows on incomplete reads, including creator-only replies after shared rows were confirmed.
     if (!page.complete || recordOrganizationSharing(id, page.teamSharing).keepShared) complete = false;
