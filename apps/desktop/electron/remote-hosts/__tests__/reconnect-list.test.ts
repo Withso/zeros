@@ -95,7 +95,7 @@ describe("several computers", () => {
           hostId, at: Date.now(), fail: (reading = { state: "unreachable" }) => resolve({ ok: false, reading: end(reading) }),
           succeed() {
             let drop!: (reading?: object) => void;
-            const session = { closed: false, enrolled: true, ended: new Promise(done => { drop = (reading = { state: "unreachable" }) => { session.closed = true; done(end(reading)); }; }), close() {},
+            const session = { closed: false, enrolled: true, ended: new Promise(done => { drop = (reading = { state: "unreachable" }) => { session.closed = true; done(end(reading)); }; }), close() {}, watch() {},
               read: async () => ({ ok: false, reason: "not-connected" }) };
             readings.delete(hostId);
             resolve({ ok: true, session });

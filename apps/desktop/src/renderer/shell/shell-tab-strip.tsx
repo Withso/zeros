@@ -47,6 +47,7 @@ import {
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
+import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
 import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { SidebarPlacementIcon, sidebarRowStatus, sidebarStatusDot } from "./sidebar-workspace-row-meta";
 import { useShellTabHotkeys } from "./shell-tab-hotkeys";
@@ -491,9 +492,9 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
     [chats, workspace],
   );
   const cloud = isCloudWorkspace(folder);
-  const liveTurn = useCloudLiveTurn(folder);
-  const activity = useAnyChatWorkingActivity(chatIds) ?? (liveTurn === "working" ? "running" : null);
-  const awaiting = useAnyChatAwaitingKind(chatIds) ?? (liveTurn === "waiting" ? "input" : null);
+  const liveTurn = useCloudLiveTurn(folder), remote = useRemoteActivity(folder);
+  const activity = useAnyChatWorkingActivity(chatIds) ?? (liveTurn === "working" || remote === "working" ? "running" : null);
+  const awaiting = useAnyChatAwaitingKind(chatIds) ?? (liveTurn === "waiting" ? "input" : remote === "working" ? null : remote);
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace?.id ?? "");
   const runFailed = useRunFailureShown(workspace ? folder : null);

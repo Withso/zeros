@@ -376,6 +376,8 @@ export class RemoteHostsService {
   private generation = 0;
   /** The session each host was explicitly connected with, under the current generation. */
   private readonly sessions = new Map<string, RemoteHostSession>();
+  /** The computers whose work the window shows now. */
+  private watched: ReadonlySet<string> = new Set();
   // Drafts remain available offline until a new connection must confirm their binding.
   private readonly draftStreams = new Map<string, string>();
   /** Account sessions being signed out: none of them is admitted again, whatever a window asks meanwhile. */
@@ -1123,6 +1125,7 @@ export class RemoteHostsService {
     this.local = null;
     this.localOnly = false;
     this.sessions.clear();
+    this.watched = new Set();
     this.draftStreams.clear();
     this.organizations.clear();
     this.shown.clear();
@@ -1268,6 +1271,14 @@ export class RemoteHostsService {
     const { generation } = this, reply = await this.reach(caller, hostId);
     if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
     return reply;
+  }
+
+  /** Also while the role is read again: the window says it once. */
+  watch(caller: RemoteHostsCaller, hostIds: readonly string[]): RemoteCallResult {
+    if (!this.owns(caller)) return refuse(this.owner ? "not-authorized" : "feature-off");
+    this.watched = new Set(hostIds);
+    for (const [hostId, session] of this.sessions) session.watch(this.watched.has(hostId));
+    return { ok: true };
   }
 
   /** Ends the connection and keeps the pairing and what is saved here. The app connects again only after a Connect. */
@@ -1434,6 +1445,7 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
+      session.watch(this.watched.has(hostId));
       this.kept.delete(hostId);
       this.setOverdue(hostId, false);
       if (!session.enrolled) {

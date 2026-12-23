@@ -14,7 +14,7 @@ import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
 import {
   remoteHostsAnswer, remoteHostsConnect, remoteHostsConsentAnswer, remoteHostsLocalDevices, remoteHostsDisconnect, remoteHostsFeature, remoteHostsForget, remoteHostsHistory, remoteHostsList, remoteHostsMacAccess, remoteHostsOpenWorkspace, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, remoteHostsSshIdentity, remoteHostsSshScan,
-  remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus,
+  remoteHostsResync, remoteHostsUncertain, remoteHostsUncertainDismiss, remoteHostsUncertainRetry, remoteHostsUncertainStatus, remoteHostsWatch,
 } from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
 import { providerSubscription } from "./provider-subscription";
@@ -272,6 +272,7 @@ export function registerAllCommands(): void {
   setCommand("remote_hosts_mac_access", remoteHostsMacAccess);
   setCommand("remote_hosts_connect", remoteHostsConnect);
   setCommand("remote_hosts_disconnect", remoteHostsDisconnect);
+  setCommand("remote_hosts_watch", remoteHostsWatch);
   setCommand("remote_hosts_operate", remoteHostsOperate);
   setCommand("remote_hosts_read", remoteHostsRead);
   setCommand("remote_hosts_open_workspace", remoteHostsOpenWorkspace);
