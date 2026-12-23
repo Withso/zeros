@@ -236,6 +236,10 @@ const ISSUED_LIMIT = 4096;
 /** Link sign-ins this host still answers for after they end, so their controller reads how. */
 const ENDED_LINK_LIMIT = 64;
 
+/** `over` settles once its login has exited and been checked. `cancelled`: its controller ended it, and may start the next. */
+type Running = { owner: string; over: Promise<void>; release(): void; terminalId?: string; linkId?: string; cancelled?: true };
+/** A login that was stopped ends sooner than this. */
+const STOPPED_WAIT_MS = 5_000;
 type LinkSignIn = { id: string; owner: string; expiresAt: number; state: RemoteAgentSignInState; stop(): void };
 
 /**
@@ -251,7 +255,7 @@ type LinkSignIn = { id: string; owner: string; expiresAt: number; state: RemoteA
 export class HostSignIns {
   private readonly terminals = new HostTerminals(() => { throw new Error("terminal-unavailable"); });
   /** The sign-in running for each provider, a terminal's or a link's: one at a time, whichever way. */
-  private readonly running = new Map<HostSignInProvider | HostLinkSignInProvider, { owner: string; terminalId?: string; linkId?: string }>();
+  private readonly running = new Map<HostSignInProvider | HostLinkSignInProvider, Running>();
   /** Each sign-in terminal this host issued, with when it ended. */
   private readonly issued = new Map<string, Promise<void>>();
   private stopped = false;
@@ -281,10 +285,11 @@ export class HostSignIns {
     Promise<{ terminalId: string } | "busy" | "unsupported" | null> {
     const owner = ownerOf(scope);
     const current = this.running.get(provider);
-    if (current) return current.owner === owner && current.terminalId && this.terminals.has(current.terminalId) ? { terminalId: current.terminalId } : "busy";
-    const entry: { owner: string; terminalId?: string; linkId?: string } = { owner };
-    this.running.set(provider, entry);
-    const release = () => { if (this.running.get(provider) === entry) this.running.delete(provider); };
+    if (current) {
+      if (current.owner === owner && current.terminalId && this.terminals.has(current.terminalId)) return { terminalId: current.terminalId };
+      return await this.stoppedOne(current, owner) ? this.open(scope, provider, size, authorized) : "busy";
+    }
+    const entry = this.enter(provider, owner), { release } = entry;
     let prepared: Awaited<ReturnType<typeof prepareHostSignIn>> = null;
     try {
       await this.inventory.list({ forLaunch: true });
@@ -339,12 +344,11 @@ export class HostSignIns {
     const current = this.running.get(provider);
     if (current) {
       const link = current.linkId ? this.links.get(current.linkId) : undefined;
-      return link && current.owner === owner && link.state.state !== "ended" ? { signInId: link.id, expiresAt: link.expiresAt } : "busy";
+      if (link && current.owner === owner && (link.state.state === "starting" || link.state.state === "waiting")) return { signInId: link.id, expiresAt: link.expiresAt };
+      return await this.stoppedOne(current, owner) ? this.openLink(scope, provider, authorized) : "busy";
     }
     if (this.stopped) return null;
-    const entry: { owner: string; linkId?: string } = { owner };
-    this.running.set(provider, entry);
-    const release = () => { if (this.running.get(provider) === entry) this.running.delete(provider); };
+    const entry = this.enter(provider, owner), { release } = entry;
     let folder: Awaited<ReturnType<typeof signInFolder>> = null;
     let ceremony: LinkCeremony | null = null;
     try {
@@ -402,6 +406,26 @@ export class HostSignIns {
     return { signInId: link.id, expiresAt };
   }
 
+  private enter(provider: HostSignInProvider | HostLinkSignInProvider, owner: string): Running {
+    let settle!: () => void;
+    const entry: Running = { owner, over: new Promise(resolve => { settle = resolve; }), release: () => {
+      if (this.running.get(provider) === entry) this.running.delete(provider);
+      settle();
+    } };
+    this.running.set(provider, entry);
+    return entry;
+  }
+
+  /** Whether `entry` was this owner's own and is now over. One that still runs is not waited for. */
+  private async stoppedOne(entry: Running, owner: string): Promise<boolean> {
+    const link = entry.linkId && this.links.get(entry.linkId)?.state.state;
+    if (entry.owner !== owner || (entry.terminalId ? this.terminals.has(entry.terminalId) : !link || link === "starting" || link === "waiting")) return false;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([entry.over.then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), STOPPED_WAIT_MS); })]);
+    } finally { clearTimeout(timer); }
+  }
+
   /** Keeps a link sign-in, dropping the oldest ended ones past the limit. */
   private remember(link: LinkSignIn): void {
     this.links.set(link.id, link);
@@ -419,8 +443,15 @@ export class HostSignIns {
   cancelLink(scope: HostTerminalScope, signInId: string): boolean {
     const link = this.links.get(signInId);
     if (!link || link.owner !== ownerOf(scope) || (link.state.state !== "starting" && link.state.state !== "waiting")) return false;
+    // Its code is dropped at once, so pressing Sign in again never shows it.
+    link.state = { state: "checking" };
+    this.cancelled(({ linkId }) => linkId === signInId);
     link.stop();
     return true;
+  }
+
+  private cancelled(which: (entry: Running) => boolean): void {
+    for (const entry of this.running.values()) if (which(entry)) entry.cancelled = true;
   }
 
   /** Windows runs no sign-in from another device yet. */
@@ -431,7 +462,7 @@ export class HostSignIns {
   /** The sign-in running for `provider`: by its id for the scope that started it, for any other only that it runs. */
   runningFor(scope: HostTerminalScope, provider: HostSignInProvider | HostLinkSignInProvider): { signInId: string } | { terminalId: string } | "another" | null {
     const entry = this.running.get(provider);
-    if (!entry) return null;
+    if (!entry || entry.cancelled) return null;
     if (entry.owner !== ownerOf(scope)) return "another";
     return entry.linkId ? { signInId: entry.linkId } : entry.terminalId ? { terminalId: entry.terminalId } : null;
   }
@@ -470,7 +501,9 @@ export class HostSignIns {
   }
 
   control(scope: HostTerminalScope, command: Exclude<TerminalChange, { operation: "PTY_CREATE" }>) {
-    return this.terminals.control(scope, command);
+    const answer = this.terminals.control(scope, command);
+    if (command.operation === "PTY_KILL") this.cancelled(({ terminalId }) => terminalId === command.params.terminalId);
+    return answer;
   }
 
   get activeForUpdate(): boolean {
