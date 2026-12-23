@@ -9,6 +9,8 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Textarea } from "../../shared/ui/primitives/textarea";
+import { nativeInvoke } from "../../platform/runtime";
+import { dropMachine } from "./machine-people-store";
 import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 
@@ -42,7 +44,7 @@ function failure(reason: string) {
     case "invalid-invitation": return damaged;
     case "expired": return expired;
     case "refused": case "cancelled": case "wrong-code": return "The other computer didn’t accept the code. Make a new invitation and try again.";
-    case "already-paired": return "This machine is already on this Mac.";
+    case "already-paired": return "This machine is already on this Mac. To add it again, forget it first.";
     case "pairing-busy": case "pairing-pending": return "This machine is already being added.";
     case "approval-unknown": return "The connection ended before this Mac heard back. Open Add machine to continue.";
     case "not-authorized": return "Use the window where you started adding this machine.";
@@ -223,6 +225,39 @@ export function ForgetMachine({ machine, onClose }: Close & { machine: RemoteMac
         <DialogFooter>
           <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button variant="destructive" disabled={!client || busy} onClick={() => void forget()}>Forget</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** For all the person's devices. `paired`: this Mac's own pairing with it, which ends too. */
+export function RemoveMachine({ machineId, name: given, paired, onClose }: Close & { machineId: string; name: string; paired?: RemoteMachine }) {
+  const { client } = useRemotePairing();
+  const [busy, setBusy] = useState(false);
+  const name = machineName(given);
+  const remove = async () => {
+    if (busy) return;
+    setBusy(true);
+    if (!await nativeInvoke<boolean>("remote_hosts_remove_machine", { machineId }).catch(() => false)) {
+      setBusy(false);
+      toast.error("Couldn’t remove this machine.");
+      return;
+    }
+    dropMachine(machineId);
+    if (paired) await client?.forget(paired.hostId, paired.pairing).catch(() => undefined);
+    onClose();
+  };
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove <bdi>{name}</bdi> from your account?</DialogTitle>
+          <DialogDescription>All your devices lose access and delete their saved chats. Workspaces stay on <bdi>{name}</bdi>. You can add it again later.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => void remove()}>Remove</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

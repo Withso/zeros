@@ -13,7 +13,7 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createRemoteProviderRoutes } from "./agent-credentials/remote-provider.js";
-import { relayIssuer } from "./remote-hosts/relay-issuer.js";
+import { relayIssuer, type RelayIssuer } from "./remote-hosts/relay-issuer.js";
 import { createRelayIssuerRoutes } from "./remote-hosts/relay-routes.js";
 import { githubRoute, type RemoteGithubAccess } from "./remote-hosts/github-access.js";
 import { createRemoteDirectoryRoute, createRemoteMachineRoutes } from "./remote-hosts/machine-routes.js";
@@ -473,6 +473,7 @@ export function createApp(
     app.use(path, feedbackBodyLimit);
   }
 
+  let relay: RelayIssuer | undefined;
   if (config.development && "kind" in config.development && config.development.kind === "preview") {
     const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
     if (keys) {
@@ -483,10 +484,10 @@ export function createApp(
     // A preview's one deployment secret. Its HKDF labels keep these keys apart
     // from the router's HMAC answers, which accept only a hex challenge.
     if (config.previewRouterProof)
-      app.route("/", createRelayIssuerRoutes({ pool, issuer: relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
+      app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
   }
 
-  if (dependencies.remoteMachines) app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines));
+  if (dependencies.remoteMachines) app.route("/", createRemoteMachineRoutes(dependencies.remoteMachines, relay));
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));

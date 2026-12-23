@@ -11,10 +11,11 @@ import { requestTiming } from "../request-timing.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryReplySchema, RemoteDirectorySchema, type RemoteDirectory } from "./directory-contract.js";
 import { directorySigner } from "./directory-signer.js";
-import { REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
-import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH } from "./machine-routes.js";
+import { REMOTE_MACHINE_CONTEXTS, REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineListSchema, type RemoteMachine, type RemoteMachineDetail } from "./machine-contract.js";
+import { createRemoteDirectoryRoute, createRemoteMachineRoutes, DIRECTORY_PATH, ROOM_PATH } from "./machine-routes.js";
 import { RemoteMachineSignals } from "./machine-signals.js";
 import { RemoteMachines } from "./machines.js";
+import { relayIssuer } from "./relay-issuer.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const pair = () => {
@@ -55,7 +56,8 @@ suite("computers people control from another device", () => {
     const app = new Hono();
     app.route("/", createRemoteDirectoryRoute(machines));
     app.use("*", async (c, next) => { c.set("user", { id: actor } as AuthedUser); await next(); });
-    app.route("/", createRemoteMachineRoutes(machines));
+    const issuer = relayIssuer(randomBytes(32), "staging", () => now);
+    app.route("/", createRemoteMachineRoutes(machines, issuer));
     const as = async (who: string, method: string, path = "", body?: unknown) => {
       actor = who;
       const reply = await app.request("/v1/remote-hosts/machines" + path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }) });
@@ -70,6 +72,17 @@ suite("computers people control from another device", () => {
     const question = (after: number | null, change: Record<string, unknown> = {}, by = host) => {
       const payload = JSON.stringify({ hostId: by.hostId, profileId: by.profileId, nonce: randomBytes(32).toString("base64url"), at: now, formats: { oldest: 1, newest: 1 }, keySequence: 1, after, ...change });
       return { payload, keyId: "k".repeat(16), signature: signed(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`, by.privateKey) };
+    };
+    const room = () => ({ roomId: randomBytes(16).toString("base64url"), slot: randomBytes(16).toString("base64url") });
+    const says = async (named: { roomId: string; slot: string } | null, change: Record<string, unknown> = {}, by = host, context: string = REMOTE_MACHINE_CONTEXTS.room) => {
+      const payload = JSON.stringify({ hostId: by.hostId, profileId: by.profileId, room: named, at: now, ...change });
+      const reply = await app.request(ROOM_PATH, { method: "POST", body: JSON.stringify({ payload, keyId: "k".repeat(16), signature: signed(`${context}\0${payload}`, by.privateKey) }) });
+      return reply.status === 204 ? 204 : [reply.status, (await reply.json() as { error: { code: string } }).error.code];
+    };
+    const remove = async (who: string, machineId: string, body: unknown = {}) => {
+      const reply = await as(who, "POST", `/${machineId}/release`, body);
+      const removal = reply.body?.removal as { body: string; proof: string } | null | undefined;
+      return { status: reply.status, code: reply.body?.error?.code, removal: removal && JSON.parse(removal.body) };
     };
     const send = (value: unknown, signal?: AbortSignal) => app.request(DIRECTORY_PATH, { method: "POST", body: JSON.stringify(value), signal });
     const ask = async (after: number | null = null, change: Record<string, unknown> = {}): Promise<RemoteDirectory | "unchanged"> => {
@@ -91,7 +104,7 @@ suite("computers people control from another device", () => {
     };
     const device = async (who: string, machineId: string, key = pair(), change: Record<string, unknown> = {}) => ({ key: key.key, reply: await as(who, "POST", `/${machineId}/devices`,
       { deviceKey: key.key, at: now, signature: signed(remoteMachineDeviceProof({ accountId: who, machineId, at: now }), key.privateKey), ...change }) });
-    return { app, machines, signer, org, web, api, owner, admin, priya, stranger, host, as, enrollment, question, send, ask, enrolled, device, person, advance: (ms: number) => { now += ms; }, now: () => now };
+    return { app, machines, signer, org, web, api, owner, admin, priya, stranger, host, as, enrollment, question, send, ask, room, says, remove, issuer, enrolled, device, person, advance: (ms: number) => { now += ms; }, now: () => now };
   }
   type World = Awaited<ReturnType<typeof setup>>;
   const directory = async (w: World, after: number | null = null) => {
@@ -478,6 +491,79 @@ suite("computers people control from another device", () => {
     w.advance(61 * 60_000);
     await w.ask(null);
     await vi.waitFor(async () => expect((await pool.query("SELECT id FROM remote_machines")).rows).toEqual([{ id: again }]));
+  });
+
+  it("keeps the room only a personal computer's own key names, until it is released", async () => {
+    const w = await setup(), room = w.room();
+    expect(await w.says(room)).toEqual([403, "machine_proof_invalid"]);
+    const machineId = await w.enrolled(w.priya, null);
+    for (const refused of [w.says(room, {}, { ...w.host, privateKey: pair().privateKey }), w.says(room, {}, w.host, REMOTE_DIRECTORY_CONTEXTS.request)])
+      expect(await refused).toEqual([403, "machine_proof_invalid"]);
+    expect(await w.says({ ...room, slot: "short" })).toEqual([400, "invalid_request"]);
+    // Only a computer that is gone may hear that its proof counts for nothing.
+    expect(await w.says(room, { at: w.now() - 11 * 60_000 })).toEqual([409, "machine_clock_wrong"]);
+    const kept = async () => (await pool.query("SELECT room_id, room_slot FROM remote_machines WHERE id = $1", [machineId])).rows[0];
+    expect(await kept()).toEqual({ room_id: null, room_slot: null });
+    for (const named of [room, room, null, room]) {
+      expect(await w.says(named)).toBe(204);
+      expect(await kept()).toEqual({ room_id: named?.roomId ?? null, room_slot: named?.slot ?? null });
+    }
+    expect((await w.as(w.priya, "GET")).body!.machines[0]).not.toHaveProperty("room_id");
+    expect((await w.remove(w.priya, machineId)).status).toBe(200);
+    for (const named of [null, w.room()]) expect(await w.says(named)).toEqual([410, "machine_released"]);
+    expect(await kept()).toEqual({ room_id: room.roomId, room_slot: room.slot });
+    const other = { ...pair(), hostId: randomUUID(), profileId: randomUUID() };
+    await w.as(w.admin, "POST", "", w.enrollment(w.admin, w.org, {}, other));
+    expect(await w.says(room, {}, other)).toEqual([409, "not_personal"]);
+  });
+
+  it("removes a person's own computer and answers its room's removal as often as it is asked", async () => {
+    const w = await setup(), room = w.room();
+    const machineId = await w.enrolled(w.priya, null);
+    await w.device(w.priya, machineId);
+    await w.says(room);
+    for (const who of [w.owner, w.stranger]) expect(await w.remove(who, machineId)).toMatchObject({ status: 404 });
+    expect(await w.remove(w.priya, machineId, { freed: true })).toMatchObject({ status: 409, code: "machine_not_released" });
+    const first = await w.remove(w.priya, machineId);
+    expect(first).toMatchObject({ status: 200, removal: { action: "remove", owner: w.issuer.owner(w.priya), ...room, at: w.now() } });
+    expect((await w.as(w.priya, "GET")).body!.machines).toEqual([]);
+    expect(await directory(w)).toMatchObject({ members: [{ accountId: w.priya, devices: [] }] });
+    expect((await pool.query("SELECT name FROM remote_machines")).rows).toEqual([{ name: null }]);
+    w.advance(20 * 24 * 60 * 60_000);
+    const again = await w.remove(w.priya, machineId);
+    expect(again).toMatchObject({ status: 200, removal: { ...room, at: w.now() } });
+    expect(again.removal.nonce).not.toBe(first.removal.nonce);
+    expect(await w.remove(w.priya, machineId, { freed: true })).toMatchObject({ status: 200, removal: null });
+    expect(await w.remove(w.priya, machineId)).toMatchObject({ status: 200, removal: null });
+    const organization = await w.enrolled(w.admin, w.org);
+    expect(await w.remove(w.admin, organization)).toMatchObject({ status: 404 });
+  });
+
+  it("never ends the room of a computer that came back, when its old record is removed again", async () => {
+    const w = await setup(), room = w.room();
+    const before = await w.enrolled(w.priya, null);
+    await w.says(room);
+    await w.remove(w.priya, before);
+    const after = await w.enrolled(w.priya, null);
+    expect(after).not.toBe(before);
+    expect(await w.says(room)).toBe(204);
+    expect(await w.remove(w.priya, before)).toMatchObject({ status: 200, removal: null });
+    expect(await w.remove(w.priya, after)).toMatchObject({ status: 200, removal: room });
+    // Another person's record is never touched, whatever its room is called.
+    const other = { ...pair(), hostId: randomUUID(), profileId: randomUUID() };
+    await w.as(w.admin, "POST", "", w.enrollment(w.admin, null, {}, other));
+    expect(await w.says(room, {}, other)).toBe(204);
+    expect(await w.remove(w.priya, after)).toMatchObject({ removal: room });
+  });
+
+  it("keeps what an older app and an older host do", async () => {
+    const w = await setup(), room = w.room();
+    const machineId = await w.enrolled(w.priya, null);
+    await w.says(room);
+    expect(await w.as(w.priya, "DELETE", `/${machineId}`)).toEqual({ status: 204, body: null });
+    expect((await w.as(w.priya, "DELETE", `/${machineId}`)).status).toBe(404);
+    // A newer app still frees the room an older one left.
+    expect(await w.remove(w.priya, machineId)).toMatchObject({ status: 200, removal: room });
   });
 
   it("refuses an edit that would make the list too large to read, and keeps the one it had", async () => {

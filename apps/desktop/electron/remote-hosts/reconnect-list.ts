@@ -49,6 +49,20 @@ export class ReconnectList {
   }
 }
 
+/** The pairings whose own key Zeros has named for their computer. One that it no longer names was removed there. */
+export class ListedPairings {
+  private readonly file: PairingFile;
+  constructor(root: string) { this.file = new PairingFile(root, "listed.json"); }
+
+  /** On a list that can't be read, none was. */
+  has(alias: string): boolean { return this.file.read()?.includes(alias) ?? false; }
+
+  add(alias: string, paired: readonly string[]): void {
+    const current = this.file.read();
+    if (!current?.includes(alias)) this.file.write(changed(current ?? [], alias, true, paired));
+  }
+}
+
 /**
  * The computers that last answered that they can't tell who may use them.
  * What this device keeps of one stays closed until it answers, also after a

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
@@ -10,11 +10,12 @@ import { closeZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
 import { MacAccess } from "../../../src/engine/host/mac-access";
+import { lazyMacAccess } from "../../../src/engine/host/mac-access-loader";
 import { openMacConnector } from "../../../src/engine/host/mac-connector";
 import { openMacLedger } from "../../../src/engine/host/mac-ledger";
 import { startMacServing } from "../../../src/engine/host/mac-serving";
 import { inviteMachine } from "../../../src/engine/host/machine-invite";
-import { generateDeviceKey } from "../../../src/engine/host/device-keys";
+import { generateDeviceKey, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
 import { loopbackDirectory } from "../../../src/engine/host/__tests__/directory-fixtures";
 import { setChatWorkspaceResolver, upsertChat } from "../../../src/engine/db/chats";
 import { upsertChatMessagesBulk } from "../../../src/engine/db/messages";
@@ -24,14 +25,15 @@ import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage } fr
 import { setRemoteRouter } from "../../../src/renderer/platform/bridge/remote-router";
 import { decodeStoredAgentMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
-import { MAC_REFUSALS, type MacRefusal } from "../../../shared/mac-access";
+import { isMacMessage, MAC_REFUSALS, type MacRefusal, type MacSelection } from "../../../shared/mac-access";
 import { DevControllerRelay } from "../controller-relay";
 import { RemoteHostController } from "../controller";
 import { controllerResources } from "../direct-controller";
+import { DeviceRegistrations, type MachineRequest } from "../device-registration";
 import { DesktopMacAccess } from "../mac-access";
 import { MacControl } from "../mac-control";
 import { RemoteNotices } from "../notices";
-import { RemoteHostsService } from "../service";
+import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { localRelay } from "./recovery-fixture";
 
@@ -40,7 +42,7 @@ const caller = { contents: 1, document: 1, appWindow: true };
 let worker = "";
 
 // The connector as the app starts it: its own process, with no environment.
-// Only the wait for a deployed Relay is left out.
+// Only its check that it talks to the staging Relay is left out.
 beforeAll(async () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "mac-worker-"));
   worker = join(dir, "worker.cjs");
@@ -49,7 +51,11 @@ beforeAll(async () => {
       resolveDir: join(__dirname, "../../../src/engine/host"), loader: "ts" },
     bundle: true, platform: "node", format: "cjs", outfile: worker, logLevel: "error", conditions: ["development"],
     plugins: [{ name: "loopback", setup(plugin) {
-      plugin.onLoad({ filter: /mac-relay-ready\.ts$/ }, () => ({ contents: "export const waitForMacRelay = async () => {};", loader: "ts" }));
+      plugin.onLoad({ filter: /mac-relay-worker\.ts$/ }, ({ path }) => {
+        const text = readFileSync(path, "utf8"), check = '!stagingTarget(origin).startsWith("https://")';
+        if (!text.includes(check)) throw new Error("The check moved");
+        return { contents: text.replace(check, "false"), loader: "ts" };
+      });
     } }],
   });
   return () => rmSync(dir, { recursive: true, force: true });
@@ -94,23 +100,61 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   mkdirSync(data, { mode: 0o700 });
   const writer = claimProfile(data, "service");
   onTestFinished(() => writer.release());
-  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
+  let plane!: Awaited<ReturnType<typeof loopbackDirectory>>, who = owner;
+  const directories = new Map<string, typeof plane>();
   const asked: string[] = [], outcomes: Array<MacRefusal | null> = [], workers = new Set<ChildProcess>();
-  const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, full: false, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
+  const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, full: false, deaf: false, saved: null as MacSelection | null, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
+  /** What Zeros keeps of this Mac, once for each time it was added. */
+  const kept: Array<{ machineId: string; hostId: string; profileId: string; key: string; removed: boolean; room: Room | null; devices: string[] }> = [];
+  const latest = (hostId: string) => kept.filter(row => row.hostId === hostId).at(-1);
+  const zeros = { kept, says: undefined as [number, string] | undefined, named: 0,
+    /** As another device's app does: it ends the access and frees the room. */
+    /** The app's own requests: which computers the person has, and that this device is theirs. */
+    deviceRequest: (async (method, path, body) => {
+      if (method === "GET") return { status: 200, data: { machines: kept.filter(row => !row.removed).map(row => ({ machineId: row.machineId, kind: "personal", organizationId: null, name: "Mac",
+        hostId: row.hostId, profileId: row.profileId, hostKey: row.key, lastAnsweredAt: null, administer: true, devices: row.devices })) } };
+      const row = kept.find(entry => path.includes(entry.machineId)), { deviceKey } = body as { deviceKey: string };
+      if (!row || row.removed || !path.endsWith("/devices")) return { status: 404, data: null };
+      row.devices.push(deviceKey);
+      return { status: 204, data: null };
+    }) as MachineRequest,
+    async remove(row = kept.at(-1)!, tell = true) {
+      row.removed = true;
+      if (tell) plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [] })) });
+      if (row.room) await owner.remove(row.room);
+    } };
+  planes.push(async (statement: { payload: string; signature: string }) => {
+    const { hostId, room } = JSON.parse(statement.payload) as { hostId: string; room: Room | null }, row = latest(hostId);
+    if (row && !nodeRemoteCrypto.verify(row.key, Buffer.from("zeros.remote.machine.v1/room\0" + statement.payload), statement.signature)) throw new Error("Not its key");
+    if (!row) return undefined;
+    zeros.named += 1;
+    if (zeros.says) return zeros.says;
+    if (row.removed) return [410, "machine_released"];
+    row.room = room;
+    return [204, ""];
+  });
   const request = async (path: string, body: Record<string, never>) => {
     asked.push(path.split("/").at(-1)!);
-    if (path !== "/v1/remote-hosts/machines") return { status: 200, data: await state.answer(path, body) };
+    const { machine, ...rest } = body as { machine?: { hostId: string }; slot?: string; roomId?: string };
+    const row = machine && latest(machine.hostId);
+    if (row?.removed) return { status: 410, code: "machine_released", data: null };
+    if (row && rest.slot) row.room = { roomId: rest.roomId!, slot: rest.slot };
+    if (machine) body = rest as never;
+    if (path !== "/v1/remote-hosts/machines") return { status: 200, data: who === owner ? await state.answer(path, body) : who.sign(path, body) };
     if (state.full) return { status: 409, code: "machine_limit", data: { error: { code: "machine_limit" } } };
     const machineId = randomUUID();
     plane = await loopbackDirectory({ hostId: body.hostId!, profileId: body.profileId!, hostKey: body.hostKey! }, {
       revision: 1, maxAgeMs: null, projects: [],
-      machine: { machineId, kind: "personal", ownerId: owner.id, trustedPeople: false, offlineHistory: "prohibited" },
-      members: [{ accountId: owner.id, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
+      machine: { machineId, kind: "personal", ownerId: who.id, trustedPeople: false, offlineHistory: "prohibited" },
+      members: [{ accountId: who.id, name: "Owner", role: "member", trusted: false, fullTerminal: false, git: null, devices: [], projects: [] }],
     });
-    onTestFinished(() => plane.close());
+    directories.set(who.id, plane);
+    const { close } = plane;
+    onTestFinished(() => close());
+    kept.push({ machineId, hostId: body.hostId!, profileId: body.profileId!, key: body.hostKey!, removed: false, room: null, devices: [] });
     return { status: 200, data: { machineId, trust: plane.trust } };
   };
-  const engine = () => new MacAccess({ data, profileKey, ports: state.ports as never },
+  const engine = () => lazyMacAccess(data, async () => new MacAccess({ data, profileKey, ports: state.ports as never },
     options => startMacServing({ ...options, origin: relay.origin }, connector => openMacConnector(
       { ...connector,
         start: room => connector.start({ ...room, askDirectory: async (...args) => {
@@ -122,34 +166,36 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
         const child = spawn(file, [worker, ...args], launch);
         workers.add(child.once("exit", () => workers.delete(child)));
         return child;
-      })));
+      }))));
   let runtime = engine();
   onTestFinished(() => runtime.stop());
-  const write = (line: string) => { void control.accept(JSON.parse(line)); };
+  const write = (line: string) => { const message = JSON.parse(line); if (isMacMessage(message)) void control.accept(message); };
   let control!: MacControl, access!: DesktopMacAccess;
   /** Main's side for whoever is signed in. What an engine asks reaches the newest one. */
-  const signIn = (who: ReturnType<typeof person>, saved: "all" | null) => {
+  const signIn = (next: ReturnType<typeof person>, saved: "all" | null) => {
+    who = next;
+    plane = directories.get(who.id) ?? plane;
     const own: MacControl = control = new MacControl({
-      account: who.id, origin: STAGING, base: BASE, current: () => state.signedIn && control === own, settled: async () => {},
-      request: async (_method, path, body) => (who === owner ? request(path, body as never)
-        : { status: 200, data: who.sign(path, body as never) }) as never,
-      send: message => { void runtime.accept(message, write); return true; },
+      account: next.id, origin: STAGING, base: BASE, current: () => state.signedIn && control === own, settled: async () => {},
+      request: async (_method, path, body) => request(path, body as never) as never,
+      send: message => { if (state.deaf) return false; void runtime.accept(message, write, null); return true; },
+      identified: () => {}, removed: () => { void access.disable(); },
       outcome: refused => { outcomes.push(refused); access.settled(refused); },
     });
-    access = new DesktopMacAccess({ apply: selection => own.apply(selection), login: () => {}, remember: () => {} });
+    access = new DesktopMacAccess({ apply: (selection, pressed) => own.apply(selection, pressed), login: () => {}, remember: selection => { state.saved = selection; } });
     return access.restore(saved);
   };
   void signIn(owner, null);
   return {
-    asked, outcomes, workers, state,
+    asked, outcomes, workers, state, zeros, enabled: () => access.view().enabled,
     signIn,
     off: () => access.disable(),
     /** The switch and the answer to the question it asks, up to what the toast would say. */
     async on() { return await access.enable(async () => true) ?? access.outcome(); },
     async quit() { await runtime.stop(); },
-    async start() { runtime = engine(); await access.restore("all"); },
-    room() {
-      const ledger = openMacLedger(data, owner.id, profileKey);
+    async start() { runtime = engine(); await signIn(owner, state.saved as "all" | null); },
+    room(who = owner) {
+      const ledger = openMacLedger(data, who.id, profileKey);
       try { return ledger.room(); } finally { ledger.close(); }
     },
     /** What the control plane tells this Mac once the person's other computer has registered. */
@@ -158,7 +204,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
 }
 
 /** The person's other computer: the app's own service over its own files. */
-function laptop(relay: Relay, account: string) {
+function laptop(relay: Relay, account: string, request?: MachineRequest) {
   const files = folder("ml-"), sealing = fixtureSealing();
   const launch = () => {
     const resources = controllerResources(files, account, sealing), created: string[] = [];
@@ -169,9 +215,14 @@ function laptop(relay: Relay, account: string) {
     } };
     const controller = new RemoteHostController({ ...resources, keys, localOwner: undefined, timeoutMs: 15_000,
       relay: new DevControllerRelay({ account: { origin: relay.origin }, enabled: true, keys, store: resources.store, sealing }) });
+    const steps: Extract<RemoteHostsEvent, { kind: "pairing" }>[] = [];
     const alerts = new Set<string>(), notices = new RemoteNotices({ show: notice => { alerts.add(notice.about); }, close: () => { alerts.clear(); } });
     const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }), notices,
-      authorizer: { entitled: () => true }, emit: (_, event) => setImmediate(() => window.apply(structuredClone(event) as RemoteHostsMessage)) });
+      ...(request && { registrations: new DeviceRegistrations({ request, identity: () => ({ account, session: "session" }) }) }),
+      authorizer: { entitled: () => true }, emit: (_, event) => {
+        if (event.kind === "pairing") steps.push(event);
+        setImmediate(() => window.apply(structuredClone(event) as RemoteHostsMessage));
+      } });
     const window = new RemoteHostBridge({ active: () => true, commands: {
       list: async () => service.hosts(caller), connect: id => service.connect(caller, id), resync: id => service.resync(caller, id),
       open: (...args) => service.openWorkspace(caller, ...args), operations: id => service.read(caller, id, "session.operations", undefined, {}),
@@ -180,13 +231,25 @@ function laptop(relay: Relay, account: string) {
     expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
     const quit = () => { window.close(); controller.shutdown(); };
     onTestFinished(quit);
-    return { controller, service, window, created, alerts, quit };
+    return { controller, service, window, created, alerts, steps, quit };
   };
   /** Whether it holds the pass that outlives the Relay's room. */
   const recovers = () => readdirSync(files, { recursive: true }).some(name => /recovery-[^/]*\.sealed$/.test(String(name)));
   return { launch, recovers };
 }
+/** Zeros' side of each Mac in this test, asked in turn whether the room is one of its own. */
+const planes: Array<(statement: { payload: string; signature: string }) => Promise<[number, string] | undefined>> = [];
 beforeEach(() => {
+  planes.length = 0;
+  const real = fetch;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input) !== BASE + "/v1/remote-hosts/room") return real(input, init);
+    for (const plane of planes) {
+      const answer = await plane(JSON.parse(String(init!.body)));
+      if (answer) return answer[0] === 204 ? new Response(null, { status: 204 }) : Response.json({ error: { code: answer[1] } }, { status: answer[0] });
+    }
+    throw new Error("No such Mac");
+  });
   const home = folder("mhome-");
   vi.stubEnv("HOME", home);
   setZerosDbPathForTesting(join(home, "zeros.db"));
@@ -200,17 +263,24 @@ const connected = (device: { controller: RemoteHostController; service: RemoteHo
 
 /** Pairs as people do: `zeros host invite` on the Mac, its line and code on the other computer. */
 async function pair(m: ReturnType<typeof mac>, device: ReturnType<ReturnType<typeof laptop>["launch"]>) {
-  let code!: (value: string) => void, paired!: ReturnType<RemoteHostController["pairRelay"]>;
-  const typed = new Promise<string>(resolve => { code = resolve; });
   const said: string[] = [];
-  const done = await inviteMachine(["--app"], { err: line => said.push(line), prompt: () => typed, out: line => {
-    paired = device.controller.pairRelay({ invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: "Laptop",
-      confirmCode: async view => { m.list(device.created[0]!); code(view.code); return true; } });
+  let code!: Promise<string>;
+  const answer = async () => {
+    await vi.waitFor(() => expect(device.steps.at(-1)?.progress.step).toMatch(/confirm-code|failed/), { timeout: 10_000 });
+    const { pairingId, progress } = device.steps.at(-1)!;
+    if (progress.step !== "confirm-code") throw new Error(JSON.stringify(progress));
+    m.list(device.created.at(-1)!);
+    expect(device.service.answerPairing(caller, pairingId, true)).toEqual({ ok: true });
+    return progress.code.code;
+  };
+  device.steps.length = 0;
+  const done = await inviteMachine(["--app"], { err: line => said.push(line), prompt: () => code, out: line => {
+    expect(device.service.startPairing(caller, { carrier: "relay", invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: "Laptop" })).toMatchObject({ ok: true });
+    code = answer();
   } });
   expect([done, said.at(-1)]).toEqual([0, "Device approved."]);
-  const outcome = await paired;
-  if (!outcome.ok) throw new Error(outcome.reason);
-  return outcome.host.hostId;
+  await vi.waitFor(() => expect(device.steps.at(-1)?.progress.step).toBe("approved"), { timeout: 10_000 });
+  return device.service.hosts(caller).hosts[0]!.hostId;
 }
 
 it("comes online by itself once a room is free, with one word about it, also to zeros host invite", { timeout: 60_000 }, async () => {
@@ -252,7 +322,7 @@ it("says so when the account can't have another computer, and goes on once one w
 
 /** A Mac that is on and another computer that is connected and holds the pass that outlives the room. */
 async function paired() {
-  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner), files = laptop(relay, owner.id), device = files.launch();
+  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner), files = laptop(relay, owner.id, m.zeros.deviceRequest), device = files.launch();
   expect(await m.on()).toBeNull();
   const hostId = await pair(m, device);
   await vi.waitFor(async () => expect(await device.service.connect(caller, hostId)).toEqual({ ok: true }), { timeout: 10_000, interval: 500 });
@@ -356,6 +426,33 @@ it("keeps its room when the app quits or its person signs out", { timeout: 60_00
   expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
 });
 
+it("gives its room back at the next start when the app ended right after it was switched off", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), m = mac(relay, person(relay)), { answer } = m.state;
+  expect(await m.on()).toBeNull();
+  m.state.answer = (path, body) => path.endsWith("/remove") ? new Promise(() => {}) : answer(path, body);
+  await m.off();
+  await m.quit();
+  expect(m.room()).toMatchObject({ registered: true });
+  m.state.answer = answer;
+  m.asked.length = 0;
+  await m.start();
+  // Readable once the engine is done with it.
+  await vi.waitFor(() => expect(m.room()).toMatchObject({ registered: false, expired: true }), { timeout: 15_000 });
+  expect(m.asked).toEqual(["remove"]);
+});
+
+it("comes online soon after a Relay that couldn't read the first signatures yet", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), m = mac(relay, person(relay)), { answer } = m.state;
+  let bad = 3;
+  m.state.answer = async (path, body) => {
+    const signed = await answer(path, body) as { request?: { body: string; proof: string } };
+    return path.endsWith("/reserve") && bad-- > 0 ? { request: { ...signed.request!, proof: "A".repeat(86) } } : signed;
+  };
+  expect(await m.on()).toBe("other");
+  await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
+  expect(m.asked).toEqual(["machines", "reserve", "reserve", "reserve", "reserve", "ticket"]);
+});
+
 it("ends for somebody else who signs in here, and is back with its room for its own person", { timeout: 60_000 }, async () => {
   const relay = await localRelay(), owner = person(relay), m = mac(relay, owner);
   expect(await m.on()).toBeNull();
@@ -366,6 +463,98 @@ it("ends for somebody else who signs in here, and is back with its room for its 
   await m.signIn(owner, "all");
   await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
   expect(m.asked).toEqual(["machines", "reserve", "ticket"]);
+});
+
+const off = (m: ReturnType<typeof mac>) => vi.waitFor(() => expect([m.enabled(), m.state.saved, m.workers.size, runningMacHosts()]).toEqual([false, null, 0, []]), { timeout: 20_000 });
+
+it.each([["while Zeros reaches it", true], ["while Zeros doesn't", false]])("goes off by itself when its owner removes it %s, and comes back as new only by a press", { timeout: 90_000 }, async (_, reached) => {
+  const { m, device, hostId } = await paired();
+  const [first] = m.zeros.kept;
+  expect(first!.devices).toHaveLength(1);
+  expect(first!.room).toMatchObject({ roomId: m.zeros.kept[0]!.room!.roomId });
+  m.asked.length = 0;
+  await m.zeros.remove(first, reached);
+  await off(m);
+  expect(m.asked).not.toContain("machines");
+  expect(m.asked).not.toContain("ticket");
+  await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 10_000 });
+  await m.quit();
+  await m.start();
+  await off(m);
+  expect(m.zeros.kept).toHaveLength(1);
+
+  expect(await m.on()).toBeNull();
+  expect(m.zeros.kept.map(row => row.removed)).toEqual([true, false]);
+  expect(m.zeros.kept[1]!.room).toEqual({ roomId: first!.room!.roomId, slot: m.zeros.kept[1]!.room!.slot });
+  // The other computer's old key doesn't go back on Zeros' list by itself, so what it's told holds.
+  for (let n = 0; n < 2; n += 1) expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
+  expect(m.zeros.kept[1]!.devices).toEqual([]);
+  expect(await pair(m, device)).toBe(hostId);
+  expect(device.service.hosts(caller).hosts).toHaveLength(1);
+  await vi.waitFor(() => expect(m.zeros.kept[1]!.devices).toEqual([device.created.at(-1)]), { timeout: 5_000 });
+  await vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 10_000 });
+});
+
+it("is added again by the first press when the app was killed before its old pairings ended, and by nothing else", { timeout: 60_000 }, async () => {
+  const { m } = await paired();
+  m.state.directory = false;
+  await m.quit();
+  m.zeros.kept[0]!.removed = true;
+  // Main writes down "off", and the engine never hears of it.
+  await m.start();
+  m.state.deaf = true;
+  await off(m);
+  await m.quit();
+  m.state.deaf = false;
+  m.state.directory = true;
+  await m.start();
+  expect([m.enabled(), m.zeros.kept.length]).toEqual([false, 1]);
+  expect(await m.on()).toBeNull();
+  expect(m.zeros.kept).toHaveLength(2);
+});
+
+it.each([["doesn't know it any more", [403, "machine_proof_invalid"], true], ["finds its clock wrong", [409, "machine_clock_wrong"], false], ["refuses it for another reason", [403, "forbidden"], false],
+  ["can't answer", [503, "unavailable"], false], ["is older", [404, ""], false]] as const)("goes off at a start only where Zeros took its access away, not when it %s", { timeout: 60_000 }, async (_, says, goes) => {
+  const relay = await localRelay(), m = mac(relay, person(relay));
+  expect(await m.on()).toBeNull();
+  await m.quit();
+  m.zeros.says = [...says];
+  await m.start();
+  if (goes) return off(m);
+  await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
+  expect([m.enabled(), m.state.saved]).toEqual([true, "all"]);
+});
+
+it("asks for a room without its name where Zeros is older", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), m = mac(relay, person(relay));
+  m.zeros.says = [404, ""];
+  expect(await m.on()).toBeNull();
+  expect([m.asked, m.zeros.kept[0]!.room]).toEqual([["machines", "reserve", "ticket"], null]);
+});
+
+it("takes a new slot and names it when a removal signed before it came back reaches Relay late", { timeout: 60_000 }, async () => {
+  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner);
+  expect(await m.on()).toBeNull();
+  const row = m.zeros.kept[0]!, before = row.room!;
+  await owner.remove(before);
+  await vi.waitFor(() => expect(row.room!.slot).not.toBe(before.slot), { timeout: 20_000 });
+  expect(row.room!.roomId).toBe(before.roomId);
+  await vi.waitFor(() => expect(runningMacHosts()).toHaveLength(1), { timeout: 20_000 });
+  await owner.remove(row.room!);
+});
+
+it("keeps each account's own remote access on one Mac, with only the signed-in one reachable", { timeout: 90_000 }, async () => {
+  const relay = await localRelay(), owner = person(relay), other = person(relay), m = mac(relay, owner);
+  expect(await m.on()).toBeNull();
+  const [first] = runningMacHosts();
+  await m.signIn(other, null);
+  expect(await m.on()).toBeNull();
+  const [second] = runningMacHosts();
+  expect([runningMacHosts().length, second!.hostId === first!.hostId]).toEqual([1, false]);
+  await m.signIn(owner, "all");
+  await vi.waitFor(() => expect(runningMacHosts()).toMatchObject([{ hostId: first!.hostId }]), { timeout: 20_000 });
+  await m.off();
+  expect(m.enabled()).toBe(false);
 });
 
 it.each(["for the first time", "again"])("goes on trying when it loses Relay just as it comes online %s", { timeout: 60_000 }, async when => {

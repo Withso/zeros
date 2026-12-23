@@ -34,7 +34,7 @@ it("sends nothing and registers no login item until Allow, then adjusts projects
   expect(login).not.toHaveBeenCalled();
   await mac.enable(question);
   expect(login.mock.calls).toEqual([[true]]);
-  expect(apply).toHaveBeenCalledWith("all");
+  expect(apply).toHaveBeenCalledWith("all", true);
   const project = randomUUID();
   await mac.select([project]);
   expect(mac.view()).toMatchObject({ enabled: true, selection: [project] });
@@ -110,13 +110,13 @@ it("ends what an engine that outlived the app serves, when nothing is switched o
   expect(mac.view().enabled).toBe(false);
 });
 
-it("changes nothing that was saved when switching on fails, and says whose this Mac is", async () => {
+it("changes nothing that was saved when switching on fails, and says why when that has words", async () => {
   const login = vi.fn(), remember = vi.fn(), apply = vi.fn(async (_: unknown) => []);
   const mac = new DesktopMacAccess({ login, apply, remember });
   apply.mockRejectedValueOnce(new Error("no engine"));
   await expect(mac.enable(async () => true)).rejects.toThrow("no engine");
-  apply.mockRejectedValueOnce(new MacRefusedError("other-account"));
-  expect(await mac.enable(async () => true)).toBe("other-account");
+  apply.mockRejectedValueOnce(new MacRefusedError("machine-limit"));
+  expect(await mac.enable(async () => true)).toBe("machine-limit");
   expect(mac.view().enabled).toBe(false);
   expect(apply).toHaveBeenLastCalledWith(null);
   expect([login.mock.calls, remember.mock.calls]).toEqual([[], []]);
@@ -141,8 +141,8 @@ it("accepts only personal enrollment and Relay room requests over the current pr
   const sent: Array<Record<string, unknown>> = [];
   const request = vi.fn(async () => ({ status: 200, data: {} }));
   let authorized = true;
-  const outcome = vi.fn();
-  const control = new MacControl({ request, outcome, current: () => authorized, settled: async () => {},
+  const outcome = vi.fn(), identified = vi.fn(), removed = vi.fn();
+  const control = new MacControl({ request, outcome, identified, removed, current: () => authorized, settled: async () => {},
     send: data => { sent.push(data); return true; },
     account, origin: "https://zeros-relay-staging.example.workers.dev", base: "https://example.test" });
   const opening = control.apply("all");
@@ -160,8 +160,13 @@ it("accepts only personal enrollment and Relay room requests over the current pr
   expect(sent.at(-1)).toMatchObject({ type: "host.macAnswer", result: { status: 403, data: null } });
   await ask("/v1/remote-hosts/relay/reserve", room);
   expect(request).toHaveBeenCalledOnce();
-  await control.accept({ type: "engine.macAccess", id, ok: true, projects: [] });
+  await control.accept({ type: "engine.macAccess", id, ok: true, projects: [], hostId: account });
   expect(await opening).toEqual([]);
+  expect(identified.mock.calls).toEqual([[account]]);
+  await control.accept({ type: "engine.macRemoved", account: randomUUID() });
+  expect(removed).not.toHaveBeenCalled();
+  await control.accept({ type: "engine.macRemoved", account });
+  expect(removed).toHaveBeenCalledOnce();
   authorized = false;
   await ask("/v1/remote-hosts/relay/reserve", room);
   expect(request).toHaveBeenCalledOnce();

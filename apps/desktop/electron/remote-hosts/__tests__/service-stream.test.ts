@@ -639,6 +639,23 @@ describe("chats kept on this device", () => {
       expect(await shown(restarted)).toEqual({ hosts: [] });
     });
 
+    it.each([["it had named it there before", true], ["it never had", false]])("go with its chats once Zeros names the computer without this device's own key, where %s", async (_, before) => {
+      const world = await kept(), { chat, c } = world;
+      await world.save();
+      await save(world, listed(chat.workspaceId));
+      await disconnect(world);
+      const { says, standing } = zeros(before ? { confirmed: [HOST] } : {}), { restarted } = await restart(world, uuid(34), { ...registrations(), standing });
+      await until(() => standing.mock.calls.length > 0, "the question");
+      await settle(20);
+      expect((await shown(restarted)).hosts).toHaveLength(1);
+      says.answer = {};
+      restarted.reconnect();
+      await until(() => standing.mock.calls.length > 1, "the next question");
+      await settle(20);
+      expect([nameFiles(world).length > 0, files(world).length > 0, restarted.hosts(OWNER).hosts[0]!.state === "access-revoked"]).toEqual([!before, !before, before]);
+      expect(c.store.get(HOST)).toBeDefined();
+    });
+
     it("go with the chats of a project Zeros says this person no longer has there, and stay when it doesn't say", async () => {
       const { says, standing } = zeros({ confirmed: [HOST] }), world = await kept({ shared: "enrolled", registrations: { ...registrations(uuid(77)), standing } }), { service, chat } = world;
       const second = ((await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {})).result as { workspaceId: string }).workspaceId;

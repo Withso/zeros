@@ -614,12 +614,20 @@ export class RemoteHostsService {
     try {
       const enrolled = await this.names.list(list => list.enrolled && !this.sessions.has(list.hostId) ? list : null);
       const hosts = controller.paired().filter(host => enrolled.some(list => list.hostId === host.hostId && list.pairingId === host.pairingAlias));
+      // Asked before: one named only meanwhile isn't in this answer.
+      const listed = new Set(hosts.filter(host => controller.listed.has(host.pairingAlias)).map(host => host.hostId));
       const standing = hosts.length ? await registrations.standing(hosts, { account: owner.account, session: owner.session }) : undefined;
       if (!standing) return;
       for (const { hostId, pairingAlias } of hosts) {
         // Connected meanwhile, it answers for itself.
         if (this.generation !== generation || this.sessions.has(hostId) || !controller.paired().some(host => host.pairingAlias === pairingAlias)) continue;
-        if (standing.confirmed.includes(hostId)) void this.names.confirmed(hostId, at).catch(() => {});
+        if (standing.confirmed.includes(hostId)) {
+          this.setListed(controller, pairingAlias);
+          void this.names.confirmed(hostId, at).catch(() => {});
+        } else if (listed.has(hostId)) {
+          this.endAccess(controller, hostId);
+          continue;
+        }
         if (standing.gone.includes(hostId)) {
           controller.clearHistory(hostId);
           this.dropAll(hostId);
@@ -1266,6 +1274,9 @@ export class RemoteHostsService {
     this.tries.get(hostId)?.stop.abort();
     this.tries.delete(hostId);
     const { generation } = this, reply = await this.reach(caller, hostId);
+    // Relay's refusal is all a computer that was removed can leave behind.
+    if (!reply.ok && ["relay-pass-revoked", "relay-room-expired"].includes(this.current()?.status(hostId).reading?.cause ?? "") && await this.removedAtZeros(hostId))
+      return refuse("access-revoked");
     if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
     return reply;
   }
@@ -1307,8 +1318,34 @@ export class RemoteHostsService {
   private async registerDevice(hostId: string): Promise<string | undefined> {
     const { registrations } = this.deps, { owner } = this, controller = this.current();
     const host = controller?.paired().find(entry => entry.hostId === hostId);
-    return registrations && owner && controller && host
-      ? registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input)) : undefined;
+    if (!registrations || !owner || !controller || !host) return;
+    const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input));
+    if (outcome === "listed") this.setListed(controller, host.pairingAlias);
+    return outcome;
+  }
+
+  private setListed(controller: RemoteHostController, alias: string): void {
+    try { controller.listed.add(alias, controller.paired().map(host => host.pairingAlias)); } catch { /* Said again with Zeros' next answer. */ }
+  }
+
+  /** Whether Zeros took this pairing off its list. Without an answer, or where it never was on it, nobody knows. */
+  private async removedAtZeros(hostId: string): Promise<boolean> {
+    const { generation, owner } = this, controller = this.current(), { registrations } = this.deps;
+    const host = controller?.paired().find(entry => entry.hostId === hostId);
+    if (!owner || !controller || !host || !registrations?.standing || this.localOnly || !controller.listed.has(host.pairingAlias)) return false;
+    const standing = await registrations.standing([host], { account: owner.account, session: owner.session }).catch(() => undefined);
+    if (!standing || standing.confirmed.includes(hostId) || this.generation !== generation || this.sessions.has(hostId) ||
+        !controller.paired().some(entry => entry.pairingAlias === host.pairingAlias)) return false;
+    this.endAccess(controller, hostId);
+    return true;
+  }
+
+  private endAccess(controller: RemoteHostController, hostId: string): void {
+    controller.accessRevoked(hostId);
+    this.accessEnded(hostId, { state: "access-revoked" });
+    this.tries.get(hostId)?.stop.abort();
+    this.tries.delete(hostId);
+    this.publish();
   }
 
   private async dial(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
@@ -1990,7 +2027,11 @@ export class RemoteHostsService {
       ? controller.pair({ ...confirmation, ssh: { ...request.ssh }, sshPin: { ...request.sshPin } })
       : request.carrier === "local" ? controller.pair({ ...confirmation, carrier: "local", profileId: request.profileId })
       : "resume" in request ? controller.resumeRelay(request.resume, confirmation)
-      : controller.pairRelay({ ...request, ...confirmation });
+      : controller.pairRelay({ ...request, ...confirmation, replace: async hostId => {
+        // Anything less than the host's own word or Zeros' may pass: its messages wait here and its turns run on.
+        const { state, cause } = controller.status(hostId).reading ?? {};
+        return (state === "access-revoked" || state === "access-expired" || cause === "not-a-member" || await this.removedAtZeros(hostId)) && this.forget(caller, hostId).ok;
+      } });
     void outcome.catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
     return { ok: true, pairingId };
   }

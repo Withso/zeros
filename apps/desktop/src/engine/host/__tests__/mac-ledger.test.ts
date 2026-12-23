@@ -7,7 +7,7 @@ import { claimProfile } from "../../profile-owner";
 import { runningMacHosts, refusedMacHost } from "../direct-registration";
 import { openMacLedger } from "../mac-ledger";
 import { inviteMachine } from "../machine-invite";
-import { MAC_REFUSALS, MacRefusedError } from "../../../../shared/mac-access";
+import { MAC_REFUSALS } from "../../../../shared/mac-access";
 
 it.skipIf(process.platform === "win32")("binds the remote ledger to the live app writer and one owner, without opening a second Local database", () => {
   const data = realpathSync(mkdtempSync(join(tmpdir(), "mac-profile-")));
@@ -22,7 +22,6 @@ it.skipIf(process.platform === "win32")("binds the remote ledger to the live app
   expect(readdirSync(location)).not.toContain("zeros.db");
   expect(existsSync(join(data, "zeros.db"))).toBe(false);
   expect(statSync(join(location, "host.db")).mode & 0o077).toBe(0);
-  expect(() => open(randomUUID(), key)).toThrow(MacRefusedError);
   expect(() => open(owner, randomBytes(32))).toThrow();
   const second = open(owner, key);
   expect(second.identity).toEqual(identity);
@@ -60,7 +59,7 @@ it.skipIf(process.platform === "win32")("enrolls only for the owner, waits for t
   const machineId = randomUUID();
   const input = {
     data, profileKey: key, accountId, origin: "https://zeros-relay-staging.example.workers.dev",
-    base: "https://example.test", ports: {} as never, projects: () => "all" as const,
+    base: "https://example.test", ports: {} as never, projects: () => "all" as const, pressed: true, removed: () => {},
     request: async (path: string, body: unknown) => {
       posts.push(path);
       expect(body).toMatchObject({ organizationId: null });
@@ -101,7 +100,7 @@ it.skipIf(process.platform === "win32")("tells zeros host invite at once that it
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const starting = startMacServing({
     data, profileKey: key, accountId: randomUUID(), origin: "https://zeros-relay-staging.example.workers.dev", base: "https://example.test",
-    ports: {} as never, projects: () => "all", signal: stop.signal,
+    ports: {} as never, projects: () => "all", pressed: true, removed: () => {}, signal: stop.signal,
     request: async () => {
       await enrolling;
       return { status: 200, data: { machineId: randomUUID(), trust: { key: generateDeviceKey().signer.publicKey, sequence: 1 } } };

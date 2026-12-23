@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import { RemoteSignedTextSchema } from "@zeros/protocol/remote-directory";
 import { z } from "zod";
-import type { AskDirectory } from "./directory-requests";
+import { DirectoryNotAnswered, type AskDirectory } from "./directory-requests";
 
 const channel = "mac-directory";
 const envelope = z.strictObject({ channel: z.literal(channel), id: z.uuid() });
 const request = envelope.extend({ signed: RemoteSignedTextSchema.nullable() });
-const reply = envelope.extend({ result: z.unknown() });
+/** `refused`: Zeros' own status, which decides when it is asked again. */
+const reply = envelope.extend({ result: z.unknown(), refused: z.int().optional() });
 type Send = (value: object) => void;
 
 export function askThroughConnector(child: EventEmitter, send: Send): AskDirectory {
@@ -30,7 +31,8 @@ export function askThroughConnector(child: EventEmitter, send: Send): AskDirecto
         const answer = reply.safeParse(value);
         if (!answer.success || answer.data.id !== id) return;
         cleanup();
-        if (answer.data.result == null) reject(new Error("Directory unavailable"));
+        if (answer.data.refused !== undefined) reject(new DirectoryNotAnswered(answer.data.refused));
+        else if (answer.data.result == null) reject(new Error("Directory unavailable"));
         else resolve(answer.data.result);
       };
       child.once("exit", cancel);
@@ -57,10 +59,11 @@ export function serveDirectory(parent: EventEmitter, send: Send, ask: AskDirecto
     pending?.stop.abort();
     const stop = new AbortController();
     pending = { id, stop };
-    void ask(signed, stop.signal).catch(() => null).then(result => {
+    void ask(signed, stop.signal).then(result => ({ result }), (error: unknown) =>
+      ({ result: null, ...(error instanceof DirectoryNotAnswered && { refused: error.status }) })).then(answer => {
       if (stop.signal.aborted) return;
       pending = undefined;
-      send({ channel, id, result });
+      send({ channel, id, ...answer });
     });
   });
 }

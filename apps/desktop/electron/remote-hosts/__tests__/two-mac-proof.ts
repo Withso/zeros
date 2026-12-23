@@ -1,11 +1,10 @@
 // H1 between two Macs of one person: one serves its own work, the other opens it.
 // Each runs this at the same time. Only the invitation and its code are carried between them.
 import { hostname } from "node:os";
-import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
-import { packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
+import { packagedEngine, packagedWriter, showMachines, visibleLocalChat } from "./installed-own-mac";
 import { back, connector, exact, pasteInvitation, sameWriter, terminalInvite, until, visibleOnce, type Model } from "./own-mac-proof";
 import { pause, type Handover } from "./relay-journey-handover";
 
@@ -20,7 +19,7 @@ export async function serveThisMac({ data, app, localWorkspace, chatId, model, f
   reopen(): Promise<Page>;
 }) {
   let { page, owner } = start;
-  const engine = realpathSync(join(app, "Contents", "Resources", "zeros-engine"));
+  const engine = packagedEngine(app);
   const toggle = () => page.getByRole("switch", exact("Remote access"));
   const local = () => page.locator(`[data-workspace-tab][data-workspace-id="${localWorkspace}"]`);
   const served = () => runningMacHosts().some(host => host.profileRoot === join(data, "remote") && host.writerBootId === owner.bootId);

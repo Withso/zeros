@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { MAC_REFUSALS, type MacAccessAction, type MacAccessView, type MacRefusal } from "../../../../shared/mac-access";
-import { nativeInvoke } from "../../platform/runtime";
+import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem,
@@ -20,25 +20,31 @@ async function sayWhyNotReachable() {
   if (refused) toast.error(MAC_REFUSALS[refused]);
 }
 
-export function MacRemoteAccess({ active }: { active: boolean }) {
+/** `view` is null where no Mac host can run, and undefined until main has said. */
+export function useMacAccess(active: boolean) {
   const enabled = useInternalFeatureActive("remoteWorkspaces") && active;
-  const id = useId();
-  const [view, setView] = useState<MacAccessView | null>(null);
+  const [view, setView] = useState<MacAccessView | null | undefined>();
   const [busy, setBusy] = useState(false);
   const latest = useRef(0);
   const invalidate = useCallback(() => { latest.current += 1; }, []);
   useEffect(() => {
     if (!enabled) return;
-    const read = ++latest.current;
-    setBusy(false);
-    void access({ action: "read" }).then(next => {
-      if (latest.current === read) setView(next);
-    }, () => {
-      if (latest.current === read) toast.error("Couldn’t read remote access for this Mac.");
-    });
-    return invalidate;
+    const read = () => {
+      const turn = ++latest.current;
+      setBusy(false);
+      void access({ action: "read" }).then(next => {
+        if (latest.current === turn) setView(next);
+      }, () => {
+        if (latest.current === turn) toast.error("Couldn’t read remote access for this Mac.");
+      });
+    };
+    read();
+    const stop = nativeListen("mac-access-changed", read);
+    return () => {
+      invalidate();
+      void stop.then(remove => remove());
+    };
   }, [enabled, invalidate]);
-  if (!enabled || !view) return null;
   const change = async (action: MacAccessAction) => {
     if (busy) return;
     const turn = ++latest.current;
@@ -52,6 +58,12 @@ export function MacRemoteAccess({ active }: { active: boolean }) {
       if (latest.current === turn) toast.error("Couldn’t update remote access for this Mac.");
     } finally { if (latest.current === turn) setBusy(false); }
   };
+  return { view: enabled ? view : undefined, busy, change };
+}
+
+export function MacRemoteAccess({ view, busy, change }: ReturnType<typeof useMacAccess>) {
+  const id = useId();
+  if (!view) return null;
   const all = view.selection === "all";
   const chosen = new Set(all ? [] : view.selection);
   return <>

@@ -10,17 +10,23 @@ import { HostDirectoryStore } from "./directory-store";
 import { enrollHost } from "./enrollment";
 import { openMacConnector } from "./mac-connector";
 import { composeMacHost } from "./mac-host";
-import { openMacLedger } from "./mac-ledger";
+import { macProfile, openMacLedger } from "./mac-ledger";
 import { MacRefusedError, type MacRefusal } from "../../../shared/mac-access";
 import type { ProjectSelection } from "./mac-workspaces";
+import { MachineRemovedError, nameRoom, NamedRoom } from "./named-room";
 import { hostProfileLayout } from "./profile";
-import { issuerPost, signedRequest } from "./relay-room";
+import { issuerPost } from "./issuer-post";
+import { signedRequest } from "./relay-room";
 import { HostRepositories } from "./repositories";
 
 type Options = {
   data: string; profileKey: Buffer; ports: LocalEnginePorts;
   accountId: string; base: string; origin: string; signal: AbortSignal;
   projects(): ProjectSelection;
+  /** The switch was pressed: only then is this Mac added to the account. */
+  pressed: boolean;
+  /** The account's owner removed this Mac while it was serving. */
+  removed(): void;
   request(path: string, body: unknown): Promise<{ status: number; data: unknown; code?: string }>;
 };
 
@@ -28,13 +34,23 @@ const machines = "/v1/remote-hosts/machines";
 /** Without any answer for this long, whoever turned remote access on is told that this Mac isn't reachable yet. */
 const SILENT_MS = 30_000;
 
+/** This account's Mac as Zeros lists it, while nothing here serves. Null: it never had remote access on. */
+export function readMacHostId({ data, profileKey, accountId }: Pick<Options, "data" | "profileKey" | "accountId">) {
+  if (!macProfile(data, accountId).exists) return null;
+  const ledger = openMacLedger(data, accountId, profileKey);
+  try { return ledger.identity.hostId; } finally { ledger.close(); }
+}
+
 /**
  * Gives this Mac's Relay room back, once it serves nothing any more. The
- * room's id and key stay, so paired devices find it again under both.
+ * room's id and key stay, so paired devices find it again under both, unless
+ * the Mac was `removed`: then their access ends here too.
  */
-export async function releaseMacRoom({ data, profileKey, accountId, request, signal }: Pick<Options, "data" | "profileKey" | "accountId" | "request" | "signal">) {
+export async function releaseMacRoom({ data, profileKey, accountId, request, signal, removed }: Pick<Options, "data" | "profileKey" | "accountId" | "request" | "signal"> & { removed: boolean }) {
+  if (!macProfile(data, accountId).exists) return;
   const ledger = openMacLedger(data, accountId, profileKey);
   try {
+    if (removed) new HostDirectoryStore(ledger.db).release(Date.now());
     const room = ledger.room();
     if (!room || room.expired) return;
     const { roomId, slot, origin } = room;
@@ -58,7 +74,7 @@ export async function releaseMacRoom({ data, profileKey, accountId, request, sig
 /** Tells `zeros host invite` that this Mac isn't reachable yet while nothing serves. The result takes that back. */
 export function listUnreachableMac({ data, profileKey, accountId }: Pick<Options, "data" | "profileKey" | "accountId">) {
   const ledger = openMacLedger(data, accountId, profileKey);
-  try { return registerMacHost(data, ledger.identity, "other"); } finally { ledger.close(); }
+  try { return registerMacHost(data, ledger.identity, ledger.layout.root, "other"); } finally { ledger.close(); }
 }
 
 export async function startMacServing(options: Options, connect = openMacConnector) {
@@ -94,11 +110,24 @@ export async function startMacServing(options: Options, connect = openMacConnect
     return ingress;
   };
   try {
-    unregister = registerMacHost(data, identity, "other");
+    unregister = registerMacHost(data, identity, root, "other");
     tripwire.addHostKeys(keys);
     tripwire.useRuntime(runtimeDir);
-    const enrolled = new HostDirectoryStore(db).read();
-    if (!enrolled) {
+    const store = new HostDirectoryStore(db), enrolled = store.read();
+    if (enrolled && enrolled.origin !== base) throw new Error("This Mac is enrolled elsewhere.");
+    let serving = false;
+    const named = new NamedRoom({
+      signal, removed: () => { if (serving) options.removed(); },
+      name() {
+        const held = ledger.room();
+        return nameRoom({ origin: base, identity, signer, signal, room: held && !held.expired ? held : null });
+      },
+    });
+    if (!enrolled || await named.tell() === "removed") {
+      signal.throwIfAborted();
+      // Started by itself, a lost Mac would undo its own removal.
+      if (!options.pressed) throw new MachineRemovedError();
+      if (enrolled) store.release(Date.now());
       await enrollHost(db, identity, signer, {
         accountId, base, async machineRequest(method, path, body) {
           if (!current() || method !== "POST" || path !== machines) throw new Error("Enrollment unavailable");
@@ -107,9 +136,9 @@ export async function startMacServing(options: Options, connect = openMacConnect
           return reply;
         },
       }, { organizationId: null, name: hostname().replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 64) || "Mac" });
-    } else if (enrolled.directory && (enrolled.directory.machine.kind !== "personal" || enrolled.directory.machine.ownerId !== accountId)) {
-      throw new MacRefusedError("other-account");
-    } else if (enrolled.origin !== base) throw new Error("This Mac is enrolled elsewhere.");
+      await named.tell();
+    }
+    serving = true;
     signal.throwIfAborted();
     const saved = ledger.room();
     if (saved) tripwire.add("room key", saved.key);
@@ -126,7 +155,9 @@ export async function startMacServing(options: Options, connect = openMacConnect
       issuer: async (action, body) => {
         signal.throwIfAborted();
         // The connector's process refuses an answer with anything else in it.
-        const { status, data } = await options.request("/v1/remote-hosts/relay/" + action, body);
+        const machine = named.kept && action !== "remove" ? { machine: { hostId: identity.hostId, profileId: identity.profileId } } : {};
+        const { status, data, code } = await options.request("/v1/remote-hosts/relay/" + action, { ...body as object, ...machine });
+        if (status === 410 && code === "machine_released") options.removed();
         return { status, data };
       },
       save(record) {
@@ -139,7 +170,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
         if (host) throw new Error("Already serving");
         tripwire.add("connector token", token);
         host = composeMacHost({
-          db, identity, signer, bootId, runtimeDir, accountId, ports, tripwire, askDirectory,
+          db, identity, signer, bootId, runtimeDir, accountId, ports, tripwire, askDirectory, doubted: () => { void named.tell(); },
           currentAccount: () => current() ? accountId : null, projects: () => options.projects(),
           relay: controllers => ingress = new RelayIngress({
             db, controllers, link, token, roomId, roomKey, invitationKey: keys.invitationKey, enabled: true, environment: "staging",
@@ -176,7 +207,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
         });
         await channel.start();
         if (!current()) return false;
-        unregister = registerMacHost(data, identity);
+        unregister = registerMacHost(data, identity, root);
         reachableSince = performance.now();
         settle(null);
         return true;
@@ -185,7 +216,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
         signal.throwIfAborted();
         // A connection that worked once is only lost.
         if (channel) return;
-        unregister = registerMacHost(data, identity, reason);
+        unregister = registerMacHost(data, identity, root, reason);
         settle(reason);
       },
     });
@@ -194,7 +225,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
       settle(null);
       await close();
     });
-    return { ready, ended, outcome, reachableSince: () => reachableSince, refresh: () => host?.refresh() };
+    return { hostId: identity.hostId, ready, ended, outcome, reachableSince: () => reachableSince, refresh: () => host?.refresh() };
   } catch (error) {
     await close();
     throw error;

@@ -208,6 +208,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "remote_hosts_pair_recover",
   "remote_hosts_pair_abandon",
   "remote_hosts_forget",
+  "remote_hosts_remove_machine",
   "remote_hosts_resync",
   "remote_hosts_uncertain",
   "remote_hosts_uncertain_status",

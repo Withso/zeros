@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({ window: null as null | { webContents: unknown; isDestroyed(): boolean }, user: null as null | { accountId: string; sessionId: string },
-  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], asking: undefined as undefined | (() => Promise<void>), starting: undefined as undefined | (() => void), answers: [] as Array<boolean | "other-account" | "machine-limit">, attached: () => {}, receive: (_: unknown) => {}, sent: [] as Record<string, unknown>[] }));
-vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event" }));
+  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], asking: undefined as undefined | (() => Promise<void>), starting: undefined as undefined | (() => void), answers: [] as Array<boolean | "machine-limit">, attached: () => {}, receive: (_: unknown) => {}, sent: [] as Record<string, unknown>[] }));
+vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event", emitEvent: (name: string) => (native.window!.webContents as { send(...args: unknown[]): void }).send("zeros:event", { name }) }));
 vi.mock("../auth-session", () => ({ getSessionUserForMain: () => native.user, onMainAuthSessionChanged: (l: () => void) => native.changed.push(l), onMainAuthSessionRetired: () => {},
   getValidAccessTokenForMain: async () => "synthetic-access", onBeforeMainSignOut: (l: () => Promise<void>) => native.signOut.push(l), onMainSignOutFailed: () => {} }));
 vi.mock("electron", () => ({ app: { getPath: () => native.data, setLoginItemSettings: ({ openAtLogin }: { openAtLogin: boolean }) => native.login.push(openAtLogin), isPackaged: false, on: () => {} },
@@ -18,8 +18,9 @@ vi.mock("../../../sidecar", async () => ({ attachMacControl: (receive: (m: unkno
   native.sent.push(message);
   if (message.config) native.starting?.();
   const ok = message.config === null ? true : native.answers.shift() ?? true;
-  if (message.type === "host.macAccess") queueMicrotask(() => receive({ type: "engine.macAccess", id: message.id, ...(typeof ok === "string" ? { ok: false, refused: ok } : { ok, projects: [] }) }));
+  if (message.type === "host.macAccess") queueMicrotask(() => receive({ type: "engine.macAccess", id: message.id, ...(typeof ok === "string" ? { ok: false, refused: ok } : { ok, projects: [], hostId: HOST }) }));
   return true; }; } }));
+const HOST = "44444444-4444-4444-8444-444444444444";
 import { remoteHostsAuthorizationChanged, remoteHostsFeature, remoteHostsForTests, remoteHostsMacAccess } from "../remote-hosts";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
@@ -61,6 +62,16 @@ it("is on after a launch whose first try failed, and can be switched off", async
   expect(native.login).toEqual([false]);
 });
 
+it("tells a page that asked before the account was checked to ask again", async () => {
+  rmSync(file());
+  const heard: string[] = [];
+  app.send = ((_channel: string, event: { name: string }) => { heard.push(event.name); }) as never;
+  expect(await ask("read")).toBeNull();
+  await remoteHostsFeature({ enabled: true } as never, from());
+  await vi.waitFor(() => expect(heard).toContain("mac-access-changed"));
+  expect(await ask("read")).toMatchObject({ enabled: false });
+});
+
 it("comes back when the same person signs in again, and not for anybody else", async () => {
   await remoteHostsFeature({ enabled: true } as never, from());
   await settle();
@@ -78,14 +89,37 @@ it("comes back when the same person signs in again, and not for anybody else", a
   expect(native.login).toEqual([]);
 });
 
-it("says whose this Mac is to a second account, which leaves the first one's as it was", async () => {
-  native.user = { accountId: "22222222-2222-4222-8222-222222222222", sessionId: "session-2" };
-  native.answers = ["other-account"];
+it("keeps each account's own answer, and the login item until the last one is off", async () => {
+  const second = "22222222-2222-4222-8222-222222222222", own = () => join(native.data, `personal-remote-access-${second}.json`);
+  native.user = { accountId: second, sessionId: "session-2" };
   await remoteHostsFeature({ enabled: true } as never, from());
-  expect(await ask("enable")).toMatchObject({ enabled: false, refused: "other-account" });
-  expect(await ask("read")).toEqual({ enabled: false, selection: "all", projects: [] });
+  expect(await ask("read")).toMatchObject({ enabled: false });
+  expect(await ask("enable")).toMatchObject({ enabled: true });
   expect(JSON.parse(readFileSync(file(), "utf8"))).toMatchObject({ account: ACCOUNT, selection: "all" });
-  expect(native.login).toEqual([]);
+  expect(JSON.parse(readFileSync(own(), "utf8"))).toMatchObject({ account: second, selection: "all" });
+  expect(await ask("disable")).toMatchObject({ enabled: false });
+  expect([existsSync(own()), existsSync(file()), native.login]).toEqual([false, true, [true]]);
+  native.user = { accountId: ACCOUNT, sessionId: "session-3" };
+  for (const changed of native.changed) changed();
+  await remoteHostsFeature({ enabled: true } as never, from());
+  await settle();
+  expect(await ask("read")).toMatchObject({ enabled: true });
+  expect(await ask("disable")).toMatchObject({ enabled: false });
+  expect([existsSync(file()), native.login]).toEqual([false, [true, false]]);
+});
+
+it("switches itself off, and tells the window, when the account's owner removed this Mac", async () => {
+  await remoteHostsFeature({ enabled: true } as never, from());
+  await settle();
+  expect(await ask("read")).toMatchObject({ enabled: true, hostId: HOST });
+  const order: unknown[] = [];
+  native.starting = undefined;
+  app.send = ((_channel: string, { name }: { name: string }) => { if (name === "mac-access-changed") order.push([name, existsSync(file()), native.sent.at(-1)!.config]); }) as never;
+  native.receive({ type: "engine.macRemoved", account: ACCOUNT });
+  await settle();
+  expect(order).toEqual([["mac-access-changed", false, null]]);
+  expect(native.login).toEqual([false]);
+  expect(await ask("read")).toMatchObject({ enabled: false });
 });
 
 it.each([["still may", "developer", true], ["no longer may", null, false]] as const)("counts Allow, and shows the switch, once main has read again that this person %s", async (_name, role, enabled) => {
@@ -138,5 +172,5 @@ it("stays off and says why when the account can't have another computer", async 
   await remoteHostsFeature({ enabled: true } as never, from());
   expect(await ask("enable")).toMatchObject({ enabled: false, refused: "machine-limit" });
   expect([existsSync(file()), native.login]).toEqual([false, []]);
-  expect(await ask("enable")).toEqual({ enabled: true, selection: "all", projects: [] });
+  expect(await ask("enable")).toEqual({ enabled: true, selection: "all", projects: [], hostId: HOST });
 });

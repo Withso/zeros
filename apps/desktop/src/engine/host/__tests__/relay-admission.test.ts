@@ -580,7 +580,7 @@ it.skipIf(process.platform === "win32")("selects the app explicitly alongside a 
     rmSync(home, { recursive: true, force: true });
   });
   await channel.start();
-  const unregister = running.registerMacHost(data, id);
+  const unregister = running.registerMacHost(data, id, path.join(data, "remote"));
   onTestFinished(unregister);
   vi.spyOn(services, "installedServices").mockReturnValue([]);
   const separate = vi.spyOn(running, "runningDirectHosts").mockReturnValue([
