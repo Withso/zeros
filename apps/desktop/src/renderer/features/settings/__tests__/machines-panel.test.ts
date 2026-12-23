@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
 import { RemotePairingClient, type RemotePairingCommands, type RemotePairRequest } from "../../../platform/bridge/remote-host-pairing";
 import { toast } from "../../../shared/ui/primitives/elements";
-import { MachinesPanel } from "../machines-panel";
+import { MachinesPanel, type OpenMachine } from "../machines-panel";
+import { requestMachineSettings } from "../settings-navigation";
 
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
@@ -28,6 +29,8 @@ vi.mock("../../../platform/runtime", async original => ({
 vi.mock("../internal-features", async original => ({
   ...await original<typeof import("../internal-features")>(), useInternalFeatureActive: () => true,
 }));
+vi.mock("../machine-agents", () => ({ MachineAgents: ({ machine, computer, own }: { machine: { pairing: string }; computer: string; own: boolean }) => `Agents of ${computer}, own: ${own}, ${machine.pairing.slice(0, 1)}` }));
+vi.mock("../machine-people-page", () => ({ MachinePeoplePage: ({ machine }: { machine: { name: string } }) => `People of ${machine.name}` }));
 vi.mock("../quit-confirm", () => ({ useQuitConfirmPreference: () => ({}) }));
 
 const id = crypto.randomUUID(), hostId = crypto.randomUUID(), alias = "zeros-" + crypto.randomUUID();
@@ -452,3 +455,60 @@ it.each([[null, "This Mac’s access to that computer has ended. Add it again."]
     await settle();
     expect(error.mock.calls).toEqual([[words]]);
   });
+
+/** Settings keeps which computer is open. */
+function mountWithPage() {
+  mount();
+  const opened: (OpenMachine | null)[] = [];
+  const draw = (openMachine: OpenMachine | null, surfaceActive = true) => act(() => root.render(createElement(MachinesPanel, { surfaceActive, openMachine, onOpenMachine: next => { opened.push(next); draw(next, surfaceActive); } })));
+  draw(null);
+  return { opened, draw };
+}
+const openRow = async (name: string) => act(async () => [...document.querySelectorAll("bdi")].find(row => row.textContent === name)!.closest("button")?.click());
+
+it("opens the page of the person's own computers and of those they administer, and of no other", async () => {
+  const office = { ...machine, name: "office", hostId: crypto.randomUUID(), pairing: "b".repeat(32), organizationId: crypto.randomUUID() };
+  const colleague = { ...office, name: "colleague", hostId: crypto.randomUUID(), pairing: "c".repeat(32) }, unknown = { ...machine, name: "unknown", hostId: crypto.randomUUID(), pairing: "d".repeat(32) };
+  state.machines = [{ ...machine, organizationId: null }, office, colleague, unknown];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("office", 0, { hostId: office.hostId, kind: "organization", organizationId: office.organizationId }), listed("colleague", 0, { hostId: colleague.hostId, kind: "organization", organizationId: office.organizationId, administer: false }), listed("elsewhere", 0)]);
+  const { opened, draw } = mountWithPage();
+  await settle();
+  for (const name of ["colleague", "unknown", "elsewhere"]) await openRow(name);
+  expect(opened).toEqual([]);
+  await openRow("studio-linux");
+  expect(document.body.textContent).toBe("Agents of studio-linux, own: true, a");
+  draw(null);
+  await openRow("office");
+  expect(document.body.textContent).toBe("Agents of office, own: false, bPeople of office");
+});
+
+it("goes back to the list when the computer it shows is forgotten", async () => {
+  state.machines = [{ ...machine, organizationId: null }];
+  const { opened, draw } = mountWithPage();
+  await openRow("studio-linux");
+  state.machines = [];
+  draw(opened[0]!);
+  expect(opened.at(-1)).toBeNull();
+  expect(button("Add machine")).toBeDefined();
+});
+
+it("opens the computer another page asked for, once it is known to be this person's", async () => {
+  state.machines = [machine];
+  const { opened, draw } = mountWithPage();
+  act(() => requestMachineSettings(hostId));
+  expect(opened).toEqual([]);
+  state.machines = [{ ...machine, organizationId: null }];
+  draw(null);
+  expect(opened).toMatchObject([{ hostId, machine: null }]);
+  draw(null);
+  expect(opened).toHaveLength(1);
+  // Nobody is taken there later for a page they left.
+  state.machines = [];
+  draw(null);
+  act(() => requestMachineSettings(hostId));
+  draw(null, false);
+  state.machines = [{ ...machine, organizationId: null }];
+  draw(null);
+  expect(opened).toHaveLength(1);
+});

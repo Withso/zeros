@@ -52,15 +52,19 @@ const nameOf = (terminal: Pick<Session, "id">) => parseRemoteScopedId(terminal.i
 export class RemoteTerminals implements RemoteTerminalPort {
   private readonly sessions = new Map<string, Session>();
   private readonly shown = new Map<string, number>();
-  private readonly signIns = new Map<string, TerminalAgent>();
+  private readonly signIns = new Map<string, { provider: TerminalAgent; failed(error: unknown): void }>();
 
   constructor(private readonly host: Host) {}
 
-  /** Names a sign-in on the computer itself, for a terminal view to open. Killing it ends the sign-in. */
-  signIn(hostId: string, provider: TerminalAgent): { sessionId: string; cwd: string } {
+  /** Names a sign-in on the computer itself, for a terminal view to open; `failed` hears why it didn't start. Killing it ends the sign-in. */
+  signIn(hostId: string, provider: TerminalAgent, failed: (error: unknown) => void): { sessionId: string; cwd: string } {
     const target = { hostId, workspaceId: crypto.randomUUID() }, sessionId = remoteScopedId(target, "sign-in");
-    this.signIns.set(sessionId, provider);
+    this.signIns.set(sessionId, { provider, failed });
     return { sessionId, cwd: remoteWorkspaceKey(target) };
+  }
+
+  isSignIn(sessionId: string): boolean {
+    return this.signIns.has(sessionId);
   }
 
   /** Opens a shell, or shows again the one this session already has. */
@@ -69,14 +73,17 @@ export class RemoteTerminals implements RemoteTerminalPort {
     if (cwd !== remoteWorkspaceKey(target) || parseRemoteWorkspaceKey(cwd)?.relativePath !== "") throw remoteUnavailableError();
     let session = this.sessions.get(sessionId);
     if (!session) {
-      const signsIn = this.signIns.get(sessionId);
+      const signsIn = this.signIns.get(sessionId)?.provider;
       session = { id: sessionId, target, ...(signsIn && { signsIn }), next: 0, ended: false, closed: false, waiting: [], sending: false, reading: false, delay: FAST_MS };
       const name = nameOf(session);
       if (UUID.test(name)) session.terminalId = name;
       this.sessions.set(sessionId, session);
     }
     const opened = session;
-    return opened.opening ??= this.open(opened, bounded(size)).finally(() => {
+    return opened.opening ??= this.open(opened, bounded(size)).catch(error => {
+      this.signIns.get(sessionId)?.failed(error);
+      throw error;
+    }).finally(() => {
       opened.opening = undefined;
       if (opened.closed) return;
       void this.send(opened);

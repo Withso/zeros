@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Copy, Ellipsis } from "lucide-react";
+import { ArrowUpRight, Ellipsis } from "lucide-react";
 import { Button, Input } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Avatar, AvatarFallback } from "../../shared/ui/primitives/avatar";
@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { CopyableCode } from "./copyable-code";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import { useTeams } from "../team/team-store";
@@ -687,27 +688,5 @@ function CloudProviderConnection({
         </div>
       </ProviderConnectionDialog>
     </>
-  );
-}
-
-/** A short literal (a command or a one-time code) with an optional copy action. */
-function CopyableCode({ value, label }: { value: string; label?: string }) {
-  return (
-    <div className="border-border1 flex min-h-8 items-center justify-between gap-2 rounded-md border px-3 py-0.5">
-      <code className="text-fg1 min-w-0 truncate font-mono text-xs">{value}</code>
-      {label && (
-        <IconButton
-          size="compact"
-          label={label}
-          onClick={() =>
-            void navigator.clipboard.writeText(value)
-              .then(() => toast.success("Copied"))
-              .catch(() => toast.error("Could not copy"))
-          }
-        >
-          <Copy />
-        </IconButton>
-      )}
-    </div>
   );
 }

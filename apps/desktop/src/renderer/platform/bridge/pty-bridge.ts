@@ -80,9 +80,10 @@ export async function bridgePtyCreate(
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
   if (isRemoteDestinationValue(args.cwd) || isRemoteDestinationValue(args.sessionId)) {
-    if (!remoteRouter() || args.ephemeral || args.loginProvider || !isRemoteDestinationValue(args.sessionId)) return null;
+    const terminals = remoteRouter()?.terminals;
+    if (!terminals || args.loginProvider || !isRemoteDestinationValue(args.sessionId) || (args.ephemeral && !terminals.isSignIn(args.sessionId))) return null;
     const { cols, rows } = args;
-    return { ...await remoteRouter()!.terminals.create(args.sessionId, args.cwd, { cols, rows }) as unknown as PtySessionInfo, shell: "" };
+    return { ...await terminals.create(args.sessionId, args.cwd, { cols, rows }) as unknown as PtySessionInfo, shell: "" };
   }
   try {
     const direct = isCloudWorkspace(args.cwd) ? await directPtyCreate(bridge, args, timeoutMs) : "relay";

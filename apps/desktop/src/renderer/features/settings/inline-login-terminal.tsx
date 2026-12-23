@@ -59,6 +59,8 @@ export function InlineLoginTerminal({
   unsetEnv,
   timeoutMs,
   loginProvider,
+  remote,
+  onExit,
   onClose,
 }: {
   ownerId: string;
@@ -67,6 +69,10 @@ export function InlineLoginTerminal({
   unsetEnv?: readonly string[];
   timeoutMs?: number;
   loginProvider?: "claude" | "codex";
+  /** A sign-in on another computer, which that computer starts. `binary` and `args` only name it. */
+  remote?: { sessionId: string; cwd: string };
+  /** The sign-in ended by itself. Default: as `onClose`. */
+  onExit?: () => void;
   onClose: () => void;
 }) {
   const terminalRef = useRef<{
@@ -77,10 +83,10 @@ export function InlineLoginTerminal({
   const [binaryPath, setBinaryPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sessionIdRef = useRef(makeLoginSessionId(ownerId));
-  const sessionId = sessionIdRef.current;
+  const sessionId = remote?.sessionId ?? sessionIdRef.current;
 
   useEffect(() => {
-    if (loginProvider) return;
+    if (loginProvider || remote) return;
     let cancelled = false;
     void resolveAgentBinary(binary)
       .then((path) => {
@@ -95,7 +101,7 @@ export function InlineLoginTerminal({
     return () => {
       cancelled = true;
     };
-  }, [binary, loginProvider]);
+  }, [binary, loginProvider, remote]);
 
   useEffect(() => {
     if (!timeoutMs) return;
@@ -133,7 +139,7 @@ export function InlineLoginTerminal({
             </>
           )}
         </span>
-        {loginProvider && (
+        {(loginProvider || remote) && (
           <Tooltip label="Paste">
             <IconButton
               type="button"
@@ -178,18 +184,19 @@ export function InlineLoginTerminal({
           <p className="text-fg2 p-4 text-sm" role="alert">
             {error}
           </p>
-        ) : command || loginProvider ? (
+        ) : command || loginProvider || remote ? (
           <TerminalSessionView
             sessionId={sessionId}
-            cwd=""
+            cwd={remote?.cwd ?? ""}
             visible
             ephemeral
             initialCommand={command}
             loginProvider={loginProvider}
             onTerminalReady={(terminal) => {
               terminalRef.current = terminal;
+              if (remote) terminal?.focus();
             }}
-            onExit={onClose}
+            onExit={onExit ?? onClose}
           />
         ) : (
           <div className="flex h-full items-center justify-center">
