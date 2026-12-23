@@ -485,7 +485,7 @@ it.runIf(twoMacs === "open")("opens another Mac's own work", async () => {
 
 it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the person's account, or removes the other one", async () => {
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), round = (process.env.ZEROS_TEST_REMOVAL_RUN ?? "1") as Round;
-  expect(round).toMatch(/^[123]$/);
+  expect(round).toMatch(/^[1234]$/);
   await installedApp(async ({ app, data, open }) => {
     stage("sign-in");
     const account = await open(), accounts = [account!];

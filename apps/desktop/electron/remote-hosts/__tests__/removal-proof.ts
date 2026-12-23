@@ -16,8 +16,9 @@ import type { Handover } from "./relay-journey-handover";
 
 const timeout = 20_000, minutes = 60_000;
 export type Account = { email: string; password: string };
-/** Which steps this window has room for: 1 while connected, 2 while it is gone, 3 with two accounts on it. */
-export type Round = "1" | "2" | "3";
+/** Which steps this window has room for: 1 while connected, 2 while it is gone, 3 with two accounts on it.
+ * 4: the computer that serves takes the other one off its own list. */
+export type Round = "1" | "2" | "3" | "4";
 type Told = { line?: string; computer?: string; now?: "seen" | "started" | "back" | "away" | "remove" | "done" | "failed" };
 type Answered = { code?: string; ready?: true; done?: true; failed?: true };
 
@@ -181,6 +182,42 @@ export async function beRemoved({ data, app, files, stage, login, appPid, questi
       await reopened();
       await goesOff();
       tell({ now: "done" });
+    } else if (round === "4") {
+      const rows = () => page.getByRole("button", { name: /^More actions for / });
+      const shows = (text: RegExp) => until(async () => await rows().count() === 1 && await page.getByText(text).isVisible(), 2 * minutes);
+      const takeOff = async () => {
+        await rows().click({ timeout });
+        await page.getByRole("menuitem", exact("Remove")).click({ timeout });
+        const dialog = page.getByRole("dialog");
+        await dialog.getByRole("button", exact("Remove")).click({ timeout });
+        await dialog.waitFor({ state: "hidden", timeout });
+        if (await rows().count() || await page.getByText("Couldn’t remove this device.", { exact: true }).count()) throw new Error("The device stayed");
+      };
+      await invited();
+      await heard();
+      await shows(/^Connected · Added /);
+      stage("device-connected");
+      await takeOff();
+      tell({ now: "remove" });
+      stage("device-removed");
+      if (!await on() || !served()) throw new Error("Removing a device ended remote access");
+      await heard();
+      await invited();
+      await heard();
+      await shows(/^Connected · Added /);
+      stage("device-connected-again");
+      await toggle().click({ timeout });
+      await until(() => isOff(false), minutes);
+      await shows(/^Added /);
+      await takeOff();
+      stage("device-removed-while-off");
+      stage("confirm-again");
+      await press();
+      tell({ now: "back" });
+      await heard();
+      if (await rows().count()) throw new Error("The device came back");
+      tell({ now: "done" });
+      await goesOff();
     } else {
       const [first, second] = accounts as [Account, Account];
       const as = async (account: Account) => {
@@ -322,6 +359,32 @@ export async function removeOther({ page, files, stage, become, accounts, round 
       stage("removed-while-away");
       answer({ done: true });
       await heard();
+    } else if (round === "4") {
+      const refused = async () => {
+        await listed("Offline", minutes);
+        await row().click({ timeout });
+        await page.getByRole("menuitem", exact("Connect")).click({ timeout });
+        await page.getByText("This Mac’s access to that computer has ended. Add it again.", { exact: true }).waitFor({ timeout: 90_000 });
+        await listed("Offline", minutes);
+      };
+      await add(await heard());
+      answer({ done: true });
+      stage("added");
+      await heard();
+      await refused();
+      stage("refused");
+      await forget();
+      await listed(unadded, 3 * minutes);
+      answer({ done: true });
+      await add(await heard());
+      answer({ done: true });
+      stage("added-again");
+      await heard();
+      await refused();
+      stage("refused-after-off");
+      answer({ done: true });
+      await heard();
+      await remove();
     } else {
       await heard();
       await listed(unadded, 3 * minutes);
