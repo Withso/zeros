@@ -3,7 +3,7 @@
 // database, and never looks at this person's own computer, agents or sign-ins.
 import { execFileSync, fork, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -219,6 +219,15 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   const main = service = new RemoteHostsService({ controller: () => current, identity: () => ({ account, session: "test" }), authorizer: { entitled: () => true }, emit: (_, event) => events.push(event) });
   main.setEnabled(caller, true);
 
+  /** By number, with the program's name. */
+  function mine() {
+    const list = windows ? execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ExecutablePath) $($_.CommandLine)\" }"], { encoding: "utf8", maxBuffer: 1e8 })
+      : execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 1e8 });
+    const names = new Map(list.split(/\r?\n/).filter(line => line.includes(dir)).map(line => { const [pid, file] = line.trim().split(/\s+/); return [Number(pid), basename(file ?? "")]; }));
+    if (process.platform === "linux") for (const pid of readdirSync("/proc").filter(name => /^\d+$/.test(name))) for (const link of ["cwd", "exe"]) try { if (realpathSync(`/proc/${pid}/${link}`).startsWith(dir)) names.set(Number(pid), readFileSync(`/proc/${pid}/comm`, "utf8").trim()); } catch { /* Ended, or another person's. */ }
+    names.delete(process.pid);
+    return names;
+  }
   // Zeros itself is not part of this: whatever the window asks it, there is no answer.
   const nothing = createServer((_, response) => response.writeHead(404, { "content-type": "application/json" }).end("{}"));
   await new Promise<void>(done => nothing.listen(0, "127.0.0.1", done));
@@ -232,13 +241,18 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
     async restart() { await stopHost?.(); admin = await start("resume"); },
     stop: async () => { await stopHost?.(); },
     /** Every process that runs from, or in, the made-up home. */
-    processes() {
-      const list = windows ? execFileSync("powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ExecutablePath) $($_.CommandLine)\" }"], { encoding: "utf8", maxBuffer: 1e8 })
-        : execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 1e8 });
-      const names = new Map(list.split(/\r?\n/).filter(line => line.includes(dir)).map(line => { const [pid, file] = line.trim().split(/\s+/); return [Number(pid), basename(file ?? "")]; }));
-      if (process.platform === "linux") for (const pid of readdirSync("/proc").filter(name => /^\d+$/.test(name))) for (const link of ["cwd", "exe"]) try { if (realpathSync(`/proc/${pid}/${link}`).startsWith(dir)) names.set(Number(pid), readFileSync(`/proc/${pid}/comm`, "utf8").trim()); } catch { /* Ended, or another person's. */ }
-      names.delete(process.pid);
-      return [...names.values()];
+    processes: () => [...mine().values()],
+    /** The same, each with what it takes to tell where it comes from: never its environment. */
+    describe() {
+      const pids = [...mine().keys()], short = (text: string) => text.replaceAll(dir, "~").replace(/\s+/g, " ").slice(0, 400);
+      if (windows) return pids.map(pid => short(execFileSync("powershell", ["-NoProfile", "-Command", `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if ($p) { "$($p.ProcessId) parent $($p.ParentProcessId) since $($p.CreationDate) $($p.CommandLine)" }`], { encoding: "utf8" })));
+      const age = process.platform === "linux" ? "etimes=" : "etime=", ps = (pid: number | string) => spawnSync("ps", ["-ww", "-o", "pid=", "-o", "ppid=", "-o", "stat=", "-o", age, "-o", "args=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+      const link = (path: string) => { try { return readlinkSync(path); } catch { return "?"; } }, text = (path: string) => { try { return readFileSync(path, "utf8").trim() || "-"; } catch { return "?"; } };
+      return pids.flatMap(pid => {
+        const line = ps(pid), parent = line.split(/\s+/)[1];
+        if (!parent) return [];
+        return [short(line) + (process.platform !== "linux" ? "" : short(` | in ${link(`/proc/${pid}/cwd`)} | waits in ${text(`/proc/${pid}/wchan`)} | input ${link(`/proc/${pid}/fd/0`)} | output ${link(`/proc/${pid}/fd/1`)}`)) + ` | parent ${short(ps(parent)) || "gone"}`];
+      });
     },
     /** Files that hold one of these texts, by where they are. A file that can't be read counts as unread. */
     holding(needles: string[], folders: string[], except: (file: string) => boolean = () => false) {

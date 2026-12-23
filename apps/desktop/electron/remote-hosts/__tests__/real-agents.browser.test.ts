@@ -207,6 +207,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
     const tree = () => { const [only, ...more] = computer.worktrees(); expect(more).toEqual([]); return only!; };
     /** The agent's own program, by its name and this home in its path or command line. */
     const running = () => computer.processes().filter(name => name.replace(/(\.exe)?"?$/i, "") === agent).length;
+    const left = (when: string) => { const found = computer.describe(); say(`${agent}: ${found.length} processes left ${when}`); for (const line of found) say(`${agent}:   ${line}`); };
     const command = (text: string) => `Run exactly this command in the shell, once, and nothing else: ${text}`;
 
     await step("connect", async () => {
@@ -312,6 +313,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       const files = sessions();
       await computer.stop();
       await expect.poll(running, { timeout: 15_000 }).toBe(0);
+      left("after the host closed in the middle");
       await computer.restart();
       await machines();
       // The app comes back by itself, sooner or later.
@@ -327,7 +329,10 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
     results.emptyFilesLeft = placeholders();
     results.cost = cost(agent, computer);
     if (agent !== "opencode") expect((results.cost as { models: string[] }).models).toEqual([MODELS[agent]]);
-    await step("6 no process is left", async () => { await expect.poll(() => computer.processes(), { timeout: 15_000 }).toEqual([]); });
+    await step("6 no process is left", async () => {
+      try { await expect.poll(() => computer.processes(), { timeout: 15_000 }).toEqual([]); }
+      catch (error) { left("15 seconds after the host closed"); throw error; }
+    });
     await step("6 no key and no planted word where it doesn't belong", async () => {
       writeFileSync(join(FOLDER!, `host-${agent}.log`), computer.hostLog.join(""));
       const { found, unread, read } = computer.holding([planted], [computer.dir, FOLDER!]);
