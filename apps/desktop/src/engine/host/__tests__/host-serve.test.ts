@@ -98,6 +98,19 @@ function steps(dir: string, log: string[], change: Partial<HostServeSteps<Profil
 }
 
 describe("host serve", () => {
+  itDirectHost("says so before it takes up anything for anybody", async () => {
+    const dir = tempDir(), log: string[] = [];
+    dirs.push(dir);
+    const { steps: base } = steps(dir, log, { beforeWork: () => { log.push("work begins"); } });
+    const running = await serveHost({ ...base, composeServices: profile => {
+      const services = base.composeServices(profile);
+      services.adapter.recoverPrompts = () => { log.push("messages taken up"); };
+      return services;
+    } });
+    expect(log.slice(log.indexOf("reservations reconciled"))).toEqual(["reservations reconciled", "work begins", "messages taken up", "step:admit-controllers", "controllers admitted"]);
+    await running.stop();
+  });
+
   itDirectHost("opens, installs the resolver, recovers lifecycles and reconciles before it admits a controller", async () => {
     const dir = tempDir();
     dirs.push(dir);

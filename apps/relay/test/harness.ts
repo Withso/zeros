@@ -76,6 +76,9 @@ export async function start(
         this.ctx.storage.kv.put("binding",{...r,deadline:Date.now()-1});
         await this.ctx.storage.setAlarm(Date.now()+1);
       }
+      extendRun(ms){
+        this.ctx.storage.kv.put("binding",{...this.ctx.storage.kv.get("binding"),deadline:Date.now()+ms});
+      }
       async age(ms){
         const r=this.ctx.storage.kv.get("binding");
         this.ctx.storage.kv.put("binding",{...r,lastUse:Date.now()-ms});
