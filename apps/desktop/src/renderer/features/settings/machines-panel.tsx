@@ -1,7 +1,7 @@
 import { MacRemoteAccess, useMacAccess } from "./mac-remote-access";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import { ChevronDown, Ellipsis, Laptop, Server } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "../../shared/ui/primitives/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
@@ -14,14 +14,16 @@ import { useInternalFeatureActive } from "./internal-features";
 import { AddMachine, ForgetMachine, machineName, RemoveMachine } from "./machine-pairing";
 import { connectMachine, disconnectMachine, useOwnHosts, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
+import { MachineAgents } from "./machine-agents";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines, useOwnMachines } from "./machine-people-store";
 import { OfflineChats } from "./offline-chats";
+import { askedForMachine, askForMachine, subscribeAskedMachine } from "./settings-navigation";
 import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
 
 type ListedMachine = ComponentProps<typeof MachinePeoplePage>["machine"];
-/** `name`: what this Mac calls it. */
-export type OpenMachine = { machine: ListedMachine; name: string };
+/** `name`: what this Mac calls it. `machine`: an organization's computer, for its administrators. Null: their own. */
+export type OpenMachine = { machine: ListedMachine | null; hostId: string; name: string };
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
 
@@ -178,9 +180,9 @@ function DeviceRow({ device, busy, change }: { device: LocalDevice; busy: boolea
   );
 }
 
-/** `openMachine`: whose people and rules show instead of the list. */
+/** `openMachine`: whose page shows instead of the list. */
 export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpenMachine }: {
-  surfaceActive?: boolean; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine): void;
+  surfaceActive?: boolean; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine | null): void;
 }) {
   const { engine, saving } = useQuitConfirmPreference(surfaceActive);
   const machines = useRemoteMachines();
@@ -196,7 +198,25 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   // Without knowing which one is this Mac, it could be offered for removal as another computer.
   const thisMac = mac.view === null ? null : mac.view?.hostId;
   const unadded = thisMac === undefined ? [] : own.filter(({ hostId }) => hostId !== thisMac && !known.has(hostId));
-  if (openMachine) return <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} surfaceActive={surfaceActive} />;
+  // The computer says whose it is once connected, and Zeros' own list also while it is off.
+  const mayOpen = ({ hostId, organizationId }: RemoteMachine) => organizationId === null || administered.has(hostId) || own.some(machine => machine.hostId === hostId);
+  const opened = openMachine && machines.find(row => row.hostId === openMachine.hostId);
+  const gone = !!openMachine && !opened && !openMachine.machine;
+  useEffect(() => { if (gone) onOpenMachine?.(null); }, [gone, onOpenMachine]);
+  const asked = useSyncExternalStore(subscribeAskedMachine, askedForMachine, askedForMachine);
+  const askedRow = machines.find(row => row.hostId === asked), askedFor = askedRow && administered.get(askedRow.hostId), mayOpenAsked = !!askedRow && mayOpen(askedRow);
+  useEffect(() => {
+    if (!askedRow || !mayOpenAsked) return;
+    onOpenMachine?.({ machine: askedFor ?? null, hostId: askedRow.hostId, name: machineName(askedRow.name) });
+    askForMachine(null);
+  }, [askedRow, askedFor, mayOpenAsked, onOpenMachine]);
+  useEffect(() => surfaceActive ? () => askForMachine(null) : undefined, [surfaceActive]);
+  if (openMachine && !gone) return (
+    <>
+      {opened && <MachineAgents key={opened.pairing} machine={opened} computer={openMachine.name} own={!openMachine.machine} surfaceActive={surfaceActive} />}
+      {openMachine.machine && <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} surfaceActive={surfaceActive} />}
+    </>
+  );
   return (
     <>
       {(engine || devices.length > 0) && (
@@ -228,7 +248,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
           const machine = administered.get(row.hostId), mine = own.find(({ hostId }) => hostId === row.hostId);
           return <MachineRow key={row.pairing} machine={row} onForget={() => setDialog(row)}
             onRemove={mine && (() => setRemoving({ machine: mine, paired: row }))}
-            onOpen={machine && onOpenMachine && (() => onOpenMachine({ machine, name: machineName(row.name) }))} />;
+            onOpen={onOpenMachine && mayOpen(row) ? () => onOpenMachine({ machine: machine ?? null, hostId: row.hostId, name: machineName(row.name) }) : undefined} />;
         })}
         {unadded.map(machine => <UnaddedRow key={machine.machineId} machine={machine} onRemove={() => setRemoving({ machine })} />)}
         {failed && <SettingsRow label={<span role="alert">Couldn’t load your other machines.</span>}>

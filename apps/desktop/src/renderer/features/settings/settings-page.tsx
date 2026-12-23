@@ -244,7 +244,7 @@ type SectionDef = {
   icon: NavIcon;
   unifiedIcon?: NavIcon;
   navClassName?: string;
-  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine): void }>;
+  Panel: ComponentType<{ surfaceActive?: boolean; unified?: boolean; openCloudRepository?(repository: string): void; onNewProject?(): void; onConfigureIdentity?(): void; openMachine?: OpenMachine | null; onOpenMachine?(machine: OpenMachine | null): void }>;
 };
 
 function GithubNavIcon({ size }: { size?: number }) {

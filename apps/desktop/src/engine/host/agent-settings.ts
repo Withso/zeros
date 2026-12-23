@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, lstatSync } from "node:fs";
 import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -56,18 +56,22 @@ async function privateFileText(file: string): Promise<string | null> {
   }
 }
 
-/** The saved choices. A missing file means none; a file anyone else could have written is refused. */
-export async function readHostAgentSettings(home: string): Promise<HostAgentSettings> {
-  const file = hostAgentSettingsFile(home);
+/** Null when it doesn't exist. A file anyone else could have written is refused. */
+async function privateFile(file: string): Promise<string | null> {
   const folder = await privateDirectory(dirname(file)).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  if (folder === null) return EMPTY;
+  if (folder === null) return null;
   const text = await privateFileText(file);
-  if (text === null) return EMPTY;
-  if (!folder) throw new Error("Host agent settings are not private");
-  return SettingsSchema.parse(JSON.parse(text));
+  if (text !== null && !folder) throw new Error("Host agent settings are not private");
+  return text;
+}
+
+/** The saved choices. A missing file means none. */
+export async function readHostAgentSettings(home: string): Promise<HostAgentSettings> {
+  const text = await privateFile(hostAgentSettingsFile(home));
+  return text === null ? EMPTY : SettingsSchema.parse(JSON.parse(text));
 }
 
 /** Saves or clears one provider's executable, replacing the file whole. */
@@ -76,12 +80,40 @@ export async function setHostAgentExecutable(home: string, provider: RemoteAgent
   const executables = { ...current.executables };
   if (executable === null) delete executables[provider];
   else executables[provider] = executable;
-  const file = hostAgentSettingsFile(home);
+  await save(hostAgentSettingsFile(home), SettingsSchema.parse({ version: 1, executables }));
+}
+
+async function save(file: string, value: object) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   if (!await privateDirectory(dirname(file))) throw new Error("Host agent settings are not private");
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, JSON.stringify(SettingsSchema.parse({ version: 1, executables }), null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    await writeFile(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     await rename(temporary, file);
   } finally { await rm(temporary, { force: true }); }
+}
+
+/**
+ * The agents the owner doesn't allow here, from this computer or an app that may manage its agents. Apart from the
+ * settings above, which an earlier host refuses whole when it meets a field it doesn't know.
+ */
+const RulesSchema = z.strictObject({ version: z.literal(1), forbidden: z.array(RemoteAgentProviderSchema).max(16) });
+export const hostAgentRulesFile = (home: string) => join(home, ".zeros-host", "agent-rules.json");
+
+/** Differs whenever the file does. */
+export function hostAgentRulesVersion(home: string): string {
+  try {
+    const { ino, size, mode, uid, mtimeNs, ctimeNs } = lstatSync(hostAgentRulesFile(home), { bigint: true });
+    return [ino, size, mode, uid, mtimeNs, ctimeNs].join(":");
+  } catch (error) { return String((error as NodeJS.ErrnoException).code); }
+}
+
+export async function readForbiddenAgents(home: string): Promise<RemoteAgentProvider[]> {
+  const text = await privateFile(hostAgentRulesFile(home));
+  return text === null ? [] : RulesSchema.parse(JSON.parse(text)).forbidden;
+}
+
+export async function setAgentAllowed(home: string, provider: RemoteAgentProvider, allowed: boolean) {
+  const others = (await readForbiddenAgents(home)).filter(name => name !== provider);
+  await save(hostAgentRulesFile(home), RulesSchema.parse({ version: 1, forbidden: allowed ? others : [...others, provider] }));
 }

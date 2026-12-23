@@ -19,9 +19,9 @@ export function agentReason({ allowed, runtime, signIn, unavailable }: RemoteAge
 }
 
 /** Create's one agent and model button, with what another computer offers. */
-export function RemoteModelPicker({ agents, agent, modelId, disabled, onChoose, onOpen, onCloseFocus }: {
+export function RemoteModelPicker({ agents, agent, modelId, disabled, onChoose, onOpen, onManage, onCloseFocus }: {
   agents: readonly RemoteAgentRow[]; agent: RemoteAgentRow | undefined; modelId: string | null; disabled: boolean;
-  onChoose(provider: RemoteAgentProvider, modelId: string | null): void; onOpen(): void; onCloseFocus(): void;
+  onChoose(provider: RemoteAgentProvider, modelId: string | null): void; onOpen(): void; onManage?(): void; onCloseFocus(): void;
 }) {
   const [open, setOpen] = useState(false);
   const offered = useMemo(() => agents.map((row): OfferedAgent => ({
@@ -31,7 +31,7 @@ export function RemoteModelPicker({ agents, agent, modelId, disabled, onChoose, 
   const chosen = agent?.models?.find(model => model.id === modelId)?.name;
   return (
     <AgentModelMenu
-      offered={offered} open={open && !disabled} onOpenChange={next => { if (next) onOpen(); setOpen(next); }} onConfigure={NOTHING} onCloseFocus={onCloseFocus}
+      offered={offered} onManageOffered={onManage} open={open && !disabled} onOpenChange={next => { if (next) onOpen(); setOpen(next); }} onConfigure={NOTHING} onCloseFocus={onCloseFocus}
       value={agent ? { agentId: agent.provider, model: modelId ?? "", effort: "medium", fast: false } : null}
       onSelect={({ agentId, model }) => onChoose(agentId as RemoteAgentProvider, model || null)}
     >

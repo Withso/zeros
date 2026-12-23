@@ -83,8 +83,9 @@ export function operationForSession(request: unknown, agentSessions: boolean, re
   const operation = operationOf(request);
   if (!authority && ["AGENT_UNQUEUE", "AGENT_RESUME_QUEUE", "AGENT_STEER", "chats.queue", "workspace.share", "workspace.access"].includes(String(operation)))
     return { ok: false, reason: "not-available" };
-  const spoken = (agentSessions || !AGENT_SESSION_OPERATIONS.has(operation)) &&
-    (repositoryPreparation || typeof operation !== "string" || !remoteHostOperationPermission(operation));
+  const permission = typeof operation === "string" ? remoteHostOperationPermission(operation) : undefined;
+  const spoken = (agentSessions || (!AGENT_SESSION_OPERATIONS.has(operation) && permission !== "manage-agents")) &&
+    (repositoryPreparation || permission !== "prepare-repository");
   return spoken ? null : { ok: false, reason: "not-available" };
 }
 

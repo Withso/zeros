@@ -2,6 +2,7 @@ import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remo
 import {
   REMOTE_EXCLUDED_OPERATIONS, type OperationCatalog, type UnsupportedOperation,
 } from "@zeros/protocol/remote-operation-catalog";
+import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { checkoutReads, checkoutWrites } from "../../../shared/remote-checkout-contract";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "./operation-params";
 
@@ -31,6 +32,7 @@ export const HOST_FEATURE_OPERATIONS = {
   agents: { missing: absent, operations: ["agents.list"] },
   choices: { missing: absent, operations: ["AGENT_SET_MODE", "AGENT_SET_MODEL"] },
   signIn: { missing: absent, operations: ["AGENT_SIGN_IN", "AGENT_SIGN_IN_LINK", "AGENT_SIGN_IN_CANCEL", "agents.signIn"] },
+  hostAgents: { missing: absent, operations: [...Object.keys(HOST_AGENT_CHANGES), ...Object.keys(HOST_AGENT_READS)] },
   storedHistory: { missing: { reason: "not-on-this-placement" }, operations: ["chats.history", "chats.historyChanges"] },
   history: { missing: absent, operations: ["messages.window", "messages.search", "chats.titleSeeds", "chats.summariesForFolder"] },
   checkoutReads: { missing: absent, operations: Object.keys(checkoutReads) },
