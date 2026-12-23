@@ -172,7 +172,7 @@ export async function fileLinkNight(zeros: Zeros, plan: Plan) {
     return reply.data as T;
   }
 
-  /** What each side has to hold: path to digest. `held`: the last look, with each file's inode and time. */
+  /** What each side has to hold: path to digest. `held`: the last look, with each file's time. Never its inode: a machine that was stopped has new ones. */
   const want: Record<Side, Map<string, string>> = { a: new Map(), b: new Map() }, held: Record<Side, Map<string, { digest: string; stamp: string }>> = { a: new Map(), b: new Map() };
   const touched: Record<Side, Set<string>> = { a: new Set(), b: new Set() };
   /** Each link's files that have to be named, by the side they come from. */
@@ -190,7 +190,7 @@ export async function fileLinkNight(zeros: Zeros, plan: Plan) {
     if (lines.length) await run(side, lines.join("\n"));
   }
   async function snapshot(side: Side) {
-    const printed = await run(side, `if [ -d ${FOLDER} ]; then find ${FOLDER} -type f | sort | while read -r f; do echo "$(sha256sum <"$f" | cut -c1-64) $(stat -c %i:%Y "$f") $f"; done; fi`);
+    const printed = await run(side, `if [ -d ${FOLDER} ]; then find ${FOLDER} -type f | sort | while read -r f; do echo "$(sha256sum <"$f" | cut -c1-64) $(stat -c %.9Y "$f") $f"; done; fi`);
     return new Map(printed.split("\n").filter(Boolean).map(line => { const [digest, stamp, ...path] = line.split(" "); return [path.join(" "), { digest: digest!, stamp: stamp! }] as const; }));
   }
   const wrong = (side: Side, now: Map<string, { digest: string }>) => ({

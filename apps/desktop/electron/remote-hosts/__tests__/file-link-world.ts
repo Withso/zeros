@@ -68,6 +68,8 @@ export async function fileLinkWorld({ faulty = false, titles = { a: "Files night
           started: (paths: string[]) => files.started(paths), write: (params: object) => files.write(params) }; } };
     } });
 
+  /** A machine that was stopped comes back with the same files under other inodes. */
+  const renew = (folder: string) => execFileSync("bash", ["-c", 'find . -path ./.git -prune -o -type f -print | while read -r f; do cp -p "$f" "$f.zz" && mv "$f.zz" "$f"; done'], { cwd: folder });
   /** What must not happen: a copy that is lost, one written again, and a workspace that a link wakes. */
   const faults = faulty ? [
     async () => { const file = join(root, "b/night-files/shared/deep/er/new-a-1.txt"); if ((await read(ids.b)).state !== "stopped") return false; rmSync(file); return true; },
@@ -82,7 +84,7 @@ export async function fileLinkWorld({ faulty = false, titles = { a: "Files night
       for (const [id, machine] of machines) {
         const { state } = await read(id);
         if (state === "running" && Date.now() - machine.used > 15 * minute) await set(id, "stopping");
-        else if (state === "stopping") { for (const shell of machine.shells) shell.kill(); await set(id, "stopped"); }
+        else if (state === "stopping") { for (const shell of machine.shells) shell.kill(); await set(id, "stopped"); renew(machine.folder); }
         else if (state === "starting") { machine.starts++; machine.used = Date.now(); await set(id, "running"); }
         else if (state === "deleting") await set(id, "deleted");
       }
