@@ -92,7 +92,8 @@ export class HostUpdate {
     clearTimeout(this.timer);
     if (!this.waiting) return;
     const due = !this.starts || this.since(this.started) >= Math.min(AGAIN_MS * 2 ** (this.starts - 1), AGAIN_MAX_MS);
-    if (due && this.deps.managed() && !updaterRuns(this.deps.installation.root) && this.deps.idle()) {
+    // The first question is free. The others ask the system, which holds this host up for as long as a second on Windows.
+    if (due && this.deps.idle() && this.deps.managed() && !updaterRuns(this.deps.installation.root)) {
       this.starts++;
       this.started = this.now();
       this.deps.start();

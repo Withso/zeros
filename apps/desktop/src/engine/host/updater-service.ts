@@ -32,12 +32,14 @@ export function removeUnusedUpdater(installation: string, deps: ServiceInstallDe
   uninstallService(updaterLabel(installation), deps, true);
 }
 
-/** Whether an update can stop and start the host of this profile. Asks the service manager at most once a minute. */
-export function updaterManages(installation: string, profileRoot: string, now = Date.now, deps: ServiceInstallDeps = {}): () => boolean {
-  let known = { at: -Infinity, installed: false };
+/** Whether an update can stop and start the host of this profile. Asks the system at most once a minute: the host waits for each answer. */
+export function updaterManages(
+  installation: string, profileRoot: string, now = Date.now, deps: ServiceInstallDeps = {},
+  supervised = () => runningSupervisor(profileRoot, "zeros-host-service") !== null,
+): () => boolean {
+  let known = { at: -Infinity, managed: false };
   return () => {
-    if (!runningSupervisor(profileRoot, "zeros-host-service")) return false;
-    if (Math.abs(now() - known.at) >= 60_000) known = { at: now(), installed: serviceState(updaterLabel(installation), deps).installed };
-    return known.installed;
+    if (Math.abs(now() - known.at) >= 60_000) known = { at: now(), managed: supervised() && serviceState(updaterLabel(installation), deps).installed };
+    return known.managed;
   };
 }

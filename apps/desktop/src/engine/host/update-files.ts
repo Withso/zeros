@@ -19,9 +19,12 @@ const files = {
   [UPDATE_ENDED]: z.strictObject({ at }),
 };
 
-/** Null when absent, or no longer readable: each only tells what could be asked again. */
+/**
+ * Null when absent, or no longer readable: each only tells what could be asked again. So Windows isn't asked who may read
+ * them either: that takes a second in a host, and whoever could change them could at most have a signed release installed.
+ */
 export function readUpdateFile<N extends keyof typeof files>(installation: string, name: N): z.infer<(typeof files)[N]> | null {
-  try { return files[name].parse(JSON.parse(readPrivateFile(installation, name, 1024) ?? "null")) as z.infer<(typeof files)[N]>; } catch { return null; }
+  try { return files[name].parse(JSON.parse(readPrivateFile(installation, name, 1024, { windowsStorage: () => undefined }) ?? "null")) as z.infer<(typeof files)[N]>; } catch { return null; }
 }
 export function writeUpdateFile<N extends keyof typeof files>(installation: string, name: N, value: z.infer<(typeof files)[N]>): void {
   writePrivateFile(installation, name, JSON.stringify(value), { exclusive: false });

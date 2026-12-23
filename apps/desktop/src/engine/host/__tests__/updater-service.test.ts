@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { launchdPlist, systemdTimer, systemdUnit, windowsTaskXml } from "../service-definition";
 import type { ServiceInstallDeps } from "../service-install";
-import { installUpdater, removeUnusedUpdater, startUpdater, updaterLabel, updaterSpec } from "../updater-service";
+import { installUpdater, removeUnusedUpdater, startUpdater, updaterLabel, updaterManages, updaterSpec } from "../updater-service";
 
 const root = "/opt/zeros", spec = updaterSpec(root, "/opt/node/bin/node", "/srv/p/logs", 95), label = updaterLabel(root);
 
@@ -69,4 +69,14 @@ it("goes with the last host service of its installation", () => {
   rmSync(join(units, "build.zeros.host.a.service"));
   removeUnusedUpdater(root, deps, inventory);
   expect(calls).toContain(`systemctl --user disable --now ${label}.timer`);
+});
+
+it("asks the system once a minute whether it runs as a service with an updater", () => {
+  const { calls, deps } = manager("win32");
+  let now = 1_000_000, asked = 0, supervised = true;
+  const manages = updaterManages(root, "/srv/p", () => now, deps, () => { asked++; return supervised; });
+  for (let second = 0; second < 60; second += 3) { expect(manages()).toBe(true); now += 3_000; }
+  expect([asked, calls]).toEqual([1, [`schtasks.exe /Query /TN ${label} /FO CSV /NH`]]);
+  supervised = false;
+  expect([manages(), asked, calls.length]).toEqual([false, 2, 1]);
 });

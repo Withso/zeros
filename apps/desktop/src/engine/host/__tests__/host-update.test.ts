@@ -44,6 +44,18 @@ it("waits until nothing runs, for as long as that takes, and then has the update
   expect(c.start).toHaveBeenCalledOnce();
 });
 
+it("asks the system nothing while somebody's work runs, since this host waits for each answer", async () => {
+  const managed = vi.fn(() => true), c = computer({ managed }), update = c.open();
+  c.state.idle = false;
+  update.start();
+  managed.mockClear();
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(managed).not.toHaveBeenCalled();
+  c.state.idle = true;
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect([managed.mock.calls.length, c.start.mock.calls.length]).toEqual([1, 1]);
+});
+
 it("keeps a press through a restart of the computer, and drops it when it is taken back", async () => {
   const c = computer();
   c.state.idle = false;
