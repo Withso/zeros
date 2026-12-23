@@ -27,6 +27,10 @@ import { pairWithHarness, socketCarrier, testController, type CarrierScript, typ
 
 type Frame = Record<string, unknown>;
 const sessionOf = (service: RemoteHostsService) => (service as unknown as { sessions: Map<string, RemoteHostSession> }).sessions.get(HOST)!;
+/** Only the open connection waits this short: connecting keeps its normal limit, however slow the machine is. */
+const answerWithin = (service: RemoteHostsService, timeoutMs: number) => {
+  (sessionOf(service) as unknown as { options: { timeoutMs: number } }).options.timeoutMs = timeoutMs;
+};
 type Delivered = Extract<RemoteHostsEvent, { kind: "event" | "sync" }>;
 
 const A: RemoteHostsIdentity = { account: "account-a", session: "session-1" };
@@ -794,7 +798,8 @@ describe("the window's stream of a host's content", () => {
 
   // As after sleep: nothing says it ended, and nothing comes back over it.
   const dead = async (timeoutMs: number) => {
-    const c = await connected({ timeoutMs });
+    const c = await connected();
+    answerWithin(c.service, timeoutMs);
     const lost = sessionOf(c.service);
     c.hold.type = "read";
     const back = async () => {
@@ -918,8 +923,9 @@ describe("the window's stream of a host's content", () => {
   });
 
   it("keeps a connection that something comes back over", async () => {
-    const { h, service, sent, gate } = await connected({ timeoutMs: 150 });
+    const { h, service, sent, gate } = await connected();
     const live = sessionOf(service), { turnId } = await startTurn(service);
+    answerWithin(service, 150);
     const asked = sent.length;
     service.reconnect();
     await until(() => sent.length > asked, "the question");
@@ -1239,7 +1245,8 @@ describe("following up an uncertain send from the window", () => {
       { state: "accepted" },
       { state: "unknown" },
     ]) {
-      const { service, gate } = await connected({ timeoutMs: 400 });
+      const { service, gate } = await connected();
+      answerWithin(service, 400);
       gate.dropNext = true;
       const lost = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
       expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
@@ -1256,10 +1263,12 @@ describe("following up an uncertain send from the window", () => {
   });
 
   it("retries an unconfirmed send under its original id and request, once the host reports it unconfirmed", async () => {
-    const { service, gate, sent } = await connected({ timeoutMs: 400 });
+    const { service, gate, sent } = await connected();
+    answerWithin(service, 400);
     gate.dropNext = true;
     const lost = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+    answerWithin(service, 5_000);
     expect(await service.checkStatus(OWNER, HOST, lost.operationId!)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
     expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [{ operationId: lost.operationId, status: "unconfirmed" }] } });
     const retried = await service.retry(OWNER, HOST, lost.operationId!);
