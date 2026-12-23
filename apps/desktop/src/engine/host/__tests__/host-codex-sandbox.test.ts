@@ -296,6 +296,13 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     }
   }, 120_000);
 
+  // Known limitation, a tripwire for a Codex that closes it: then Read-Only can be offered on a host again (HOST_SESSION_MODES).
+  it("can't read its own checkout in Read-Only, and writes nothing", async () => {
+    const { outputs } = await turn([{ cmd: "cat README.md; echo no > unwanted.txt" }], "accept", { mode: "read-only" });
+    expect(outputs[0]).not.toContain(readFileSync(path.join(checkout, "README.md"), "utf8").trim());
+    expect(existsSync(path.join(checkout, "unwanted.txt"))).toBe(false);
+  }, 60_000);
+
   it("keeps network off where a command runs without asking", async () => {
     const { asked, outputs } = await turn([{ cmd: `echo ok > unasked.txt && echo WROTE; curl -sS -m 5 ${site_url}; echo exit=$?` }],
       "accept", { mode: "auto-edit" });
