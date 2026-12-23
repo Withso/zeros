@@ -1,7 +1,7 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { spawnPty } from "./host-pty";
 import type {
@@ -81,12 +81,11 @@ export const HOST_SIGN_IN_REFUSALS: Readonly<Partial<Record<HostSignInProvider, 
  * here, and signs in to the account a session uses. Null on Windows, which
  * needs the native terminal helper.
  */
-export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "homes">, browser: string,
-  platform: NodeJS.Platform = process.platform, ambient: NodeJS.ProcessEnv = process.env): Record<string, string> | null {
+export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "homes">, browser: string, directory: string,
+  platform: NodeJS.Platform = process.platform): Record<string, string> | null {
   if (platform === "win32" || !isAbsolute(browser)) return null;
   return {
-    ...target.homes, PATH: target.path,
-    ...(ambient.TMPDIR && isAbsolute(ambient.TMPDIR) ? { TMPDIR: ambient.TMPDIR } : {}),
+    ...target.homes, PATH: target.path, TMPDIR: directory,
     TERM: "xterm-256color", LANG: "C", BROWSER: browser,
     DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
   };
@@ -100,11 +99,11 @@ export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "h
 async function signInFolder(target: HostSignInTarget, platform: NodeJS.Platform, exists?: (file: string) => boolean):
   Promise<{ directory: string; env: Record<string, string>; cleanup(): Promise<void> } | null> {
   if (platform === "win32") return null;
-  const directory = await mkdtemp(join(await realpath(tmpdir()), "zeros-sign-in-"));
+  const directory = createPrivateDirectory("sign-in-");
   const cleanup = () => rm(directory, { recursive: true, force: true, maxRetries: 4 });
   let env: Record<string, string> | null;
   try {
-    env = hostSignInEnvironment(target, await noBrowserProgram(directory, exists), platform);
+    env = hostSignInEnvironment(target, await noBrowserProgram(directory, exists), directory, platform);
   } catch (error) {
     await cleanup().catch(() => undefined);
     throw error;

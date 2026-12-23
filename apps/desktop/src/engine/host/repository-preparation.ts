@@ -417,9 +417,9 @@ const systemGit = () => process.platform === "win32" ? path.join(process.env.Pro
 
 function cloneEnvironment(own: { home: string; xdgConfigHome: string; globalConfig: string }, protocol: string): NodeJS.ProcessEnv {
   const windows: NodeJS.ProcessEnv = process.platform === "win32" ? {
-    SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: process.env.TEMP, TMP: process.env.TMP,
+    SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT, TEMP: own.home, TMP: own.home,
     USERPROFILE: own.home, APPDATA: path.join(own.home, "AppData", "Roaming"), LOCALAPPDATA: path.join(own.home, "AppData", "Local"),
-  } : { TMPDIR: process.env.TMPDIR };
+  } : { TMPDIR: own.home };
   return {
     ...Object.fromEntries(Object.entries(windows).filter(([, value]) => value !== undefined)),
     PATH: process.platform === "win32" ? `${path.dirname(systemGit())};${process.env.SystemRoot}\\System32` : "/usr/bin:/bin", LANG: "C", LC_ALL: "C",

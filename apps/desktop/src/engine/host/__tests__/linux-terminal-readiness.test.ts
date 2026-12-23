@@ -22,13 +22,13 @@ vi.mock("node:fs", async original => {
   };
 });
 
-/** A temporary folder of this test's own for the check, and what it leaves there. */
-function privateTemp() {
+/** Zeros' data in a folder of this test's own, and what the check leaves there. */
+function privateData() {
   const dir = folder();
-  const previous = process.env.TMPDIR;
-  process.env.TMPDIR = dir;
-  onTestFinished(() => { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous; });
-  return () => readdirSync(dir);
+  const previous = process.env.ZEROS_DATA_DIR;
+  process.env.ZEROS_DATA_DIR = dir;
+  onTestFinished(() => { if (previous === undefined) delete process.env.ZEROS_DATA_DIR; else process.env.ZEROS_DATA_DIR = previous; });
+  return () => readdirSync(join(dir, "private"));
 }
 const linux = process.platform === "linux" && process.getuid?.() !== 0;
 
@@ -82,26 +82,28 @@ describe.runIf(linux)("Linux terminal readiness at host start", () => {
       "Restart the host. Files, Git and chats keep working.");
   });
 
-  it("never fails the host: without a private temporary folder it says so", async () => {
-    privateTemp();
-    process.env.TMPDIR = join(folder(), "missing");
+  it("never fails the host: without a private folder it says so", async () => {
+    privateData();
+    const file = join(folder(), "file");
+    writeFileSync(file, "");
+    process.env.ZEROS_DATA_DIR = file;
     expect(await linuxTerminalReadiness(() => "/usr/bin/bwrap")).toBe("Isolated terminals are unavailable on this host: the host couldn't " +
-      "create a private temporary folder to check Bubblewrap. Check the temporary folder, then restart the host. Files, Git and chats keep working.");
+      "create a private folder to check Bubblewrap. Check free space in this profile, then restart the host. Files, Git and chats keep working.");
   });
 
   it("never rejects when the check's folder can't be prepared, and removes it", async () => {
-    const left = privateTemp();
+    const left = privateData();
     failing.write = true;
     onTestFinished(() => { failing.write = false; });
     expect(await linuxTerminalReadiness(() => "/usr/bin/bwrap")).toBe("Isolated terminals are unavailable on this host: the host couldn't " +
-      "prepare a private folder to check Bubblewrap. Check free space in the temporary folder, then restart the host. Files, Git and chats keep working.");
+      "prepare a private folder to check Bubblewrap. Check free space in this profile, then restart the host. Files, Git and chats keep working.");
     failing.write = false;
     expect(left()).toEqual([]);
   });
 
   it("never rejects when removing the check's folder fails", async () => {
     const working = bubblewrap(folder(), "0.12.0", passThrough);
-    const left = privateTemp();
+    const left = privateData();
     failing.remove = true;
     onTestFinished(() => { failing.remove = false; });
     expect(await linuxTerminalReadiness(() => working)).toBeNull();
@@ -141,7 +143,7 @@ cat <&3 > "$0.filter"`);
   it("launches with exactly the isolation a shell and a command get, in a private folder it removes", async () => {
     const dir = folder();
     const working = bubblewrap(dir, "0.12.0", passThrough);
-    const left = privateTemp();
+    const left = privateData();
     expect(await linuxTerminalReadiness(() => working)).toBeNull();
     const probed = readFileSync(`${working}.args`, "utf8").split("\n");
     expect(left()).toEqual([]);
@@ -167,12 +169,12 @@ describe.runIf(linux)("Linux terminal readiness with a real Bubblewrap", () => {
   const working = process.env.ZEROS_TEST_BWRAP;
   const old = process.env.ZEROS_TEST_OLD_BWRAP;
   it.skipIf(!working)("finds a working one ready, and leaves nothing behind", async () => {
-    const left = privateTemp();
+    const left = privateData();
     expect(await linuxTerminalReadiness(() => working!)).toBeNull();
     expect(left()).toEqual([]);
   });
   it.skipIf(!old)("finds one without --disable-userns ready, and leaves nothing behind", async () => {
-    const left = privateTemp();
+    const left = privateData();
     expect(await linuxTerminalReadiness(() => old!)).toBeNull();
     expect(left()).toEqual([]);
   });

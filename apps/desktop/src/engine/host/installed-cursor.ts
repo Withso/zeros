@@ -1,6 +1,5 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createPrivateDirectory } from "../env/private-directory";
+import { rmSync } from "node:fs";
 import type { AgentOptions } from "@cursor/sdk";
 import { z } from "zod";
 import { ProviderShutdownError, type GenerateText } from "./text-turns";
@@ -27,7 +26,7 @@ export function cursorAutoTurn(secret: Buffer, create: Create): GenerateText {
     signal.throwIfAborted();
     if (used || !runCommand || !secret.length) throw unavailable();
     used = true;
-    const cwd = mkdtempSync(join(realpathSync(tmpdir()), "remote-cursor-"));
+    const cwd = createPrivateDirectory("cursor-");
     let agent: Awaited<ReturnType<Create>> | undefined;
     let turn: Turn | undefined;
     let active = false;

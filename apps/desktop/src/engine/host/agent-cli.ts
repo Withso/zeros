@@ -1,6 +1,7 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { realpath, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -118,7 +119,7 @@ const accepts = (provider: InstallableAgent, version: string | null) => version 
 
 /** The version the program itself gives, run in an empty folder with nothing of this shell's environment. */
 async function versionOf(provider: InstallableAgent, executable: string, home: string): Promise<string | null> {
-  const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-version-"));
+  const scratch = createPrivateDirectory("agent-version-");
   try {
     const paths = windows ? windowsProviderEnvironment(home, scratch, process.env.SystemRoot) : { PATH: programPath() };
     if (!paths || !await trustedAgent(provider, executable, paths.PATH)) return null;
@@ -201,7 +202,7 @@ async function providerCommand(provider: Provider, login: boolean, io: IO) {
   const choice = isInstallableAgent(provider) ? await agentChoice(provider, io.home).catch(() => undefined) : undefined;
   const executable = isInstallableAgent(provider) ? choice?.executable : await locate(io.home, name);
   if (!executable) { io.out(provider + " CLI unavailable in standard locations"); return 1; }
-  const scratch = await mkdtemp(join(await realpath(tmpdir()), "agent-cli-"));
+  const scratch = createPrivateDirectory("agent-cli-");
   try {
     const paths = windows ? windowsProviderEnvironment(io.home, scratch, process.env.SystemRoot) : { PATH: programPath() };
     if (!paths) return 1;

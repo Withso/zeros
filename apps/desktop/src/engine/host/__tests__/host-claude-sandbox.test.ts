@@ -179,6 +179,17 @@ describe.runIf(run)("a host's Claude sandbox, with the pinned Claude Code", () =
     expect(readFileSync(path.join(checkout, "written.txt"), "utf8")).toBe("ok\n");
   }, 90_000);
 
+  it("can't write in the folder that Zeros starts programs in, nor in one made there since", async () => {
+    const own = path.join(profile, "data", "private"), before = path.join(own, "transfer-1-a"), since = path.join(own, "transfer-1-b");
+    mkdirSync(before, { recursive: true, mode: 0o700 });
+    const { outputs } = await turn([
+      { ...bash(`P=$(cd ../..; pwd)/data/private; for D in $P $P/transfer-1-a $P/transfer-1-b; do echo x > $D/planted; mkdir $D/hooks; done; echo END`), before: () => mkdirSync(since, { mode: 0o700 }) },
+      { name: "Write", input: { file_path: path.join(before, "planted"), content: "x" } },
+    ]);
+    expect(outputs[0]).toContain("END");
+    expect([own, before, since].map(folder => readdirSync(folder))).toEqual([["transfer-1-a", "transfer-1-b"], [], []]);
+  }, 90_000);
+
   it("keeps Claude's own file tools out of the host's secrets, not the checkout", async () => {
     // The host names a path through a link by where it leads; the checkout's own files read the same through one.
     const links = { profile: path.join(checkout, "to-profile"), self: path.join(checkout, "to-self") };
