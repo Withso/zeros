@@ -53,6 +53,7 @@ import { localWorkShowsEverywhere } from "../features/team/organization-capabili
 import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { useCloudWorkspaceRestart, useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
+import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
 import {
   prMarkGroups,
   prMarkLayout,
@@ -740,17 +741,26 @@ export function SidebarMachineWorkspaceRow({ row, grouped, active, surfaceActive
   row: MachineWorkspace; grouped: boolean; active: boolean; surfaceActive: boolean; onOpen(): void;
 }) {
   const [sharing, setSharing] = useState(false);
+  const activity = useRemoteActivity(row.key), working = activity === "working";
+  const status = sidebarRowStatus({
+    archiving: false, setupFailed: false, cloudStatus: null, unread: false, working, awaiting: working ? null : activity,
+  });
+  const statusDot = sidebarStatusDot(status);
   const content = (
-    <div data-active={active} className={cn(SIDEBAR_WORKSPACE_ROW_CLS, SIDEBAR_WORKSPACE_TWO_LINE_ROW_CLS,
+    <div data-active={active} data-streaming={working || undefined} className={cn(SIDEBAR_WORKSPACE_ROW_CLS, SIDEBAR_WORKSPACE_TWO_LINE_ROW_CLS,
       grouped ? SIDEBAR_WORKSPACE_GROUPED_INSET_CLS : SIDEBAR_WORKSPACE_FLAT_INSET_CLS)}>
       <Button type="button" variant="ghost" className={SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS}
         aria-current={active ? "page" : undefined} aria-label={`Open workspace ${row.label}, ${row.machine.name}`}
         onClick={onOpen} />
       <span className={cn(SIDEBAR_WORKSPACE_CONTENT_CLS, "h-auto items-start")}>
-        <span className={GLYPH_BOX_CLS} aria-hidden><span className={IDLE_DOT_CLS} /></span>
+        <span className={GLYPH_BOX_CLS} aria-hidden={!status || undefined}>
+          {working ? <AgentActivityIndicator activity="running" />
+            : statusDot ? <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} role="img" aria-label={status?.label} data-sidebar-lead-dot="status" />
+            : <span className={IDLE_DOT_CLS} data-sidebar-lead-dot="idle" />}
+        </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-fg1 h-4.5 min-w-0 truncate">{row.label}</span>
-          <SidebarWorkspaceRowMeta workspace={{ id: row.key }} machine={row.machine} pulls={[]} status={null}
+          <SidebarWorkspaceRowMeta workspace={{ id: row.key }} machine={row.machine} pulls={[]} status={status}
             cloud={false} cloudStatus={null} updatedAt={row.updatedAt} active={surfaceActive} />
         </span>
       </span>

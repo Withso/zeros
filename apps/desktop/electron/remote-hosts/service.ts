@@ -295,8 +295,9 @@ const EXPIRY_CHECK_MS = 60_000;
 const ZEROS_ASK_MS = 5 * 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
 const RECONNECTS_AT_ONCE = 3;
-/** Before each try to connect again: about ten minutes in all. */
+/** Before each try to connect again. After these, and without an end, every ten minutes; every minute while a visible window shows its work. */
 const RECONNECT_WAITS_MS = [0, 2_000, 10_000, 30_000, 120_000, 120_000, 120_000, 120_000, 120_000] as const;
+const RECONNECT_LATER_MS = 600_000, RECONNECT_WATCHED_MS = 60_000;
 /** A connection that ended sooner didn't hold, so the next try takes the next wait. */
 const HELD_MS = 60_000;
 
@@ -376,6 +377,8 @@ export class RemoteHostsService {
   private generation = 0;
   /** The session each host was explicitly connected with, under the current generation. */
   private readonly sessions = new Map<string, RemoteHostSession>();
+  /** The computers whose work the window shows now. */
+  private watched: ReadonlySet<string> = new Set();
   // Drafts remain available offline until a new connection must confirm their binding.
   private readonly draftStreams = new Map<string, string>();
   /** Account sessions being signed out: none of them is admitted again, whatever a window asks meanwhile. */
@@ -900,8 +903,8 @@ export class RemoteHostsService {
     this.local = { stop, done: run().catch(() => undefined) };
   }
 
-  /** The try each computer is at, and what ends its tries. */
-  private readonly tries = new Map<string, { turn: number; stop: AbortController }>();
+  /** The try each computer is at, what ends its tries, and since when none is under way. */
+  private readonly tries = new Map<string, { turn: number; stop: AbortController; idle?: number }>();
   private trying = 0;
   private readonly line: (() => void)[] = [];
 
@@ -918,7 +921,7 @@ export class RemoteHostsService {
     const alias = controller?.paired().find(host => host.hostId === hostId)?.pairingAlias;
     if (!caller || !controller || alias === undefined || this.localOnly) return;
     this.tries.get(hostId)?.stop.abort();
-    const stop = new AbortController(), { signal } = stop, state = { turn: from, stop };
+    const stop = new AbortController(), { signal } = stop, state: { turn: number; stop: AbortController; idle?: number } = { turn: from, stop };
     this.tries.set(hostId, state);
     const wanted = () => !signal.aborted && this.generation === generation && !this.sessions.has(hostId) &&
       controller.paired().some(host => host.pairingAlias === alias) && controller.reconnects.aliases().includes(alias);
@@ -928,13 +931,14 @@ export class RemoteHostsService {
       signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
     });
     const run = async () => {
-      for (; state.turn < RECONNECT_WAITS_MS.length && wanted(); state.turn++) {
-        const wait = RECONNECT_WAITS_MS[state.turn]!;
-        if (wait) await pause(wait);
+      for (; wanted(); state.turn++) {
+        const wait = RECONNECT_WAITS_MS[state.turn] ?? RECONNECT_LATER_MS;
+        if (wait) await pause(this.watched.has(hostId) ? Math.min(wait, RECONNECT_WATCHED_MS) : wait);
         for (let until = 0; wanted() && (until = controller.status(hostId).reading?.retryAt ?? 0) > this.now();) {
           state.turn = 0;
           await pause(until - this.now());
         }
+        state.idle = undefined;
         // A try the role's revalidation cut short proved nothing about the computer, so it isn't the one.
         for (let reason: string | undefined = "revalidating"; reason === "revalidating";) {
           await this.suspension?.settled;
@@ -950,6 +954,7 @@ export class RemoteHostsService {
             this.line.shift()?.();
           }
         }
+        state.idle = this.now();
         void this.askZeros();
       }
     };
@@ -1131,6 +1136,7 @@ export class RemoteHostsService {
     this.local = null;
     this.localOnly = false;
     this.sessions.clear();
+    this.watched = new Set();
     this.draftStreams.clear();
     this.organizations.clear();
     this.shown.clear();
@@ -1279,6 +1285,21 @@ export class RemoteHostsService {
       return refuse("access-revoked");
     if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
     return reply;
+  }
+
+  /** Also while the role is read again: the window says it once. */
+  watch(caller: RemoteHostsCaller, hostIds: readonly string[]): RemoteCallResult {
+    if (!this.owns(caller)) return refuse(this.owner ? "not-authorized" : "feature-off");
+    const before = this.watched;
+    this.watched = new Set(hostIds);
+    for (const [hostId, session] of this.sessions) session.watch(this.watched.has(hostId));
+    // Somebody came back to its work: no long wait, and no second try right after the last.
+    for (const hostId of hostIds) {
+      const { idle, turn } = this.tries.get(hostId) ?? {};
+      if (before.has(hostId) || this.sessions.has(hostId) || idle === undefined || turn! <= 2) continue;
+      this.comeBack(hostId, this.now() - idle < RECONNECT_WAITS_MS[2] ? 2 : 0);
+    }
+    return { ok: true };
   }
 
   /** Ends the connection and keeps the pairing and what is saved here. The app connects again only after a Connect. */
@@ -1471,6 +1492,7 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
+      session.watch(this.watched.has(hostId));
       this.kept.delete(hostId);
       this.setOverdue(hostId, false);
       if (!session.enrolled) {

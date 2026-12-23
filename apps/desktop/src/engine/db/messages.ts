@@ -48,6 +48,14 @@ function notifyStored(chatId: string, rows: readonly PersistedMessage[] | null) 
   });
 }
 
+/** A stored message reads differently to who follows its chat, though nothing in it was written. */
+export function storedMessageChanged(chatId: string, msgId: string): void {
+  if (!observers?.has(chatId)) return;
+  const row = openZerosDb().prepare("SELECT msg_id AS msgId, kind, payload, created_at AS createdAt FROM chat_messages WHERE chat_id = ? AND msg_id = ?")
+    .get(chatId, msgId) as PersistedMessage | undefined;
+  if (row) notifyStored(chatId, [row]);
+}
+
 interface MsgDbRow {
   msg_id: string;
   ord: number;

@@ -76,12 +76,12 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
 
   readonly requiresCommandAccess = true;
   readonly macOwner: NonNullable<HostEnginePort["macOwner"]>;
-  private readonly running = new Map<string, { local: string; operation: string; chat: string; native: string }>();
+  private readonly started = new Map<string, { local: string; operation: string; chat: string; native: string }>();
 
   constructor(private readonly options: Options) {
     super(() => options.accountId && options.currentAccount() === options.accountId ? options.projects() : null, options.tripwire);
     this.activity = new MacActivity(options.ports, options.tripwire, local => this.sharedChat(local), (local, operation) => {
-      for (const [id, active] of this.running) if (active.local === local && active.operation === operation) return id;
+      for (const [id, active] of this.started) if (active.local === local && active.operation === operation) return id;
     });
     this.macOwner = {
       live: turnId => !!this.activity.localFor(turnId),
@@ -118,6 +118,8 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
       },
     });
   }
+
+  protected override running(local: string) { return this.activity.running(local); }
 
   private current(repo: string, binding?: RemoteWorkspaceBinding) {
     if (!binding) return this.repositoryApproved(repo);
@@ -214,11 +216,11 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
       dispatch: () => {
         if (openZerosDb().prepare("SELECT 1 FROM chat_messages WHERE chat_id = ? AND msg_id = ?").get(chat.id, operation)) return false;
         if (!dispatch()) return false;
-        this.running.set(turnId, { local: chat.id, operation, chat: chatId, native });
+        this.started.set(turnId, { local: chat.id, operation, chat: chatId, native });
         return true;
       },
       settled: state => {
-        if (!this.running.delete(turnId)) return;
+        if (!this.started.delete(turnId)) return;
         emit({ kind: "done", turnId, stopReason: state === "completed" ? "end_turn" : state });
       },
     });
@@ -226,7 +228,7 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
   }
 
   async cancelTurn({ nativeWorkspaceId, chatId, turnId, owner }: Cancel) {
-    const live = this.running.get(turnId);
+    const live = this.started.get(turnId);
     const { ports } = this.options;
     if (!live) {
       const local = this.activity.localFor(turnId);

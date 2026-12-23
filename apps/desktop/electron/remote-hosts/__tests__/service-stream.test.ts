@@ -819,6 +819,104 @@ describe("the window's stream of a host's content", () => {
     await back();
   });
 
+  describe("one the window looks at", () => {
+    const seconds = async (count: number) => {
+      for (let second = 0; second < count; second++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        for (let hop = 0; hop < 10; hop++) await new Promise(resolve => setImmediate(resolve));
+      }
+    };
+    const timers = () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+      onTestFinished(() => { vi.useRealTimers(); });
+    };
+    /** On the test's own clock from its first frame. */
+    const during = async <T>(work: Promise<T>): Promise<T> => {
+      let done = false;
+      void work.catch(() => {}).finally(() => { done = true; });
+      while (!done) {
+        await vi.advanceTimersByTimeAsync(5);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      return work;
+    };
+    const asked = (sent: Frame[]) => sent.filter(frame => frame.type === "read" && (frame.request as Frame).operation === REMOTE_OPERATION_CATALOG_READ).length;
+
+    it("is offline by itself within 50 seconds when it falls silent in a turn, and has the whole answer once it is back", async () => {
+      timers();
+      const { h, service, hold, delivered } = await during(connected({ timeoutMs: 20_000 }));
+      const { turnId } = await during(startTurn(service)), lost = sessionOf(service);
+      await during(until(() => h.port.turns.has(turnId), "the provider start"));
+      expect(service.watch(OWNER, [HOST])).toEqual({ ok: true });
+      h.port.text(turnId, "one ");
+      await seconds(1);
+      hold.type = "read";
+      const silentSince = performance.now();
+      let offlineAfter = 0;
+      void lost.ended.then(() => { offlineAfter = performance.now() - silentSince; });
+      await seconds(43);
+      expect(lost.closed).toBe(false);
+      await seconds(8);
+      expect(offlineAfter).toBeGreaterThan(44_000);
+      expect(offlineAfter).toBeLessThanOrEqual(50_100);
+      h.port.text(turnId, "two");
+      hold.type = null;
+      hold.ids.clear();
+      await seconds(60);
+      expect(sessionOf(service)).not.toBe(lost);
+      const texts = delivered().flatMap(event => JSON.stringify(event).match(/"(one |two)"/g) ?? []);
+      expect(texts).toEqual(['"one "', '"two"']);
+    });
+
+    it("stays online for five quiet minutes, asked only as often as needed", async () => {
+      timers();
+      const { service, sent } = await during(connected({ timeoutMs: 20_000 })), live = sessionOf(service);
+      service.watch(OWNER, [HOST]);
+      const before = asked(sent);
+      await seconds(300);
+      expect(sessionOf(service)).toBe(live);
+      expect(live.closed).toBe(false);
+      expect(asked(sent) - before).toBe(6);
+    });
+
+    it("isn't asked while its turn writes", async () => {
+      timers();
+      const { h, service, sent } = await during(connected({ timeoutMs: 20_000 })), { turnId } = await during(startTurn(service));
+      await during(until(() => h.port.turns.has(turnId), "the provider start"));
+      service.watch(OWNER, [HOST]);
+      const before = asked(sent);
+      for (let half = 0; half < 4; half++) {
+        h.port.text(turnId, `${half}`);
+        await seconds(30);
+      }
+      expect(asked(sent)).toBe(before);
+    });
+
+    it("isn't asked once the window is hidden, and only the app's own window decides", async () => {
+      timers();
+      const { service, sent } = await during(connected({ timeoutMs: 20_000 }));
+      service.watch(OWNER, [HOST]);
+      await seconds(30);
+      service.watch(OWNER, []);
+      expect(service.watch(SECOND, [HOST])).toEqual({ ok: false, reason: "not-authorized" });
+      const before = asked(sent);
+      await seconds(300);
+      expect(asked(sent)).toBe(before);
+    });
+
+    it("is looked at again after it comes back", async () => {
+      timers();
+      const { service, sent } = await during(connected({ timeoutMs: 20_000 })), first = sessionOf(service);
+      service.watch(OWNER, [HOST]);
+      first.close();
+      await seconds(10);
+      expect(sessionOf(service)).not.toBe(first);
+      const before = asked(sent);
+      await seconds(50);
+      expect(asked(sent)).toBe(before + 1);
+    });
+  });
+
   it("keeps a connection that something comes back over", async () => {
     const { h, service, sent, gate } = await connected({ timeoutMs: 150 });
     const live = sessionOf(service), { turnId } = await startTurn(service);

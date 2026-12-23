@@ -18,7 +18,7 @@ import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-r
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WorkspaceArgs,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -435,6 +435,10 @@ export const remoteHostsConnect: CommandHandler = (args, event) => {
 export const remoteHostsDisconnect: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.disconnect(callerOf(event), hostId);
+};
+export const remoteHostsWatch: CommandHandler = (args, event) => {
+  const { hostIds } = parsed(WatchArgs, args);
+  return service.watch(callerOf(event), hostIds);
 };
 function githubQuestion(caller: RemoteHostsCaller) {
   const window = getMainWindow();

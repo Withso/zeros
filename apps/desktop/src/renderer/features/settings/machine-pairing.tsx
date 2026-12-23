@@ -10,7 +10,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Textarea } from "../../shared/ui/primitives/textarea";
 import { nativeInvoke } from "../../platform/runtime";
-import { dropMachine } from "./machine-people-store";
+import { dropMachine, machineAdded } from "./machine-people-store";
 import { useRemotePairing } from "../remote-hosts/use-remote-pairing";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 
@@ -91,8 +91,10 @@ export function AddMachine({ onClose }: Close) {
     if (progress.step === "approved" || progress.step === "failed") {
       active.current = null;
       client.dismiss(id);
-      if (progress.step === "approved") onClose();
-      else {
+      if (progress.step === "approved") {
+        machineAdded();
+        onClose();
+      } else {
         setAttempt(undefined);
         toast.error(failure(progress.reason));
       }

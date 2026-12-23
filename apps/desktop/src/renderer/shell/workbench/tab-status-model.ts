@@ -148,6 +148,9 @@ export interface WorkbenchStatus {
 
 export interface WorkspaceAvailability {
   cloud: boolean;
+  /** Another computer: its row says Offline and the app connects again by itself. No banner says more, and no Retry,
+   * which would reconnect this Mac's own engine. */
+  remote?: boolean;
   state?: string;
   connection: ConnectionStatus;
   since: number;
@@ -219,6 +222,7 @@ export function describeWorkspaceAvailability(
   input: WorkspaceAvailability,
   now: number,
 ): WorkbenchStatus | null {
+  if (input.remote) return null;
   const workspace = input.cloud ? "cloud workspace" : "Zeros engine";
   switch (input.state) {
     case "creating":

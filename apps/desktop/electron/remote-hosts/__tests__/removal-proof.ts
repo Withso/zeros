@@ -28,6 +28,8 @@ export interface Seat {
 }
 export interface RemovedSeat extends Seat {
   data: string; app: string; login(): Promise<boolean>; appPid(): number;
+  /** What macOS was asked since this app started, with the button pressed. */
+  questions(): Promise<string[]>;
   /** Quits the app and its engine. */
   quit(): Promise<void>;
   /** Opens it, also after it was killed. */
@@ -49,7 +51,7 @@ async function complains(page: Page) {
 }
 const gaveUp = "The other computer gave up";
 
-export async function beRemoved({ data, app, files, stage, login, appPid, quit, open, become, accounts, round, ...seat }: RemovedSeat & { round: Round }) {
+export async function beRemoved({ data, app, files, stage, login, appPid, questions, quit, open, become, accounts, round, ...seat }: RemovedSeat & { round: Round }) {
   let { page } = seat, owner = packagedWriter(data, app);
   const engine = packagedEngine(app);
   const toggle = () => page.getByRole("switch", exact("Remote access")), on = () => toggle().isChecked();
@@ -62,14 +64,21 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
   };
   /** One press, and macOS asks once. */
   const press = async () => {
+    const before = (await questions()).length;
     await toggle().click({ timeout });
-    await until(on, 150_000);
+    await until(on, 150_000).catch(async () => {
+      const [answer] = (await questions()).slice(before);
+      throw new Error(!answer ? "macOS never asked" : answer === "asked" ? "Nobody answered macOS" : "It stayed off after the answer");
+    });
     let said = false;
     await until(async () => { said ||= await complains(page); return served(); }, 3 * minutes);
     if (said) throw new Error("It said why it wasn't reachable");
     if (!await login()) throw new Error("Not a login item");
   };
-  const isOff = async (stays: boolean) => !await on() && !served() && connector(owner.pid, engine) === null && await login() === stays;
+  /** The first thing that is not as it should be on a computer that is off. */
+  const left = async (stays: boolean) => await on() ? "Still on: the switch" : served() ? "Still on: the host" : connector(owner.pid, engine) !== null ? "Still on: the connector"
+    : await login() !== stays ? stays ? "The login item is gone" : "Still on: the login item" : undefined;
+  const isOff = async (stays: boolean) => !await left(stays);
   /** Nobody here touches anything meanwhile. */
   const goesOff = async (stays = false) => {
     let said = false;
@@ -79,6 +88,12 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
   const reopened = async () => {
     page = await open();
     await until(() => { try { owner = packagedWriter(data, app); return true; } catch { return false; } }, 2 * minutes);
+    if (!await settings(page).isVisible()) await page.locator("[data-app-rail]").getByRole("button", exact("Settings")).click({ timeout });
+    // Its one read of the account can fail, and only a page that shows the organization asks again.
+    if (!await settings(page).getByRole("tab", exact("Internal")).waitFor({ timeout }).then(() => true, () => false)) {
+      stage("account-read-again");
+      await settings(page).getByRole("tab", exact("Members")).click({ timeout });
+    }
     await showMachines(page);
     await toggle().waitFor({ timeout });
   };
@@ -117,6 +132,9 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
       stage("invite-again");
       await invited();
       await heard();
+      stage("invite-after-forget");
+      await invited();
+      await heard();
       stage("connected-again");
       await toggle().click({ timeout });
       await until(async () => !await on(), 1_000).catch(() => {});
@@ -136,6 +154,9 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
         if (pids.some(pid => !pid)) throw new Error("No packaged connector");
         tell({ now: "remove", computer: hostname().slice(0, 64) });
         for (const late = Date.now() + 4 * minutes; existsSync(answer); await sleep(1)) if (Date.now() > late) throw new Error("The switch stayed on");
+        // Its pairings can't end now. The login item is the app's own work, which goes on. Killed before that, the item stays: fixed after E1.
+        try { process.kill(owner.pid, "SIGSTOP"); } catch { /* It ended meanwhile. */ }
+        await until(async () => !await login(), minutes).catch(() => { throw new Error("Still on: the login item"); });
         for (const pid of pids) try { process.kill(pid!, "SIGKILL"); } catch { /* It ended meanwhile. */ }
         // The engine takes the enrollment away with the pairings.
         const db = new Database(hostStateDbFile(hostProfileLayout(join(data, "remote"))), { readonly: true });
@@ -143,11 +164,13 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
         stage(killedFirst ? `killed-before-the-pairings-ended-${n}` : `the-pairings-ended-first-${n}`);
         await heard();
         await reopened();
-        await until(() => isOff(false), minutes);
+        await until(() => isOff(false), minutes).catch(async error => { throw new Error(await left(false) ?? String(error)); });
         stage(`off-after-the-kill-${n}`);
+        stage(`confirm-after-the-kill-${n}`);
         await press();
         stage(`on-with-one-press-${n}`);
       }
+      if (!killedFirst) throw new Error("The pairings always ended first");
       stage("invite");
       await invited();
       await heard();
@@ -204,12 +227,18 @@ export async function removeOther({ page, files, stage, become, accounts, round 
   };
   const answer = (said: Answered) => files.write("code.json", said);
   /** What Zeros says now, not what the page kept. */
-  const readAgain = async () => {
+  const readAgain = async (tries = 3): Promise<void> => {
     const answered = page.waitForResponse(reply => reply.request().method() === "GET" && new URL(reply.url()).pathname.endsWith("/v1/remote-hosts/machines"), { timeout: 90_000 });
     let read = false;
-    void answered.then(() => { read = true; }, () => {});
+    void answered.then(() => { read = true; }, () => { read = true; });
     await until(async () => { await machinesAgain(page); return read; }, 90_000);
-    if (!(await answered).ok()) throw new Error("The list couldn't be read");
+    const status = (await answered).status();
+    if (status === 200) return;
+    // A test server can have a bad moment. Named, so it is never hidden.
+    stage(`list-refused-${status}`);
+    if (tries <= 1) throw new Error("The list couldn't be read");
+    await sleep(3_000);
+    return readAgain(tries - 1);
   };
   const listed = async (hint: string, ms: number) => {
     await until(async () => { await machinesAgain(page); return await row().count() === 1 && await page.getByText(hint, { exact: true }).isVisible(); }, ms);
@@ -229,6 +258,14 @@ export async function removeOther({ page, files, stage, become, accounts, round 
     await dialog.getByRole("button", exact("Remove")).click({ timeout });
     await dialog.waitFor({ state: "hidden", timeout });
     if (await rows().count() !== before - 1 || await complains(page)) throw new Error("The row stayed");
+  };
+  /** Only on this computer: it stays in the account. */
+  const forget = async () => {
+    await row().click({ timeout });
+    await page.getByRole("menuitem", exact("Forget")).click({ timeout });
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", exact("Forget")).click({ timeout });
+    await dialog.waitFor({ state: "hidden", timeout });
   };
   const none = async () => {
     await readAgain();
@@ -259,6 +296,11 @@ export async function removeOther({ page, files, stage, become, accounts, round 
       stage("listed-as-new");
       await add(await heard());
       stage("added-again");
+      await forget();
+      await listed(unadded, 3 * minutes);
+      answer({ done: true });
+      await add(await heard());
+      stage("added-after-forget");
       answer({ done: true });
       await heard();
       await listed("Online", 4 * minutes);

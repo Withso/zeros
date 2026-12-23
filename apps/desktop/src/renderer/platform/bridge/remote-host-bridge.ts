@@ -7,8 +7,8 @@ import {
   RemoteMessageSearchParamsSchema, RemoteMessageSearchResultSchema, answersRemoteSearch,
 } from "@zeros/protocol/remote-agents";
 import {
-  applyRemoteStream, withoutWorkspaces, RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema,
-  type RemoteHostContent, type RemoteTranscriptEntry,
+  applyRemoteStream, hostBusy, runningTurn, withoutWorkspaces, workspaceActivity, RemoteChatRowSchema, RemoteTranscriptEntrySchema, RemoteWorkspaceRowSchema,
+  type RemoteActivity, type RemoteHostContent, type RemoteTranscriptEntry,
 } from "./remote-host-stream";
 import { RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema, type RemoteHistoryEvent } from "@zeros/protocol/remote-history";
 import { answersRefList, answersStashPage, checkoutReadResults, checkoutReads } from "../../../../shared/remote-checkout-contract";
@@ -356,6 +356,18 @@ export function watchRemotePrompts(watcher: () => void): () => void {
   return () => { promptWatchers.delete(watcher); };
 }
 
+const activityWatchers = new Set<() => void>();
+const activityMoved = () => { for (const watcher of [...activityWatchers]) watcher(); };
+/** Called when what agents do on any paired computer may have changed. */
+export function watchRemoteActivity(watcher: () => void): () => void {
+  activityWatchers.add(watcher);
+  promptWatchers.add(watcher);
+  return () => {
+    activityWatchers.delete(watcher);
+    promptWatchers.delete(watcher);
+  };
+}
+
 export class RemoteHostBridge implements RemoteRouter {
   private hosts = new Map<string, RemoteHostView>();
   private enabled = false;
@@ -443,11 +455,8 @@ export class RemoteHostBridge implements RemoteRouter {
       return answer.result;
     },
     turn: chatKey => {
-      const { target, chatId } = chatTarget(chatKey), content = this.content(target.hostId);
-      const live = Object.entries(content?.live ?? {}).filter(([, turn]) => turn.chatId === chatId).at(-1);
-      if (live) return live[1].done === null ? live[0] : null;
-      const last = content?.transcripts[chatId]?.entries.at(-1);
-      return last && last.kind !== "done" ? last.turnId : null;
+      const { target, chatId } = chatTarget(chatKey);
+      return runningTurn(this.content(target.hostId), chatId);
     },
     stop: async (chatKey, turnId) => {
       const { target, chatId } = chatTarget(chatKey);
@@ -462,6 +471,19 @@ export class RemoteHostBridge implements RemoteRouter {
   });
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
+
+  /** Null also for a computer that can't be reached: nobody can say what it does. */
+  activity(key: string): RemoteActivity {
+    let target: RemoteWorkspaceTarget;
+    try { target = workspaceTarget(key); } catch { return null; }
+    const content = this.content(target.hostId);
+    return content && this.connectedHost(target.hostId) ? workspaceActivity(content, target.workspaceId) : null;
+  }
+
+  /** The computers where an agent works or waits for this person, or did when the connection ended. */
+  busyHosts(): string[] {
+    return [...this.streams].filter(([hostId, content]) => this.live() && this.hosts.get(hostId)?.expired !== true && hostBusy(content)).map(([hostId]) => hostId);
+  }
 
   private connectedHost(hostId: string): boolean {
     const host = this.hosts.get(hostId);
@@ -515,9 +537,12 @@ export class RemoteHostBridge implements RemoteRouter {
       this.unfollow(hostId);
       this.recover(hostId);
     } else if (content) {
-      const before = this.streams.get(hostId)?.prompts;
+      const before = this.streams.get(hostId);
       this.streams.set(hostId, content);
-      if (before !== content.prompts) promptsMoved();
+      if (before?.prompts !== content.prompts) promptsMoved();
+      const turnId = message.kind === "event" ? (message.event as RemoteChatEvent).turnId : undefined;
+      // Not for each word an agent writes.
+      if (!turnId || before?.live[turnId]?.done !== content.live[turnId]?.done) activityMoved();
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {

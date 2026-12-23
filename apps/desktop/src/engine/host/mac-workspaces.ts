@@ -9,7 +9,7 @@ import type { Workspace } from "../git/types";
 import type { HostEnginePort } from "./adapter";
 import { hostPathProjector } from "./permission-text";
 import { StoredChatHistory } from "./stored-history";
-import type { HistoryProtection } from "./stored-history-row";
+import type { HistoryProtection, RunningTurn } from "./stored-history-row";
 
 export type ProjectSelection = "all" | ReadonlySet<string>;
 
@@ -177,12 +177,14 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
 
   async chatWorkspace(chatId: string) { return this.workspaceFor(chatId); }
 
+  protected running(_local: string): RunningTurn | undefined { return undefined; }
+
   openHistory(notify: Parameters<NonNullable<HostEnginePort["openHistory"]>>[0]) {
     return new StoredChatHistory({
       notify, tripwire: this.tripwire,
       resolve: (native, id, workspaceId) => {
         const chat = this.resolve(native, id, workspaceId);
-        return chat ? { localId: chat.id, checkout: chat.folder, home: homedir() } : null;
+        return chat ? { localId: chat.id, checkout: chat.folder, home: homedir(), running: this.running(chat.id) } : null;
       },
     });
   }

@@ -59,6 +59,8 @@ export const HistoryArgs = z.discriminatedUnion("do", [
   }),
 ]);
 export const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
+/** The computers whose work the window shows while it is visible. */
+export const WatchArgs = z.strictObject({ hostIds: z.array(uuid).max(1000) });
 export const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
 // Add a Mac. Every SSH value reaches OpenSSH as one argument or one config value: nothing that could read as an option or a second value.
@@ -106,7 +108,7 @@ export const ConsentAnswerArgs = z.strictObject({ id: uuid, allowed: z.boolean()
 
 /** Each command's own, for whoever stands in for main. */
 export const REMOTE_HOSTS_ARGS: Record<string, z.ZodType> = {
-  remote_hosts_feature: FeatureArgs, remote_hosts_list: NoArgs, remote_hosts_connect: HostArgs, remote_hosts_disconnect: HostArgs,
+  remote_hosts_feature: FeatureArgs, remote_hosts_list: NoArgs, remote_hosts_connect: HostArgs, remote_hosts_disconnect: HostArgs, remote_hosts_watch: WatchArgs,
   remote_hosts_operate: OperateArgs, remote_hosts_read: z.union([CatalogArgs, ReadArgs]), remote_hosts_open_workspace: WorkspaceArgs,
   remote_hosts_prompts: PromptsArgs, remote_hosts_history: HistoryArgs, remote_hosts_answer: AnswerArgs, remote_hosts_pending: HostArgs,
   remote_hosts_pair: PairArgs, remote_hosts_pair_answer: PairingAnswerArgs, remote_hosts_pair_cancel: PairingArgs, remote_hosts_pairings: NoArgs,

@@ -211,6 +211,7 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_mac_access: notImpl("remote_hosts_mac_access", 1),
   remote_hosts_connect: notImpl("remote_hosts_connect", 1),
   remote_hosts_disconnect: notImpl("remote_hosts_disconnect", 1),
+  remote_hosts_watch: notImpl("remote_hosts_watch", 1),
   remote_hosts_operate: notImpl("remote_hosts_operate", 1),
   remote_hosts_read: notImpl("remote_hosts_read", 1),
   remote_hosts_open_workspace: notImpl("remote_hosts_open_workspace", 1),

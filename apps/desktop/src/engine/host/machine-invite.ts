@@ -56,6 +56,19 @@ function onlyHost(appOnly: boolean): Target {
   return { profileId, root };
 }
 
+/** The app only just switched on isn't reachable for its first seconds. Any other reason, or none, ends the wait. */
+async function reachableApp(waiting: () => void) {
+  for (const from = performance.now(); refusedMacHost() === "other" && !runningMacHosts().length;) {
+    const waited = performance.now() - from;
+    if (waited >= FIRST_ANSWER_MS) return;
+    if (waited >= SAY_SO_MS) {
+      waiting();
+      waiting = () => {};
+    }
+    await sleep(500);
+  }
+}
+
 async function permissions(root: string, profileId: string, enrolled: boolean, ask: Prompt) {
   const result = await callHostAdmin(root, { op: "repositories.list" });
   if (!result.ok || !("repositories" in result)) return;
@@ -113,9 +126,12 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
     return 2;
   }
   const fail = (message: string) => { err(message); return 1; };
+  const waiting = () => err("Waiting for Zeros…");
   let target: Target;
-  try { target = requested ? { root: canonicalHostPath(requested) } : onlyHost(appOnly); }
-  catch (error) { return fail(error instanceof NotReachable ? error.message : chooseProfile); }
+  try {
+    if (appOnly) await reachableApp(waiting);
+    target = requested ? { root: canonicalHostPath(requested) } : onlyHost(appOnly);
+  } catch (error) { return fail(error instanceof NotReachable ? error.message : chooseProfile); }
   const { root, app } = target;
   const stop = new AbortController();
   const cancel = () => stop.abort();
@@ -140,7 +156,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt 
     if (!state) return fail(chooseProfile);
     const { profileId, hostId, bootId } = state;
     err(app ? "Using the Zeros app on this Mac." : `Using the separate host ${profileId}.`);
-    const before = app ? null : await enrollment(root, stop.signal, () => err("Waiting for Zeros…"));
+    const before = app ? null : await enrollment(root, stop.signal, waiting);
     if (before === undefined) return fail("This computer needs to reach Zeros before you can invite a device.");
     if (before?.directoryExpired) return fail(directoryExpired);
     const issued = await callHostAdmin(root, { op: "relay.invite", mode: "pair" });

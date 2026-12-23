@@ -4,10 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { claimProfile } from "../../profile-owner";
-import { runningMacHosts, refusedMacHost } from "../direct-registration";
+import { registerMacHost, runningMacHosts, refusedMacHost } from "../direct-registration";
 import { openMacLedger } from "../mac-ledger";
 import { inviteMachine } from "../machine-invite";
-import { MAC_REFUSALS } from "../../../../shared/mac-access";
+import { hostProfileLayout } from "../profile";
+import { MAC_REFUSALS, type MacRefusal } from "../../../../shared/mac-access";
+
+vi.mock("node:timers/promises", async original => {
+  const real = await original<typeof import("node:timers/promises")>();
+  return { ...real, setTimeout: (ms: number, ...rest: [unknown?, object?]) =>
+    vi.isFakeTimers() ? new Promise<void>(resolve => { setTimeout(resolve, ms); }) : real.setTimeout(ms, ...rest) };
+});
 
 it.skipIf(process.platform === "win32")("binds the remote ledger to the live app writer and one owner, without opening a second Local database", () => {
   const data = realpathSync(mkdtempSync(join(tmpdir(), "mac-profile-")));
@@ -82,19 +89,13 @@ it.skipIf(process.platform === "win32")("enrolls only for the owner, waits for t
   expect(posts).toEqual(["/v1/remote-hosts/machines"]);
 });
 
-it.skipIf(process.platform === "win32")("tells zeros host invite at once that it isn't online yet, and the switch after 30 seconds without any answer", async () => {
+it.skipIf(process.platform === "win32")("counts as not online yet from the start, and tells the switch after 30 seconds without any answer", async () => {
   const { startMacServing } = await import("../mac-serving");
   const { generateDeviceKey } = await import("../device-keys");
   const data = realpathSync(mkdtempSync(join(tmpdir(), "owner-")));
   const key = randomBytes(32), lock = claimProfile(data, "service"), stop = new AbortController();
   vi.stubEnv("HOME", data);
   onTestFinished(() => { vi.useRealTimers(); vi.unstubAllEnvs(); lock.release(); rmSync(data, { recursive: true, force: true }); });
-  const invite = async () => {
-    const said: string[] = [];
-    const write = (line: string) => { said.push(line); };
-    expect(await inviteMachine(["--app"], { out: write, err: write, prompt: async () => "" })).toBe(1);
-    return said;
-  };
   let enroll!: () => void;
   const enrolling = new Promise<void>(resolve => { enroll = resolve; });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -109,7 +110,7 @@ it.skipIf(process.platform === "win32")("tells zeros host invite at once that it
     queueMicrotask(options.ready);
     return { ended: new Promise<void>(resolve => options.signal.addEventListener("abort", () => resolve(), { once: true })), pid: 123 };
   });
-  expect(await invite()).toEqual([MAC_REFUSALS.other]);
+  expect([refusedMacHost(), runningMacHosts()]).toEqual(["other", []]);
   enroll();
   const session = await starting, told = vi.fn();
   void session.outcome.then(told);
@@ -117,8 +118,38 @@ it.skipIf(process.platform === "win32")("tells zeros host invite at once that it
   expect(told).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(told.mock.calls).toEqual([["other"]]);
-  expect([await invite(), runningMacHosts()]).toEqual([[MAC_REFUSALS.other], []]);
+  expect([refusedMacHost(), runningMacHosts()]).toEqual(["other", []]);
   stop.abort();
   await session.ended;
   expect(refusedMacHost()).toBeUndefined();
+});
+
+it.skipIf(process.platform === "win32")("waits for the app that was only just switched on before it invites, and for no other reason", async () => {
+  const data = realpathSync(mkdtempSync(join(tmpdir(), "owner-"))), lock = claimProfile(data, "service");
+  vi.stubEnv("HOME", data);
+  onTestFinished(() => { vi.useRealTimers(); vi.unstubAllEnvs(); lock.release(); rmSync(data, { recursive: true, force: true }); });
+  const id = { hostId: randomUUID(), profileId: randomUUID() }, root = hostProfileLayout(join(data, "remote")).root;
+  const register = (refused?: MacRefusal) => registerMacHost(data, id, root, refused);
+  const invite = () => {
+    const said: string[] = [], write = (line: string) => { said.push(line); };
+    return { said, ended: inviteMachine(["--app"], { out: write, err: write, prompt: async () => "" }) };
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  register("other");
+  const silent = invite();
+  await vi.advanceTimersByTimeAsync(1_900);
+  expect(silent.said).toEqual([]);
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(silent.said).toEqual(["Waiting for Zeros…"]);
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect([await silent.ended, silent.said]).toEqual([1, ["Waiting for Zeros…", MAC_REFUSALS.other]]);
+  const early = invite();
+  await vi.advanceTimersByTimeAsync(1_000);
+  register();
+  await vi.advanceTimersByTimeAsync(500);
+  // Nothing serves this one.
+  expect([await early.ended, early.said[0]]).toEqual([1, "Using the Zeros app on this Mac."]);
+  register("room-limit");
+  const refused = invite();
+  expect([await refused.ended, refused.said]).toEqual([1, [MAC_REFUSALS["room-limit"]]]);
 });
