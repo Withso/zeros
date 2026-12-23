@@ -39,6 +39,34 @@ it("does not publish a token read completed after sign-out", async () => {
   expect(await pending).toBeNull();
 });
 
+it("looks once more when the same account's session was looked at again meanwhile, as main's two messages at a sign-in make happen", async () => {
+  const auth = await import("../auth-store");
+  await signIn(auth, user, "first-fixture");
+  let finish!: (value: object) => void, reads = 0;
+  io.invoke.mockImplementation((command: string) => command === "auth_get_session_user" ? Promise.resolve(user)
+    : ++reads === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve({ access_token: "newest-fixture", account: user.sub }));
+  const asked = auth.getSession();
+  await auth.resync();
+  finish({ access_token: "older-fixture", account: user.sub });
+  expect((await asked)?.access_token).toBe("newest-fixture");
+});
+
+it.each(["known", "not known yet"])("never gives another account's session to whoever asked before a switch, with the new one %s", async state => {
+  const auth = await import("../auth-store"), other = { ...user, sub: "account-b", email: "b@example.test" };
+  await signIn(auth, user, "fixture-a");
+  let finish!: (value: object) => void, name!: () => void, reads = 0;
+  const named = new Promise<void>(resolve => { name = resolve; });
+  let users = 0;
+  io.invoke.mockImplementation((command: string) => command === "auth_get_session_user" ? (++users === 1 && state !== "known" ? named.then(() => other) : Promise.resolve(other))
+    : ++reads === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve({ access_token: "fixture-b", account: other.sub }));
+  const asked = auth.getSession(), switched = auth.resync();
+  if (state === "known") await switched;
+  finish({ access_token: "fixture-a", account: user.sub });
+  expect(await asked).toBeNull();
+  name();
+  expect((await switched)?.access_token).toBe("fixture-b");
+});
+
 it("refuses new bearer reads while native sign-out is still settling", async () => {
   const auth = await import("../auth-store");
   let finish!: () => void;
