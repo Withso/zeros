@@ -87,7 +87,7 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
   const issuer = relayIssuer(randomBytes(32), "staging");
   await mf.dispose();
   await start("1", "staging", { ISSUER_KEY: issuer.publicKeys.request, TICKET_PUBLIC_KEY: issuer.publicKeys.ticket,
-    RUN_UNTIL: String(Date.now() + 20 * 60000) });
+    RUN_UNTIL: String(Date.now() + 15 * 60000 - 1000) });
   const origin = "http://127.0.0.1:" + (await mf.ready).port;
   const account = randomUUID(), phrase = random(), access = random();
   mark("account vault");
