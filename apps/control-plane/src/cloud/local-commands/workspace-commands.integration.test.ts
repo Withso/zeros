@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createCloudV2WorkerRoutes } from "../worker-routes.js";
@@ -17,8 +20,10 @@ database("commands in another workspace (CLOUD_V2_WORKSPACE_COMMANDS)", () => {
   /** A worker that said hello in `workspaceId`, on the release that knows these commands unless `features` says otherwise. */
   async function boot(workspaceId: string, features = FEATURES) {
     const token = await f.store.rotateWorkerToken(workspaceId), id = randomUUID();
-    await f.store.acceptWorkerHello(token, id);
+    // As the hello route: what a worker can do is known before it counts as running.
+    await f.store.beginWorkerHello(token, id);
     await f.requests.advertise(token, id, true, undefined, undefined, features.includes("workspace-commands-v1"));
+    await f.store.acceptWorkerHello(token, id);
     const call = async (path: string, method = "GET", body?: unknown) => {
       const response = await f.call(`/v2/cloud/worker/${path}`, method, body, { authorization: `Bearer ${token}`, "x-zeros-worker-boot": id, "x-zeros-worker-features": features });
       return { status: response.status, body: response.status === 204 ? null : await response.json() as Json };
@@ -102,6 +107,36 @@ database("commands in another workspace (CLOUD_V2_WORKSPACE_COMMANDS)", () => {
     expect((await s.answer(requestId, "approve", { digest: view.digest })).status).toBeGreaterThanOrEqual(400);
     expect(await state(s.target)).toBe("stopped");
   });
+
+  it("carries a command from the real asking worker to the real running one, and Stop there ends its processes", async () => {
+    const worker = new URL("../../../../cloud-worker/src/local-commands/", import.meta.url), load = (name: string) => import(new URL(name, worker).href) as Promise<Json>;
+    const [{ requestLocalCommand }, { WorkspaceCommands }, { runCommand }] = await Promise.all(["client.ts", "workspace-commands.ts", "runner.ts"].map(load));
+    const s = await setup(), folder = await realpath(await mkdtemp(join(tmpdir(), "other-workspace-")));
+    const over = (side: Awaited<ReturnType<typeof boot>>) => async (method: string, path: string, body: unknown) => {
+      const reply = await side.call(path, method, method === "POST" ? body ?? {} : undefined);
+      if (reply.status >= 400) throw Object.assign(new Error("refused"), { status: reply.status });
+      return reply.body ?? {};
+    };
+    let commands: Json;
+    const asks = (command: string, signal: AbortSignal) => requestLocalCommand(over(s.asker), { chatId: "chat", executionId: "native", input: { command, workspace: s.name, cwd: folder } }, signal) as Promise<Json>;
+    const yes = async () => { await expect.poll(async () => (await s.questions())?.length).toBe(1); await s.answer((await s.questions())![0]!.requestId, "approve"); };
+    try {
+      const first = asks("pwd; echo oops >&2; exit 4", new AbortController().signal);
+      await yes();
+      commands = new WorkspaceCommands({ call: over(await boot(s.target)), admit: () => () => {}, changed: () => {},
+        run: (item: Json, signal: AbortSignal) => runCommand(item, { signal, env: { PATH: process.env.PATH }, redact: (text: string) => text }) });
+      commands.hint();
+      expect((await first).result).toMatchObject({ outcome: "completed", code: 4, cwd: folder, stdout: `${folder}\n`, stderr: "oops\n", mac: s.name });
+      const stop = new AbortController(), second = asks("echo $$ > pid; sleep 300", stop.signal);
+      await yes(); commands.hint();
+      const pid = async () => Number(await readFile(join(folder, "pid"), "utf8").catch(() => ""));
+      await expect.poll(pid, { timeout: 10_000 }).toBeGreaterThan(0);
+      stop.abort();
+      expect((await second).result).toMatchObject({ outcome: "cancelled" });
+      await expect.poll(async () => { try { process.kill(await pid(), 0); return "runs"; } catch { return "gone"; } }, { timeout: 10_000 }).toBe("gone");
+      await expect.poll(() => commands.busy).toBe(false);
+    } finally { await commands?.dispose(); await rm(folder, { recursive: true, force: true }); }
+  }, 30_000);
 
   it("counts a wake against the organization's rules and says that nothing ran", async () => {
     const s = await setup(), { requestId } = await s.ask(), [view] = (await s.questions())!;
