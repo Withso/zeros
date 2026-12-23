@@ -9,7 +9,7 @@ import { hostProviderHomes } from "./provider-homes";
 import { resolveAgentLaunch } from "./agent-launch";
 import { verifiedExecutable } from "./pinned-executable";
 import { trustedExecutable, trustedPath } from "./trusted-executable";
-import { hostAgentSettingsFile, readHostAgentSettings, setHostAgentExecutable } from "./agent-settings";
+import { hostAgentSettingsFile, readHostAgentSettings, setAgentAllowed, setHostAgentExecutable } from "./agent-settings";
 import { windowsProviderEnvironment } from "./windows-provider-env";
 import { localWindowsPath } from "./windows-profile";
 import { inspectWindowsManagedFile, prepareWindowsManagedFolder, windowsTar } from "./windows-managed-runtime";
@@ -36,7 +36,7 @@ export const HOST_LOGIN_COMMANDS = {
   antigravity: ["agy", "acp", "--login"],
 } as const;
 const commands = HOST_LOGIN_COMMANDS;
-const usage = "Usage: zeros agents list [--json] | install opencode | status <provider> | login <provider> | use <provider> <absolute-path>|--clear";
+const usage = "Usage: zeros agents list [--json] | install opencode | status <provider> | login <provider> | use <provider> <absolute-path>|--clear | allow <provider> | disallow <provider>";
 type IO = { home: string; out(line: string): void; interactive: boolean };
 const stdio = (): IO => ({ home: homedir(), out: console.log, interactive: !!process.stdin.isTTY && !!process.stdout.isTTY });
 const windows = process.platform === "win32";
@@ -283,6 +283,11 @@ export async function agentCli(args: readonly string[], io = stdio()) {
   if (command === "install" && name === "opencode" && args.length === 2) return installOpenCode(io);
   const parsed = providers.safeParse(name);
   if (command === "use" && parsed.success && args.length === 3) return chooseExecutable(parsed.data, args[2]!, io);
+  if ((command === "allow" || command === "disallow") && parsed.success && args.length === 2) {
+    await setAgentAllowed(io.home, parsed.data, command === "allow");
+    io.out(parsed.data + (command === "allow" ? " may run here." : " can't be used here any more. A turn already running finishes.") + " A running host reads it at its next check.");
+    return 0;
+  }
   if (!parsed.success || args.length !== 2 || (command !== "login" && command !== "status")) {
     io.out(usage);
     return 2;

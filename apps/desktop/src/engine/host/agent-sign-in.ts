@@ -423,6 +423,19 @@ export class HostSignIns {
     return true;
   }
 
+  /** Windows runs no sign-in from another device yet. */
+  get available(): boolean {
+    return this.platform !== "win32";
+  }
+
+  /** The sign-in running for `provider`: by its id for the scope that started it, for any other only that it runs. */
+  runningFor(scope: HostTerminalScope, provider: HostSignInProvider | HostLinkSignInProvider): { signInId: string } | { terminalId: string } | "another" | null {
+    const entry = this.running.get(provider);
+    if (!entry) return null;
+    if (entry.owner !== ownerOf(scope)) return "another";
+    return entry.linkId ? { signInId: entry.linkId } : entry.terminalId ? { terminalId: entry.terminalId } : null;
+  }
+
   private async finish(provider: HostSignInProvider, signIn: HostSignIn, controllerId: string) {
     await signIn.cleanup().catch(() => undefined);
     const observed = signIn.observed();

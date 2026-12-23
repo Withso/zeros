@@ -52,6 +52,7 @@ import type { RemoteAgentSignInState, RemoteAgentsList } from "@zeros/protocol/r
 import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
 import type { PrepareRepositoryRequest } from "./repository-preparation";
+import { HostAgents } from "./host-agents";
 import { hostProfileLayout } from "./profile";
 
 /** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
@@ -158,6 +159,7 @@ export class RealHostEnginePort implements HostEnginePort {
   private readonly uploads: HostCheckoutUploads | null;
   /** The agents this host can run; absent when the host runs none of the providers' own agents. */
   readonly listAgents?: (params: { refresh?: boolean; models?: boolean }) => Promise<RemoteAgentsList>;
+  readonly hostAgents?: HostAgents;
   /** The providers' own sessions, on a host composed with its inventory and a gateway and without a text provider. */
   private readonly sessions: HostAgentSessions | null;
   /** A chat's mode or model from its next turn, on a host that runs the providers' own sessions; a null model is the provider's default. */
@@ -196,6 +198,7 @@ export class RealHostEnginePort implements HostEnginePort {
   ) {
     if (agents) this.listAgents = params => this.agentRows(agents, params);
     this.signIns = signIns ?? null;
+    if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns);
     this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot;
     this.sessions = agents && sessions && !textTurns
@@ -984,7 +987,7 @@ export class RealHostEnginePort implements HostEnginePort {
   get terminalsEnabled() { return this.terminals.hasIsolatedShell; }
   recheckTerminals() { this.terminals.recheck(); }
   readonly fullTerminalsEnabled = true;
-  get signInEnabled() { return !!this.signIns; }
+  get signInEnabled() { return !!this.signIns?.available; }
 
   async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
