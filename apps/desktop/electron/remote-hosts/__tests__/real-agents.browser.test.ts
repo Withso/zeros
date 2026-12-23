@@ -18,6 +18,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { openCodeHostRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
@@ -31,6 +32,14 @@ vi.mock("node:fs", async original => (await import("./fixtures/portable-fs")).po
 const FOLDER = process.env.ZEROS_TEST_REAL_AGENTS, LIMIT = Number(process.env.ZEROS_TEST_USD);
 const AGENTS = (process.env.ZEROS_TEST_AGENTS ?? "opencode,claude,codex").split(",") as RealAgent[];
 const say = (line: string) => console.log(`[real-agents] ${line}`);
+/** Every name goes into a file, never what is in it. The log shows each entry of an agent's folder, with how many lie below. */
+function named(agent: RealAgent, files: string[]) {
+  if (!files.length) return;
+  writeFileSync(join(FOLDER!, `real-profile-${agent}.txt`), files.join("\n") + "\n");
+  const below = new Map<string, number>();
+  for (const file of files) { const parts = file.replace(homedir(), "~").split(/[\\/]/), at = parts.slice(0, parts[1] === ".local" || parts[1] === "AppData" ? 5 : 3).join("/"); below.set(at, (below.get(at) ?? 0) + 1); }
+  for (const [at, count] of below) say(`${agent}: new in the real profile: ${at}${count > 1 ? ` and ${count - 1} below` : ""}`);
+}
 const KEYED = AGENTS.filter(agent => agent !== "opencode");
 let keys: Keys | null = null, spent = 0, tried = 0, started = 0;
 const cleared: boolean[] = [];
@@ -86,9 +95,10 @@ it.runIf(!!FOLDER).each(KEYED)("%s keeps to its made-up home, tried without a ke
   } finally {
     ended = await computer.end();
     cleared.push(ended.signedOut && ended.gone);
-    say(`${agent}: trial without a key. Signed out: ${ended.signedOut ? "yes" : "NO"}. Made-up home gone: ${ended.gone ? "yes" : "NO"}. New in the real profile: ${ended.elsewhere.slice(0, 12).join(", ") || "nothing"}.`);
+    say(`${agent}: trial without a key. Signed out: ${ended.signedOut ? "yes" : "NO"}. Made-up home gone: ${ended.gone ? "yes" : "NO"}. New in the real profile: ${ended.elsewhere.length || "nothing"}.`);
+    named(agent, ended.elsewhere);
   }
-  expect(ended).toEqual({ signedOut: true, gone: true, elsewhere: [] });
+  expect({ ...ended, elsewhere: ended.elsewhere.length }).toEqual({ signedOut: true, gone: true, elsewhere: 0 });
   tried++;
 }, 4 * 60_000);
 
@@ -331,8 +341,9 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
     Object.assign(results, { signedOut, gone, elsewhere });
     cleared.push(signedOut && gone);
     writeFileSync(join(FOLDER!, `result-${agent}.json`), JSON.stringify(results, null, 2));
-    say(`${agent}: $${Math.round(spent * 1e5) / 1e5} so far. Signed out: ${signedOut ? "yes" : "NO"}. Made-up home gone: ${gone ? "yes" : "NO"}. New in the real profile: ${elsewhere.slice(0, 12).join(", ") || "nothing"}.`);
+    say(`${agent}: $${Math.round(spent * 1e5) / 1e5} so far. Signed out: ${signedOut ? "yes" : "NO"}. Made-up home gone: ${gone ? "yes" : "NO"}. New in the real profile: ${elsewhere.length || "nothing"}.`);
+    named(agent, elsewhere);
     // Also after another failure, and whatever else passed.
-    expect.soft({ signedOut, gone, elsewhere }).toEqual({ signedOut: true, gone: true, elsewhere: [] });
+    expect.soft({ signedOut, gone, elsewhere: elsewhere.length }).toEqual({ signedOut: true, gone: true, elsewhere: 0 });
   }
 }, 14 * 60_000);
