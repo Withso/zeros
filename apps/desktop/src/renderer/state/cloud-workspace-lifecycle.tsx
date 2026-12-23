@@ -23,6 +23,7 @@ import {
   refreshCloudWorkspace,
   refreshCloudWorkspaceCatalog,
   refreshCloudWorkspaceStreamSnapshot,
+  setCloudWorkspaceListsRead,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
 } from "./cloud-workspace-catalog";
@@ -227,8 +228,9 @@ function ActiveCloudWorkspaceLifecycle() {
     void cloudWorkspaceCapability().then(capability => {
       if (!alive) return;
       enabled = capability.enabled;
+      setCloudWorkspaceListsRead(enabled);
       refresh();
-    }).catch(() => {});
+    }).catch(() => { if (alive) setCloudWorkspaceListsRead(false); });
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("blur", blur);
     window.addEventListener("focus", focus);

@@ -46,6 +46,21 @@ let epoch = 0;
 let catalogConfirmed = false;
 export const cloudCatalogGeneration = () => epoch;
 export const cloudWorkspaceCatalogConfirmed = () => catalogConfirmed;
+/** The organizations whose list this account has read, and whether this app reads lists at all. */
+const listedOrganizations = new Set<string>();
+let readsLists = true;
+const listedListeners = new Set<() => void>();
+export const cloudWorkspacesListed = (organizationId: string) => !readsLists || listedOrganizations.has(organizationId);
+export const subscribeCloudWorkspacesListed = (listener: () => void) => {
+  listedListeners.add(listener);
+  return () => { listedListeners.delete(listener); };
+};
+export function setCloudWorkspaceListsRead(on: boolean): void {
+  if (readsLists === on) return;
+  readsLists = on;
+  announceListed();
+}
+const announceListed = () => { for (const listener of listedListeners) listener(); };
 /** A generation is a compute target, not wake ownership: replacement and
  * rollback may both retarget an authorized intent during server progress. */
 export const isCloudWorkspaceLifecyclePending = (doc: Pick<CloudWorkspaceDocument, "status" | "error"> | undefined) =>
@@ -419,7 +434,66 @@ export function acceptCloudEngineWorkspace(
   rebuild();
 }
 
-async function readCatalog(fetchSnapshot: () => Promise<CloudWorkspaceCatalogSnapshot>,
+/** Puts one read's rows in place. `before` is what was known when that read began. Returns whether anything changed. */
+function mergeCatalog(snapshot: CloudWorkspaceCatalogSnapshot, organizations: ReadonlySet<string> | undefined,
+  before: readonly CloudWorkspaceDocument[], readGeneration: number): boolean {
+  if (organizations && snapshot.workspaces.some(row => !organizations.has(row.organizationId)))
+    throw new Error("Cloud catalog returned another organization");
+  const next = snapshot.workspaces, shown = documents;
+  // A create or detail refresh may win while the aggregate list is in flight.
+  const changed = documents.filter(
+    (row) => before.find((old) => documentKey(old) === documentKey(row)) !== row,
+  );
+  const refreshed = next.map(raw => {
+    const row = CloudWorkspaceDocumentSchema.parse(raw);
+    const prior = documents.find(old => documentKey(old) === documentKey(row));
+    return prior && (prior.version > row.version || JSON.stringify(prior) === JSON.stringify(row)) ? prior : row;
+  });
+  if (organizations || snapshot.complete === false) {
+    const remaining = new Map(refreshed.map(row => [documentKey(row), row]));
+    // Preserve the aggregate order and references of every untouched owner.
+    documents = documents.flatMap(row => {
+      if (organizations && !organizations.has(row.organizationId)) return [row];
+      const replacement = remaining.get(documentKey(row)); remaining.delete(documentKey(row));
+      return replacement ? [replacement] : snapshot.complete === false ? [row] : [];
+    }).concat([...remaining.values()]);
+  } else documents = refreshed;
+  for (const row of changed) {
+    if (organizations && !organizations.has(row.organizationId)) continue;
+    const listed = documents.find((item) => documentKey(item) === documentKey(row));
+    // A pre-list detail is not a concurrent create receipt. The newer
+    // catalog omission wins regardless of which response completes first.
+    if (!listed && (detailCatalogGenerations.get(row) ?? readGeneration) < readGeneration)
+      continue;
+    if (
+      !listed ||
+      row.version > listed.version ||
+      (row.version === listed.version &&
+        Date.parse(row.updatedAt) >= Date.parse(listed.updatedAt))
+    )
+      documents = organizations && listed
+        ? documents.map(item => documentKey(item) === documentKey(row) ? row : item)
+        : [...documents.filter((item) => documentKey(item) !== documentKey(row)), row];
+  }
+  const documentsChanged = JSON.stringify(shown) !== JSON.stringify(documents);
+  const currentOwners = new Set(documents.filter(canReadCloudWorkspace).map(row => cloudWorkspaceKey({
+    organizationId: row.organizationId, workspaceId: row.id,
+  })));
+  for (const key of new Set([...detailOwnerGenerations.keys(), ...cloudWorkspaceDetails.keys()])) {
+    if (currentOwners.has(key)) continue;
+    const hadRead = detailOwnerGenerations.delete(key);
+    if (hadRead || cloudWorkspaceDetails.peekSnapshot(key).data !== undefined)
+      cloudWorkspaceDetails.forget(key);
+  }
+  for (const row of documents) {
+    settleLifecycleIntents(row);
+    publishDocument(row);
+  }
+  for (const id of snapshot.organizationIds ?? []) listedOrganizations.add(id);
+  return documentsChanged;
+}
+
+async function readCatalog(fetchSnapshot: (first: (snapshot: CloudWorkspaceCatalogSnapshot) => void) => Promise<CloudWorkspaceCatalogSnapshot>,
   organizations?: ReadonlySet<string>): Promise<CloudWorkspaceCatalogSnapshot | null> {
   const scope = organizations ? JSON.stringify([...organizations].sort()) : "global";
   if (inflight) {
@@ -434,65 +508,21 @@ async function readCatalog(fetchSnapshot: () => Promise<CloudWorkspaceCatalogSna
   const version = epoch;
   const readGeneration = ++catalogReadGeneration;
   const before = documents;
-  const flight = fetchSnapshot()
+  // The organization on screen shows as soon as its own list is here. The whole read confirms the catalog, and only it
+  // asks others to read again.
+  const flight = fetchSnapshot(first => {
+    if (version !== epoch) return;
+    rebuild(mergeCatalog(first, new Set(first.organizationIds), before, readGeneration));
+    announceListed();
+  })
     .then((snapshot) => {
       if (version !== epoch) return null;
-      if (organizations && snapshot.workspaces.some(row => !organizations.has(row.organizationId)))
-        throw new Error("Cloud catalog returned another organization");
-      const next = snapshot.workspaces;
-      // A create or detail refresh may win while the aggregate list is in flight.
-      const changed = documents.filter(
-        (row) => before.find((old) => documentKey(old) === documentKey(row)) !== row,
-      );
-      const refreshed = next.map(raw => {
-        const row = CloudWorkspaceDocumentSchema.parse(raw);
-        const prior = documents.find(old => documentKey(old) === documentKey(row));
-        return prior && (prior.version > row.version || JSON.stringify(prior) === JSON.stringify(row)) ? prior : row;
-      });
-      if (organizations || snapshot.complete === false) {
-        const remaining = new Map(refreshed.map(row => [documentKey(row), row]));
-        // Preserve the aggregate order and references of every untouched owner.
-        documents = documents.flatMap(row => {
-          if (organizations && !organizations.has(row.organizationId)) return [row];
-          const replacement = remaining.get(documentKey(row)); remaining.delete(documentKey(row));
-          return replacement ? [replacement] : snapshot.complete === false ? [row] : [];
-        }).concat([...remaining.values()]);
-      } else documents = refreshed;
-      for (const row of changed) {
-        if (organizations && !organizations.has(row.organizationId)) continue;
-        const listed = documents.find((item) => documentKey(item) === documentKey(row));
-        // A pre-list detail is not a concurrent create receipt. The newer
-        // catalog omission wins regardless of which response completes first.
-        if (!listed && (detailCatalogGenerations.get(row) ?? readGeneration) < readGeneration)
-          continue;
-        if (
-          !listed ||
-          row.version > listed.version ||
-          (row.version === listed.version &&
-            Date.parse(row.updatedAt) >= Date.parse(listed.updatedAt))
-        )
-          documents = organizations && listed
-            ? documents.map(item => documentKey(item) === documentKey(row) ? row : item)
-            : [...documents.filter((item) => documentKey(item) !== documentKey(row)), row];
-      }
-      const documentsChanged = JSON.stringify(before) !== JSON.stringify(documents);
-      const currentOwners = new Set(documents.filter(canReadCloudWorkspace).map(row => cloudWorkspaceKey({
-        organizationId: row.organizationId, workspaceId: row.id,
-      })));
-      for (const key of new Set([...detailOwnerGenerations.keys(), ...cloudWorkspaceDetails.keys()])) {
-        if (currentOwners.has(key)) continue;
-        const hadRead = detailOwnerGenerations.delete(key);
-        if (hadRead || cloudWorkspaceDetails.peekSnapshot(key).data !== undefined)
-          cloudWorkspaceDetails.forget(key);
-      }
-      for (const row of documents) {
-        settleLifecycleIntents(row);
-        publishDocument(row);
-      }
+      const documentsChanged = mergeCatalog(snapshot, organizations, before, readGeneration);
       const priorCatalogConfirmed = catalogConfirmed;
       if (!organizations || snapshot.complete === false) catalogConfirmed = snapshot.complete !== false;
       const confirmationChanged = priorCatalogConfirmed !== catalogConfirmed;
       rebuild(documentsChanged);
+      announceListed();
       notifyCloudWorkspaceRefresh(
         organizations,
         confirmationChanged ? catalogConfirmed : undefined,
@@ -509,7 +539,7 @@ async function readCatalog(fetchSnapshot: () => Promise<CloudWorkspaceCatalogSna
 
 export async function refreshCloudWorkspaceCatalog(organizationIds?: readonly string[]): Promise<void> {
   if (organizationIds === undefined) {
-    await readCatalog(listCloudWorkspaceCatalogSnapshot);
+    await readCatalog(first => listCloudWorkspaceCatalogSnapshot(undefined, first));
     return;
   }
   const organizations = new Set(organizationIds), account = epoch;
@@ -524,7 +554,7 @@ export async function refreshCloudWorkspaceCatalog(organizationIds?: readonly st
         workspaces.push(...snapshot.workspaces);
         if (snapshot.complete === false) complete = false;
       }
-      return { workspaces, catalogVersion: null, complete };
+      return { workspaces, catalogVersion: null, complete, organizationIds: [...organizations] };
     }, organizations);
   } catch (error) {
     // Membership can end before the cached account snapshot changes. The
@@ -540,7 +570,7 @@ export async function refreshCloudWorkspaceStreamSnapshot(): Promise<CloudWorksp
   const account = epoch;
   if (inflight) await inflight;
   if (account !== epoch) throw new Error("Cloud account changed");
-  const result = await readCatalog(listCloudWorkspaceCatalogSnapshot);
+  const result = await readCatalog(first => listCloudWorkspaceCatalogSnapshot(undefined, first));
   if (!result || account !== epoch) throw new Error("Cloud catalog observation changed");
   return result;
 }
@@ -628,6 +658,7 @@ export function clearCloudWorkspaceCatalog(): void {
   detailReads.clear();
   detailOwnerGenerations.clear();
   documents = [];
+  listedOrganizations.clear();
   engineRows.clear();
   cloudWorkspaceDetails.clear();
   lifecycleIntents.clear();
@@ -636,6 +667,7 @@ export function clearCloudWorkspaceCatalog(): void {
   // receipt or list has published any confirmed documents.
   // Account retirement keeps preferences for when this owner returns.
   rebuild(true, { pruneRemovedPreferences: false });
+  announceListed();
   if (confirmationChanged) notifyCloudWorkspaceRefresh(undefined, false);
 }
 

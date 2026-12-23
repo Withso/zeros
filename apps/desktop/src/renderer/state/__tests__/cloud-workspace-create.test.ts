@@ -115,7 +115,7 @@ describe("optimistic cloud creation", () => {
     const refreshing = refreshCloudWorkspaceCatalog();
     api.create.mockResolvedValue(doc());
     await createCloudWorkspaceWithPending(request, "code");
-    expect(api.list).toHaveBeenCalledExactlyOnceWith();
+    expect(api.list).toHaveBeenCalledExactlyOnceWith(undefined, expect.any(Function));
     expect(visibleCount()).toBe(1);
     expect(getCloudWorkspaceRows()[0].id).toContain(doc().id);
     expect(creates()).toEqual([]);
