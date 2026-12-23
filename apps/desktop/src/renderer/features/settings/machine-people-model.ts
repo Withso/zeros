@@ -1,5 +1,6 @@
 import type { RemoteCapability } from "@zeros/protocol/remote-host";
-import { remotePersonLevel, type RemoteMachineDetail, type RemotePersonLevel } from "@zeros/protocol/remote-machines";
+import type { RemoteMachineDetail } from "@zeros/protocol/remote-machines";
+import { remotePersonLevel, type RemotePersonLevel } from "@zeros/protocol/remote-person-level";
 import { ControlPlaneError } from "../team/control-plane";
 
 export type MachinePerson = RemoteMachineDetail["people"][number];

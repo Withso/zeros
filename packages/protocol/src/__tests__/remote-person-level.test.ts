@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { RemoteCapability } from '../remote-host';
-import { remotePersonLevel } from '../remote-machines';
+import { remotePersonLevel } from '../remote-person-level';
 
 const FILES: RemoteCapability[] = ['read', 'edit', 'commit-local'];
 const level = (trusted: boolean, fullTerminal: boolean, ...projects: RemoteCapability[][]) => remotePersonLevel({ trusted, fullTerminal, projects: projects.map(capabilities => ({ capabilities })) });

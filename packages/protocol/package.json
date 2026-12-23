@@ -22,6 +22,7 @@
     "./remote-authority": "./src/remote-authority.ts",
     "./remote-directory": "./src/remote-directory.ts",
     "./remote-machines": "./src/remote-machines.ts",
+    "./remote-person-level": "./src/remote-person-level.ts",
     "./remote-github": "./src/remote-github.ts",
     "./remote-host-agents": "./src/remote-host-agents.ts",
     "./remote-host-spaces": "./src/remote-host-spaces.ts",
