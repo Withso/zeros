@@ -126,7 +126,7 @@ describe("zeros_workspace tools in the transcript", () => {
     const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
     const chatId = cloudScopedId(target, "chat-1");
     const rowIn = (message: AgentToolMessage, chat: string | null) => renderToStaticMarkup(createElement(TooltipProvider, {
-      children: createElement(EventRowRenderer as never, { message, ctx: { editBaselines: new Map(), chatId: chat } }) }));
+      children: createElement(EventRowRenderer as never, { message, ctx: { isStreaming: true, editBaselines: new Map(), chatId: chat } }) }));
     const approval = { requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat",
       macName: "Studio", command: args.command, timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView;
     const running = tool(args, "mcp__zeros_workspace__RunLocalCommand", "in_progress");
@@ -163,11 +163,33 @@ describe("zeros_workspace tools in the transcript", () => {
     } finally { resetLocalCommandApprovalsForTests(); }
   });
 
+  it("says that a call ended with its stopped turn, never that something is still coming, until its own ending arrives", () => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" }, chatId = cloudScopedId(target, "chat-1");
+    const id = "33333333-3333-4333-8333-333333333333", input = { command: "make", workspace: "Fix export" };
+    const running = tool(input, "mcp__zeros_workspace__RunLocalCommand", "in_progress");
+    const inTurn = (message: AgentToolMessage, isStreaming: boolean, more: object = {}) => words(renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(TurnEventList, {
+      events: [message], isActive: true, isStreaming, showActivity: true, ctx: { isStreaming, activeTurnStartedAt: 1, editBaselines: new Map(), pendingPermission: null,
+        pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId, ...more } as never }) })));
+    try {
+      catalogStatus.set(id, "waking");
+      acceptLocalCommandApprovalsForTests([{ requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat", macName: "w-9",
+        target: { id, title: "Fix export", asleep: true }, command: "make", timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView]);
+      acceptLocalCommandApprovalsForTests([]);
+      expect(inTurn(running, true)).toEqual(["Run a command in Fix export", "make", "Waking w-9"]);
+      expect(inTurn(running, false)).toEqual(["Run a command in Fix export", "make", "Stopped"]);
+      expect(inTurn(tool(args, "mcp__zeros_workspace__RunLocalCommand", "in_progress"), false).at(-1)).toBe("Stopped");
+      // Its own ending says more.
+      expect(inTurn(tool(input, "mcp__zeros_workspace__RunLocalCommand", "failed", "outcome: failed\nworkspace: w-9\nerror: workspace_not_started\n"), false).at(-1)).toBe("Couldn’t wake w-9");
+      // Saved rows shown before the chat is read again don't know whether their turn still runs.
+      expect(inTurn(tool(args, "mcp__zeros_workspace__RunLocalCommand", "in_progress"), false, { transcriptReadOnly: true }).at(-1)).toBe(args.command);
+    } finally { resetLocalCommandApprovalsForTests(); catalogStatus.clear(); }
+  });
+
   it("names another workspace, waits for the answer, then wakes it only once the question was answered and it still sleeps", () => {
     const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
     const id = "33333333-3333-4333-8333-333333333333", input = { command: "make", workspace: "Fix export" };
     const asRow = (message: AgentToolMessage, chat = "chat-1") => renderToStaticMarkup(createElement(TooltipProvider, {
-      children: createElement(EventRowRenderer as never, { message, ctx: { editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
+      children: createElement(EventRowRenderer as never, { message, ctx: { isStreaming: true, editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
     const running = tool(input, "mcp__zeros_workspace__RunLocalCommand", "in_progress");
     const question = { requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat", macName: "w-9",
       target: { id, title: "Fix export", asleep: true }, command: "make", timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView;
@@ -195,7 +217,7 @@ describe("zeros_workspace tools in the transcript", () => {
   it("says where a command waits that another app answers, for its chat and its computer, without showing it", () => {
     const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
     const rowIn = (input: object, chat = "chat-1", status: AgentToolMessage["status"] = "in_progress") => renderToStaticMarkup(createElement(TooltipProvider, {
-      children: createElement(EventRowRenderer as never, { message: tool(input, "mcp__zeros_workspace__RunLocalCommand", status), ctx: { editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
+      children: createElement(EventRowRenderer as never, { message: tool(input, "mcp__zeros_workspace__RunLocalCommand", status), ctx: { isStreaming: true, editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
     try {
       acceptLocalCommandsElsewhereForTests([{ requestId: "r", workspaceId: target.workspaceId, chatId: "chat-1", macName: "build-box" }]);
       expect(words(rowIn({ command: "make", device: "build-box" }))).toEqual(["Run a command on build-box", "make", "Waiting for approval on build-box"]);

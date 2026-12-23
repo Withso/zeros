@@ -29,9 +29,9 @@ async function main() {
     const [checked, setChecked] = React.useState(false);
     return <LocalCommandsSetting checked={checked} onCheckedChange={value => { calls.push(`always:${value}`); setChecked(value); }} />;
   }
-  /** A turn whose only call waits: the call is on the line at the turn's end. state=held, then answered (waking), or a Mac's (mac). */
+  /** A turn whose only call waits: the call is on the line at the turn's end. state=held, then answered (waking), stopped meanwhile (stopped), or a Mac's (mac). */
   function RunningTurn() {
-    const mac = params.get("state") === "mac" ? "Alex's MacBook Pro" : undefined, target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const live = params.get("state") !== "stopped", mac = params.get("state") === "mac" ? "Alex's MacBook Pro" : undefined, target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
     const other = "44444444-4444-4444-8444-444444444444", command = "echo run >> zeros-live-98098fddd904-yes.txt; sleep 20; echo $(wc -l < zeros-live-98098fddd904-yes.txt)";
     const args = { command, description: "Append run marker, wait 20 seconds, then count", ...(mac ? { mac } : { workspace: "w-9" }) };
     React.useState(() => {
@@ -41,11 +41,11 @@ async function main() {
         capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["codex"] } }))]);
       acceptLocalCommandApprovalsForTests([{ requestId: "req-w", workspaceId: target.workspaceId, workspaceName: "w-7", workspaceTitle: "Fix login", chatId: "chat-a", chatTitle: "Release notes",
         macName: mac ?? "w-9", ...(mac ? {} : { target: { id: other, title: "Fix export", asleep: true } }), command, timeoutMs: 60_000, approvalDeadline: new Date(now + 60_000).toISOString() }]);
-      if (params.get("state") === "waking") acceptLocalCommandApprovalsForTests([]);
+      if (["waking", "stopped"].includes(params.get("state")!)) acceptLocalCommandApprovalsForTests([]);
     });
     const call = { kind: "tool", id: "call", toolCallId: "call", title: "mcp__zeros_workspace__RunLocalCommand", toolKind: "mcp", status: "in_progress", rawInput: args, createdAt: now, updatedAt: now, content: [] };
     return <main className="bg-bg1 min-h-screen p-8"><div data-running-turn="" className="max-w-xl p-4">
-      <TurnEventList events={[call as never]} isActive isStreaming showActivity ctx={{ isStreaming: true, activeTurnStartedAt: now, editBaselines: new Map(), pendingPermission: null,
+      <TurnEventList events={[call as never]} isActive isStreaming={live} showActivity ctx={{ isStreaming: live, activeTurnStartedAt: now, editBaselines: new Map(), pendingPermission: null,
         pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId: cloudScopedId(target, "chat-a") } as never} />
     </div></main>;
   }
@@ -86,7 +86,7 @@ async function main() {
         timeoutMs: 60_000, approvalDeadline: new Date(now + 60_000).toISOString() }] : []);
       return <main className="bg-bg1 min-h-screen p-8"><div className="mx-auto max-w-2xl space-y-2">
         {rows.filter(row => toolPresentationReady(row as never)).map(row => <article key={row.id} data-local-command-row={row.id}>
-          <EventRowRenderer message={row as never} ctx={{ editBaselines: new Map(), chatId: row.id === "running" ? chatB : chatA } as never} /></article>)}
+          <EventRowRenderer message={row as never} ctx={{ isStreaming: true, editBaselines: new Map(), chatId: row.id === "running" ? chatB : chatA } as never} /></article>)}
         <section aria-label="Chat A dock" data-chat-dock="a"><LocalCommandChatApprovals chatId={chatA} active /></section>
       </div></main>;
     }

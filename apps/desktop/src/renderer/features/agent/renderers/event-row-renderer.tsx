@@ -218,7 +218,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
 );
 
 function LocalCommandEventRow({ tool, ctx, detail }: { tool: AgentToolMessage; ctx: RendererContext; detail: React.ReactNode }) {
-  const meta = useLocalCommandMeta(tool, ctx.chatId) ?? undefined;
+  const meta = useLocalCommandMeta(tool, ctx.chatId, !ctx.isStreaming && !ctx.transcriptReadOnly) ?? undefined;
   const reason = localCommandReason(tool);
   const row = <EventRow message={tool} ctx={ctx} detail={detail} meta={meta} />;
   return reason ? (

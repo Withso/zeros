@@ -11,8 +11,8 @@ import { localCommandCall, workspaceToolMeta } from "./workspace-tool-presentati
  * a pending approval for this chat (and this command, when known), or knows that
  * one waits on a paired computer this app may not answer for; with Always
  * allow on there is none, so a pending call is just the running row. "Waking <workspace>" only
- * between the answer and the target's start, by the catalog. */
-export function useLocalCommandMeta(message: AgentMessage, chatId: string | null): EventMeta | null {
+ * between the answer and the target's start, by the catalog. `ended`: the call's turn is over. */
+export function useLocalCommandMeta(message: AgentMessage, chatId: string | null, ended = false): EventMeta | null {
   const approvals = useLocalCommandApprovals(), elsewhere = useLocalCommandsElsewhere(), answered = useAnsweredWorkspaceCommands();
   const tool = message.kind === "tool" ? message : null, call = tool && localCommandCall(tool);
   const pending = call && (tool.status === "pending" || tool.status === "in_progress");
@@ -23,5 +23,5 @@ export function useLocalCommandMeta(message: AgentMessage, chatId: string | null
   const waking = call?.workspace && !approval ? answered.filter(item => here(item) && item.command === call.command).at(-1) : undefined;
   const asleepNow = () => { const target = waking?.target && cloudWorkspaceDocumentById(waking.target.id); return !!target && !["ready", "busy"].includes(target.status); };
   const asleep = useSyncExternalStore(subscribeCloudWorkspaces, asleepNow, asleepNow);
-  return call ? workspaceToolMeta(tool, approval ? { waitingOn: approval.macName } : waking && asleep ? { waking: waking.macName } : {}) : null;
+  return call ? workspaceToolMeta(tool, approval ? { waitingOn: approval.macName } : ended ? { ended } : waking && asleep ? { waking: waking.macName } : {}) : null;
 }

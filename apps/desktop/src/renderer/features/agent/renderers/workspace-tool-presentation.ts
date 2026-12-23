@@ -62,8 +62,9 @@ function resultText(tool: AgentToolMessage): string {
 const line = (text: string, key: string) => new RegExp(`^${key}: (.+)$`, "m").exec(text)?.[1]?.trim();
 
 /** Where a RunLocalCommand row stands, beyond its own record: the Mac whose
- * pending approval main holds for this call's chat, if any, or the workspace that wakes for it. */
-export interface LocalCommandRowState { waitingOn?: string; waking?: string }
+ * pending approval main holds for this call's chat, if any, the workspace that wakes for it, or
+ * that its turn is over: an agent that is stopped may never report the call's own ending. */
+export interface LocalCommandRowState { waitingOn?: string; waking?: string; ended?: boolean }
 
 /** RunLocalCommand: what it does (its description) and the command, known as soon
  * as its arguments are, also while running. The generic title is only a fallback
@@ -80,6 +81,7 @@ function localCommandMeta(tool: AgentToolMessage, args: Record<string, unknown>,
   const base = { Icon, SecondIcon, label: description, ...(command ? { target: command } : {}), expandable: true };
   if (tool.status === "pending" || tool.status === "in_progress")
     return state.waitingOn ? { ...base, trailing: workspace ? "Waiting for approval" : `Waiting for approval on ${state.waitingOn.slice(0, 128)}` }
+      : state.ended ? { ...base, trailing: OUTCOME_WORDS.cancelled }
       : state.waking ? { ...base, trailing: `Waking ${state.waking.slice(0, 128)}` } : base;
   const text = resultText(tool), outcome = line(text, "outcome"), exit = line(text, "exit code"), error = line(text, "error");
   let words: string | undefined;
