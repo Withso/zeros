@@ -327,7 +327,7 @@ it.skipIf(process.platform === "win32")("supervises one mirror, reports it conne
     }
     if (code === SERVICE_EXIT.needsSignIn) {
       expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);
-      expect(m.lines.pop()).toMatch(/: This computer's sign-in ran out\. Run zeros login --preview zd-1\/0123456789ab\. To go on copying, run zeros connect --cloud \S+ --preview zd-1\/0123456789ab --folder with a new folder$/);
+      expect(m.lines.pop()).toMatch(/: This computer's sign-in ran out\. Run zeros login --preview zd-1\/0123456789ab, then zeros mirror service start --cloud /);
     }
   }
   expect(await m.run("status")).toBe(MIRROR_NOT_CONNECTED);

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, realpathSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { it, expect, onTestFinished, vi } from "vitest";
 import { CliLoginEnded, runCliAccount } from "../../../cli-account";
 
@@ -143,14 +143,19 @@ it.each(["released", "held"])("waits briefly for a login another command is usin
     : expect.stringMatching(/^Zeros Dev account /));
 });
 
+/** The control plane's id for a sign-in's mirror of a workspace (cli-mirror.integration.test.ts pins it). */
+function mirrorDevice(account: string, sessionId: string, workspace: string) {
+  const hex = createHash("sha256").update(JSON.stringify(["zeros.cli-mirror.v1", account, sessionId, workspace])).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 async function mirrorFixture() {
   const { run, deps, lines, home, account, session, setTime } = setup();
   expect(await run("login")).toBe(0);
   const { runCloudCli } = await import("../../../cli-cloud");
   const { EventEmitter } = await import("node:events");
-  const { createHash } = await import("node:crypto");
   const workspace = randomUUID(), folder = join(home, "copy");
-  const device = { deviceId: randomUUID(), registrationId: randomUUID(), instanceId: randomUUID() };
+  const device = { deviceId: mirrorDevice(account, session.sessionId, workspace), registrationId: randomUUID(), instanceId: randomUUID() };
   const grant = { url: "https://worker.example.test/", portAuth: "synthetic-auth-value", grant: "v1.payload.signature", expiresAt: new Date(60000).toISOString() };
   const text = "synthetic host contents";
   const stop = new AbortController();
@@ -414,7 +419,7 @@ it.each(["renew", "adopt", "ended", "ended-remembered", "ended-service", "logout
     expect(lines.at(-1)).toBe(kind === "logout" ? "Signed out. Run zeros login again. Then run zeros disconnect --cloud for this workspace."
       : "This computer's sign-in ran out. Run zeros login" + { ended: " to go on copying. Then run this command again with a new folder.",
         "ended-remembered": " to go on copying. Then run this command again with --resume.",
-        "ended-service": ", then zeros connect with --resume to go on copying in this folder." }[scenario]);
+        "ended-service": ", then start this mirror's service again." }[scenario]);
     expect(await run("whoami")).toBe(1);
     expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
   }
@@ -1213,7 +1218,6 @@ it("names a second mirror of the same folder, and a service retries it later", a
 /** Another process holding a mirror's run lock, as a second `zeros connect` (or a service child) would. */
 async function holdMirrorLock(home: string, account: string, workspace: string, folder: string) {
   const { spawn } = await import("node:child_process");
-  const { createHash } = await import("node:crypto");
   const { canonicalHostPath } = await import("../profile");
   const root = join(canonicalHostPath(home), ".zeros-cli-dev");
   const key = createHash("sha256").update(JSON.stringify([account, workspace, folder])).digest("hex");
@@ -1492,43 +1496,66 @@ it("starts a service mirror from the stored CLI login key, and stops for good wi
   expect(prompts).toEqual([]);
 }, onWindows ? 240_000 : undefined);
 
-// A service opens its login with the stored key, which moves the folder's record to that login's own data key.
-it.each(["phrase", "stored key"] as const)("goes on after a new sign-in by the command a service mirror's last line names (%s)", async unlock => {
-  const { args, account, deps, runCloudCli, dial, lines, folder, home, setTime, session, grant, text, round } = await mirrorFixture();
-  // As the control plane does: a mirror belongs to the sign-in it was made with (cli-mirror.integration.test.ts).
-  const held = new Map<string, { registrationId: string; instanceId: string; revoked?: true }>(), codes = [
-    { device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 }, { fixture: true }];
-  deps.send.mockImplementation(async (url, init) => {
-    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
-    if (url.endsWith("/grant")) return Response.json({ ...grant, expiresAt: new Date(10_000_000).toISOString() });
-    if (!url.includes("/sync/")) return Response.json(codes.shift());
-    const row = held.get(session.sessionId);
-    if (url.endsWith("/disconnect")) { if (row) row.revoked = true; return new Response(null, { status: 204 }); }
-    const { relink, takeover } = JSON.parse(String(init.body));
-    if (relink && (!row || row.revoked || takeover.registrationId !== row.registrationId)) return Response.json({ error: { code: "mirror_ended", message: "ended" } }, { status: 409 });
-    held.set(session.sessionId, { registrationId: randomUUID(), instanceId: randomUUID() });
-    const { registrationId, instanceId } = held.get(session.sessionId)!;
-    return Response.json({ deviceId: randomUUID(), registrationId, instanceId });
-  });
-  const stored = unlock === "stored key", keyed = { ...deps, store: keyStore };
-  const mirror = (flag: string, waited: () => void, to = folder) => {
-    const stop = new AbortController(), base = args.slice(0, -1).map(value => value === folder ? to : value);
-    return runCloudCli([...base, ...flag ? [flag] : [], ...stored && flag === "--service" ? ["--stored-unlock"] : []],
-      { ...keyed, dial, signal: stop.signal, wait: async () => { waited(); if (flag !== "--service" || held.size > 1) stop.abort(); } });
-  };
-  if (stored) expect(await unlockKey(keyed, "store")).toBe(0);
-  deps.client.refresh.mockImplementation((async () => ({ status: "terminal", reason: "invalid_grant" })) as never);
-  expect(await mirror("--service", () => setTime(400_000))).toBe(5);
-  expect(lines.at(-1)).toBe(`This computer's sign-in ran out. Run zeros login, then zeros connect with ${stored ? "a new folder to go on copying." : "--resume to go on copying in this folder."}`);
-  Object.assign(session, { sessionId: "second", accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 9_000_000 });
-  expect(await runCliAccount(["login", "--preview", preview], { ...deps, home })).toBe(0);
-  expect(await mirror("--service", () => {})).toBe(stored ? 7 : 6);
-  if (stored) expect(await mirror("--resume", () => {})).toBe(1);
-  const before = round(), to = stored ? folder + "-new" : folder;
-  expect(await mirror(stored ? "" : "--resume", () => {}, to)).toBe(0);
-  expect(round()).toBeGreaterThan(before);
-  expect(readFileSync(join(to, "readme.txt"), "utf8")).toBe(text + round());
-});
+it.each(["phrase", "stored key", "stored key and another phrase", "older Zeros", "signed out elsewhere"] as const)(
+  "goes on with a service mirror after a new sign-in, or names what works (%s)", async how => {
+    const { args, account, deps, runCloudCli, dial, lines, folder, home, setTime, session, grant, text, round } = await mirrorFixture();
+    // As the control plane does (cli-mirror.integration.test.ts): a mirror belongs to a sign-in, and goes over to the next one only by its proof.
+    type Row = { registrationId: string; instanceId: string; ended?: true };
+    const held = new Map<string, Row>(), older = how === "older Zeros", elsewhere = how === "signed out elsewhere", codes = [
+      { device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 }, { fixture: true }];
+    const mirrorId = () => mirrorDevice(account, session.sessionId, args[2]!);
+    deps.send.mockImplementation(async (url, init) => {
+      if (url.endsWith("/v1/me")) return Response.json({ user: { id: account }, session: { expiresAt: elsewhere ? null : new Date(session.sessionId === "second" ? 9_000_000 : 390_000).toISOString() } });
+      if (url.endsWith("/grant")) return Response.json({ ...grant, expiresAt: new Date(10_000_000).toISOString() });
+      if (!url.includes("/sync/")) return Response.json(codes.shift());
+      const own = held.get(mirrorId());
+      if (url.endsWith("/disconnect")) { if (own) own.ended = true; return new Response(null, { status: 204 }); }
+      const { relink, takeover } = JSON.parse(String(init.body));
+      const from = own ?? (older ? undefined : [...held.values()].find(row => row.registrationId === takeover?.registrationId && row.instanceId === takeover.instanceId));
+      if (relink && (!from || from.ended || takeover.registrationId !== from.registrationId)) return Response.json({ error: { code: "mirror_ended", message: "ended" } }, { status: 409 });
+      if (relink) from!.ended = true;
+      const row: Row = { registrationId: randomUUID(), instanceId: randomUUID() };
+      held.set(mirrorId(), row);
+      return Response.json({ deviceId: mirrorId(), registrationId: row.registrationId, instanceId: row.instanceId });
+    });
+    const stored = how !== "phrase", keyed = { ...deps, store: keyStore };
+    const mirror = (flag: string, waited: () => boolean | void = () => true, to = folder) => {
+      const stop = new AbortController(), base = args.slice(0, -1).map(value => value === folder ? to : value);
+      return runCloudCli([...base, flag, ...stored && flag === "--service" ? ["--stored-unlock"] : []], { ...keyed, dial, signal: stop.signal, wait: async () => { if (waited()) stop.abort(); } });
+    };
+    const copies = async (to = folder) => {
+      const before = round();
+      expect(await mirror("--service", undefined, to)).toBe(0);
+      expect(round()).toBeGreaterThan(before);
+      expect(readFileSync(join(to, "readme.txt"), "utf8")).toBe(text + round());
+    };
+    if (stored) expect(await unlockKey(keyed, "store")).toBe(0);
+    deps.client.refresh.mockImplementation((async () => ({ status: "terminal", reason: "invalid_grant" })) as never);
+    expect(await mirror("--service", () => setTime(400_000))).toBe(5);
+    expect(lines.at(-1)).toBe("This computer's sign-in ran out. Run zeros login, then " + (elsewhere ? "zeros connect with a new folder to go on copying." : "start this mirror's service again."));
+    expect(await mirror("--service")).toBe(5);
+    Object.assign(session, { sessionId: "second", accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 9_000_000 });
+    const other = { secret: async () => "quite another phrase" };
+    expect(await runCliAccount(["login", "--preview", preview], { ...keyed, home, ...how === "stored key and another phrase" && other })).toBe(0);
+    if (!older && !elsewhere) {
+      await copies();
+      // The kept keys are the new login's now.
+      expect(readdirSync(join(home, ".zeros-cli-dev")).filter(name => name.endsWith(".kept"))).toEqual([]);
+      return;
+    }
+    if (older) {
+      expect(await mirror("--service")).toBe(6);
+      expect(lines.at(-1)).toBe("This mirror can't go on after the new sign-in. Run zeros connect with a new folder and --service, stop it, then enable its service.");
+    } else {
+      expect(await mirror("--service")).toBe(7);
+      expect(await mirror("--resume")).toBe(1);
+      // The old folder's record stays closed; it must not keep the new one from having a service.
+      expect(await unlockKey(keyed, "store")).toBe(0);
+    }
+    await copies(folder + "-new");
+    await copies(folder + "-new");
+    if (elsewhere) expect(await unlockKey(keyed, "remove")).toBe(0);
+  }, onWindows ? 240_000 : undefined);
 
 const unavailable = (seconds: number) => new Response(JSON.stringify({ error: { code: "authentication_temporarily_unavailable" } }),
   { status: 503, headers: { "content-type": "application/json", "retry-after": String(seconds) } });
@@ -1590,7 +1617,6 @@ it("renews the login while it waits out a 503 from Zeros longer than the token l
 it("keeps an open sync connection syncing while a grant renewal waits out a 503", async () => {
   const { args, deps, runCloudCli, folder, lines, grant, text } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");
-  const { createHash } = await import("node:crypto");
   const send = deps.send.getMockImplementation()!;
   let grants = 0, release!: () => void;
   const renewed = new Promise<void>(resolve => { release = resolve; });
@@ -1732,7 +1758,6 @@ it.each([["the folder", ""], ["its metadata", ".zeros-sync"], ["an entry", "sub"
   "never downloads into, forgets a file in or reseals a mirror when %s cannot be read", async (_, part) => {
   const { args, deps, runCloudCli, folder, lines, home } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");
-  const { createHash } = await import("node:crypto");
   const { chmodSync, existsSync } = await import("node:fs");
   let round = 0, dropped = false;
   const ops = new Set<string>();
@@ -1851,7 +1876,6 @@ it("resumes a service mirror stopped between its first seal and the engine's fir
 it("keeps a continuous mirror running past skipped files and a failed Git update, reporting each once", async () => {
   const { args, deps, runCloudCli, lines } = await mirrorFixture();
   const { EventEmitter } = await import("node:events");
-  const { createHash } = await import("node:crypto");
   const stop = new AbortController();
   const bytes = Buffer.from("a"), sha256 = createHash("sha256").update(bytes).digest("hex");
   const file = (path: string) => ({ path, size: 1, sha256, mode: 420, mtimeMs: 1 });
