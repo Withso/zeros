@@ -15,6 +15,7 @@ import {
   rm,
   stat,
 } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
@@ -287,6 +288,9 @@ async function probeVersion(
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       ...(process.platform === "win32" && process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
     }),
+    // Without it OpenCode asks the system for a home, and writes its log there even when this process has another one.
+    HOME: homedir(),
+    ...(process.platform === "win32" && { USERPROFILE: homedir() }),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
