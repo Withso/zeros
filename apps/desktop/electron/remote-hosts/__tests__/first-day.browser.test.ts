@@ -347,6 +347,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await tab("Files");
     await page.locator('[data-item-path="README.md"]:visible').first().click();
     const editor = page.locator(".cm-content[contenteditable=true]:visible").last();
+    await editor.getByText(EDIT).waitFor();
     await editor.click();
     await editor.press("ControlOrMeta+a");
     await page.keyboard.insertText("Hello, reader");
