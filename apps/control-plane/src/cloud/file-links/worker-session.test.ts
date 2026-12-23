@@ -55,6 +55,29 @@ it("opens one link client with a control grant, then reads and writes through it
   expect(received.every(message => message.t !== "open" && message.t !== "config")).toBe(true);
 });
 
+it("lists folders and opens the files beside them on one connection with file-link-v2, and sends an older worker neither", async () => {
+  const { route, received } = await worker("file-link-v1,file-link-v2", (socket, message) => {
+    if (message.t === "link-open") answer(socket, message.clientId, { type: "ENGINE_READY" });
+    if (message.t === "frame") answer(socket, message.clientId, { type: "WORKSPACE_RESPONSE", requestId: message.frame.id, result: message.frame.op === "sync.listFolder"
+      ? message.frame.params.folder === "docs" ? { state: "ready", files: ["docs/[id].md"], refused: ["docs/.env"] } : { state: "too-many" }
+      : { state: "ready", files: [{ path: "docs/[id].md", kind: "changing" }] } });
+  });
+  const connection = await fileLinkDialer(() => "control-grant")(route, new AbortController().signal);
+  expect(connection.folders).toBe(true);
+  expect(await connection.list("v1.eA.eA", ["docs", "large"])).toEqual([{ state: "ready", files: ["docs/[id].md"], refused: ["docs/.env"] }, { state: "too-many" }]);
+  expect(await (await connection.open("v1.eB.eB", ["docs/[id].md"])).digests(["docs/[id].md"])).toEqual({ state: "ready", files: [{ path: "docs/[id].md", kind: "changing" }] });
+  const opens = received.filter(message => message.t === "link-open");
+  expect(opens).toEqual([{ t: "link-open", clientId: opens[0]!.clientId, grant: "v1.eA.eA", v: 2, folders: ["docs", "large"] },
+    { t: "link-open", clientId: opens[1]!.clientId, grant: "v1.eB.eB", v: 2, paths: ["docs/[id].md"] }]);
+  expect(opens[0]!.clientId).not.toBe(opens[1]!.clientId);
+  connection.close();
+  await expect.poll(() => received.filter(message => message.t === "close").map(message => message.clientId)).toEqual(opens.map(message => message.clientId));
+  await new Promise<void>(resolve => server!.close(() => resolve())); server = undefined;
+  const older = await worker("file-link-v1", () => {}), old = await fileLinkDialer(() => "control-grant")(older.route, new AbortController().signal);
+  expect([old.supported, old.folders]).toEqual([true, false]);
+  old.close();
+});
+
 it("reports a worker without file-link-v1, and refuses replies outside the contract or the worker's errors", async () => {
   const old = await worker("sync-v1", () => {});
   const unsupported = await fileLinkDialer(() => "control-grant")(old.route, new AbortController().signal);

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import { dialWorker, WorkerConnectionFailure, workerSupportsFileLinks, type WorkerRoute } from "../worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsFileLinkFolders, workerSupportsFileLinks, type WorkerRoute } from "../worker-connection.js";
 import {
-  FILE_LINK_READ_OP, FILE_LINK_WRITE_OP, FileLinkReadResultSchema, FileLinkWriteResultSchema,
-  type FileLinkReadResult, type FileLinkWriteParams, type FileLinkWriteResult,
+  FILE_LINK_LIST_OP, FILE_LINK_READ_OP, FILE_LINK_WRITE_OP, FileLinkListResultSchema, FileLinkReadResultSchema, FileLinkWriteResultSchema,
+  type FileLinkListResult, type FileLinkReadResult, type FileLinkWriteParams, type FileLinkWriteResult,
 } from "./contract.js";
 
 /** The connection ended, timed out or was never made: the next pass tries again. A write whose reply is lost this way
@@ -24,10 +24,13 @@ export interface FileLinkWorker {
   read(paths: readonly string[], maxBytes: number): Promise<FileLinkReadResult>;
   write(params: FileLinkWriteParams): Promise<FileLinkWriteResult>;
 }
-/** A dialed worker, before its link client opens. `supported`: it advertised file-link-v1. */
+/** A dialed worker, before its link clients open. `supported`: it advertised file-link-v1; `folders`: file-link-v2 too. */
 export interface FileLinkConnection {
   readonly supported: boolean;
+  readonly folders: boolean;
   open(grant: string, paths: readonly string[]): Promise<FileLinkWorker>;
+  /** The files of each folder the grant names, in their order. */
+  list(grant: string, folders: readonly string[]): Promise<FileLinkListResult[]>;
   close(): void;
 }
 export type FileLinkDial = (route: WorkerRoute, signal: AbortSignal) => Promise<FileLinkConnection>;
@@ -45,16 +48,16 @@ export function fileLinkDialer(mintControl: (workspaceId: string, bootId: string
     let ws: WebSocket;
     try { ws = await dialWorker(route, mintControl(route.workspace.id, route.bootId), { signal, timeoutMs: 15_000 }); }
     catch (error) { if (error instanceof WorkerConnectionFailure) throw new FileLinkTransient(); throw error; }
-    const clientId = randomUUID(), waiters = new Map<string, Waiter>();
-    let closed = false, ready: Waiter | undefined;
+    const waiters = new Map<string, Waiter>(), opening = new Map<string, Waiter>(), clients = new Set<string>();
+    let closed = false;
     const fail = (error: Error) => {
-      for (const waiter of [...waiters.values(), ...(ready ? [ready] : [])]) { clearTimeout(waiter.timer); waiter.reject(error); }
-      waiters.clear(); ready = undefined;
+      for (const waiter of [...waiters.values(), ...opening.values()]) { clearTimeout(waiter.timer); waiter.reject(error); }
+      waiters.clear(); opening.clear();
     };
     const close = () => {
       if (closed) return;
       closed = true;
-      if (ws.readyState === WebSocket.OPEN) { try { ws.send(JSON.stringify({ t: "close", clientId })); } catch { /* closing anyway */ } }
+      if (ws.readyState === WebSocket.OPEN) { try { for (const clientId of clients) ws.send(JSON.stringify({ t: "close", clientId })); } catch { /* closing anyway */ } }
       ws.close(1000);
       fail(new FileLinkTransient());
     };
@@ -68,9 +71,10 @@ export function fileLinkDialer(mintControl: (workspaceId: string, bootId: string
       try { message = JSON.parse(data.toString()); } catch { return; }
       if (!message || typeof message !== "object") return;
       const { t, clientId: target, frame } = message as { t?: unknown; clientId?: unknown; frame?: unknown };
-      if (t !== "frame" || target !== clientId || !frame || typeof frame !== "object") return;
+      if (t !== "frame" || typeof target !== "string" || !clients.has(target) || !frame || typeof frame !== "object") return;
       const reply = frame as Record<string, unknown>;
-      if (reply.type === "ENGINE_READY" && ready) { const opened = ready; ready = undefined; clearTimeout(opened.timer); opened.resolve(reply); return; }
+      const opened = opening.get(target);
+      if (reply.type === "ENGINE_READY" && opened) { opening.delete(target); clearTimeout(opened.timer); opened.resolve(reply); return; }
       if (reply.type === "CONNECTION_REJECTED") { fail(new FileLinkWorkerError("CONNECTION_REJECTED")); return; }
       if ((reply.type === "WORKSPACE_RESPONSE" || reply.type === "WORKSPACE_ERROR") && typeof reply.requestId === "string") {
         const waiter = waiters.get(reply.requestId);
@@ -82,7 +86,7 @@ export function fileLinkDialer(mintControl: (workspaceId: string, bootId: string
       if (closed || ws.readyState !== WebSocket.OPEN) { reject(new FileLinkTransient()); return; }
       ws.send(JSON.stringify(value), error => error ? reject(new FileLinkTransient()) : resolve());
     });
-    const request = async (op: string, params: object): Promise<unknown> => {
+    const request = async (clientId: string, op: string, params: object): Promise<unknown> => {
       const id = randomUUID();
       const reply = new Promise<Record<string, unknown>>((resolve, reject) => {
         waiters.set(id, { resolve, reject, timer: setTimeout(() => { waiters.delete(id); reject(new FileLinkTransient()); close(); }, requestTimeoutMs) });
@@ -98,20 +102,33 @@ export function fileLinkDialer(mintControl: (workspaceId: string, bootId: string
       if (!parsed.success) throw new FileLinkWorkerError("invalid_reply");
       return parsed.data;
     };
+    const folders = workerSupportsFileLinkFolders(ws), v2 = folders ? { v: 2 } : {};
+    const client = async (grant: string, names: { paths: readonly string[] } | { folders: readonly string[] }) => {
+      const clientId = randomUUID();
+      clients.add(clientId);
+      const opened = new Promise<Record<string, unknown>>((resolve, reject) => {
+        opening.set(clientId, { resolve, reject, timer: setTimeout(() => { opening.delete(clientId); reject(new FileLinkTransient()); close(); }, openTimeoutMs) });
+      });
+      await send({ t: "link-open", clientId, grant, ...v2, ...names })
+        .catch(error => { clearTimeout(opening.get(clientId)?.timer); opening.delete(clientId); throw error; });
+      await opened;
+      return (op: string, params: object) => request(clientId, op, params);
+    };
     return {
-      supported: workerSupportsFileLinks(ws),
+      supported: workerSupportsFileLinks(ws), folders,
       close,
       async open(grant, paths) {
-        const opened = new Promise<Record<string, unknown>>((resolve, reject) => {
-          ready = { resolve, reject, timer: setTimeout(() => { ready = undefined; reject(new FileLinkTransient()); close(); }, openTimeoutMs) };
-        });
-        await send({ t: "link-open", clientId, grant, paths: [...paths] });
-        await opened;
+        const call = await client(grant, { paths });
         return {
-          digests: async requested => parse(FileLinkReadResultSchema, await request(FILE_LINK_READ_OP, { paths: [...requested], contents: false })),
-          read: async (requested, maxBytes) => parse(FileLinkReadResultSchema, await request(FILE_LINK_READ_OP, { paths: [...requested], maxBytes })),
-          write: async params => parse(FileLinkWriteResultSchema, await request(FILE_LINK_WRITE_OP, params)),
+          digests: async requested => parse(FileLinkReadResultSchema, await call(FILE_LINK_READ_OP, { paths: [...requested], contents: false })),
+          read: async (requested, maxBytes) => parse(FileLinkReadResultSchema, await call(FILE_LINK_READ_OP, { paths: [...requested], maxBytes })),
+          write: async params => parse(FileLinkWriteResultSchema, await call(FILE_LINK_WRITE_OP, params)),
         };
+      },
+      async list(grant, wanted) {
+        const call = await client(grant, { folders: wanted }), results: FileLinkListResult[] = [];
+        for (const folder of wanted) results.push(parse(FileLinkListResultSchema, await call(FILE_LINK_LIST_OP, { folder })));
+        return results;
       },
     };
   };
