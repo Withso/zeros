@@ -142,6 +142,9 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
         if (pids.some(pid => !pid)) throw new Error("No packaged connector");
         tell({ now: "remove", computer: hostname().slice(0, 64) });
         for (const late = Date.now() + 4 * minutes; existsSync(answer); await sleep(1)) if (Date.now() > late) throw new Error("The switch stayed on");
+        // Its pairings can't end now. The login item is the app's own work, which goes on. Killed before that, the item stays: fixed after E1.
+        try { process.kill(owner.pid, "SIGSTOP"); } catch { /* It ended meanwhile. */ }
+        await until(async () => !await login(), minutes).catch(() => { throw new Error("Still on: the login item"); });
         for (const pid of pids) try { process.kill(pid!, "SIGKILL"); } catch { /* It ended meanwhile. */ }
         // The engine takes the enrollment away with the pairings.
         const db = new Database(hostStateDbFile(hostProfileLayout(join(data, "remote"))), { readonly: true });
@@ -154,6 +157,7 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
         await press();
         stage(`on-with-one-press-${n}`);
       }
+      if (!killedFirst) throw new Error("The pairings always ended first");
       stage("invite");
       await invited();
       await heard();
