@@ -15,12 +15,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { openCodeHostRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
 import { HOST_RESUME_FAILED_TEXT } from "../../../src/engine/host/agent-sessions";
 import { appWindow } from "./fixtures/app-window";
 import { filesIn, MODELS, realAgentComputer, type Keys, type RealAgent, type RealAgentComputer } from "./fixtures/real-agent-computer";
 import { receiveSealed, sealedFor } from "./fixtures/sealed-keys.mjs";
+
+vi.mock("node:fs", async original => (await import("./fixtures/portable-fs")).portableFs(await original()));
 
 const FOLDER = process.env.ZEROS_TEST_REAL_AGENTS, LIMIT = Number(process.env.ZEROS_TEST_USD);
 const AGENTS = (process.env.ZEROS_TEST_AGENTS ?? "opencode,claude,codex").split(",") as RealAgent[];
