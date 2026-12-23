@@ -85,7 +85,7 @@ export async function serveThisMac({ data, app, localWorkspace, chatId, model, f
     await page.getByText(model.typed.done, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 2 * minutes });
     stage("answered");
     await type(model.both.ask);
-    await files.take("both.json", AbortSignal.timeout(2 * minutes));
+    await files.take("both.json", AbortSignal.timeout(5 * minutes));
     await page.locator("[data-permission-card]:visible").getByRole("button", { name: /Approve once/ }).click({ timeout });
     await visibleOnce(page, model.both.done);
     stage("answered-here");
@@ -172,7 +172,8 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
   stage("answered-there");
   await card.waitFor({ timeout: 90_000 });
   files.write("both.json", {});
-  await card.waitFor({ state: "hidden", timeout: 40_000 });
+  // Someone carries that file to the other Mac first.
+  await card.waitFor({ state: "hidden", timeout: 4 * minutes });
   // The other Mac answered it, and its agent works on.
   if (!await page.getByRole("button", exact("Stop agent")).first().isVisible() || await shown(asks.both.done).isVisible()) throw new Error("The request stayed until the turn was over");
   await visibleOnce(page, asks.both.done);
