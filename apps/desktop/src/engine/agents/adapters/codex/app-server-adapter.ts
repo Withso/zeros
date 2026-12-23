@@ -147,6 +147,7 @@ import {
   type CodexUserInput,
   type CodexUserInputRequest,
 } from "./app-server";
+import type { ProcessExit } from "../shared/stdio-process";
 import {
   mcpDisabledThreadConfig,
   readNativeMcpSurface,
@@ -518,6 +519,8 @@ export interface CodexSession {
    *  (throw recoverable transport-closed → the renderer rebuilds) instead
    *  of writing turn/start to a dead JSON-RPC client (a hard failure). */
   runtimeAlive: boolean;
+  /** How it exited, once it has. */
+  runtimeExit?: ProcessExit;
   /** Set by the exit handler when the child dies DURING the active turn.
    *  prompt() reads it to throw a recoverable transport-closed (the
    *  renderer auto-rebuilds + resends — no manual "send again") instead of
@@ -1496,12 +1499,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // the JSON-RPC client is closed, so turn/start would hard-fail. Surface
     // a RECOVERABLE transport-closed instead → the renderer rebuilds the
     // session (reboots the child, resumes the thread) and resends the prompt.
-    if (!session.runtimeAlive) throw codexDisconnectedFailure();
+    if (!session.runtimeAlive) throw codexDisconnectedFailure(undefined, session.runtimeExit);
     const modelDiscovery = this.discoverModels(session);
     if (codexSpeedFromEnv(session.env?.ZEROS_FAST_MODE) !== "off") {
       await modelDiscovery;
       if (signal.aborted) return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
-      if (this.sessions.get(opts.sessionId) !== session || !session.runtimeAlive) throw codexDisconnectedFailure();
+      if (this.sessions.get(opts.sessionId) !== session || !session.runtimeAlive) throw codexDisconnectedFailure(undefined, session.runtimeExit);
     }
 
     const nativeWorkingTreeReview = isCodexWorkingTreeReviewPrompt(opts.prompt);
@@ -1728,7 +1731,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // the resend if this turn already streamed output. Checked before the
       // auth/quota branch — a dead process is unambiguous.
       if (result.status === "failed" && session.childExitedMidTurn) {
-        throw codexDisconnectedFailure("process-exited");
+        throw codexDisconnectedFailure("process-exited", session.runtimeExit);
       }
       // Classify the native terminal error before decorating it. Codes and
       // additionalDetails must survive completion-only failures too.
@@ -1786,7 +1789,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // so the renderer auto-rebuilds + resends instead of a hard "client
       // closed" protocol-error. (childExitedMidTurn is only set when the child
       // actually died mid-turn, so this never false-positives.)
-      if (session.childExitedMidTurn) throw codexDisconnectedFailure("process-exited");
+      if (session.childExitedMidTurn) throw codexDisconnectedFailure("process-exited", session.runtimeExit);
       // Classify the error so the renderer can route on `failure.kind`
       // instead of regex-matching the message. Without this, codex's
       // mid-turn "no rollout" / "thread not found" responses bubble up
@@ -3165,6 +3168,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!session) return;
 
     session.runtimeAlive = false;
+    session.runtimeExit = { code, signal };
     session.notifications.endAgentActivity();
     // Clear lifecycle state tied to the dead runtime:
     //   - activeTurnId → a later cancel() would interrupt a dead turn id.
@@ -4830,13 +4834,14 @@ export const STALE_THREAD_RX =
  *  deliberate: even if the structured `failure` were ever dropped on the
  *  wire (legacy back-compat), the renderer's message-regex fallback
  *  (TRANSPORT_RX) still classifies it as transport-closed. */
-export function codexDisconnectedFailure(runtimeCause?: "process-exited"): AgentFailureError {
+export function codexDisconnectedFailure(runtimeCause?: "process-exited", exit?: ProcessExit): AgentFailureError {
   return new AgentFailureError({
     kind: "transport-closed",
     message: "Codex disconnected — reconnecting…",
     stage: "prompt",
     agentId: AGENT_ID,
     ...(runtimeCause ? { runtimeCause } : {}),
+    ...(exit ? { exit: { code: exit.code, signal: exit.signal, stderrTail: "" } } : {}),
   });
 }
 
@@ -4869,5 +4874,8 @@ export function classifyThreadFailure(
   stage: "newSession" | "loadSession" | "forkSession" | "prompt",
 ): Error {
   if (err instanceof AgentFailureError) return err;
-  return providerErrorFailure("codex", normalizeProviderError("codex", err), stage);
+  const classified = providerErrorFailure("codex", normalizeProviderError("codex", err), stage);
+  const exit = err instanceof Error ? (err as { exit?: ProcessExit }).exit : undefined;
+  if (exit) classified.failure.exit = { code: exit.code, signal: exit.signal, stderrTail: "" };
+  return classified;
 }

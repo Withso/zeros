@@ -420,6 +420,7 @@ export function providerErrorFailure(
             : message;
   const retryAt = category === "rate-limited" ? rateLimitResetAt(error) : undefined;
   const runtimeCause = provider === "claude" ? claudeRuntimeCause(error) : undefined;
+  const ended = provider === "claude" ? CLAUDE_PROCESS_ENDED.exec(message) : null;
   return new AgentFailureError({
     kind: category === "model-unavailable" ? "protocol-error" : category,
     message: category === "rate-limited" && (error.rateLimit || retryAt) ? `${label} rate limit: ${rateLimitAdvice(label, error)}` : explanation,
@@ -428,11 +429,12 @@ export function providerErrorFailure(
     ...(advice ? { advice } : {}),
     ...(retryAt ? { retryAt } : {}),
     ...(runtimeCause ? { runtimeCause } : {}),
+    ...(ended ? { exit: { code: ended[1] ? Number(ended[1]) : null, signal: ended[2] ?? null, stderrTail: "" } } : {}),
   }, message);
 }
 
 const CLAUDE_SPAWN_FAILED = /\bFailed to spawn Claude Code process\b/;
-const CLAUDE_PROCESS_ENDED = /\bClaude Code process (?:exited with code [1-9]\d*|terminated by signal)\b/;
+const CLAUDE_PROCESS_ENDED = /\bClaude Code process (?:exited with code ([1-9]\d*)|terminated by signal(?: (SIG[A-Z0-9]+))?)\b/;
 
 /** Claude's own startup reasons for a runtime that cannot speak this SDK's
  * protocol, or the SDK's spawn/exit errors when nothing more specific (network,

@@ -258,6 +258,14 @@ describe("an OpenCode chat's model on a host", () => {
     expect(await host.turn("default", "legacy")).toBe("Answered by opencode/big-pickle");
   }, 60_000);
 
+  it("says that OpenCode stopped during an answer, and resumes the chat with the next turn", async () => {
+    const { checkout, runtime } = await checkoutAndRuntime();
+    const host = hostOn(checkout, runtime, profileStores());
+    expect(await host.turn("exit")).toBe("Answered by opencode/big-pickleOpenCode stopped before it finished (code 7).");
+    expect(await host.turn("hello")).toBe("Answered by opencode/big-pickle");
+    expect((await calls(checkout)).filter(call => /^session\/(new|resume|load)$/.test(call.method)).map(call => call.method)).toEqual(["session/new", "session/load"]);
+  }, 60_000);
+
   it("refuses to move a session whose start it can't record, instead of losing the way back", async () => {
     const { checkout, runtime } = await checkoutAndRuntime();
     const stores = profileStores();
