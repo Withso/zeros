@@ -1492,7 +1492,8 @@ it("starts a service mirror from the stored CLI login key, and stops for good wi
   expect(prompts).toEqual([]);
 }, onWindows ? 240_000 : undefined);
 
-it("goes on with a service mirror's folder after a new sign-in, by the command its last line names", async () => {
+// A service opens its login with the stored key, which moves the folder's record to that login's own data key.
+it.each(["phrase", "stored key"] as const)("goes on after a new sign-in by the command a service mirror's last line names (%s)", async unlock => {
   const { args, account, deps, runCloudCli, dial, lines, folder, home, setTime, session, grant, text, round } = await mirrorFixture();
   // As the control plane does: a mirror belongs to the sign-in it was made with (cli-mirror.integration.test.ts).
   const held = new Map<string, { registrationId: string; instanceId: string; revoked?: true }>(), codes = [
@@ -1509,20 +1510,24 @@ it("goes on with a service mirror's folder after a new sign-in, by the command i
     const { registrationId, instanceId } = held.get(session.sessionId)!;
     return Response.json({ deviceId: randomUUID(), registrationId, instanceId });
   });
-  const mirror = (flag: string, waited: () => void) => {
-    const stop = new AbortController();
-    return runCloudCli([...args.slice(0, -1), flag], { ...deps, dial, signal: stop.signal, wait: async () => { waited(); if (flag !== "--service" || held.size > 1) stop.abort(); } });
+  const stored = unlock === "stored key", keyed = { ...deps, store: keyStore };
+  const mirror = (flag: string, waited: () => void, to = folder) => {
+    const stop = new AbortController(), base = args.slice(0, -1).map(value => value === folder ? to : value);
+    return runCloudCli([...base, ...flag ? [flag] : [], ...stored && flag === "--service" ? ["--stored-unlock"] : []],
+      { ...keyed, dial, signal: stop.signal, wait: async () => { waited(); if (flag !== "--service" || held.size > 1) stop.abort(); } });
   };
+  if (stored) expect(await unlockKey(keyed, "store")).toBe(0);
   deps.client.refresh.mockImplementation((async () => ({ status: "terminal", reason: "invalid_grant" })) as never);
   expect(await mirror("--service", () => setTime(400_000))).toBe(5);
-  expect(lines.at(-1)).toBe("This computer's sign-in ran out. Run zeros login, then zeros connect with --resume to go on copying in this folder.");
+  expect(lines.at(-1)).toBe(`This computer's sign-in ran out. Run zeros login, then zeros connect with ${stored ? "a new folder to go on copying." : "--resume to go on copying in this folder."}`);
   Object.assign(session, { sessionId: "second", accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 9_000_000 });
   expect(await runCliAccount(["login", "--preview", preview], { ...deps, home })).toBe(0);
-  expect(await mirror("--service", () => {})).toBe(6);
-  const before = round();
-  expect(await mirror("--resume", () => {})).toBe(0);
+  expect(await mirror("--service", () => {})).toBe(stored ? 7 : 6);
+  if (stored) expect(await mirror("--resume", () => {})).toBe(1);
+  const before = round(), to = stored ? folder + "-new" : folder;
+  expect(await mirror(stored ? "" : "--resume", () => {}, to)).toBe(0);
   expect(round()).toBeGreaterThan(before);
-  expect(readFileSync(join(folder, "readme.txt"), "utf8")).toBe(text + round());
+  expect(readFileSync(join(to, "readme.txt"), "utf8")).toBe(text + round());
 });
 
 const unavailable = (seconds: number) => new Response(JSON.stringify({ error: { code: "authentication_temporarily_unavailable" } }),

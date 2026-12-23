@@ -279,8 +279,8 @@ export function mirrorStopReason(code: number, config: Pick<Config, "workspaceId
     case SERVICE_EXIT.usage:
       return "The service's settings are not valid for this mirror. Run zeros mirror service enable again.";
     case SERVICE_EXIT.needsSignIn:
-      // A mirror's link belongs to the sign-in it was made with, so its service can't take it up under the next one.
-      return `This computer's sign-in ran out. Run zeros login --preview ${config.lease}. To go on copying in this folder, run zeros connect ${selector} --preview ${config.lease} --resume`;
+      // Its record opens only with the login that stored the key, and its link belongs to that sign-in.
+      return `This computer's sign-in ran out. Run zeros login --preview ${config.lease}. To go on copying, run zeros connect --cloud ${config.workspaceId} --preview ${config.lease} --folder with a new folder`;
     case SERVICE_EXIT.ended:
       return `This mirror was disconnected, replaced or lost access to the workspace; remove its service with zeros mirror service disable ${selector}`;
     case SERVICE_EXIT.unlockUnavailable:
