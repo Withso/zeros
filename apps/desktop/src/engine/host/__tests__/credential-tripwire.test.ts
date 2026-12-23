@@ -212,6 +212,15 @@ describe("the host's credential sources", () => {
     // Only its key counts: the address and account beside it are not secrets.
     await writeFile(path.join(home, ".cursor", "sdk", "auth.json"),
       JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey: cursor, email: "person@example.com", createdAtMs: 1 }));
+    const cursorCli = [token(), token(), token()];
+    const antigravity = token();
+    for (const [index, folder] of [[".config", "cursor"], [".cursor"], ["AppData", "Cursor"]].entries()) {
+      await mkdir(path.join(home, ...folder), { recursive: true });
+      await writeFile(path.join(home, ...folder, "auth.json"), JSON.stringify({ accessToken: cursorCli[index], authId: "short" }));
+    }
+    await mkdir(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
+    const antigravityFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    await writeFile(antigravityFile, JSON.stringify({ token: { access_token: antigravity, token_type: "Bearer", expiry: "2026-12-23T00:00:00.000000000Z" } }));
     const dbFile = path.join(data, "opencode.db");
     const db = new BetterSqlite3(dbFile);
     db.pragma("journal_mode = WAL");
@@ -229,6 +238,12 @@ describe("the host's credential sources", () => {
     expect(read["OpenCode credential database"]).toEqual(expect.arrayContaining([openCodeKey, openCodeRefresh]));
     expect(read["OpenCode auth.json"]).toEqual([legacy]);
     expect(read["Cursor SDK auth.json"]).toEqual([cursor]);
+    expect(read["Cursor sign-in"]).toEqual(cursorCli.slice(0, 2));
+    expect(await providerCredentialSources({ APPDATA: path.join(home, "AppData") }, home).find(({ name }) => name === "Cursor sign-in")!.read(scratch)).toEqual(cursorCli);
+    expect(read["Antigravity sign-in"]).toEqual([antigravity]);
+    // One that isn't JSON counts as a whole.
+    await writeFile(antigravityFile, `${antigravity}\n`);
+    expect(await sources.find(({ name }) => name === "Antigravity sign-in")!.read(scratch)).toEqual([antigravity]);
     expect((await readdir(data)).sort()).toEqual(before);
     // The private copy it read, and anything SQLite made beside it, are gone.
     expect(await readdir(scratch)).toEqual([]);

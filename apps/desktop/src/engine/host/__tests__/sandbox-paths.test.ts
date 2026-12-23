@@ -16,7 +16,7 @@ function home() {
     mkdirSync(path.join(dir, folder), { recursive: true });
   for (const file of ["id_ed25519", "id_ed25519.pub", "known_hosts", "known_hosts.old", "config", "authorized_keys"])
     writeFileSync(path.join(dir, ".ssh", file), "");
-  touch(dir, ".codex/auth.json", ".cursor/sdk/auth.json", ".claude/.credentials.json", ".claude.json", ".local/share/opencode/opencode.db", ".aws/credentials",
+  touch(dir, ".codex/auth.json", ".cursor/sdk/auth.json", ".cursor/auth.json", ".config/cursor/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".claude/.credentials.json", ".claude.json", ".local/share/opencode/opencode.db", ".aws/credentials",
     ".azure/x", ".config/gcloud/x", ".gnupg/x", ".vault-token", ".terraformrc", ".terraform.d/credentials.tfrc.json",
     ".git-credentials", ".netrc");
   const profile = path.join(root, "profile");
@@ -40,12 +40,12 @@ describe("hostSandboxDenied", () => {
       profile, inHome(".zeros-host"), inHome(".zeros-cli-dev"), inHome(".zeros-local"),
       inHome(".local/share/zeros-local-a"), inHome(".local/share/zeros"), inHome(".cache/zeros"),
       inHome(".codex/auth.json"), inHome(".claude/.credentials.json"), inHome(".claude.json"), inHome(".local/share/opencode/opencode.db"),
-      inHome(".cursor/sdk/auth.json"), inHome(".aws"), inHome(".azure"), inHome(".config/gcloud"), inHome(".gnupg"), inHome(".vault-token"), inHome(".terraformrc"),
+      inHome(".cursor/sdk/auth.json"), inHome(".cursor/auth.json"), inHome(".config/cursor/auth.json"), inHome(".gemini/antigravity-cli/antigravity-oauth-token"), inHome(".aws"), inHome(".azure"), inHome(".config/gcloud"), inHome(".gnupg"), inHome(".vault-token"), inHome(".terraformrc"),
       inHome(".terraform.d/credentials.tfrc.json"), inHome(".config/gh"), inHome(".git-credentials"), inHome(".netrc"),
       inHome(".ssh/id_ed25519"), inHome(".ssh/config"), inHome(".ssh/authorized_keys"),
     ]));
-    // Cursor's own folders beside its saved login stay visible.
-    for (const kept of [inHome(".cursor"), inHome(".cursor/sdk"), inHome("zeros"), inHome(".local/share/other"), inHome(".ssh"), inHome(".ssh/id_ed25519.pub"),
+    // The agents' own folders beside a saved login stay visible.
+    for (const kept of [inHome(".cursor"), inHome(".cursor/sdk"), inHome(".config/cursor"), inHome(".gemini"), inHome("zeros"), inHome(".local/share/other"), inHome(".ssh"), inHome(".ssh/id_ed25519.pub"),
       inHome(".ssh/known_hosts"), inHome(".ssh/known_hosts.old"), dir])
       expect(denied).not.toContain(kept);
   });
@@ -62,7 +62,9 @@ describe("hostSandboxDenied", () => {
     expect(mac).toContain(path.join(dir, "Library/Application Support/com.zeros.beta"));
     expect(mac).not.toContain(path.join(dir, "Library/Application Support/com.apple.x"));
     mkdirSync(path.join(root, "appdata", "com.zeros"), { recursive: true });
-    expect(hostSandboxDenied(profile, { APPDATA: path.join(root, "appdata") }, dir, "win32")).toContain(path.join(root, "appdata", "com.zeros"));
+    mkdirSync(path.join(root, "appdata", "Cursor"));
+    expect(hostSandboxDenied(profile, { APPDATA: path.join(root, "appdata") }, dir, "win32")).toEqual(expect.arrayContaining([
+      path.join(root, "appdata", "com.zeros"), path.join(root, "appdata", "Cursor", "auth.json")]));
   });
 
   it("lists a login that doesn't exist yet, once for each missing folder, and never a shared folder", () => {

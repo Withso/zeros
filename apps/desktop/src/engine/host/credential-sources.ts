@@ -93,6 +93,16 @@ function jsonFileSecrets(path: string, wanted: (key: string) => boolean): Source
 }
 
 const secretNamed = (key: string) => isSecretEnvName(key);
+
+/** The secrets of a login kept as JSON, or its whole text when it isn't JSON. */
+function loginSecrets(text: string): string[] {
+  try {
+    return jsonSecrets(JSON.parse(text), secretNamed);
+  } catch {
+    return text.length >= TRIPWIRE_WINDOW ? [text] : [];
+  }
+}
+
 /** OpenCode names its secrets `key`, `access`, `refresh` and `token` (2.4.4, and its older auth.json). */
 const openCodeSecret = (key: string) => key === "key" || key === "access" || key === "refresh" || key === "token";
 
@@ -214,10 +224,10 @@ async function copiedDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch
 }
 
 /**
- * Where the host account's Claude, Codex and OpenCode logins live, as the
- * pinned versions read them: Claude Code 2.1.341 (`.credentials.json`, and an
- * API key in `.claude.json`), Codex 0.175.0 (`auth.json`) and OpenCode 2.4.4
- * (its database, and a leftover `auth.json` it would import).
+ * Where the host account's provider logins live, as the pinned versions read
+ * them: Claude Code 2.1.341 (`.credentials.json`, and an API key in
+ * `.claude.json`), Codex 0.175.0 (`auth.json`), OpenCode 2.4.4 (its database,
+ * and a leftover `auth.json` it would import), Cursor and Antigravity 1.5.23.
  */
 export function providerCredentialSources(
   env: NodeJS.ProcessEnv = process.env, home: string = homedir(), open: ReadOnlySqlite = readOnlySqlite,
@@ -232,6 +242,10 @@ export function providerCredentialSources(
   const legacy = join(openCodeData, "auth.json");
   // Where `Cursor.auth.login` saves the key it mints (SDK 1.5.6, on every platform), and the only file it writes.
   const cursorAuth = join(home, ".cursor", "sdk", "auth.json");
+  // Where SDK 1.6.1 says Cursor's own command line keeps its sign-in.
+  const cursorCli = [join(env.XDG_CONFIG_HOME || join(home, ".config"), "cursor", "auth.json"), join(home, ".cursor", "auth.json"),
+    ...(env.APPDATA ? [join(env.APPDATA, "Cursor", "auth.json")] : [])];
+  const antigravity = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
   return [
     { name: "Claude credentials file", watch: [join(claudeDir, ".credentials.json")],
       read: () => jsonFileSecrets(join(claudeDir, ".credentials.json"), secretNamed) },
@@ -241,7 +255,15 @@ export function providerCredentialSources(
     ...(openCodeDb ? [{ name: "OpenCode credential database", watch: [openCodeDb, `${openCodeDb}-wal`], read: (scratch: string) => openCodeDatabaseSecrets(openCodeDb, open, scratch) }] : []),
     { name: "OpenCode auth.json", watch: [legacy], read: () => jsonFileSecrets(legacy, openCodeSecret) },
     { name: "Cursor SDK auth.json", watch: [cursorAuth], read: () => jsonFileSecrets(cursorAuth, key => key === "apiKey") },
+    { name: "Cursor sign-in", watch: cursorCli, read: () => everySecret(cursorCli.map(file => jsonFileSecrets(file, secretNamed))) },
+    { name: "Antigravity sign-in", watch: [antigravity], read: () => textFileSecrets(antigravity, text => loginSecrets(text.trim())) },
   ];
+}
+
+/** What several files hold together: none of it while one can't be read. */
+function everySecret(found: SourceValues[]): SourceValues {
+  if (found.includes(null)) return null;
+  return found.includes(TOO_LARGE) ? TOO_LARGE : found.flatMap(values => values as string[]);
 }
 
 /** What `found` picks out of a text file; [] when it doesn't exist, null when it can't be read now. */
@@ -297,11 +319,7 @@ export function claudeKeychainSource(read: KeychainRead = readKeychainItem): Cre
   return { name: "Claude login in the macOS Keychain", watch: [], read: async () => {
     const text = await read(CLAUDE_KEYCHAIN_SERVICE);
     if (!text) return [];
-    try {
-      return jsonSecrets(JSON.parse(text), secretNamed);
-    } catch {
-      return text.length >= TRIPWIRE_WINDOW ? [text] : [];
-    }
+    return loginSecrets(text);
   } };
 }
 
