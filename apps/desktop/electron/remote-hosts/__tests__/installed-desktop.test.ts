@@ -28,7 +28,7 @@ import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, 
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
-import { holdsPowerOnlyWhileOn } from "./power-proof";
+import { holdsPowerOnlyWhileOn, killedWhileSwitchingOff } from "./power-proof";
 import { beRemoved, removeOther, type Account, type Round, type Seat } from "./removal-proof";
 import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
@@ -512,6 +512,22 @@ it.runIf(twoMacs === "power" && process.platform === "darwin")("keeps this Mac a
   });
   stage("complete");
 }, 20 * 60_000);
+
+it.runIf(twoMacs === "killed")("leaves nothing on when it is killed while Remote access goes off", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, data, open }) => {
+    stage("sign-in");
+    await open();
+    await killedWhileSwitchingOff({ page: app.window, data, app: bundle!, stage, appPid: () => app.application!.process().pid!,
+      login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin),
+      async open() {
+        await app.launch();
+        await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
+        return app.window;
+      } });
+  });
+  stage("complete");
+}, 30 * 60_000);
 
 it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });
