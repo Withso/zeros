@@ -16,7 +16,7 @@ import { z } from "zod";
 import {
   MIRROR_CONNECTED, MIRROR_INTERRUPTED, MIRROR_RESUMED, MIRROR_SYNCING, MIRROR_WAITING, mirrorRunLock, STOP_ON_STDIN_CLOSE,
 } from "../../cli-cloud";
-import { removeVaultKey, storedVaultKey, vaultRoot } from "../../cli-vault";
+import { holdsLogin, removeVaultKey, storedVaultKey, vaultRoot } from "../../cli-vault";
 import { PROJECT_INDEX, ProjectIndexSchema } from "../../../electron/workspace-sync/project-index";
 import { acquireExclusiveLock, LockBusyError, ownerAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
@@ -271,15 +271,17 @@ function quoteArg(value: string, platform = process.platform) {
   return `'${value.replaceAll("'", platform === "win32" ? "''" : "'\\''")}'`;
 }
 
-/** What a permanent stop means for a mirror and the command that comes next. */
-export function mirrorStopReason(code: number, config: Pick<Config, "workspaceId" | "folder" | "lease">): string {
+/** What a permanent stop means for the mirror whose service keeps `dir`, and the command that comes next. */
+function mirrorStopReason(code: number, config: Pick<Config, "workspaceId" | "folder" | "lease">, dir: string): string {
   const selector = `--cloud ${config.workspaceId} --folder ${quoteArg(config.folder)}`;
   const start = `zeros mirror service start ${selector}`;
   switch (code) {
     case SERVICE_EXIT.usage:
       return "The service's settings are not valid for this mirror. Run zeros mirror service enable again.";
     case SERVICE_EXIT.needsSignIn:
-      return `This computer's sign-in ran out. Run zeros login --preview ${config.lease}, then ${start}`;
+      return holdsLogin(path.dirname(path.dirname(dir)), config.lease.replace("/", "-"))
+        ? `This computer's sign-in ran out. Run zeros login --preview ${config.lease}, then ${start}`
+        : `This computer is signed out. Run zeros login --preview ${config.lease}, then zeros connect with a new folder.`;
     case SERVICE_EXIT.ended:
       return `This mirror was disconnected, replaced or lost access to the workspace; remove its service with zeros mirror service disable ${selector}`;
     case SERVICE_EXIT.unlockUnavailable:
@@ -402,7 +404,7 @@ export function runMirrorService(dir: string, deps: SupervisorRunDeps = {}): Pro
     },
     stopped: code => {
       const settings = config();
-      return settings ? mirrorStopReason(code, settings) : undefined;
+      return settings ? mirrorStopReason(code, settings, dir) : undefined;
     },
   }, deps);
 }
@@ -572,7 +574,7 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
       if (!mirrorFolderReady(config.folder))
         out(`The mirror folder ${config.folder} is not available. If its disk is not mounted yet, the service waits for it.`);
       const marker = readServiceMarker(dir, config.id);
-      if (marker) out(`Stopped at ${marker.at}: ${mirrorStopReason(marker.code, config)}`);
+      if (marker) out(`Stopped at ${marker.at}: ${mirrorStopReason(marker.code, config, dir)}`);
       for (const [file, present] of [[config.node, serviceNodeExists], [config.launcher, exists]] as const) {
         if (!present(file)) out(`The service runs ${file}, which no longer exists. Run zeros mirror service enable again.`);
       }
