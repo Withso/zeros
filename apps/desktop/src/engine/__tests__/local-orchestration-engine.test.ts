@@ -228,6 +228,8 @@ describe("Zeros Local CLI in the engine", () => {
     state.conversationExecution.set("p", "exec-p");
     vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
     recordHumanStop("p");
+    const queue = vi.fn();
+    state.localOrchestration!.ports.ownerQueue = queue;
     const { client } = renderer();
     state.router.register(client);
     await state.handleMessage(
@@ -245,6 +247,7 @@ describe("Zeros Local CLI in the engine", () => {
     );
     expect(localSharesForChats(["p"])).toEqual([expect.objectContaining({ holderChatId: "p", kind: "chat", targetId: "x" })]);
     expect(isHumanStopped("p")).toBe(false);
+    expect(queue.mock.calls).toEqual([["p", "send"], ["p", "end"]]);
   });
 
   it("does not share a link from replay or expanded context in a human prompt", async () => {
@@ -287,7 +290,10 @@ describe("Zeros Local CLI in the engine", () => {
     state.conversationExecution.set("c", "exec-c");
     state.activePromptContexts.set("exec-c", { turnId: "t" } as never);
     vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
+    const queue = vi.fn();
+    state.localOrchestration!.ports.ownerQueue = queue;
     await state.localOrchestration!.ports.cancelTurn("c");
+    expect(queue).not.toHaveBeenCalled();
     expect(isHumanStopped("c")).toBe(false);
     const { client } = renderer();
     await state.handleMessage(
@@ -295,10 +301,26 @@ describe("Zeros Local CLI in the engine", () => {
       client,
     );
     expect(isHumanStopped("c")).toBe(true);
+    expect(queue).toHaveBeenCalledExactlyOnceWith("c", "stop");
+  });
+
+  it("treats a paired owner's Stop as a human stop even for a Local turn", async () => {
+    const { state, repo } = setup(31_129);
+    upsertChat(chatRow("own", repo));
+    state.sessionAgent.set("exec", "claude");
+    state.sessionChat.set("exec", "own");
+    state.conversationExecution.set("own", "exec");
+    state.activePromptContexts.set("exec", { turnId: "active", chatId: "own", lastActivityAt: Date.now() } as never);
+    const cancel = vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
+    expect(await state.localOrchestration!.ports.cancelTurn("own", "owner")).toBe("stopped");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(isHumanStopped("own")).toBe(true);
   });
 
   it("records the user's Stop while the provider is still starting, not a cleanup close", async () => {
     const { state, repo } = setup(31_106);
+    const queue = vi.fn();
+    state.localOrchestration!.ports.ownerQueue = queue;
     upsertChat(chatRow("warming", repo));
     upsertChat(chatRow("closing", repo));
     const { client } = renderer();
@@ -312,6 +334,7 @@ describe("Zeros Local CLI in the engine", () => {
       client,
     );
     expect(isHumanStopped("warming")).toBe(true);
+    expect(queue).toHaveBeenCalledExactlyOnceWith("warming", "stop");
   });
 
   it("tells every renderer which agent answered a card, once", () => {
@@ -356,5 +379,83 @@ describe("Zeros Local CLI in the engine", () => {
     };
     stripInheritedLocalCliEnv(env);
     expect(env).toEqual({ PATH: "/usr/bin" });
+  });
+});
+
+describe("An owner sending from another device through Local", () => {
+  const input = (folder: string) => ({
+    folder, agentId: "claude", chatId: "chat-existing", env: {}, text: "Continue", turnId: "11111111-1111-4111-8111-111111111111",
+  });
+
+  it("shares only links the sending device may read", async () => {
+    const { state, repo } = setup(31_124);
+    const request = { ...input(repo), chatId: "link-holder" };
+    for (const id of [request.chatId, "visible", "private"]) upsertChat(chatRow(id, repo));
+    state.sessionAgent.set("live", request.agentId);
+    state.sessionChat.set("live", request.chatId);
+    state.conversationExecution.set(request.chatId, "live");
+    vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const scheme = schemeForChannel(channel());
+    const text = `${scheme}://chat/private and ${scheme}://chat/visible`;
+    const claim = { current: () => true, dispatch: () => true, settled: vi.fn(), allowsLink: (_: string, id?: string) => id === "visible" };
+    expect((await state.localOrchestration!.ports.startTurn({ ...request, text }, claim)).kind).toBe("accepted");
+    await vi.waitFor(() => expect(claim.settled).toHaveBeenCalledOnce());
+    expect(localSharesForChats([request.chatId]).map(row => row.targetId)).toEqual(["visible"]);
+  });
+
+  it("rechecks sharing after the provider binds before taking a queued message", async () => {
+    const { state, repo } = setup(31_121);
+    upsertChat(chatRow("chat-existing", repo));
+    let shared = true;
+    vi.spyOn(state.agents, "newSession").mockImplementation(async () => {
+      shared = false;
+      return { executionId: "bound", sessionId: "bound" };
+    });
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const dispatch = vi.fn(() => true);
+    const result = await state.localOrchestration!.ports.startTurn(input(repo), { current: () => shared, dispatch });
+    expect(result.kind).toBe("failed");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(prompt).not.toHaveBeenCalled();
+    expect(listChatMessagesAfterOrd("chat-existing", 0, 10)).toHaveLength(0);
+  });
+
+  it("leaves busy work queued, and only a committed dispatch can persist or lift Stop", async () => {
+    const { state, repo } = setup(31_122);
+    const request = input(repo);
+    upsertChat(chatRow(request.chatId, repo));
+    state.sessionAgent.set("live", request.agentId);
+    state.sessionChat.set("live", request.chatId);
+    state.conversationExecution.set(request.chatId, "live");
+    let finish!: () => void;
+    const prompt = vi.spyOn(state.agents, "prompt").mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ stopReason: "end_turn" });
+    }));
+    const { client, messages } = renderer();
+    state.router.register(client);
+    const { ports } = state.localOrchestration!;
+    const activity = vi.fn();
+    ports.ownerActivity = activity;
+    const dispatch = vi.fn(() => true).mockReturnValueOnce(false);
+    const claim = { current: () => true, dispatch, settled: vi.fn() };
+    expect((await ports.startTurn(request, claim)).kind).toBe("failed");
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(listChatMessagesAfterOrd(request.chatId, 0, 10)).toHaveLength(0);
+    expect(prompt).not.toHaveBeenCalled();
+    recordHumanStop(request.chatId);
+    expect((await ports.startTurn(request)).kind).toBe("failed");
+    expect(await ports.startTurn(request, claim)).toMatchObject({ kind: "accepted", turnId: request.turnId });
+    expect(isHumanStopped(request.chatId)).toBe(false);
+    expect(ports.activeChatIds()).toEqual([request.chatId]);
+    expect((await ports.startTurn({ ...request, turnId: "another" }, claim)).kind).toBe("busy");
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(listChatMessagesAfterOrd(request.chatId, 0, 10).map(row => row.msgId)).toEqual([request.turnId]);
+    expect(messages.filter(message => message.type === "AGENT_SESSION_UPDATE" &&
+      message.notification.update.sessionUpdate === "user_message_recorded")).toHaveLength(1);
+    await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+    finish();
+    await vi.waitFor(() => expect(claim.settled).toHaveBeenCalledExactlyOnceWith("completed"));
+    expect(activity).toHaveBeenCalledTimes(2);
+    expect(ports.activeChatIds()).toEqual([]);
   });
 });

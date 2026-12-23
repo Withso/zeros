@@ -5,15 +5,18 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
 import { buildSessionTree } from "../../../state/session-tree";
-import type { ChatThread } from "../../../state/store";
+import { useWorkspaceStore, type ChatThread } from "../../../state/store";
 import { editChat } from "../../../state/cloud-chat-edits";
-import { ParentMenu, RenameRow, workspaceBadgeLabel } from "../session-switcher";
+import { ParentMenu, RenameRow, SessionSwitcher, workspaceBadgeLabel } from "../session-switcher";
 
 const natives = vi.hoisted(() => new Map<string, Array<{ id: string; ownerChatId: string; title: string; running: boolean }>>());
 vi.mock("../../../features/agent/native-subagents", () => ({
   useNativeSubagents: (ids: readonly string[]) => ids.flatMap((id) => natives.get(id) ?? []),
 }));
 
+vi.mock("../../../features/agent/sessions-hooks", async original => ({
+  ...await original<typeof import("../../../features/agent/sessions-hooks")>(), useAgentSessions: () => ({}), useOptionalAgentSessions: () => null,
+}));
 vi.mock("../../../state/cloud-chat-edits", () => ({ editChat: vi.fn() }));
 import type { Workspace } from "../../../platform/git";
 
@@ -106,6 +109,18 @@ describe("rename row", () => {
   const key = (input: HTMLInputElement, k: string) =>
     act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); });
   const blur = (input: HTMLInputElement) => act(() => { input.focus(); input.blur(); });
+
+  it.each([
+    ["on this Mac", "/repo", 1],
+    ["on another computer", "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", 0],
+  ])("is only in the header's menu of a chat whose name can change: %s", (_where, folder, rows) => {
+    useWorkspaceStore.setState({ chats: [chat("c1", { folder })], activeChatId: "c1" });
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    act(() => root!.render(createElement(SessionSwitcher, { folder, placement: "local", fallback: null })));
+    act(() => { document.querySelector("[data-session-crumb]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
+    expect(document.querySelectorAll("[data-session-rename]")).toHaveLength(rows);
+  });
 
   it("saves a trimmed name once on Enter", () => {
     vi.mocked(editChat).mockClear();

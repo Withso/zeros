@@ -36,6 +36,10 @@ import { canOpenPathLocally, revealInFinder } from "../platform/app";
 import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
+import { useMachineWorkspaceList } from "../features/remote-hosts/machine-workspaces";
+import { openRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
+import { isRemoteDestinationValue } from "../state/remote-destination";
+import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import type { Workspace } from "../platform/git";
 import {
   FINDER_APP_ID,
@@ -126,6 +130,7 @@ import {
   projectPaletteEntries,
   projectSettingsPaletteEntries,
   settingsPaletteEntries,
+  unopenedMachineWorkspaces,
   workspacePaletteEntries,
   type PaletteAction,
   type PaletteCategory,
@@ -185,6 +190,8 @@ export function commandPaletteIdentity(): string {
     selectActiveFolder(state),
   ]);
 }
+
+const openElsewhere = (key: string) => void openRemoteWorkspace(key);
 
 /** Team sharing: only people who can manage a cloud workspace archive or
  * restore it, as in its right-click menu. Other rows are the account's own. */
@@ -397,10 +404,13 @@ function CommandPaletteSession({
     () => sidebarWorkspaceActivity(visible, chats, activityByFolder),
     [visible, chats, activityByFolder],
   );
+  const machines = useMachineWorkspaceList(undefined, openElsewhere)?.rows;
+  const unopened = useMemo(() => unopenedMachineWorkspaces(machines ?? [], allWorkspaces), [machines, allWorkspaces]);
   const workspaceEntries = useMemo(() => {
     void prIslandVersion;
+    const repositories = new Map(unopened.map(({ workspace, repository }) => [workspace.id, repository]));
     return workspacePaletteEntries(
-      visible,
+      [...visible, ...unopened.map(({ workspace }) => workspace)],
       projects,
       category === "workspaces" ? workspaceFilter : "active",
       localWorkShowsEverywhere() ? projectGroupLookup(organizationProjects) : undefined,
@@ -412,10 +422,11 @@ function CommandPaletteSession({
           const target = remoteTargetForValue(workspace.path);
           return target ? activeRemoteHostBridge()?.host(target.hostId)?.name : undefined;
         },
+        repositoryOf: (workspace) => repositories.get(workspace.id),
         canRestore: workspaceCanManage,
       },
     );
-  }, [visible, projects, organizationProjects, category, workspaceFilter, activeAt, prIslandVersion]);
+  }, [visible, unopened, projects, organizationProjects, category, workspaceFilter, activeAt, prIslandVersion]);
   const openInApps = useMemo(() => {
     const apps = [
       // "Reveal workspace in Finder" already covers Finder for a Local folder.
@@ -690,7 +701,9 @@ function CommandPaletteSession({
     const run = (): unknown => {
       switch (target.type) {
         case "workspace":
-          return openWorkspace(target.workspace);
+          // The window learns a workspace on another computer by opening it.
+          return isRemoteDestinationValue(target.workspace.path) && !remoteProjectForFolder(target.workspace.path)
+            ? openElsewhere(target.workspace.id) : openWorkspace(target.workspace);
         case "chat": {
           const chat = useWorkspaceStore
             .getState()

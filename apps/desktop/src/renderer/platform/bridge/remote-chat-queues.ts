@@ -30,8 +30,8 @@ export interface RemoteQueuedMessage {
   cut: boolean;
   /** Null: this device's own. */
   sender: RemoteSender | null;
-  /** `waiting` is on the other computer. The others are only on this device. */
-  state: "waiting" | "unsent" | "uncertain";
+  /** `starting` runs there, and its row in the chat is still on its way. `waiting` is there too. The others are only on this device. */
+  state: "starting" | "waiting" | "unsent" | "uncertain";
   held?: "pairing-changed" | "workspace-changed";
 }
 
@@ -52,6 +52,9 @@ export interface RemoteQueueView {
   choice?: RemoteChatChoice;
 }
 
+/** How long a message whose row never comes stays above the message box. */
+const STARTING_MS = 10_000;
+
 interface Chat {
   hostId: string;
   listeners: Set<() => void>;
@@ -63,6 +66,9 @@ interface Chat {
   wanted: Partial<RemoteChatChoice>;
   choosing: boolean;
   view?: RemoteQueueView;
+  starting: Map<string, RemoteQueuedMessage>;
+  /** Taken back here, so their end is no start. */
+  removed: Set<string>;
   reading?: Promise<void>;
   again: boolean;
 }
@@ -93,7 +99,7 @@ export class RemoteChatQueues {
   subscribe(chatKey: string, listener: () => void): () => void {
     let chat = this.chats.get(chatKey);
     if (!chat) {
-      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false };
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set() };
       this.chats.set(chatKey, chat);
       void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
@@ -118,7 +124,14 @@ export class RemoteChatQueues {
   }
 
   async act(chatKey: string, action: RemotePromptAction): Promise<void> {
-    this.device(chatKey, await this.deps.prompts(chatKey, action));
+    const removed = action.do === "cancel" || action.do === "dismiss" ? this.chats.get(chatKey)?.removed : undefined;
+    if (removed) removed.add((action as { operationId: string }).operationId);
+    try {
+      this.device(chatKey, await this.deps.prompts(chatKey, action));
+    } catch (error) {
+      if (removed) removed.delete((action as { operationId: string }).operationId);
+      throw error;
+    }
   }
 
   async resume(chatKey: string): Promise<boolean> {
@@ -175,23 +188,43 @@ export class RemoteChatQueues {
     const device = DevicePromptsSchema.safeParse(value);
     const chat = this.chats.get(chatKey);
     if (!device.success) throw new RemoteRefusedError("invalid-response");
-    if (chat) this.show(chat, { device: device.data });
+    if (!chat) return;
+    // The answer to a send can be here before the event that says it runs.
+    const { prompts, failed } = device.data, kept = new Set([...prompts, ...failed].map(({ operationId }) => operationId));
+    for (const { operationId, sender } of chat.view?.messages ?? [])
+      if (!sender && !kept.has(operationId) && !chat.removed.has(operationId)) this.starts(chat, operationId, true);
+    this.show(chat, { device: device.data });
   }
 
-  event(chatKey: string, { kind, state, turnId }: Pick<RemoteChatEvent, "kind" | "state" | "turnId">): void {
+  event(chatKey: string, { kind, state, turnId, sender }: Pick<RemoteChatEvent, "kind" | "state" | "turnId" | "sender">): void {
     const chat = this.chats.get(chatKey);
     if (!chat) return;
+    if (kind === "message" && sender) this.starts(chat, sender.operationId, state === "running");
     if (kind === "message" || kind === "queue") void this.read(chatKey, chat);
     if (!turnId || (kind === "message" && state !== "running")) return;
     if (kind !== "done") this.show(chat, { turnId });
     else if (chat.turnId === turnId) this.show(chat, { turnId: null });
   }
 
+  /** Whoever shows the chat takes it away once its row is there, so it is never nowhere. */
+  private starts(chat: Chat, operationId: string, running: boolean): void {
+    const message = chat.view?.messages.find(message => message.operationId === operationId);
+    if (!running || !message) {
+      if (chat.starting.delete(operationId)) this.show(chat, {});
+      return;
+    }
+    if (chat.starting.has(operationId)) return;
+    const { held: _, ...shown } = message;
+    chat.starting.set(operationId, { ...shown, state: "starting" });
+    this.show(chat, {});
+    setTimeout(() => { if (chat.starting.delete(operationId)) this.show(chat, {}); }, STARTING_MS);
+  }
+
   /** Its connection began or ended. */
   changed(hostId: string): void {
     for (const [chatKey, chat] of this.chats) {
       if (chat.hostId !== hostId) continue;
-      this.show(chat, { turnId: this.deps.connected(hostId) ? this.deps.turn(chatKey) : null });
+      this.show(chat, { turnId: this.deps.turn(chatKey) });
       if (!chat.device) void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
     }
@@ -216,7 +249,7 @@ export class RemoteChatQueues {
     Object.assign(chat, change);
     if (!chat.device) return;
     const view: RemoteQueueView = {
-      ...merge(chat.device, chat.host, chat.turnId), ...(chat.choice && { choice: { ...chat.choice, ...chat.wanted } }),
+      ...merge(chat.device, chat.host, chat.turnId, chat.starting), ...(chat.choice && { choice: { ...chat.choice, ...chat.wanted } }),
     };
     if (JSON.stringify(view) === JSON.stringify(chat.view)) return;
     chat.view = view;
@@ -224,7 +257,8 @@ export class RemoteChatQueues {
   }
 }
 
-function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: RemoteChatQueue | undefined, turnId: string | null): RemoteQueueView {
+function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: RemoteChatQueue | undefined, turnId: string | null,
+  starting: ReadonlyMap<string, RemoteQueuedMessage>): RemoteQueueView {
   const mine = new Map(prompts.map(({ operationId, text, state, held }) =>
     [operationId, { operationId, text, cut: false, sender: null, state, ...(held && { held }) } satisfies RemoteQueuedMessage]));
   const there: RemoteQueuedMessage[] = (host?.waiting ?? []).map(({ sender, text, cut }) => {
@@ -234,7 +268,7 @@ function merge({ prompts, failed, problem, deviceId }: DevicePrompts, host: Remo
   });
   const paused = host?.paused ?? null;
   return {
-    messages: [...there, ...mine.values()], failed, ...(problem !== undefined && { problem }),
+    messages: [...starting.values(), ...[...there, ...mine.values()].filter(message => !starting.has(message.operationId))], failed, ...(problem !== undefined && { problem }),
     paused, pausedHere: paused?.reason === "stopped" && paused.by.controllerId === deviceId, turnId,
   };
 }

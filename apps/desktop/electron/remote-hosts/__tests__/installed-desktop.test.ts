@@ -24,10 +24,14 @@ import type { RemoteCallResult } from "../controller";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
+import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
+import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
+import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
+import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
 import { clickJourney } from "./relay-clicks-desktop";
-import { handover } from "./relay-journey-handover";
+import { handover, pause } from "./relay-journey-handover";
 import { ownerJourney, type Questions } from "./live-shared-desktop";
 import { handsAt, picturesOf, turnOnRemote } from "./live-shared-window";
 
@@ -41,6 +45,9 @@ interface Installed {
 }
 
 const bundle = process.env.ZEROS_TEST_INSTALLED_APP;
+const ownMac = process.env.ZEROS_TEST_OWN_MAC === "1";
+/** With two Macs of one person: "serve" on the one whose work is opened, "open" on the other. */
+const twoMacs = ownMac ? process.env.ZEROS_TEST_TWO_MACS : undefined;
 /** The names the hosts were started with, such as `linux,windows`. */
 const relayHosts = process.env.ZEROS_TEST_RELAY_HOSTS?.split(",") ?? [];
 const liveShared = process.env.ZEROS_TEST_LIVE_SHARED === "1";
@@ -73,15 +80,14 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
     events, invoke, hosts,
     get window() { return win!; },
     get application() { return app!; },
-    async launch() {
-      app = await _electron.launch({ executablePath, env, cwd, timeout: 80_000 });
-      // The first quit asks about the app's own engine. The person keeps it.
-      await app.evaluate(({ dialog, shell }) => {
+    async launch(assigned = false) {
+      app = await _electron.launch({ executablePath, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
+      if (!assigned) await app.evaluate(({ dialog, shell }) => {
         const real = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<{ response: number; checkboxChecked: boolean }>;
         const asked = (globalThis as { githubQuestions?: unknown[] }).githubQuestions ??= [];
         dialog.showMessageBox = (async (...args: unknown[]) => {
           const { message, detail, buttons } = args.at(-1) as { message: string; detail: string; buttons: string[] };
-          if (!message.startsWith("Use GitHub on ")) return { response: Math.max(0, buttons.indexOf("Keep in Background")), checkboxChecked: false };
+          if (!message.startsWith("Use GitHub on ")) return real(...args);
           // macOS draws this one, and a person answers it.
           asked.push({ message, detail, buttons });
           return real(...args);
@@ -93,14 +99,24 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
       await win.exposeFunction("recordRemote", (event: RemoteHostsEvent) => { events.push(event); });
       await listen();
     },
-    async quit() {
+    async quit(choice = "Keep in Background") {
+      await app!.evaluate(({ dialog }, choice) => {
+        const show = dialog.showMessageBox.bind(dialog);
+        dialog.showMessageBox = (async (...args: Parameters<typeof show>) => {
+          const buttons = args.at(-1) as { buttons?: string[] };
+          const index = buttons.buttons?.indexOf(choice) ?? -1;
+          if (index < 0 || !buttons.buttons?.includes("Quit Completely")) return show(...args);
+          return { response: index, checkboxChecked: false };
+        }) as typeof dialog.showMessageBox;
+      }, choice);
       const child = app!.process();
       const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
       await app!.close();
       await exited;
       app = win = undefined;
     },
-    async signIn(account: { email: string; password: string }) {
+    async signIn(account: { email: string; password: string }, again = 2): Promise<void> {
+      await app!.evaluate(() => { delete (globalThis as { openedUrl?: string }).openedUrl; });
       await win!.getByRole("button", { name: "Sign in" }).first().click();
       const opened = () => app!.evaluate(() => (globalThis as { openedUrl?: string }).openedUrl);
       await expect.poll(opened, { timeout: 30_000 }).toBeTruthy();
@@ -112,7 +128,14 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
         await app!.evaluate(({ app }, url) => { app.emit("open-url", { preventDefault() {} }, url); }, link);
       } finally { await proxy.close(); }
       // A new account has no workspaces yet, so there is no Home to open.
-      await win!.getByText("My workspaces").first().waitFor({ timeout: 90_000 });
+      const home = win!.getByText("My workspaces").first();
+      // A busy server ends the attempt with a message and the button back. A person presses it again.
+      const failed = win!.getByRole("button", { name: "Sign in", exact: true }).first();
+      await home.or(failed.and(win!.locator(":enabled"))).first().waitFor({ timeout: 90_000 });
+      if (await home.isVisible()) return;
+      if (!again) throw new Error("Sign in failed");
+      await pause(2_000, AbortSignal.timeout(10_000));
+      return this.signIn(account, again - 1);
     },
     /** By the staff switch in Settings. Main still checks the account's role. */
     async turnOnRemote() {
@@ -303,7 +326,7 @@ it.runIf(!bundle && !!archive)("opens a headless host's earlier work over the ap
 
 type InstalledApp = ReturnType<typeof desktop>;
 /** The signed-in installed app under a profile of its own, both gone again afterwards. */
-async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<void> }) => Promise<void>) {
+async function installedApp(work: (fixture: { app: InstalledApp; root: string; data: string; project: string; workspaces: string; owned: string[]; open(): Promise<void> }) => Promise<void>, model?: Model) {
   expect(process.platform).toBe("darwin");
   const { assertBuild, isolatedEnvironment, reserveMacProfile, reserveSafeStorage } = await script<Installed>("smoke-installed-engine.mjs");
   const { pickLocalPorts } = await script<{ pickLocalPorts(id: string): Promise<{ engineBase: number }> }>("electron-local.mjs");
@@ -311,11 +334,18 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", realpathSync(bundle!)]);
   assertBuild(JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(contents, "Info.plist")], { encoding: "utf8" })));
   const releaseStorage = reserveSafeStorage();
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-installed-")));
+  // A person's projects are in their home. Zeros spells a folder under macOS's own /tmp and /var in two ways.
+  const root = realpathSync(mkdtempSync(join(ownMac ? homedir() : tmpdir(), "zeros-installed-")));
   const { engineBase } = await pickLocalPorts(randomUUID());
   const fixture = isolatedEnvironment(root, engineBase);
   const release = reserveMacProfile(fixture);
   const { ZEROS_CHANNEL: _, ...env } = fixture.env;
+  if (model) Object.assign(env, model.env, {
+    XDG_DATA_HOME: join(root, "data"), XDG_CONFIG_HOME: join(root, "config"),
+    XDG_CACHE_HOME: join(root, "cache"), XDG_STATE_HOME: join(root, "state"),
+  });
+  const assignment = process.env.ZEROS_DEV_SESSION_ASSIGNMENT;
+  const pictureFolder = process.env.ZEROS_TEST_HANDOVER || (assignment && dirname(assignment));
   const app = desktop(join(contents, "MacOS", "Zeros Dev"), env, root);
   const workspaces = join(homedir(), `zeros-dev-_installed.${basename(root).toLowerCase()}`);
   try {
@@ -324,6 +354,18 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
       owned: [fixture.data, dirname(fixture.project), workspaces, join(homedir(), "Library", "Logs", basename(fixture.data))],
       async open() {
         step("install, launch and sign in");
+        if (ownMac) {
+          if (ownMacSignIn() === "account") {
+            await app.launch();
+            await app.signIn(await handedOver<{ email: string; password: string }>("account.json", 15 * 60_000));
+          } else {
+            await app.launch(true);
+          }
+          await app.window.locator("[data-app-rail]").waitFor({ timeout: 15 * 60_000 });
+          await showMachines(app.window);
+          await expect.poll(async () => (await app.hosts()).enabled, { timeout: 60_000, interval: 500 }).toBe(true);
+          return;
+        }
         await app.launch();
         await app.signIn(await handedOver("account.json", 15 * 60_000));
         step("waiting for the staff role");
@@ -335,6 +377,10 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     });
   } catch (error) {
     // Said before the cleanup, whose own failure would replace it.
+    if (ownMac) {
+      reportRequests(join(fixture.data, "logs", "main.log"));
+      throw await reportOwnMacFailure(error, app.window, pictureFolder, model);
+    }
     const shown = await app.window?.evaluate(() => (globalThis as unknown as { document: { body: { innerText: string } } }).document.body.innerText.slice(0, 300)).catch(() => "");
     step(`failed: ${String(error).split("\n")[0]} | window: ${shown?.replace(/\s+/g, " ") ?? "none"}`);
     throw error;
@@ -342,7 +388,17 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
     if (app.application) await app.quit().catch(() => {});
     const engine = join(contents, "Resources", "zeros-engine");
     const control = { ...env, ZEROS_CHANNEL: "dev" };
-    try { execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, timeout: 45_000 }); } catch { /* it never started */ }
+    const lock = join(fixture.data, "engine-owner.lock");
+    if (existsSync(lock)) {
+      execFileSync(engine, ["engine", "stop"], { env: control, cwd: root, stdio: "ignore", timeout: 45_000 });
+      await expect.poll(() => existsSync(lock), { timeout: 10_000 }).toBe(false);
+    }
+    if (existsSync(join(fixture.data, "engine-service", "desktop.key"))) {
+      execFileSync("bun", ["--no-env-file", "--define", "__ZEROS_INSTALLED_DEV_PROFILE__:true",
+        resolve("scripts/fixtures/installed-engine-profile.ts"), "cleanup"], {
+        env: { ...fixture.env, PATH: process.env.PATH }, cwd: root, stdio: "ignore", timeout: 45_000,
+      });
+    }
     release();
     releaseStorage();
     rmSync(root, { recursive: true, force: true });
@@ -350,7 +406,70 @@ async function installedApp(work: (fixture: { app: InstalledApp; root: string; d
   }
 }
 
-it.runIf(!!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
+it.runIf(ownMac && !twoMacs)("sends once through the installed Mac window and keeps Local after the connector exits", async context => {
+  if (!bundle || process.platform !== "darwin" || !ownMacSignIn())
+    return context.skip("not available without the packaged Dev app on macOS and a Dev account or fixture assignment");
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  stage("profile");
+  const model = await localModel();
+  try {
+    await installedApp(async ({ app, root, data, open }) => {
+      stage("sign-in");
+      await open();
+      const owner = packagedWriter(data, bundle);
+      const login = () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin);
+      expect(await login()).toBe(false);
+      stage("model");
+      await chooseModel(app.window, model.openCode);
+      stage("chat");
+      const chatId = await createPersonalChat(app.window, root, stage, model.openCode);
+      await expect.poll(() => Object.values(Object.assign(model.storedChat, localChatConditions(data, root, chatId))).every(Boolean),
+        { timeout: 60_000 }).toBe(true);
+      stage("chat-stored");
+      const localWorkspace = await storedWorkspace(data, chatId);
+      await runOwnMacProof({ page: app.window, data, app: bundle, owner, login, chatId, localWorkspace, model, stage });
+      stage("cleanup");
+    }, model);
+  } finally { await model.close(); }
+  stage("complete");
+}, 40 * 60_000);
+
+it.runIf(twoMacs === "serve")("serves this Mac's own work to another Mac", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  const model = await localModel();
+  try {
+    await installedApp(async ({ app, root, data, open }) => {
+      stage("sign-in");
+      await open();
+      const owner = packagedWriter(data, bundle!), page = app.window;
+      await chooseModel(page, model.openCode);
+      const chatId = await createPersonalChat(page, root, stage, model.openCode);
+      await expect.poll(() => Object.values(Object.assign(model.storedChat, localChatConditions(data, root, chatId))).every(Boolean), { timeout: 60_000 }).toBe(true);
+      await serveThisMac({ page, data, app: bundle!, owner, chatId, model, stage, localWorkspace: await storedWorkspace(data, chatId),
+        files: handover(process.env.ZEROS_TEST_HANDOVER!),
+        async reopen() {
+          await app.quit("Quit Completely");
+          await app.launch();
+          await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
+          return app.window;
+        },
+        login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin) });
+    }, model);
+  } finally { await model.close(); }
+  stage("complete");
+}, 60 * 60_000);
+
+it.runIf(twoMacs === "open")("opens another Mac's own work", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, open }) => {
+    stage("sign-in");
+    await open();
+    await useOtherMac({ page: app.window, files: handover(process.env.ZEROS_TEST_HANDOVER!), stage });
+  });
+  stage("complete");
+}, 60 * 60_000);
+
+it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });
   // The host keeps its own HOME so its provider settings stay disposable. The
   // app looks in the real one, where a host of this user would have listed itself.
@@ -397,7 +516,7 @@ async function watched({ root, data, project, workspaces, owned, open }: Paramet
   };
 }
 
-it.runIf(!!bundle && relayHosts.length > 0 && process.env.ZEROS_TEST_RELAY_CLICKS !== "1")("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async fixture => {
+it.runIf(!ownMac && !!bundle && relayHosts.length > 0 && process.env.ZEROS_TEST_RELAY_CLICKS !== "1")("works on hosts on other machines through Relay in the signed-in installed app", () => installedApp(async fixture => {
   const { app } = fixture, nothingLanded = await watched(fixture);
   step(`ready for ${relayHosts.join(" and ")}`);
   const { hosts, secrets } = await relayJourney({
@@ -442,7 +561,7 @@ function macQuestions(app: InstalledApp, shots: string): Questions & { refresh()
   };
 }
 
-it.runIf(!!bundle && liveShared)("owns a computer two people share, in the signed-in installed app", () => installedApp(async fixture => {
+it.runIf(!ownMac && !!bundle && liveShared)("owns a computer two people share, in the signed-in installed app", () => installedApp(async fixture => {
   const { app } = fixture, folder = process.env.ZEROS_TEST_HANDOVER!, nothingLanded = await watched(fixture);
   const questions = macQuestions(app, folder);
   step("ready for the shared computer");
@@ -461,8 +580,10 @@ it.runIf(!!bundle && liveShared)("owns a computer two people share, in the signe
 it.runIf(!!bundle && process.env.ZEROS_TEST_RELAY_CLICKS === "1" && relayHosts.length > 0)("uses other machines by clicks, in the signed-in installed app", () => installedApp(async fixture => {
   const { app } = fixture, folder = process.env.ZEROS_TEST_HANDOVER!, nothingLanded = await watched(fixture);
   const questions = macQuestions(app, folder);
+  // The staging Relay ends its rooms with each window, so there one long window does it all.
+  const windows = process.env.ZEROS_TEST_RELAY_WINDOWS === "1" ? 1 : 2;
   // Beside the handover, not in it: what is handed over is removed, these stay for whoever looks.
-  const { hosts, secrets } = await clickJourney(app.window, relayHosts, { handover: folder, waitMs: 40 * 60_000, windows: 2, say: step,
+  const { hosts, secrets } = await clickJourney(app.window, relayHosts, { handover: folder, waitMs: 40 * 60_000, windows, say: step,
     picture: picturesOf(app.window, `${folder}-pictures`), 
     questions: { asked: async () => { await questions.refresh(); return questions.asked().map(({ message }) => message); }, allow: () => questions.answer("Allow") } });
   for (const host of hosts) console.log(`[relay-clicks] ${JSON.stringify(host)}`);

@@ -1,3 +1,4 @@
+import { installedDevProfile } from "../../../shared/installed-dev-profile";
 import type { PersonalProjectChoice } from "./personal-projects";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { existsSync } from "node:fs";
@@ -232,6 +233,10 @@ export async function runDeviceCli(args: readonly string[], deps: HostCliDeps = 
 
 export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}): Promise<number> {
   const io = deps.io ?? consoleIo;
+  if (args[0] === "invite" && installedDevProfile()) {
+    const { inviteMachine } = await import("./machine-invite");
+    return inviteMachine(args.slice(1), { out: line => io.out(line), err: line => io.err(line), prompt: deps.prompt });
+  }
   // Approving a device's pairing with its comparison code; `zeros connect <code> --profile` is the older name.
   if (args[0] === "devices" && args[1] !== "projects") return runDeviceCli(args, deps);
   if (args[0] === "pair") return runDeviceCli(["connect", ...args.slice(1)], deps);

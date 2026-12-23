@@ -75,6 +75,8 @@ interface PermissionCardProps {
   /** The chat's working dir — used to show file paths workspace-relative
    *  (Claude's read/edit file_path is absolute). */
   cwd?: string | null;
+  /** Why no answer can be given now. */
+  disabledReason?: string;
 }
 
 interface Described {
@@ -268,6 +270,7 @@ export const PermissionCard = memo(function PermissionCard({
   onRecordPolicy,
   chatId,
   cwd,
+  disabledReason,
 }: PermissionCardProps) {
   const { title, Icon, label, detail, command, writeAccessPath, diff } = describePermission(
     request,
@@ -301,7 +304,7 @@ export const PermissionCard = memo(function PermissionCard({
   const argumentLines = request.mcpTool ? mcpArgumentLines(request.toolCall.rawInput) : [];
 
   const respondWith = (opt: PermissionOption | undefined) => {
-    if (!opt) return;
+    if (!opt || disabledReason) return;
     // Sticky "don't ask again": write a chat policy BEFORE responding so the
     // next matching request auto-resolves and never blinks this card.
     if (
@@ -545,6 +548,7 @@ export const PermissionCard = memo(function PermissionCard({
           <PermRow
             label={approveOnce ? "Approve once" : "Yes"}
             hint={requiresExplicitApproval ? "" : "↵"}
+            disabledReason={disabledReason}
             onClick={() => respondWith(allowOnce)}
           />
         ) : null}
@@ -570,6 +574,7 @@ export const PermissionCard = memo(function PermissionCard({
             hint={requiresExplicitApproval ? "↵" : "⌫"}
             buttonRef={rejectRef}
             explicitFocus={requiresExplicitApproval}
+            disabledReason={disabledReason}
             onClick={() => respondWith(reject)}
           />
         )}
@@ -641,6 +646,7 @@ export function PermRow({
   buttonRef,
   explicitFocus,
   disabled,
+  disabledReason,
 }: {
   label: string;
   hint: string;
@@ -648,18 +654,21 @@ export function PermRow({
   buttonRef?: Ref<HTMLButtonElement>;
   explicitFocus?: boolean;
   disabled?: boolean;
+  /** Keeps the row focusable, so its tooltip can say why. */
+  disabledReason?: string;
 }) {
-  return (
+  const row = (
     <button
       type="button"
       ref={buttonRef}
       onClick={onClick}
       disabled={disabled}
+      aria-disabled={!!disabledReason || undefined}
       // A 32px option row on the card's surface: no border, the surface hover
       // for pointer and focus, and the Enter default highlighted at rest.
       // Label left, its shortcut as an 18px keycap right.
       className={cn(
-        "hover:bg-bg1-raised-hover focus-visible:bg-bg1-raised-hover disabled:pointer-events-none disabled:opacity-50 flex min-h-8 w-full items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-fast ease-out focus-visible:outline-none",
+        "hover:bg-bg1-raised-hover focus-visible:bg-bg1-raised-hover disabled:pointer-events-none disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 flex min-h-8 w-full items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left transition-colors duration-fast ease-out focus-visible:outline-none",
         hint === "↵" && "bg-bg1-raised-hover",
         explicitFocus && "focus:bg-bg1-raised-hover",
       )}
@@ -668,4 +677,5 @@ export function PermRow({
       {hint ? <Kbd>{hint}</Kbd> : null}
     </button>
   );
+  return disabledReason ? <Tooltip label={disabledReason}>{row}</Tooltip> : row;
 }

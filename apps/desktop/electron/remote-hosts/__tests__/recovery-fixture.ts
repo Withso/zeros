@@ -116,7 +116,8 @@ export async function localRelay({ minutes = 10, answering = true } = {}) {
     async stop() {
       port = null;
       for (const socket of open) socket.destroy();
-      await mf.dispose();
+      // On a busy machine its own server is already closed by then. It is stopped all the same.
+      await mf.dispose().catch(error => { if ((error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") throw error; });
     },
     /** `patchyMs`: at first only every other connection is answered, as while a deployment spreads. */
     async start(patchyMs = 0) { port = await boot(); patchyUntil = Date.now() + patchyMs; },

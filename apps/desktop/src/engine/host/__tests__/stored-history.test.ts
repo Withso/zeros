@@ -65,6 +65,15 @@ it("opens an existing Local chat, flushes the growing reply, keeps the opening a
   expect(history.page(scope, { ...ask, chatId: randomUUID() }, allowed)).toBeNull();
 });
 
+it("preserves an unreadable user prompt as the opening of a paged turn", () => {
+  const { history } = connect();
+  write(row("prompt", { role: "user", text: 7 }), row("answer", { turnId: "prompt" }));
+  expect(history.page(scope, { chatId, limit: 1 }, allowed)).toMatchObject({
+    turnOpening: { msgId: "prompt", message: { kind: "omitted", userTurn: true } },
+    rows: [{ msgId: "answer" }], hasOlder: true,
+  });
+});
+
 it("keeps changes scoped to one reader, coalesces streaming rows, and stops on loss of access", () => {
   vi.useFakeTimers();
   const { history, events } = connect(), other = connect();
@@ -73,22 +82,27 @@ it("keeps changes scoped to one reader, coalesces streaming rows, and stops on l
   upsertChatMessagesBulk("hidden", [row("not-shared")]);
   vi.advanceTimersByTime(1500);
   expect(events).toEqual([]);
+  // The first after a pause is told at once, and what follows it once a second.
   write(row("a"));
+  vi.advanceTimersByTime(0);
+  expect(events).toHaveLength(1);
   for (const text of ["one", "two", "three"]) {
     vi.advanceTimersByTime(300);
     queueStreamingChatMessages(localId, [row("a", { text })]);
   }
-  vi.advanceTimersByTime(200);
-  expect(events).toEqual([{ kind: "history", workspaceId: scope.workspaceId, chatId, cursor: expect.any(String) }]);
+  vi.advanceTimersByTime(50);
+  expect(events).toHaveLength(1);
+  vi.advanceTimersByTime(50);
+  expect(events).toEqual(Array(2).fill({ kind: "history", workspaceId: scope.workspaceId, chatId, cursor: expect.any(String) }));
   expect(other.events).toEqual([]);
   expect(other.history.changes(scope, { chatId, since: cursor }, allowed)).toEqual({ chatId, reset: true });
   expect(history.changes(scope, { chatId, since: cursor }, () => member)).toMatchObject({
-    cursor: events[0]!.cursor, more: false, rows: [{ msgId: "a", message: { text: "three" } }],
+    cursor: events[1]!.cursor, more: false, rows: [{ msgId: "a", message: { text: "three" } }],
   });
   write(row("b"));
   member = false;
   vi.advanceTimersByTime(1500);
-  expect(events).toHaveLength(1);
+  expect(events).toHaveLength(2);
   expect(history.page(scope, ask, () => member)).toBeNull();
   expect(history.changes(scope, { chatId, since: cursor }, () => member)).toBeNull();
 });

@@ -151,6 +151,27 @@ export class HostPromptQueue {
 
   stopped(turnId: string) { return this.stopping.has(turnId); }
 
+  // A turn begun in Local has no active remote prompt. Persist Stop even
+  // while the head is binding a provider, before it can commit dispatch.
+  ownerAction(chatId: string, action: "stop" | "send", actor: Actor) {
+    if (this.closed) return;
+    for (const chat of this.chats.values()) {
+      if (chat.chatId !== chatId || (action === "send" && !chat.pause)) continue;
+      // Local Stop has no remote receipt. Anchor the pause to the work
+      // it holds, leaving that receipt's sender and delivery state alone.
+      const held = chat.waiting[0] ?? chat.active;
+      if (!held) continue;
+      const by = { ...actor, operationId: held.sender.operationId };
+      const paused: QueueState = { ...chat, pause: action === "stop" ? { reason: "stopped", by } : undefined };
+      try {
+        this.save(paused, []);
+      } catch (error) {
+        if (action === "stop") this.chats.set(promptQueueKey(chat), paused);
+        throw error;
+      }
+    }
+  }
+
   pause(message: HostPrompt, sender: HostSender): void {
     const chat = this.chats.get(promptQueueKey(message));
     const active = this.active(message);

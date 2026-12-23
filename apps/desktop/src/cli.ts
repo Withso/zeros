@@ -219,7 +219,10 @@ function getFlag(flag: string): string | undefined {
   return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
 }
 
-if (command === "serve" || command === "engine") {
+if (command === "mac-relay" && installedDevProfile() && process.connected) {
+  void import("./engine/host/mac-relay-worker").then(({ runMacRelay }) => runMacRelay())
+    .then(() => process.exit(0), () => process.exit(1));
+} else if (command === "serve" || command === "engine") {
   // Without a channel, serve would open and upgrade the released app's profile.
   if (installedDevProfile()) process.env.ZEROS_CHANNEL ??= "dev";
   const port = getFlag("--port")

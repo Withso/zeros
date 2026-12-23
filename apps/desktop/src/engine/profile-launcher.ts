@@ -9,6 +9,8 @@ import { zerosDataDir, zerosStateRoot } from "./db/paths";
 import { claimProfile, inspectProfileOwner } from "./profile-owner";
 import { PROFILE_CONTROL_LIMIT } from "./profile-channel";
 import { discoverProfile, requireProfileRuntime } from "./profile-discovery";
+import { lazyMacAccess } from "./host/mac-access-loader";
+import type { LocalEnginePorts } from "./local-orchestration/engine-ports";
 import { holdPower } from "./power-assertion";
 import { connectProfile, listenForDesktop, type DesktopAccess, type ServiceEndpoint } from "./profile-service";
 
@@ -51,11 +53,17 @@ async function serve(options: Launch) {
   const engine = new ZerosEngine({ ...options, independent: true, ownerBootId: owner.bootId });
   await engine.start();
   owner.verify();
+  const mac = lazyMacAccess(async (ports: LocalEnginePorts) => {
+    const { MacAccess } = await import("./host/mac-access");
+    return new MacAccess({ data, profileKey: endpoint.key, ports });
+  });
+  const runtime = engine.desktopEndpoint(installedDevProfile() ? mac.accept : undefined);
   const server = await listenForDesktop(endpoint, owner, {
-    ...engine.desktopEndpoint(),
+    ...runtime,
     async shutdown() {
       setTimeout(() => process.exit(1), 15_000);
       owner.verify();
+      await mac.stop();
       await engine.stop();
       owner.verify();
       sealZerosDbForRuntimeHandoff();

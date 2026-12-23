@@ -7,6 +7,7 @@ import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { Button, IconButton, Textarea, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { PromptInput, PromptInputSubmit, toast } from "@/renderer/shared/ui/primitives/elements";
 import type { RemoteChatChoice, RemoteQueuedMessage, RemoteQueueView } from "../../platform/bridge/remote-chat-queues";
+import type { RemotePrompt } from "../../platform/bridge/remote-transcripts";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { REMOTE_UNSUPPORTED_MESSAGE, RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
@@ -41,7 +42,7 @@ const row = (operationId: string, text: string, state?: RemoteQueuedMessage["sta
 
 /** Someone else's message is theirs to change. */
 function actionsFor({ sender, state, held }: RemoteQueuedMessage): readonly QueuedRowAction[] {
-  if (sender) return [];
+  if (sender || state === "starting") return [];
   if (state === "unsent") return held ? ["delete"] : ["edit", "delete"];
   return state === "uncertain" ? ["delete", "send"] : ["delete"];
 }
@@ -65,7 +66,12 @@ export function RemoteChatDock({ chat, surfaceActive }: { chat: Chat; surfaceAct
   // While this chat is hidden nothing is read. It comes back as it was left.
   const last = useRef<RemoteQueueView | undefined>(undefined);
   if (live) last.current = live;
-  const view = live ?? last.current ?? EMPTY;
+  const queued = live ?? last.current ?? EMPTY;
+  // One that starts leaves here in the same moment its row is in the chat.
+  const landed = useSessionsStore(state => queued.messages.filter(({ operationId, state: at }) => at === "starting" &&
+    state.sessions[chatId]?.messages.some(row => row.id === operationId || (row as RemotePrompt).sender?.operationId === operationId))
+    .map(message => message.operationId).join());
+  const view = useMemo(() => landed ? { ...queued, messages: queued.messages.filter(message => !landed.split(",").includes(message.operationId)) } : queued, [landed, queued]);
   const host = bridge?.host(hostId)?.name ?? "that computer";
 
   const [text, setText] = useState(() => queues?.drafts.get(chatId) ?? "");

@@ -1,6 +1,7 @@
+import type { z } from "zod";
 import { applyUpdate, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
-import { remoteTranscriptPrefix, type RemoteAgentUpdate } from "@zeros/protocol/remote-agents";
+import { remoteTranscriptPrefix, type RemoteAgentUpdate, type RemoteToolContentSchema } from "@zeros/protocol/remote-agents";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import type { PanelHost } from "./remote-panel-requests";
@@ -34,6 +35,8 @@ interface Chat {
   /** Events `messages` doesn't hold: they began, or may have begun, with a prompt only the history has. */
   waiting: TurnEvent[];
   unread: boolean;
+  /** Its next event can be older than this moment, and only the history says when it was. */
+  replayed?: true;
   reading?: Promise<void>;
 }
 
@@ -73,20 +76,32 @@ export class RemoteTranscripts {
     return held.messages;
   }
 
+  /** What it last read of a chat, without asking. */
+  held(chatKey: string): AgentMessage[] | null {
+    const messages = this.chats.get(chatKey)?.messages;
+    return messages?.length ? messages : null;
+  }
+
   receive(hostId: string, received: RemoteChatEvent): void {
     const key = remoteScopedId({ hostId, workspaceId: received.workspaceId }, received.chatId);
     const chat = this.chats.get(key);
     const event = recordedEvent(received);
     if (!chat || !event) return;
+    if (chat.replayed) return void this.chats.delete(key);
     if (!chat.unread && continues(chat, event)) return this.append(chat, event);
     chat.unread = true;
     chat.waiting.push(event);
     if (chat.waiting.length > MAX_WAITING) this.chats.delete(key);
   }
 
+  /** The host sends again what this window missed. */
+  replayed(hostId: string): void {
+    for (const [key, chat] of this.chats) if (key.startsWith(`remote:${hostId}:`)) chat.replayed = true;
+  }
+
   /** What the window holds of this host may no longer be all of it. */
   forget(hostId?: string, workspaceId?: string): void {
-    const prefix = hostId === undefined ? "" : `remote:${hostId}:${workspaceId === undefined ? "" : `${workspaceId}:`}`;
+    const prefix = chatPrefix(hostId, workspaceId);
     for (const key of this.chats.keys()) if (key.startsWith(prefix)) this.chats.delete(key);
   }
 
@@ -119,6 +134,10 @@ export class RemoteTranscripts {
     chat.turn = entry.kind === "done" ? null : entry.turnId;
   }
 }
+
+/** What the keys of a host's, a workspace's or all chats begin with. */
+export const chatPrefix = (hostId?: string, workspaceId?: string) =>
+  hostId === undefined ? "" : `remote:${hostId}:${workspaceId === undefined ? "" : `${workspaceId}:`}`;
 
 /** The event as the host recorded it, or undefined for one it keeps no entry for. */
 function recordedEvent(event: RemoteChatEvent): TurnEvent | undefined {
@@ -224,6 +243,9 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   });
 }
 
+export const toolContent = (content: readonly z.infer<typeof RemoteToolContentSchema>[]) =>
+  content.map(item => item.type === "text" ? { type: "content" as const, content: item } : item);
+
 function openedBy(messages: AgentMessage[], turnId: string): string | undefined {
   const prompt = messages.filter(message => message.kind === "text" && message.role === "user" && message.turnId === turnId).at(-1);
   return prompt?.kind === "text" ? prompt.steeredTurnId ?? prompt.id : undefined;
@@ -241,7 +263,7 @@ function localUpdate(update: RemoteAgentUpdate, at: number): unknown {
       const { todos, content, ...rest } = update;
       return {
         ...rest, at, ...(todos && { rawInput: { todos } }),
-        ...(content && { content: content.map(item => item.type === "text" ? { type: "content", content: item } : item) }),
+        ...(content && { content: toolContent(content) }),
       };
     }
     default: return update;

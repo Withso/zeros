@@ -7,7 +7,7 @@
 import { createElement, useEffect, useSyncExternalStore } from "react";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
-import { setRemoteRouter } from "../../platform/bridge/remote-router";
+import { onRemoteRouterChange, setRemoteRouter } from "../../platform/bridge/remote-router";
 import {
   activeRemoteHostBridge,
   RemoteHostBridge,
@@ -19,7 +19,7 @@ import { myUserId } from "../../platform/team-sharing-state";
 import { forgetTyped, retainCreates } from "./remote-create-here";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces } from "./open-remote-workspace";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats } from "./open-remote-workspace";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -133,6 +133,10 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   const pairing = new RemotePairingClient({ commands: runtime.pairing, active: () => live && runtime.active() });
   setRemoteRouter(bridge);
   setActivePairing(pairing);
+  const unname = onRemoteRouterChange(frame => {
+    const { type, kinds = [], workspaceIds = [] } = (frame ?? {}) as { type?: string; kinds?: string[]; workspaceIds?: string[] };
+    if (type === "DB_CHANGED" && kinds.includes("workspaces")) for (const key of workspaceIds) void nameRemoteChats(bridge, key);
+  });
   let unlisten: (() => void) | null = null;
   void runtime.listen(message => {
     if (!live) return;
@@ -184,6 +188,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   return () => {
     if (timer !== null) clearTimeout(timer);
     live = false;
+    unname();
     bridge.close();
     pairing.close();
     setRemoteRouter(null);

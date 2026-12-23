@@ -121,6 +121,24 @@ const state: SidecarStateShape = {
   watchdogTimer: null,
 };
 let mcpControlClient: McpControlClient | null = null;
+let macControl: ((message: unknown) => void) | undefined;
+let macAttached: (() => void) | undefined;
+
+/** `attached` runs for each engine this app attaches to, which knows nothing of the one before. */
+export function attachMacControl(receive: (message: unknown) => void, attached: () => void) {
+  if (!installedProfile) throw new Error("No installed app profile");
+  macControl = receive;
+  macAttached = attached;
+  return (message: Record<string, unknown>) => {
+    const child = state.child;
+    if (macControl !== receive || !child?.stdin?.writable || child.killed || state.shuttingDown ||
+        attachedOwner?.child !== child || child.stdin.writableLength > MCP_CONTROL_MAX_BYTES) return false;
+    const line = JSON.stringify(message) + "\n";
+    if (Buffer.byteLength(line) > MCP_CONTROL_MAX_BYTES) return false;
+    child.stdin.write(line);
+    return true;
+  };
+}
 
 /** Current engine child identity for read-only diagnostics. Null while the
  * sidecar is stopped or between crash-recovery generations. */
@@ -1442,7 +1460,12 @@ async function doSpawnEngine(
           if (manifest && typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 && !attachedManifest) {
             attachedManifest = manifest;
             attachedOwner = { child, pid };
+            macAttached?.();
           }
+          return;
+        }
+        if (controlValue.type === "engine.macAccess" || controlValue.type === "engine.macOutcome" || controlValue.type === "engine.macRequest") {
+          if (attachedOwner?.child === child) macControl?.(controlValue);
           return;
         }
         if (controlValue.type === "engine.profileStopping") {

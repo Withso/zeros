@@ -102,9 +102,12 @@ it("knows the running turn from its first event to its last, and stops that one"
   w.stop.mockRejectedValueOnce(new Error("no answer"));
   await expect(w.queues.stop(CHAT)).rejects.toThrow("no answer");
   expect(w.queues.view(CHAT)!.turnId).toBe("turn-2");
-  w.at.connected = false;
-  w.queues.changed(HOST);
-  expect(w.queues.view(CHAT)!.turnId).toBeNull();
+  // As the stream has it: kept while the app connects again, gone once the computer is left.
+  for (const turn of ["turn-2", null]) {
+    Object.assign(w.at, { connected: false, turn });
+    w.queues.changed(HOST);
+    expect(w.queues.view(CHAT)!.turnId).toBe(turn);
+  }
 });
 
 const DEFAULTS: RemoteChatChoice = { modeId: null, modelId: null };
@@ -157,4 +160,39 @@ it("keeps the last known choice without a connection, and offers none where the 
   w.at.choice = undefined;
   w.queues.changed(HOST);
   await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toBeUndefined());
+});
+
+it("keeps a message that starts until its row can be in the chat, whoever wrote it, and lets go of one whose row never comes", async () => {
+  const w = setup({ waiting: [{ sender: person(1, "Priya"), text: "first", cut: false }], prompts: [own(2, "waiting"), own(3, "unsent"), own(4, "unsent")] });
+  await vi.waitFor(() => expect(w.shown()).toHaveLength(4));
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    const starts = (n: number, state = "running") => w.queues.event(CHAT, { kind: "message", state, turnId: "t" + n, sender: person(n, null) });
+    // The host's list no longer has it.
+    w.at.waiting = [];
+    starts(1);
+    await w.queues["chats"].get(CHAT)!.reading;
+    expect(w.shown()).toEqual(["first (Priya, starting)", "mine 2 (me, waiting)", "mine 3 (me, unsent)", "mine 4 (me, unsent)"]);
+    // The answer to this device's own send comes before the event.
+    w.at.prompts = [own(3, "unsent"), own(4, "unsent")];
+    w.queues.device(CHAT, { prompts: w.at.prompts, failed: [], deviceId: DEVICE });
+    const both = ["first (Priya, starting)", "mine 2 (me, starting)", "mine 3 (me, unsent)", "mine 4 (me, unsent)"];
+    expect(w.shown()).toEqual(both);
+    starts(2);
+    expect(w.shown()).toEqual(both);
+    // Dropped there after all.
+    starts(2, "dropped");
+    expect(w.shown()).toEqual(["first (Priya, starting)", "mine 3 (me, unsent)", "mine 4 (me, unsent)"]);
+    // Taken back here, and one that came back.
+    w.at.prompts = [own(4, "unsent")];
+    await w.queues.act(CHAT, { do: "cancel", operationId: id(3) });
+    expect(w.shown()).toEqual(["first (Priya, starting)", "mine 4 (me, unsent)"]);
+    w.queues.device(CHAT, { prompts: [], failed: [{ operationId: id(4), text: "mine 4" }], deviceId: DEVICE });
+    expect(w.shown()).toEqual(["first (Priya, starting)"]);
+    vi.advanceTimersByTime(10_000);
+    expect(w.shown()).toEqual([]);
+    // One nobody saw waiting is not drawn here first.
+    starts(7);
+    expect(w.shown()).toEqual([]);
+  } finally { vi.useRealTimers(); }
 });

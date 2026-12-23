@@ -58,6 +58,8 @@ export interface LocalLiveChat {
 }
 
 export interface LocalPendingCardRecord {
+  turnId?: string | null;
+  expiresAt?: number;
   id: string;
   type: "permission" | "question";
   chatId: string | null;

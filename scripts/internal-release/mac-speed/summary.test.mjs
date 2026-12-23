@@ -2,21 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { compare, configurations, schedule, summarize } from "./summary.mjs";
 
-test("records the first launch separately, interleaves all five configurations and pairs by round", () => {
+test("excludes one warm-up per build, rotates five default and three independent rounds, and keeps one five-minute reading", () => {
   const rows = schedule();
-  for (let round = 0; round <= 6; round++) {
+  assert.deepEqual(rows.filter(row => !row.round).map(row => row.id), configurations.slice(0, 3));
+  assert.equal(rows.length, 24);
+  for (let round = 1; round <= 5; round++) {
     const group = rows.filter(row => row.round === round);
-    assert.deepEqual(new Set(group.map(row => row.id)), new Set(configurations));
-    assert.equal(group.length, 5);
+    assert.deepEqual(new Set(group.map(row => row.id)), new Set(round <= 3 ? configurations : configurations.slice(0, 3)));
   }
+  assert.deepEqual(new Set(rows.filter(row => row.idleMs === 300_000).map(row => row.id)), new Set(configurations.slice(0, 3)));
+  assert.equal(rows.reduce((ms, row) => ms + row.idleMs, 0), 33 * 60_000);
+  assert.ok(rows.every((row, index) => row.id.split("-")[0] !== rows[index-1]?.id.split("-")[0]));
   const samples = rows.map(({ id, round }) => {
     const value = round === 0 ? 99999 : round + (id === "C" ? 150 : 100);
     return { id, round, startMs: value, openMs: value, switchMs: value, idleMiB: value };
   });
   const result = summarize(samples.reverse());
-  assert.equal(result.default.A.startMs.median, 103.5);
-  assert.equal(result.default.C.startMs.max, 156);
-  assert.deepEqual(Object.keys(result.independent), ["A", "C"]);
+  assert.equal(result.default.A.startMs.median, 103);
+  assert.equal(result.default.C.startMs.max, 155);
+  assert.equal(result.independent.A.startMs.max, 103);
   assert.equal(result.comparisons.default.CvsA.openMs.difference, 50);
   assert.equal(result.comparisons.independent.CvsA.openMs.difference, 0);
   assert.throws(() => summarize(samples.slice(1)));

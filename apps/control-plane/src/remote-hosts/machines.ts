@@ -13,7 +13,7 @@ import {
 } from "./directory-contract.js";
 import type { DirectorySigner } from "./directory-signer.js";
 import {
-  REMOTE_MACHINE_PROOF_MS, remoteMachineDeviceProof, remoteMachineHostProof,
+  REMOTE_MACHINE_PROOF_MS, REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof,
   type RemoteMachine, type RemoteMachineDetail, type RemoteMachineDeviceSchema, type RemoteMachineEnrollSchema,
   type RemoteMachinePersonSchema, type RemoteMachineProjectSchema, type RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
@@ -28,7 +28,7 @@ type MachineRow = {
 type Facts = Omit<RemoteDirectory, "format" | "audience" | "revision" | "nonce" | "issuedAt">;
 type Capabilities = RemoteDirectory["members"][number]["projects"][number]["capabilities"];
 
-export const REMOTE_MACHINE_LIMITS = Object.freeze({ organization: 200, personal: 20, people: 200, projects: 200, devices: 20 });
+export const REMOTE_MACHINE_LIMITS = Object.freeze({ organization: 200, personal: REMOTE_PERSONAL_MACHINE_LIMIT, people: 200, projects: 200, devices: 20 });
 /** What an administrator may use of the largest directory a host reads. The rest is for names that grow later. */
 const EDIT_BYTES = REMOTE_DIRECTORY_MAX_BYTES - 64 * 1024;
 const HOLD_MS = 25_000, SEEN_MS = 5 * 60_000, PURGE_MS = 60 * 60_000;

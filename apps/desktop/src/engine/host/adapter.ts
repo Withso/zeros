@@ -61,6 +61,7 @@ import {
 } from "./operation-params";
 import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
+import type { MacActivityView } from "./mac-activity";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
 /**
@@ -109,6 +110,14 @@ const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_P
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
+  /** Only the engine that owns a desktop profile supplies this. A grant never selects the placement. */
+  readonly macOwner?: {
+    accountId: string;
+    current(repositoryId: string, binding?: RemoteWorkspaceBinding): boolean;
+    busy(chatId: string): boolean;
+    live?(turnId: string): boolean;
+    observe(listener: (chatId: string, event: "stop" | "send" | "end") => void): () => void;
+  };
   openHistory?(notify: (event: RemoteHistoryEvent) => void): StoredChatHistory;
   scriptCheckout?(native: string, repository: string, start: boolean): Promise<{ cwd: string; current(): boolean } | null>;
   /** Whom its workspace terminals may serve. Absent: it has none. */
@@ -175,7 +184,7 @@ export interface HostEnginePort {
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
+  startTurn(input: { canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; gitActor?: HostGitActor | null; sender?: HostSender; choice?: HostPromptChoice; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   busyForUpdate?(): boolean;
   /**
@@ -211,7 +220,7 @@ export interface HostEnginePort {
   /** The agents this host can run. Absent on a host that runs none: the read is then not available. */
   listAgents?(params: z.infer<(typeof HOST_READ_PARAMS)["agents.list"]>): Promise<RemoteAgentsList>;
   sessionCommand?(native: string, controllerId: string, command: SessionCommand, authorize: () => boolean): Promise<unknown>;
-  cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
+  cancelTurn(input: { owner?: true; nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
   /**
    * Uncommitted changes against HEAD, with repository-relative paths only.
@@ -260,6 +269,8 @@ export type HostChatClaim =
 
 export interface HostWorkspaceView {
   branch: string;
+  /** The repository's name, on a computer whose repository ids say nothing. */
+  repository?: string;
   title: string | null;
   status: string;
 }
@@ -385,6 +396,7 @@ export interface HostAdapterDeps {
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
+  recordPayer?(turnId: string, provider: string): void;
   transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
@@ -442,6 +454,8 @@ const hostFailed = (): HostResult => ({ ok: false, reason: "failed", error: fixe
 type Allowed = { ok: true } | { ok: false; reason: HostRefusal };
 
 type Turn = {
+  local?: true;
+  macStartedAt?: number;
   turnId: string;
   workspaceId: string;
   chatId: string;
@@ -495,6 +509,12 @@ const samePrincipal = (a: RemotePrincipal, b: RemotePrincipal) =>
 
 const refuse = (reason: HostRefusal): HostResult => ({ ok: false, reason });
 
+const MAC_OPERATIONS = new Set<string>([
+  "workspace.list", "workspace.get", "workspace.access", "chats.list", "chats.queue", "chats.history", "chats.historyChanges",
+  "chats.upsert", "AGENT_PROMPT", "AGENT_CANCEL", "AGENT_UNQUEUE", "AGENT_RESUME_QUEUE",
+  "checkout.list", "checkout.read", "git.diff", "git.status", "git.hasChanges", "git.changeCounts", "git.changeLineCounts",
+]);
+
 /** The engine may or may not have kept what it started; only the host administrator can tell. */
 class OutcomeUnknown extends Error {}
 
@@ -510,6 +530,8 @@ export class HostAdapter {
   private readonly slots = new Map<string, string>();
   private readonly waiting = new Map<string, Array<(start: boolean) => void>>();
   private queueClosed = false;
+  private detachOwner?: () => void;
+  private readonly localPriority = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly turns = new Map<string, Turn>();
   private readonly pending = new Map<string, Pending>();
   private readonly starting = new Map<string, Array<() => void>>();
@@ -553,7 +575,8 @@ export class HostAdapter {
         hostId: deps.hostId, profileId: deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
       }, { kind: "queue", workspaceId, chatId, paused }, { workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: 0 }),
       allowed: message => this.directoryPending(message.sender.controllerId) ? "waiting" : this.promptAllowed(message),
-      available: message => ![...this.turns.values()].some(turn => turn.chatId === message.chatId),
+      available: ({ chatId }) => !this.localPriority.has(chatId) && !deps.port.macOwner?.busy(chatId) &&
+        ![...this.turns.values()].some(turn => turn.chatId === chatId),
       start: async (message, dispatch) => {
         await this.execute(message.sender.operationId, "AGENT_PROMPT", message, message.target,
           this.originalPrincipal(message), message.workspaceId, "run-agent", message, dispatch);
@@ -568,6 +591,21 @@ export class HostAdapter {
   get supportsAuthority(): boolean { return !!this.prompts; }
 
   recoverPrompts(): void {
+    const mac = this.deps.port.macOwner;
+    if (mac && this.prompts && !this.detachOwner) this.detachOwner = mac.observe((chatId, event) => {
+      if (this.queueClosed) return;
+      if (event !== "end") {
+        this.prompts?.ownerAction(chatId, event, { accountId: mac.accountId, controllerId: this.deps.hostId });
+        return;
+      }
+      // The window owns attachments and automatic actions. Give it first
+      // claim after either side finishes, even if it never answers.
+      clearTimeout(this.localPriority.get(chatId));
+      this.localPriority.set(chatId, setTimeout(() => {
+        this.localPriority.delete(chatId);
+        this.prompts?.recheck();
+      }, 2000).unref());
+    });
     this.prompts?.recover();
   }
 
@@ -713,10 +751,18 @@ export class HostAdapter {
         if (scope === "created") creator = this.deps.bindings.creator?.(binding);
         if (scope === "created" && creator !== session.controllerId) return denied;
       }
+      const mac = this.deps.port.macOwner;
+      if (mac) {
+        const directory = this.deps.access;
+        if (directory?.machine?.kind !== "personal" || directory.machine.id !== mac.accountId ||
+            directory.member(session.controllerId, repository)?.accountId !== mac.accountId ||
+            !mac.current(repository, binding) || (capability !== "read" && capability !== "run-agent")) return denied;
+      }
       if (!this.deps.access) return { ok: true };
       if (capability === "run-agent") {
         const grant = this.deps.grant(session.controllerId);
-        for (const needed of ["read", "edit", "terminal", "run-agent"] as const)
+        const required: RemoteCapability[] = mac ? ["read", "run-agent"] : ["read", "edit", "terminal", "run-agent"];
+        for (const needed of required)
           if (!authorizeRemote(grant, session, repository, needed, this.now()).ok) return denied;
       }
       return hostAccess(this.deps.access, session, repository, capability, binding);
@@ -791,6 +837,7 @@ export class HostAdapter {
     const request = parsed.data;
     if (!isOperation(request.operation))
       return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
+    if (this.deps.port.macOwner && (!authority || !MAC_OPERATIONS.has(request.operation))) return refuse("not-available");
     const checked = HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {});
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
@@ -974,6 +1021,7 @@ export class HostAdapter {
     const { principal, operation, destination, params } = parsed.data;
     if (!samePrincipal(principal, session)) return refuse("identity-changed");
     if (!isRead(operation)) return refuse(remoteOperationCapability(operation) ? "not-available" : "unknown-operation");
+    if (this.deps.port.macOwner && !MAC_OPERATIONS.has(operation)) return refuse("not-available");
     if (includeTranscriptBinding && operation !== "messages.window") return refuse("invalid-params");
     const checked = HOST_READ_PARAMS[operation].safeParse(params === undefined ? {} : params);
     if (!checked.success) return refuse("invalid-params");
@@ -1041,6 +1089,39 @@ export class HostAdapter {
     return delivered ? { ok: true, result: { answered: true } } : refuse("wrong-request");
   }
 
+  /** Only the profile writer observes these turns. The wire carries their
+   * activity, while chats.history remains the sole source of message content. */
+  syncMacActivity(view: MacActivityView): void {
+    const mac = this.deps.port.macOwner;
+    if (!mac || this.queueClosed) return;
+    const live = new Set(view.turns.map(item => item.turnId));
+    for (const turn of this.turns.values()) {
+      if (turn.local && !live.has(turn.turnId)) this.onAgentEvent({ kind: "done", turnId: turn.turnId, stopReason: "end_turn" });
+    }
+    for (const { turnId, workspaceId, chatId, fromMac, startedAt } of view.turns) {
+      const binding = this.trustedBinding(workspaceId);
+      if (!binding || !mac.current(binding.repositoryId, binding)) continue;
+      if (fromMac && !this.turns.has(turnId)) {
+        this.turns.set(turnId, {
+          local: true, turnId, chatId, workspaceId, nativeWorkspaceId: binding.nativeWorkspaceId,
+          repositoryId: binding.repositoryId, bindingGeneration: binding.generation,
+          sender: { accountId: mac.accountId, controllerId: this.deps.hostId, operationId: turnId },
+          grantEpoch: 0, operationId: turnId, editAtStart: false,
+        });
+      }
+      const turn = this.turns.get(turnId);
+      if (turn && turn.macStartedAt === undefined && turn.chatId === chatId && turn.workspaceId === workspaceId) {
+        turn.macStartedAt = startedAt;
+        this.onAgentEvent({ kind: "text", turnId, text: "" });
+      }
+    }
+    const asks = new Map(view.asks.map(ask => [ask.providerRequestId, ask]));
+    for (const [id, pending] of this.pending) {
+      if (!asks.delete(pending.providerRequestId)) this.pending.delete(id);
+    }
+    for (const ask of asks.values()) if ((ask.deadline ?? Infinity) > this.now()) this.onAgentEvent(ask);
+  }
+
   /**
    * The engine reports agent activity here; it is mapped to remote ids before
    * anyone sees it. A turn whose workspace was remapped since it started keeps
@@ -1049,7 +1130,7 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
-    if (event.kind === "done" && (turn.interrupted || this.directoryPending(turn.sender.controllerId)))
+    if (event.kind === "done" && !turn.local && (turn.interrupted || this.directoryPending(turn.sender.controllerId)))
       event = { ...event, stopReason: "interrupted" };
     // Completion can arrive during start. Drop any pending asks now, but
     // release the chat only after the buffered transcript has been flushed.
@@ -1323,6 +1404,7 @@ export class HostAdapter {
   }
 
   private turnAuthorized(turn: Turn) {
+    if (turn.local) return this.turnBindingCurrent(turn) && !!this.deps.port.macOwner?.live?.(turn.turnId);
     const origin = { hostId: this.deps.hostId, profileId: this.deps.profileId,
       controllerId: turn.sender.controllerId, grantEpoch: turn.grantEpoch };
     const target: WorkspaceTarget = { kind: "workspace", repositoryId: turn.repositoryId,
@@ -1365,6 +1447,7 @@ export class HostAdapter {
     this.deps.scripts?.recheck();
     this.prompts?.recheck();
     for (const turn of [...this.turns.values()]) {
+      if (turn.local) continue;
       if (controllerId !== undefined && turn.sender.controllerId !== controllerId) continue;
       if (!this.turnAuthorized(turn)) {
         if (this.directoryPending(turn.sender.controllerId)) turn.interrupted = true;
@@ -1376,7 +1459,7 @@ export class HostAdapter {
   /** The default response window, never longer than the owner's grant or the provider's own deadline. */
   private promptExpiry(turn: Turn, deadline: number | undefined): number {
     const limits = [this.now() + PERMISSION_RESPONSE_TIMEOUT_MS];
-    const grantExpiry = this.deps.grant(turn.sender.controllerId)?.expiresAt;
+    const grantExpiry = turn.local ? undefined : this.deps.grant(turn.sender.controllerId)?.expiresAt;
     if (grantExpiry !== undefined) limits.push(grantExpiry);
     if (deadline !== undefined && Number.isFinite(deadline)) limits.push(deadline);
     return Math.min(...limits);
@@ -1385,6 +1468,7 @@ export class HostAdapter {
   private async expire(pending: Pending): Promise<void> {
     if (this.pending.get(pending.requestId) !== pending) return;
     this.pending.delete(pending.requestId);
+    if (this.turns.get(pending.turnId)?.local) return;
     // Kept in the chat, for whoever asks for it later: a device that was away never saw the request.
     this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: {
       sessionUpdate: "tool_call", toolCallId: `unanswered-${pending.requestId}`, title: UNANSWERED, kind: "other", status: "failed",
@@ -1517,6 +1601,11 @@ export class HostAdapter {
     }
     const transcripts: Array<{ workspaceId: string; chatId: string; unrecorded?: number } & HostTranscriptWindow> = [];
     let transcriptsTruncated = false;
+    const activity = new Map<string, HostTranscriptWindow>();
+    if (this.deps.port.macOwner) for (const turn of this.turns.values()) {
+      if (turn.macStartedAt !== undefined && this.turnBindingCurrent(turn) && this.deps.port.macOwner.live?.(turn.turnId))
+        activity.set(turn.chatId, { entries: [{ kind: "text", text: "", seq: 1, recordedAt: turn.macStartedAt, turnId: turn.turnId }], hasOlder: false });
+    }
     const listed = new Map(rows.map(row => [row.workspaceId, row]));
     for (const workspace of workspaces) {
       const row = listed.get(workspace.workspaceId)!;
@@ -1524,7 +1613,7 @@ export class HostAdapter {
       for (const chat of workspace.chats) {
         const window = this.deps.transcript?.window({
           workspaceId: row.workspaceId, bindingGeneration: generation, chatId: chat.chatId, limit: limits.transcriptEntries,
-        });
+        }) ?? activity.get(chat.chatId);
         const gap = this.unrecordedOf(row.workspaceId, generation, chat.chatId);
         if (!window?.entries.length && !("unrecorded" in gap)) continue;
         const entry = { workspaceId: row.workspaceId, chatId: chat.chatId, ...(window ?? { entries: [], hasOlder: false }), ...gap };
@@ -1672,6 +1761,12 @@ export class HostAdapter {
       const capabilities = granted.filter(capability => capability === "terminal" ? member?.capabilities.includes(capability)
         : this.permits(session, binding.repositoryId, capability, binding));
       const result = this.deps.access.view(session.controllerId, binding, capabilities);
+      if (this.deps.port.macOwner) {
+        const allowed = capabilities.filter(cap => cap === "read" || cap === "run-agent");
+        return { ok: true, result: { ...result, github: null, may: {
+          capabilities: allowed, share: false, terminal: "none", agents: allowed.includes("run-agent"), untrackedFiles: false,
+        } } };
+      }
       if (!(params as z.infer<(typeof HOST_READ_PARAMS)["workspace.access"]>).candidates) return { ok: true, result };
       const candidates = this.deps.access.candidates?.(session.controllerId, binding);
       return candidates ? { ok: true, result: { ...result, candidates } } : refuse("owner-required");
@@ -1868,7 +1963,11 @@ export class HostAdapter {
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
       storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
-    return hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
+    const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
+    if (!port.macOwner) return catalog;
+    return { operations: catalog.operations.map(row => MAC_OPERATIONS.has(row.operation) ? row : {
+      operation: row.operation, revision: row.revision, state: "unavailable", reason: "not-on-this-placement",
+    }) };
   }
 
   private offersPreparation(): boolean {
@@ -2022,6 +2121,9 @@ export class HostAdapter {
   stopQueuedTurns(): void {
     this.deps.port.stopPreparations?.();
     this.queueClosed = true;
+    this.detachOwner?.();
+    for (const timeout of this.localPriority.values()) clearTimeout(timeout);
+    this.localPriority.clear();
     this.prompts?.close();
     for (const waiting of this.waiting.values()) for (const resume of waiting) resume(false);
     this.waiting.clear();
@@ -2029,7 +2131,7 @@ export class HostAdapter {
 
   private forgetTurn(turnId: string, release = true): void {
     const turn = this.turns.get(turnId);
-    if (turn && release) {
+    if (turn && !turn.local && release) {
       if (turn.queued) queueMicrotask(() => this.prompts?.finish(turn.queued!));
       else {
         this.releaseSlot(turn.operationId);
@@ -2265,7 +2367,7 @@ export class HostAdapter {
         throw new HostFailure("agent-unavailable");
       if (!admitted && this.prompts && authority) {
         const saved = this.deps.port.chatChoice?.(chatId);
-        const choice = { modeId: modeId === undefined ? saved?.modeId ?? null : modeId,
+        const choice = { modeId: this.deps.port.macOwner || modeId === undefined ? saved?.modeId ?? null : modeId,
           modelId: modelId === undefined ? saved?.modelId ?? null : modelId };
         const message = { workspaceId, target, chatId, sender, grantEpoch: session.grantEpoch, prompt, choice };
         if (operation === "AGENT_STEER") {
@@ -2299,7 +2401,7 @@ export class HostAdapter {
       // turn's last entry is recorded, the next start shows the gap.
       const gitActor = hostGitActor(this.deps.access, session.controllerId, target.repositoryId);
       const provider = this.deps.port.chatProvider?.(chatId);
-      if (this.prompts && (!provider || !this.deps.transcript)) throw new HostFailure("payer-unavailable");
+      if (this.prompts && (!provider || !(this.deps.transcript || (this.deps.port.macOwner && this.deps.recordPayer)))) throw new HostFailure("payer-unavailable");
       if (this.deps.transcript && !admitted) {
         try {
           this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, provider ?? undefined);
@@ -2344,11 +2446,16 @@ export class HostAdapter {
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt, choice: admitted?.choice, sender, gitActor,
           dispatch: dispatch && (() => dispatch(() => {
+            if (this.deps.port.macOwner && this.deps.recordPayer) return this.deps.recordPayer(turnId, provider!);
             const identity = { workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId };
             this.deps.transcript!.openTurn(identity, provider!);
             this.deps.transcript!.append({ ...identity, kind: "user", text: prompt, sender });
           })),
           mayRunCommand: () => commandAtStart && commandAllowed(),
+          canReadWorkspace: id => {
+            const binding = this.trustedBinding(id);
+            return !!binding && this.finalCheck(session, "read", workspaceTarget(binding), id).ok;
+          },
           authorize: () => {
             const runAgain = this.finalCheck(session, capability, target, workspaceId);
             last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;
@@ -2446,12 +2553,16 @@ export class HostAdapter {
     if ((turn && !this.matchesTurn(turn, workspaceId, chatId, target)) || ((!authority || !this.prompts) && !this.deps.access &&
         (origin.sender.controllerId !== session.controllerId || origin.grantEpoch !== session.grantEpoch)))
       throw new HostFailure("turn-not-owned");
+    if (turn?.local) {
+      if (!this.turnAuthorized(turn)) return { cancelled: false };
+      this.prompts?.ownerAction(chatId, "stop", this.sender(session, target.repositoryId, operationId));
+    }
     if (active?.turnId === turnId) this.prompts?.pause(active, this.sender(session, target.repositoryId, operationId));
     if (!turn) return { cancelled: true };
     const starting = !!turn.queued && this.starting.has(turnId);
     let accepted = false;
     try {
-      const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId });
+      const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId, ...(this.deps.port.macOwner && { owner: true as const }) });
       accepted = starting || result.cancelled === true;
       return { cancelled: accepted };
     } finally {
@@ -2552,12 +2663,12 @@ function transcriptKey(workspaceId: string, bindingGeneration: number, chatId: s
 /**
  * Explicit field lists: whatever else the engine returns stays on the host.
  * The repository is named by the id the host's owner approved it under,
- * which is also its display name; never by its folder.
+ * unless the engine has a name for it; never by its folder's path.
  */
 function workspaceResult(workspaceId: string, view: HostWorkspaceView, repositoryId: string) {
   return {
     workspaceId, branch: view.branch, title: view.title, status: view.status,
-    repository: { repositoryId, name: repositoryId },
+    repository: { repositoryId, name: view.repository ?? repositoryId },
   };
 }
 

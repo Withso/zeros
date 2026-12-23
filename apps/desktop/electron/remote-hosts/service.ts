@@ -8,6 +8,7 @@ import { SavedWorkspaceLists } from "./saved-workspaces";
 import { SavedHistory } from "./saved-history";
 import { DevicePrompts, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
 import { selectedSsh } from "./paired-hosts";
+import type { RemoteSessionCapability } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
 import { createHash, randomUUID } from "node:crypto";
@@ -147,6 +148,8 @@ export type RemoteHostsEvent =
   /** `listed`: named again under the access it had. Only what a list says of it may differ. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
+  /** A request no longer waits: answered here, on another device or on that computer. */
+  | { kind: "answered"; hostId: string; stream: string; requestId: string }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
     /** Present only for a resync: a replay continues what the window was last given on an earlier stream. */
@@ -216,6 +219,10 @@ const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | nu
   !!a && !!b && a.account === b.account && a.session === b.session;
 /** How the host lists this app; a person sees it in `zeros devices`. */
 const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
+/** What the app speaks on every connection. A host takes a list of at most eight. */
+export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
+  "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery",
+]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
 const LOCAL_FINAL: ReadonlySet<string> = new Set(["code-required", "declined"]);
@@ -410,6 +417,8 @@ export class RemoteHostsService {
    * notice that what came earlier is no longer valid.
    */
   private readonly shown = new Map<string, string>();
+  /** The pairing of each computer whose connection dropped, while the window keeps what it shows of it. */
+  private readonly kept = new Map<string, string>();
   private readonly history = new SavedHistory({
     account: () => this.owner?.account, cache: () => this.current()?.openHistoryCache(), now: () => this.now(),
   });
@@ -736,6 +745,11 @@ export class RemoteHostsService {
   /** True while an authorization change is being revalidated. */
   get suspended(): boolean {
     return this.suspension !== null;
+  }
+
+  /** Once main has read again whether this account may use the feature. */
+  async checked(): Promise<void> {
+    while (this.suspension) await this.suspension.settled;
   }
 
   private owns(caller: RemoteHostsCaller): boolean {
@@ -1112,6 +1126,7 @@ export class RemoteHostsService {
     this.draftStreams.clear();
     this.organizations.clear();
     this.shown.clear();
+    this.kept.clear();
     for (const { stop } of this.tries.values()) stop.abort();
     this.tries.clear();
     clearTimeout(this.expiry);
@@ -1179,9 +1194,21 @@ export class RemoteHostsService {
   private publish(): void {
     if (this.suspension) return;
     const hosts = this.views();
+    this.letGo(hosts);
     this.toldExpiries = this.expiries(hosts.map(host => host.hostId));
     this.watchExpiry();
     this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts });
+  }
+
+  /** What the window lets go of has nothing a replay could go on from: it would ask for a second connection. */
+  private letGo(hosts: readonly RemoteHostView[]): void {
+    const controller = this.current(), paired = controller?.paired() ?? [];
+    for (const [hostId, alias] of this.kept) {
+      const view = hosts.find(host => host.hostId === hostId);
+      if (view?.reconnects && !view.expired && !view.unconfirmed && paired.some(host => host.hostId === hostId && host.pairingAlias === alias)) continue;
+      this.kept.delete(hostId);
+      controller?.requireSnapshot(hostId);
+    }
   }
 
   private views(): RemoteHostView[] {
@@ -1338,7 +1365,7 @@ export class RemoteHostsService {
     this.history.connecting(hostId);
     try {
       outcome = await controller.connect(hostId, {
-        announce: ["authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog"],
+        announce: APP_SESSION_CAPABILITIES,
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
@@ -1364,6 +1391,12 @@ export class RemoteHostsService {
           })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
         },
         onAccess: access => { if (this.generation === generation) void this.accessMoved(hostId, access); },
+        onAnswered: requestId => {
+          if (this.generation !== generation) return;
+          this.deps.notices?.answered(hostId, requestId);
+          this.emitFrom(generation, { kind: "answered", hostId, stream, requestId });
+        },
+        onWorkspaces: (rows, known) => this.generation === generation && this.wasAway(hostId, rows, known),
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
         // and before each step of the admission itself: the challenge's answer and the catch-up requests.
         mayDispatch: valid,
@@ -1401,6 +1434,7 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
+      this.kept.delete(hostId);
       this.setOverdue(hostId, false);
       if (!session.enrolled) {
         this.organizations.set(hostId, null);
@@ -1417,9 +1451,7 @@ export class RemoteHostsService {
         this.sessions.delete(hostId);
         if (remoteHostStateBlocksExecution(reading.state)) this.deps.notices?.lost(hostId);
         this.accessEnded(hostId, reading);
-        // On this the window drops the host's content, so a replay would have nothing to continue:
-        // it would ask for a second connection, and refuse work sent meanwhile.
-        controller.requireSnapshot(hostId);
+        this.kept.set(hostId, host.pairingAlias);
         this.publish();
         this.comeBack(hostId, this.now() - since < HELD_MS ? (this.tries.get(hostId)?.turn ?? -1) + 1 : 0);
       });
@@ -1444,6 +1476,15 @@ export class RemoteHostsService {
   private noteShown(hostId: string, workspaceId: string, accessRevision: string): void {
     const key = `${hostId}/${workspaceId}`;
     if (!this.shown.has(key)) this.shown.set(key, accessRevision);
+  }
+
+  /** What this device may no longer see goes first. True: nothing else moved, so what the window has can go on. */
+  private wasAway(hostId: string, rows: RemoteWorkspaceList["workspaces"], known: ReadonlyMap<string, string>): boolean {
+    const now = new Map(rows.map(row => [row.workspaceId, row])), removed = [...known.keys()].filter(workspaceId => !now.has(workspaceId));
+    const changed = rows.flatMap(({ workspaceId, access }) => access && known.has(workspaceId) && this.shown.get(`${hostId}/${workspaceId}`) !== access.accessRevision
+      ? [{ workspaceId, accessRevision: access.accessRevision }] : []);
+    void this.accessMoved(hostId, { changed, removed });
+    return !changed.length && rows.every(row => known.get(row.workspaceId) === row.repository.repositoryId);
   }
 
   private async accessMoved(hostId: string, access: Pick<RemoteAccessFrame, "changed" | "removed"> | RemoteAccessFrame): Promise<void> {

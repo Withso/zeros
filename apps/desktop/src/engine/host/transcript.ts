@@ -66,6 +66,10 @@ const windowBytes = (row: Row) => {
   return row.kind === "refused" ? Math.max(stored, REFUSAL_FALLBACK_BYTES) : stored;
 };
 
+export function recordMachinePayer(db: Database.Database, turnId: string, provider: string) {
+  db.prepare("INSERT INTO host_turn_payers (turn_id, source, provider) VALUES (?, 'machine', ?)").run(turnId, provider);
+}
+
 export type HostTranscriptTurn = { workspaceId: string; bindingGeneration: number; chatId: string; turnId: string };
 
 /** The sender belongs to a specific user entry. A steer can share the turn
@@ -86,8 +90,7 @@ export class HostTranscript {
    */
   openTurn(turn: HostTranscriptTurn, provider?: string): void {
     this.db.transaction(() => {
-      if (provider) this.db.prepare("INSERT INTO host_turn_payers (turn_id, source, provider) VALUES (?, 'machine', ?)")
-        .run(turn.turnId, provider);
+      if (provider) recordMachinePayer(this.db, turn.turnId, provider);
       this.db.prepare(`INSERT INTO host_transcript_turns (turn_id, workspace_id, binding_generation, chat_id, unrecorded, opened_at)
         VALUES (?, ?, ?, ?, 0, ?)`).run(turn.turnId, turn.workspaceId, turn.bindingGeneration, turn.chatId, this.now());
     }).immediate();

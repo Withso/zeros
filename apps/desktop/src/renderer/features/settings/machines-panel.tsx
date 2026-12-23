@@ -1,3 +1,4 @@
+import { MacRemoteAccess } from "./mac-remote-access";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import { ChevronDown, Ellipsis, Laptop, Server } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
@@ -162,6 +163,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       {(engine || devices.length > 0) && (
         <SettingsGroup title="This Mac" description={devices.length ? "Devices that may open it." : undefined}>
           {devices.map(device => <DeviceRow key={device.key} device={device} busy={busy} change={change} />)}
+          {engine && <MacRemoteAccess active={surfaceActive} />}
           {engine && <SettingsRow label="When you quit" hint="Agents can keep working in the background.">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
