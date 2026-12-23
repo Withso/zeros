@@ -86,6 +86,20 @@ describe.skipIf(process.platform === "win32")("Zeros' own copies following the v
     expect(has("2.0.0")).toBe(true);
   });
 
+  it("installs when asked again while the cancelled one is still ending", async () => {
+    const { installs, install, row, has } = await prepare();
+    let ended = () => {};
+    install.mockImplementationOnce((_, { signal }) => new Promise((_done, fail) => { ended = () => fail(new AgentInstallError(signal!.aborted ? "cancelled" : "failed")); }));
+    installs.start("claude", () => true);
+    installs.cancel("claude");
+    installs.start("claude", () => true);
+    expect(await row()).toMatchObject({ installing: { percent: null } });
+    expect(install).toHaveBeenCalledTimes(1);
+    ended();
+    await vi.waitFor(async () => expect(await row()).toMatchObject({ lastInstall: { outcome: "updated" } }));
+    expect([has("2.0.0"), installs.activeForUpdate]).toEqual([true, false]);
+  });
+
   it("stops with the computer, and starts nothing afterwards", async () => {
     const { installs, install, state, idle } = await prepare();
     let signal!: AbortSignal;

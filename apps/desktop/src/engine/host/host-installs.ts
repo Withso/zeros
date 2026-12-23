@@ -30,18 +30,19 @@ export class HostInstalls {
   /** Starts it, or joins the one that runs. It ends when `allowed` does. False: Zeros has nothing for this system. */
   start(provider: RemoteAgentProvider, allowed: () => boolean): boolean {
     if (this.stopped || !isInstallableAgent(provider) || !agentReleases(provider).length) return false;
-    if (!this.running.has(provider)) this.begin(provider, allowed, true);
+    const before = this.running.get(provider);
+    if (!before || before.stop.signal.aborted) void this.begin(provider, allowed, true, before?.over);
     return true;
   }
 
-  private begin(provider: InstallableAgent, allowed: () => boolean, asked: boolean): Promise<void> {
+  private begin(provider: InstallableAgent, allowed: () => boolean, asked: boolean, before?: Promise<void>): Promise<void> {
     const stop = new AbortController(), entry: Running = { stop, percent: null, over: Promise.resolve() };
     this.running.set(provider, entry);
     const monitor = setInterval(() => { if (!allowed()) stop.abort(); }, 1_000);
     monitor.unref();
-    entry.over = this.run(provider, entry, asked).finally(() => {
+    entry.over = (before ? before.then(() => this.run(provider, entry, asked)) : this.run(provider, entry, asked)).finally(() => {
       clearInterval(monitor);
-      this.running.delete(provider);
+      if (this.running.get(provider) === entry) this.running.delete(provider);
     });
     return entry.over;
   }

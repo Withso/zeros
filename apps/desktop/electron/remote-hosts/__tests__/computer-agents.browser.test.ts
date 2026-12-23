@@ -56,7 +56,9 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
   await import(PRELOAD);
 
   // ── At the other computer ──
-  const host = await installedDirectHost({ env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
+  const downloads = mkdtempSync(join(realpathSync("/tmp"), "zdownloads-")), goOn = join(downloads, "go-on");
+  onTestFinished(() => rmSync(downloads, { recursive: true, force: true }));
+  const host = await installedDirectHost({ env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url, ZEROS_JOURNEY_HOLD: goOn } });
   onTestFinished(() => host.cleanup());
   const login = randomBytes(24).toString("hex"), typed = randomBytes(12).toString("hex"), bin = join(host.folder, ".local", "bin"), at = (name: string) => join(host.folder, name);
   mkdirSync(bin, { recursive: true, mode: 0o700 });
@@ -207,6 +209,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
     await button("Install: OpenCode").click();
     await group().getByText(/^Installing… \d+%$/).waitFor({ timeout: 30_000 });
     await picture("installing");
+    writeFileSync(goOn, "");
     await page.getByText(/^Installed OpenCode on /).waitFor({ timeout: 90_000 });
     await says("Not signed in · 2.4.4");
     await picture("installed");
