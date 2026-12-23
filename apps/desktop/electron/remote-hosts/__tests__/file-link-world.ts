@@ -36,11 +36,11 @@ export async function fileLinkWorld({ faulty = false, titles = { a: "Files night
   const { commandRunner } = await from<{ commandRunner(root: string): unknown }>("cloud-worker/src/workspace/commands.ts");
   const pool = new Pool({ connectionString: DATABASE, max: 8 });
   onTestFinished(() => pool.end());
-  const links = new CloudFileLinks(pool), f = await localCommandsFixture(pool, { fileLinks: links }), root = mkdtempSync(join(realpathSync("/tmp"), "znight-"));
+  const links = new CloudFileLinks(pool), f = await localCommandsFixture(pool, { fileLinks: links, teamSharing: true }), root = mkdtempSync(join(realpathSync("/tmp"), "znight-"));
   onTestFinished(() => f.signals.close());
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const { repository } = (await pool.query<{ repository: string }>("SELECT repository FROM cloud_v2_workspaces WHERE id=$1", [f.workspaceId])).rows[0]!;
-  const { id: second } = await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.owner.id, name: "Second", repository, branch: "second", baseBranch: "main", computerBuildId: null });
+  const { id: second } = await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.owner.id, name: "Second", repository, sourceRepositoryId: "42", branch: "second", baseBranch: "main", computerBuildId: null });
   await f.store.transition(second, ["creating"], "running");
   const ids = { a: f.workspaceId, b: second }, machines = new Map<string, { folder: string; files: Files; used: number; starts: number; shells: Set<IPty> }>();
   for (const [side, id] of Object.entries(ids)) {

@@ -7,6 +7,8 @@ import { HttpError } from "../../authz.js";
 import { resetMigratedTestDatabase } from "../../test-database.js";
 import { grantTestPro } from "../../test-pro.js";
 import type { CloudFileLinks } from "../file-links/store.js";
+import { createCloudGithubServices } from "../github-composition.js";
+import { CloudTeamSharing } from "../team-sharing/store.js";
 import { CloudV2Store } from "../store.js";
 import { CloudV2Computers } from "../computer.js";
 import { createCloudV2Routes } from "../routes.js";
@@ -21,9 +23,9 @@ import { CloudLocalCommands } from "./requests.js";
 import { CloudWorkspaceCommands } from "./workspace-commands.js";
 import { CloudNotifyUser } from "../notify-user/store.js";
 
-/** `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
+/** `teamSharing`: a workspace says who may read and write in it, as on a server. `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
 export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool; presenceLease?: ProcessLease;
-  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean; workspaceCommands?: boolean; fileLinks?: CloudFileLinks } = {}) {
+  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean; workspaceCommands?: boolean; fileLinks?: CloudFileLinks; teamSharing?: boolean } = {}) {
   await resetMigratedTestDatabase(pool);
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
@@ -54,9 +56,11 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     VALUES($1,$2,'Fixture',$3,false,true)`, [organizationId, `org-${organizationId}`, owner.id]);
   await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')", [organizationId, owner.id, other.id]);
   const workspace = await store.createWorkspace({ id: randomUUID(), organizationId, creatorUserId: owner.id, name: "Fixture",
-    repository: "example/project", branch: "work", baseBranch: "main", computerBuildId: null });
+    repository: "example/project", ...(options.teamSharing ? { sourceRepositoryId: "42" } : {}), branch: "work", baseBranch: "main", computerBuildId: null });
   const workspaceId = workspace.id;
   await store.transition(workspaceId, ["creating"], "stopped");
+  const github = options.teamSharing ? createCloudGithubServices(pool, null, { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32,27).toString("base64url") } }, store,
+    async () => { throw new Error("Unexpected GitHub request"); }) : undefined;
   /** One control-plane process's routes; another call is another process on the same database. */
   const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease, drain: DeployDrain | null | undefined = options.drain, promptOutbox = true) => {
     const app = new Hono();
@@ -74,7 +78,8 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
         ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
-      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines, ...(workspaces ? { workspaces } : {}) } } : {}), ...(options.fileLinks ? { fileLinks: options.fileLinks } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines, ...(workspaces ? { workspaces } : {}) } } : {}), ...(options.fileLinks ? { fileLinks: options.fileLinks } : {}),
+      ...(github ? { github, teamSharing: new CloudTeamSharing(pool, store, github) } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
     return app;
   };
   const app = routes();
