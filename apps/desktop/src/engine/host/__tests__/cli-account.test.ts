@@ -351,7 +351,8 @@ it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "r
     if (scenario === "mid-read" || scenario === "two-files") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
   });
 
-it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's login under the vault lock (%s)", async kind => {
+it.each(["renew", "adopt", "ended", "ended-remembered", "ended-service", "logout"])("renews a continuous mirror's login under the vault lock (%s)", async scenario => {
+  const kind = scenario.split("-")[0]!, flag = { "ended-remembered": "--remember", "ended-service": "--service" }[scenario];
   const { run, deps, home, account, session, setTime, lines } = setup();
   expect(await run("login")).toBe(0);
   const { runCloudCli } = await import("../../../cli-cloud");
@@ -374,7 +375,7 @@ it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's log
   });
   const stop = new AbortController();
   const delays: number[] = [];
-  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver")], {
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver"), ...flag ? [flag] : []], {
     ...deps, signal: stop.signal,
     wait: async ms => {
       delays.push(ms);
@@ -407,11 +408,13 @@ it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's log
     const store = vault();
     try { expect(store.open(phrase)).toMatchObject({ account, session: { refreshToken: renewed.refreshToken } }); } finally { store.release(); }
   } else {
-    expect(code).toBe(1);
+    expect(code).toBe(scenario === "ended-service" ? 5 : 1);
     expect(delays).toEqual([30000]);
     expect(calls.filter(call => !call.startsWith("end-current"))).toEqual(["me " + first, "device " + first, "grant " + first]);
-    expect(lines.at(-1)).toBe((kind === "ended" ? "Login expired." : "Signed out.") +
-      " Run zeros login again. Then run zeros disconnect --cloud for this workspace.");
+    expect(lines.at(-1)).toBe(kind === "logout" ? "Signed out. Run zeros login again. Then run zeros disconnect --cloud for this workspace."
+      : "This computer's sign-in ran out. Run zeros login" + { ended: " to go on copying. Then run this command again with a new folder.",
+        "ended-remembered": " to go on copying. Then run this command again with --resume.",
+        "ended-service": ", then zeros connect with --resume to go on copying in this folder." }[scenario]);
     expect(await run("whoami")).toBe(1);
     expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
   }
@@ -1489,6 +1492,44 @@ it("starts a service mirror from the stored CLI login key, and stops for good wi
   expect(prompts).toEqual([]);
 }, onWindows ? 240_000 : undefined);
 
+// A service opens its login with the stored key, which moves the folder's record to that login's own data key.
+it.each(["phrase", "stored key"] as const)("goes on after a new sign-in by the command a service mirror's last line names (%s)", async unlock => {
+  const { args, account, deps, runCloudCli, dial, lines, folder, home, setTime, session, grant, text, round } = await mirrorFixture();
+  // As the control plane does: a mirror belongs to the sign-in it was made with (cli-mirror.integration.test.ts).
+  const held = new Map<string, { registrationId: string; instanceId: string; revoked?: true }>(), codes = [
+    { device_code: randomUUID(), user_code: "ABCD-EFGH", verification_uri: "https://example.authkit.app/device", interval: 5, expires_in: 300 }, { fixture: true }];
+  deps.send.mockImplementation(async (url, init) => {
+    if (url.endsWith("/v1/me")) return Response.json({ user: { id: account } });
+    if (url.endsWith("/grant")) return Response.json({ ...grant, expiresAt: new Date(10_000_000).toISOString() });
+    if (!url.includes("/sync/")) return Response.json(codes.shift());
+    const row = held.get(session.sessionId);
+    if (url.endsWith("/disconnect")) { if (row) row.revoked = true; return new Response(null, { status: 204 }); }
+    const { relink, takeover } = JSON.parse(String(init.body));
+    if (relink && (!row || row.revoked || takeover.registrationId !== row.registrationId)) return Response.json({ error: { code: "mirror_ended", message: "ended" } }, { status: 409 });
+    held.set(session.sessionId, { registrationId: randomUUID(), instanceId: randomUUID() });
+    const { registrationId, instanceId } = held.get(session.sessionId)!;
+    return Response.json({ deviceId: randomUUID(), registrationId, instanceId });
+  });
+  const stored = unlock === "stored key", keyed = { ...deps, store: keyStore };
+  const mirror = (flag: string, waited: () => void, to = folder) => {
+    const stop = new AbortController(), base = args.slice(0, -1).map(value => value === folder ? to : value);
+    return runCloudCli([...base, ...flag ? [flag] : [], ...stored && flag === "--service" ? ["--stored-unlock"] : []],
+      { ...keyed, dial, signal: stop.signal, wait: async () => { waited(); if (flag !== "--service" || held.size > 1) stop.abort(); } });
+  };
+  if (stored) expect(await unlockKey(keyed, "store")).toBe(0);
+  deps.client.refresh.mockImplementation((async () => ({ status: "terminal", reason: "invalid_grant" })) as never);
+  expect(await mirror("--service", () => setTime(400_000))).toBe(5);
+  expect(lines.at(-1)).toBe(`This computer's sign-in ran out. Run zeros login, then zeros connect with ${stored ? "a new folder to go on copying." : "--resume to go on copying in this folder."}`);
+  Object.assign(session, { sessionId: "second", accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 9_000_000 });
+  expect(await runCliAccount(["login", "--preview", preview], { ...deps, home })).toBe(0);
+  expect(await mirror("--service", () => {})).toBe(stored ? 7 : 6);
+  if (stored) expect(await mirror("--resume", () => {})).toBe(1);
+  const before = round(), to = stored ? folder + "-new" : folder;
+  expect(await mirror(stored ? "" : "--resume", () => {}, to)).toBe(0);
+  expect(round()).toBeGreaterThan(before);
+  expect(readFileSync(join(to, "readme.txt"), "utf8")).toBe(text + round());
+});
+
 const unavailable = (seconds: number) => new Response(JSON.stringify({ error: { code: "authentication_temporarily_unavailable" } }),
   { status: 503, headers: { "content-type": "application/json", "retry-after": String(seconds) } });
 
@@ -2155,7 +2196,8 @@ it("lets file links reach only their own routes, without device headers, and kee
   const requests = sent.filter(entry => !entry.route.endsWith("/v1/me"));
   expect(requests.map(entry => entry.route)).toEqual(allowed.map(([method, path]) => `${method} ${path}`));
   // No registration headers ever; a POST sends JSON (`{}` when it has no body), a GET or DELETE sends nothing.
-  expect(requests.map(entry => entry.headers)).toEqual(allowed.map(([method]) => method === "POST" ? { "content-type": "application/json" } : {}));
+  expect(requests.map(entry => entry.headers)).toEqual(allowed.map(([method]) => ({ "x-zeros-client-features": "file-link-status-v1",
+    ...(method === "POST" && { "content-type": "application/json" }) })));
   expect(requests.map(entry => entry.body)).toEqual(allowed.map(([method, path]) =>
     method !== "POST" ? undefined : path === root ? JSON.stringify({ paths: ["a.md"] }) : "{}"));
 });

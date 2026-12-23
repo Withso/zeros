@@ -12,7 +12,7 @@ const account = "55555555-5555-4555-8555-555555555555", deviceId = "7f1f6c1e-3b0
 const device: LocalCommandDevice = { deviceId, registrationId: "8f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d12", instanceId: "9f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d13", name: "Studio", capabilities: ["local-commands-v1"] };
 const R1 = "a1111111-1111-4111-8111-111111111111", R2 = "a2222222-2222-4222-8222-222222222222";
 const directories: string[] = [];
-afterEach(async () => { vi.useRealTimers(); for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
+afterEach(async () => { vi.useRealTimers(); for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 
 const notice = (requestId: string, extra: Partial<LocalCommandPendingNotice> = {}): LocalCommandPendingNotice => ({
   requestId, state: "pending", workspace: { id: "11111111-1111-4111-8111-111111111111", name: "w-7", title: "Fix login" }, chat: { id: "chat-1", title: "Simulator" },

@@ -11,7 +11,7 @@ import { createCloudV2Routes } from "../routes.js";
 import { localCommandsFixture } from "../local-commands/test-fixture.js";
 import { CloudV2Store } from "../store.js";
 import type { WorkerRoute } from "../worker-connection.js";
-import { fileLinkPathOrder, fileLinkPathsDigestInput, type FileLinkReadEntry, type FileLinkReadResult, type FileLinkWriteParams, type FileLinkWriteResult } from "./contract.js";
+import { FILE_LINK_LIMITS, FileLinkListSchema, fileLinkFoldersDigestInput, fileLinkPathOrder, fileLinkPathsDigestInput, type FileLinkListResult, type FileLinkReadEntry, type FileLinkReadResult, type FileLinkWriteParams, type FileLinkWriteResult } from "./contract.js";
 import { CloudFileLinkPasses } from "./passes.js";
 import { createCloudFileLinkRoutes } from "./routes.js";
 import { CloudFileLinks } from "./store.js";
@@ -21,11 +21,15 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
 /** One workspace's worker as a link client sees it: text files (null for binary), paths that are links or special
- * files, git state, and hooks a test uses to act between a read and a write. `contentReads` counts reads that carried
+ * files, names a link cannot carry, git state, and hooks a test uses to act between a read and a write. `contentReads` counts reads that carried
  * content; digest reads carry none. */
-type FakeWorker = { files: Map<string, string | null>; unsupported: Set<string>; supported: boolean; gitBusy: boolean; changing: boolean;
+type FakeWorker = { files: Map<string, string | null>; unsupported: Set<string>; symbolic: Set<string>; supported: boolean; folders: boolean; refused: string[]; listed: Array<{ claims: Record<string, unknown>; folders: string[] }>; gitBusy: boolean; changing: boolean;
   opened: Array<{ role: string; claims: Record<string, unknown>; paths: string[] }>; reads: number; contentReads: number; writes: FileLinkWriteParams[];
   beforeContent?: () => void; beforeWrite?: (params: FileLinkWriteParams) => Promise<void> | void;
+  /** The texts its branch began with, and which files a pass asked that for. */
+  began: Map<string, string>; startReads: string[][];
+  /** This one file changes while it is read (file-link-v2). */
+  unsettled?: string;
   /** The write lands, then its reply is lost. */
   loseReply?: boolean; error?: string };
 
@@ -50,8 +54,8 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const workers = new Map<string, FakeWorker>();
     const fake = (id: string): FakeWorker => {
       let worker = workers.get(id);
-      if (!worker) workers.set(id, worker = { files: new Map(), unsupported: new Set(), supported: true, gitBusy: false, changing: false, opened: [], reads: 0,
-        contentReads: 0, writes: [] });
+      if (!worker) workers.set(id, worker = { files: new Map(), unsupported: new Set(), symbolic: new Set(), supported: true, folders: true, refused: [], listed: [], gitBusy: false, changing: false, opened: [], reads: 0,
+        contentReads: 0, writes: [], began: new Map(), startReads: [] });
       return worker;
     };
     const routeCalls: string[] = [];
@@ -66,8 +70,20 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const dial: FileLinkDial = async (target): Promise<FileLinkConnection> => {
       const worker = fake(target.workspace.id);
       dials.push(target.workspace.id);
-      return { supported: worker.supported, close() {}, async open(grant, paths) {
-        const claims = JSON.parse(Buffer.from(grant.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
+      const claimsOf = (grant: string) => JSON.parse(Buffer.from(grant.split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
+      return { supported: worker.supported, folders: worker.folders, close() {}, async list(grant, folders) {
+        worker.listed.push({ claims: claimsOf(grant), folders: [...folders] });
+        if (worker.error) throw new FileLinkWorkerError(worker.error);
+        return folders.map((folder): FileLinkListResult => {
+          if (worker.gitBusy) return { state: "git-busy" };
+          if (worker.symbolic.has(folder)) return { state: "unsupported", link: true };
+          if (worker.unsupported.has(folder)) return { state: "unsupported" };
+          const held = [...worker.files.keys()].filter(path => path.startsWith(`${folder}/`)), refused = worker.refused.filter(path => path.startsWith(`${folder}/`));
+          if (held.length + refused.length > FILE_LINK_LIMITS.files) return { state: "too-many" };
+          return held.length + refused.length ? { state: "ready", files: held, refused } : { state: "missing" };
+        });
+      }, async open(grant, paths) {
+        const claims = claimsOf(grant);
         worker.opened.push({ role: String(claims.role), claims, paths: [...paths] });
         const read = async (requested: readonly string[], maxBytes: number | null): Promise<FileLinkReadResult> => {
           worker.reads++;
@@ -77,11 +93,14 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
           if (worker.changing) return { state: "changing" };
           let used = 0;
           const files = requested.map((path, index): FileLinkReadEntry => {
+            if (worker.symbolic.has(path)) return { path, kind: "unsupported", link: true };
             if (worker.unsupported.has(path)) return { path, kind: "unsupported" };
+            if (worker.unsettled === path) return { path, kind: "changing" };
             const text = worker.files.get(path);
             if (text === undefined) return { path, kind: "missing" };
             if (text === null) return { path, kind: "binary", bytes: 10 };
             const bytes = Buffer.byteLength(text);
+            if (bytes > FILE_LINK_LIMITS.fileBytes) return { path, kind: "too-large", bytes };
             if (maxBytes === null) return { path, kind: "text", bytes, sha256: sha(text) };
             if (index > 0 && used + bytes > maxBytes) return { path, kind: "deferred" };
             used += bytes;
@@ -91,6 +110,13 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
         };
         return {
           digests: requested => read(requested, null),
+          ...(worker.folders ? { started: async (requested: readonly string[]): Promise<FileLinkReadResult> => {
+            worker.startReads.push([...requested]);
+            return { state: "ready", files: requested.map((path): FileLinkReadEntry => {
+              const text = worker.began.get(path);
+              return text === undefined ? { path, kind: "missing" } : { path, kind: "text", bytes: Buffer.byteLength(text), sha256: sha(text) };
+            }) };
+          } } : {}),
           read,
           async write(params): Promise<FileLinkWriteResult> {
             await worker.beforeWrite?.(params);
@@ -122,15 +148,24 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
         headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       return { status: response.status, body: response.status === 204 ? null : await response.json() as any };
     };
-    const create = (paths: string[], ends: { source?: object; destination?: object } = {}) =>
-      call("", "POST", { source: { workspaceId: source, ...ends.source }, destination: { workspaceId: destination, ...ends.destination }, paths });
+    const create = (paths: string[], ends: { source?: object; destination?: object } = {}, folders: string[] = []) =>
+      call("", "POST", { source: { workspaceId: source, ...ends.source }, destination: { workspaceId: destination, ...ends.destination },
+        ...(paths.length ? { paths } : {}), ...(folders.length ? { folders } : {}) });
+    /** The link as a client with file-link-status-v1 reads it. */
+    const status = async (id: string) => (await call(`/${id}`, "GET", undefined, { "x-zeros-client-features": "file-link-status-v1" })).body;
+    const another = async (name: string, creatorUserId = f.owner.id) => {
+      const made = await store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId, name, repository: `example/${name}`,
+        branch: "work", baseBranch: "main", computerBuildId: null });
+      await store.transition(made.id, ["creating"], "stopped");
+      return made.id;
+    };
     /** One pass of every due link, as one tick does, then waits for them. */
     const tick = async (runner = passes()) => { const claimed = await runner.tick(); await runner.drain(); return claimed; };
     const due = (id: string) => pool.query("UPDATE cloud_v2_file_links SET next_pass_at=clock_timestamp() WHERE id=$1", [id]);
     const paths = async (id: string) => (await pool.query<{ path: string; confirmed: string | null; sending: string | null; writing: boolean }>(
       `SELECT path,encode(confirmed_sha256,'hex') AS confirmed,encode(sending_sha256,'hex') AS sending,writing FROM cloud_v2_file_link_paths
        WHERE link_id=$1 ORDER BY path COLLATE "C"`, [id])).rows;
-    return { ...f, store, links, source, destination, run, halt, fake, workers, route, routeCalls, dial, dials, passes, call, create, tick, due, paths, boots };
+    return { ...f, store, links, status, another, source, destination, run, halt, fake, workers, route, routeCalls, dial, dials, passes, call, create, tick, due, paths, boots, again: async (id: string) => { await due(id); await tick(); } };
   }
 
   it("copies more than 8 files with no CLI, confirms them, and then writes nothing more", async () => {
@@ -194,45 +229,66 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(t.fake(t.destination).files.get("a.md")).toBe("a");
   });
 
-  it("stops on a first pass whose destination differs, and creates a missing one", async () => {
+  it("leaves out a file the person has at the destination, copies the others, and goes on once both are equal", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
     t.fake(t.source).files.set("a.md", "source a"); t.fake(t.source).files.set("b.md", "source b");
     t.fake(t.destination).files.set("b.md", "the person's own b");
     const { body } = await t.create(["a.md", "b.md"]);
     await t.tick();
-    // The whole read is checked before anything of it is written.
-    expect(t.fake(t.destination).writes).toEqual([]);
-    expect(t.fake(t.destination).files.get("b.md")).toBe("the person's own b");
-    const view = (await t.call(`/${body.id}`)).body;
-    expect(view).toMatchObject({ state: "stopped", waiting: null, stop: { code: "conflict", path: "b.md" } });
-    expect((await t.paths(body.id)).every(path => !path.writing)).toBe(true);
-    // The person makes them equal and resumes: confirmed with no write, and a.md is created.
-    t.fake(t.destination).files.set("b.md", "source b");
-    expect((await t.call(`/${body.id}/resume`, "POST")).body).toMatchObject({ state: "active", stop: null });
-    await t.tick();
     expect(t.fake(t.destination).writes).toEqual([{ path: "a.md", mirrorText: "source a", expectedMissing: true }]);
-    expect((await t.call(`/${body.id}`)).body.paths.map((path: { status: string }) => path.status)).toEqual(["confirmed", "confirmed"]);
+    expect(t.fake(t.destination).files.get("b.md")).toBe("the person's own b");
+    expect(await t.status(body.id)).toMatchObject({ state: "active", waiting: null, stop: null,
+      files: [{ path: "a.md", status: "confirmed", reason: null }, { path: "b.md", status: "skipped", reason: "conflict" }] });
+    t.fake(t.destination).files.set("b.md", "source b");
+    await t.again(body.id);
+    expect(t.fake(t.destination).writes).toHaveLength(1);
+    expect((await t.status(body.id)).files[1]).toEqual({ path: "b.md", status: "confirmed", reason: null });
+    // Changed there again, then removed by the person: the link may write it once more.
+    t.fake(t.destination).files.set("b.md", "mine again"); t.fake(t.source).files.set("b.md", "source b2");
+    await t.again(body.id);
+    expect((await t.status(body.id)).files[1]).toMatchObject({ status: "skipped", reason: "conflict" });
+    t.fake(t.destination).files.delete("b.md");
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("b.md")).toBe("source b2");
+    expect((await t.status(body.id)).files[1]).toEqual({ path: "b.md", status: "confirmed", reason: null });
   });
 
-  it("stops for a missing, binary or oversized source, and never propagates a deletion", async () => {
+  it.each([
+    ["missing", (worker: FakeWorker) => { worker.files.delete("b.md"); }],
+    ["not_text", (worker: FakeWorker) => { worker.files.set("b.md", null); }],
+    ["too_large", (worker: FakeWorker) => { worker.files.set("b.md", "x".repeat(FILE_LINK_LIMITS.fileBytes + 1)); }],
+    ["unsupported_file", (worker: FakeWorker) => { worker.unsupported.add("b.md"); }],
+    ["symbolic_link", (worker: FakeWorker) => { worker.symbolic.add("b.md"); }],
+  ] as const)("leaves out a source that is %s, copies the others, and never propagates a deletion", async (reason, spoil) => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
-    t.fake(t.source).files.set("a.md", "a");
-    const { body } = await t.create(["a.md"]);
+    for (const name of ["a.md", "b.md", "c.md"]) t.fake(t.source).files.set(name, name);
+    const { body } = await t.create(["a.md", "b.md", "c.md"]);
     await t.tick();
-    t.fake(t.source).files.delete("a.md");
-    await t.due(body.id); await t.tick();
-    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "missing_file", path: "a.md" });
-    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
-    t.fake(t.source).files.set("a.md", null);
-    await t.call(`/${body.id}/resume`, "POST"); await t.tick();
-    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "not_text", path: "a.md" });
-    // Deleting the link deletes its rows, never a file.
+    for (const name of ["a.md", "c.md"]) t.fake(t.source).files.set(name, `${name} changed`);
+    spoil(t.fake(t.source));
+    await t.again(body.id);
+    expect(Object.fromEntries(t.fake(t.destination).files)).toEqual({ "a.md": "a.md changed", "b.md": "b.md", "c.md": "c.md changed" });
+    expect(await t.status(body.id)).toMatchObject({ state: "active", stop: null, files: [{ status: "confirmed" }, { path: "b.md", status: "skipped", reason }, { status: "confirmed" }] });
+    // A released reader has no word for it, and still reads the link.
+    expect((await t.call(`/${body.id}`)).body.paths[1]).toEqual({ path: "b.md", status: "pending" });
+    t.fake(t.source).unsupported.clear(); t.fake(t.source).symbolic.clear(); t.fake(t.source).files.set("b.md", "b.md back");
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("b.md")).toBe("b.md back");
+    expect((await t.status(body.id)).files[1]).toEqual({ path: "b.md", status: "confirmed", reason: null });
+  });
+
+  it("deletes the link's rows with the link, never a file", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a"); t.fake(t.source).files.set("docs/b.md", "b");
+    const { body } = await t.create(["a.md"], {}, ["docs"]);
+    await t.tick();
     expect((await t.call(`/${body.id}`, "DELETE")).status).toBe(204);
     expect((await t.call(`/${body.id}`)).status).toBe(404);
-    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
-    expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_file_link_paths")).rows[0].n).toBe(0);
+    expect([...t.fake(t.destination).files.keys()]).toEqual(["a.md", "docs/b.md"]);
+    expect((await pool.query("SELECT (SELECT count(*) FROM cloud_v2_file_link_paths)::int + (SELECT count(*) FROM cloud_v2_file_link_folders)::int AS n")).rows[0].n).toBe(0);
   });
 
   it("confirms a write whose reply was lost from its sending digest, without writing again", async () => {
@@ -257,11 +313,11 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await t.run(t.source); await t.run(t.destination);
     t.fake(t.source).files.set("a.md", "a");
     const { body } = await t.create(["a.md"]);
-    // After both reads and before the write: the source workspace is archived.
+    // After both reads and before the write: the source workspace becomes a shared one.
     t.fake(t.destination).beforeWrite = () => { throw new Error("written"); };
     const original = t.links.sending.bind(t.links);
     vi.spyOn(t.links, "sending").mockImplementationOnce(async (...args) => {
-      await pool.query("UPDATE cloud_v2_workspaces SET archived_at=now() WHERE id=$1", [t.source]);
+      await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [t.source]);
       return original(...args);
     });
     await t.tick();
@@ -278,31 +334,26 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await t.tick();
     expect(t.fake(t.destination).writes).toEqual([]);
     expect(t.fake(t.destination).files.get("a.md")).toBe("the person typed this");
-    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "conflict", path: "a.md" });
+    expect(await t.status(body.id)).toMatchObject({ state: "active", files: [{ path: "a.md", status: "skipped", reason: "conflict" }] });
   });
 
-  it("stops on a link or special file at either end, and when the destination's write finds one, writing nothing", async () => {
+  it("leaves out a link or special file at either end, also when the destination's write finds one", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
     t.fake(t.source).files.set("a.md", "a"); t.fake(t.source).files.set("b.md", "b");
-    t.fake(t.source).unsupported.add("b.md");
+    t.fake(t.destination).unsupported.add("a.md");
     const { body } = await t.create(["a.md", "b.md"]);
     await t.tick();
-    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "stopped", stop: { code: "unsupported_file", path: "b.md" } });
-    // Decided from both sides' digests before any content is read or anything written.
-    expect(t.fake(t.source).contentReads).toBe(0);
-    expect(t.fake(t.destination).writes).toEqual([]);
-    t.fake(t.source).unsupported.clear();
-    t.fake(t.destination).unsupported.add("a.md");
-    await t.call(`/${body.id}/resume`, "POST"); await t.tick();
-    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "unsupported_file", path: "a.md" });
-    expect(t.fake(t.destination).writes).toEqual([]);
+    expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["b.md"]);
+    expect((await t.status(body.id)).files[0]).toEqual({ path: "a.md", status: "skipped", reason: "unsupported_file" });
     // A folder of the target became a link between the digest read and the write: the worker refuses it.
     t.fake(t.destination).unsupported.clear();
+    t.fake(t.source).files.set("b.md", "b2");
     t.fake(t.destination).beforeWrite = params => { if (params.path === "a.md") t.fake(t.destination).unsupported.add("a.md"); };
-    await t.call(`/${body.id}/resume`, "POST"); await t.tick();
-    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "unsupported_file", path: "a.md" });
+    await t.again(body.id);
     expect(t.fake(t.destination).files.has("a.md")).toBe(false);
+    expect(t.fake(t.destination).files.get("b.md")).toBe("b2");
+    expect((await t.status(body.id)).files[0]).toEqual({ path: "a.md", status: "skipped", reason: "unsupported_file" });
   });
 
   it("skips a source that changed after its digest was read, writes the rest, and rereads it at the next pass", async () => {
@@ -332,6 +383,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await t.tick();
     expect(t.fake(t.source).opened).toEqual([]);
     expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", waiting: "worker_unsupported" });
+    expect(await t.status(body.id)).toMatchObject({ waiting: "worker_unsupported", waitingEnd: "destination" });
     const next = (await pool.query("SELECT next_pass_at - clock_timestamp() > interval '9 minutes' AS later FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0];
     expect(next.later).toBe(true);
     t.fake(t.destination).supported = true;
@@ -339,6 +391,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
       t.fake(side).gitBusy = true;
       await t.due(body.id); await t.tick();
       expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", waiting: "git_busy" });
+      expect(await t.status(body.id)).toMatchObject({ waiting: "git_busy", waitingEnd: side === t.source ? "source" : "destination" });
       expect(t.fake(t.destination).writes).toEqual([]);
       t.fake(side).gitBusy = false;
     }
@@ -352,29 +405,64 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(t.fake(t.destination).files.get("a.md")).toBe("a");
   });
 
-  it("stops after three passes in a row that the worker answered with an error", async () => {
+  it("waits for a workspace that refuses, after three times for ten minutes, and goes on by itself", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
     t.fake(t.source).files.set("a.md", "a");
     const { body } = await t.create(["a.md"]);
     t.fake(t.source).error = "FILE_LINK_REFUSED";
-    for (let pass = 0; pass < 3; pass++) { await t.due(body.id); await t.tick(); }
-    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "worker_error", path: null });
+    const wait = async () => (await pool.query("SELECT round(extract(epoch FROM next_pass_at-clock_timestamp())/60)::int AS minutes FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0].minutes;
+    for (let pass = 0; pass < 2; pass++) { await t.again(body.id); expect(await wait()).toBe(1); expect((await t.status(body.id)).waiting).toBeNull(); }
+    for (let pass = 0; pass < 2; pass++) { await t.again(body.id); expect(await wait()).toBe(10); }
+    expect(await t.status(body.id)).toMatchObject({ state: "active", stop: null, waiting: "worker_error", waitingEnd: "source" });
+    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", stop: null, waiting: null });
+    t.fake(t.source).error = undefined;
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+    expect(await t.status(body.id)).toMatchObject({ waiting: null, waitingEnd: null });
+    await t.halt(t.destination);
+    expect(await t.status(body.id)).toMatchObject({ waiting: "waiting_destination", waitingEnd: "destination" });
+    expect(await wait()).toBe(1);
   });
 
-  it("copies within the pass's byte bound and continues at the next tick", async () => {
+  it("copies all of a person's ten links after one tick, one at a time, and holds nobody else up", async () => {
+    const t = await setup(), order: string[] = [];
+    await t.run(t.source);
+    const another = async (creatorUserId: string, name: string) => {
+      const made = await t.store.createWorkspace({ id: randomUUID(), organizationId: t.organizationId, creatorUserId, name, repository: `example/${name}`, branch: "work", baseBranch: "main", computerBuildId: null });
+      await t.store.transition(made.id, ["creating"], "stopped"); await t.run(made.id);
+      t.fake(made.id).beforeWrite = () => { order.push(name); };
+      return made.id;
+    };
+    t.fake(t.source).files.set("a.md", "a");
+    for (let i = 0; i < 10; i++) {
+      const destination = await another(t.owner.id, `mine-${i}`);
+      expect((await t.create(["a.md"], { destination: { workspaceId: destination } })).status).toBe(201);
+    }
+    const [from, to] = [await another(t.other.id, "theirs-a"), await another(t.other.id, "theirs-b")];
+    t.fake(from).files.set("a.md", "a");
+    expect((await t.call("", "POST", { source: { workspaceId: from }, destination: { workspaceId: to }, paths: ["a.md"] }, { "x-test-actor": t.other.id })).status).toBe(201);
+    let open = 0, most = 0;
+    const dial: FileLinkDial = async (target, signal) => {
+      const connection = await t.dial(target, signal), mine = target.workspace.id === t.source;
+      if (mine) most = Math.max(most, ++open);
+      return { ...connection, close() { if (mine) open--; connection.close(); } };
+    };
+    expect(await t.tick(t.passes({ dial }))).toBe(2);
+    expect(order).toHaveLength(11);
+    expect(order.indexOf("theirs-b")).toBeLessThan(3);
+    expect(most).toBe(1);
+  });
+
+  it("copies within the pass's byte bound and goes on at once", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
     for (const name of ["a.md", "b.md", "c.md"]) t.fake(t.source).files.set(name, name.repeat(10));
     const { body } = await t.create(["a.md", "b.md", "c.md"]);
     // Only source content counts against the bound (40 bytes a file here); the first file of a read is never deferred.
     await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
-    expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md"]);
-    expect(t.fake(t.source).contentReads).toBe(1);
-    const soon = (await pool.query("SELECT next_pass_at <= clock_timestamp() AS due FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0];
-    expect(soon.due).toBe(true);
-    await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
-    await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
+    const opened = t.fake(t.source).opened.map(client => client.claims.linkId);
+    expect(opened).toEqual([body.id, body.id, body.id]);
     expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md", "b.md", "c.md"]);
     // The confirmed paths cost digests only: one content read per written file.
     expect(t.fake(t.source).contentReads).toBe(3);
@@ -393,8 +481,9 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const [taken] = await t.links.claim(4, 300_000);
     expect(taken?.id).toBe(body.id);
     // The crashed pass's writes are fenced by its pass id.
-    expect(await t.links.confirm(body.id, crashed.passId, "a.md", sha("a"))).toBe(false);
-    await t.links.finish(body.id, crashed.passId, { waiting: "git_busy", failures: 0, nextMs: 0, passed: true });
+    expect(await t.links.settle(body.id, crashed.passId, [{ path: "a.md", confirmed: sha("a") }])).toBe(false);
+    expect(await t.links.settleFolders(body.id, crashed.passId, [])).toBe(false);
+    await t.links.finish(body.id, crashed.passId, { waiting: "git_busy", waitingEnd: "source", failures: 0, nextMs: 0, passed: true });
     expect((await pool.query("SELECT pass_id,waiting FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0]).toEqual({ pass_id: taken!.passId, waiting: null });
     await t.passes().pass(body.id, taken!.passId);
     expect(t.fake(t.destination).files.get("a.md")).toBe("a");
@@ -448,6 +537,323 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect((await t.call("")).body.links).toHaveLength(20);
   });
 
+  it("copies a folder as it grows and shrinks, and says what of it isn't copied", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const from = t.fake(t.source), to = t.fake(t.destination);
+    for (const name of ["docs/a.md", "docs/deep/b.md", "docs/[id].tsx", "docs-other/c.md", "docs/image.png"]) from.files.set(name, name.endsWith("png") ? null : name);
+    from.refused = ["docs/end."];
+    const { body } = await t.create([], {}, ["docs"]);
+    expect(body.paths).toEqual([]);
+    await t.tick();
+    expect([...to.files.keys()].sort()).toEqual(["docs/[id].tsx", "docs/a.md", "docs/deep/b.md"]);
+    // The listing's grant names the folder; the reads' and writes' name each file.
+    expect(from.listed[0]).toMatchObject({ folders: ["docs"], claims: { role: "source", linkId: body.id, pathsSha256: sha(fileLinkFoldersDigestInput(["docs"])) } });
+    expect(from.opened[0]!.claims.pathsSha256).toBe(sha(fileLinkPathsDigestInput(["docs/a.md", "docs/deep/b.md", "docs/[id].tsx", "docs/image.png"])));
+    expect(to.listed).toEqual([]);
+    expect(await t.status(body.id)).toMatchObject({ files: [], folders: [{ path: "docs", files: 3, pending: 0, reason: null }],
+      skipped: [{ path: "docs/image.png", reason: "not_text" }, { path: "docs/end.", reason: "name" }] });
+
+    from.files.set("docs/new.md", "new"); from.files.delete("docs/a.md");
+    await t.again(body.id);
+    // Deleted in the source: it leaves the link, stays at the destination and isn't listed as missing.
+    expect(to.files.get("docs/new.md")).toBe("new");
+    expect(to.files.get("docs/a.md")).toBe("docs/a.md");
+    const after = await t.status(body.id);
+    expect(after.folders).toEqual([{ path: "docs", files: 3, pending: 0, reason: null }]);
+    expect(after.skipped.map((skip: { path: string }) => skip.path)).not.toContain("docs/a.md");
+    // Back with another text, as after a branch switched there and back: the link's own copy is still its to replace.
+    from.files.set("docs/a.md", "a, back");
+    await t.again(body.id);
+    expect(to.files.get("docs/a.md")).toBe("a, back");
+    // Edited at the destination while it was away: that text stays.
+    from.files.delete("docs/a.md"); await t.again(body.id);
+    to.files.set("docs/a.md", "the person's"); from.files.set("docs/a.md", "a, once more");
+    await t.again(body.id);
+    expect(to.files.get("docs/a.md")).toBe("the person's");
+    expect((await t.status(body.id)).skipped).toContainEqual({ path: "docs/a.md", reason: "conflict" });
+  });
+
+  it("leaves out a folder that is a link, is gone or holds too many files, copies the rest, and goes on by itself", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const from = t.fake(t.source), to = t.fake(t.destination), fill = (folder: string, files: number) => { for (let i = 0; i < files; i++) from.files.set(`${folder}/${i}.md`, "x"); };
+    from.files.set("named.md", "n"); from.files.set("linked/a.md", "a"); from.symbolic.add("linked");
+    fill("large", 499); fill("small", 2); from.refused = ["small/end."];
+    const { body } = await t.create(["named.md"], {}, ["gone", "large", "linked", "small"]);
+    await t.tick();
+    // 1 named file and 499 of the first folder are the link's 500: "small" waits, whole, for room.
+    expect(to.files.size).toBe(500);
+    expect((await t.status(body.id)).folders).toEqual([{ path: "gone", files: 0, pending: 0, reason: "missing" }, { path: "large", files: 499, pending: 0, reason: null },
+      { path: "linked", files: 0, pending: 0, reason: "symbolic_link" }, { path: "small", files: 0, pending: 0, reason: "too_many_files" }]);
+    fill("large", 501); from.files.set("large/0.md", "changed");
+    await t.again(body.id);
+    expect(to.files.get("large/0.md")).toBe("x");
+    expect((await t.status(body.id)).folders).toMatchObject([{ reason: "missing" }, { path: "large", files: 0, reason: "too_many_files" }, {}, { path: "small", files: 2, reason: null }]);
+    for (let i = 100; i < 501; i++) from.files.delete(`large/${i}.md`);
+    from.symbolic.clear(); from.files.set("gone/b.md", "b");
+    await t.again(body.id);
+    expect(to.files.get("large/0.md")).toBe("changed");
+    expect(await t.status(body.id)).toMatchObject({ folders: [{ files: 1, reason: null }, { files: 100, reason: null }, { files: 1, reason: null }, { files: 2, reason: null }],
+      skipped: [{ path: "small/end.", reason: "name" }] });
+    // Rows of files long gone don't add up.
+    expect((await t.paths(body.id)).length).toBeLessThanOrEqual(1000);
+  });
+
+  it("refuses a second link into the same place, one folder inside the other included, also for two requests at once", async () => {
+    const t = await setup(), third = await t.another("third");
+    const into = (paths: string[], folders: string[] = []) => t.create(paths, { source: { workspaceId: third } }, folders);
+    const refused = { status: 409, body: { error: { code: "file_link_destination_in_use" } } };
+    const { body } = await t.create(["readme.md"], {}, ["src/app"]);
+    for (const [paths, folders] of [[[], ["src/app"]], [[], ["src"]], [[], ["src/app/pages"]], [["src/app/a.ts"], []], [["src/app"], []], [["readme.md"], []]])
+      expect(await into(paths!, folders)).toMatchObject(refused);
+    const other = await into(["src/apps.md"], ["src/app2"]);
+    expect(other.status).toBe(201);
+    const add = (id: string, change: object) => t.call(`/${id}/paths`, "POST", change);
+    expect(await add(other.body.id, { addFolders: ["src"] })).toMatchObject(refused);
+    const raced = await Promise.all([add(body.id, { addFolders: ["lib"] }), add(other.body.id, { addFolders: ["lib/inner"] })]);
+    expect(raced.map(reply => reply.status).sort()).toEqual([200, 409]);
+    // A stopped link holds no place, and takes none back that another link writes now.
+    const claim = (await t.links.claim(4, 300_000)).length;
+    expect(claim).toBe(0);
+    await pool.query("UPDATE cloud_v2_file_links SET pass_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '1 minute' WHERE id=$1", [other.body.id]);
+    const passId = (await pool.query("SELECT pass_id FROM cloud_v2_file_links WHERE id=$1", [other.body.id])).rows[0].pass_id;
+    await t.links.stop(other.body.id, passId, "access_changed", "source");
+    expect((await t.status(other.body.id)).stop).toEqual({ code: "access_changed", path: null, end: "source" });
+    expect((await add(body.id, { addFolders: ["src/app2/deep"] })).status).toBe(200);
+    expect(await t.call(`/${other.body.id}/resume`, "POST")).toMatchObject(refused);
+  });
+
+  it("keeps each file once in a link: a folder takes over what lies in it", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("docs/a.md", "a"); t.fake(t.source).files.set("docs/deep/b.md", "b");
+    const { body } = await t.create(["docs/a.md"], {}, ["docs/deep"]);
+    await t.tick();
+    const change = (value: object) => t.call(`/${body.id}/paths`, "POST", value, { "x-zeros-client-features": "file-link-status-v1" });
+    expect((await change({ addFolders: ["docs", "docs/deep"], add: ["docs/a.md"] })).body).toMatchObject({ files: [], folders: [{ path: "docs", files: 2, pending: 0 }] });
+    expect((await change({ add: ["docs/a.md"], addFolders: ["docs/deep"] })).body).toMatchObject({ files: [], folders: [{ path: "docs" }] });
+    // The digests came along: nothing is written again, and an edit is the link's to copy.
+    t.fake(t.source).files.set("docs/a.md", "a2");
+    await t.again(body.id);
+    expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["docs/a.md", "docs/deep/b.md", "docs/a.md"]);
+    expect((await change({ remove: ["docs/a.md"] })).body.error.code).toBe("file_link_in_folder");
+    expect((await change({ removeFolders: ["docs"] })).body.error.code).toBe("file_link_paths_empty");
+    expect((await change({ removeFolders: ["docs"], add: ["docs/a.md"] })).body).toMatchObject({ folders: [], files: [{ path: "docs/a.md", status: "pending" }] });
+  });
+
+  it("keeps both texts when two folders are linked in both directions and both sides changed", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("docs/a.md", "a"); t.fake(t.source).files.set("docs/b.md", "b");
+    const there = (await t.create([], {}, ["docs"])).body.id;
+    const back = await t.call("", "POST", { source: { workspaceId: t.destination }, destination: { workspaceId: t.source }, folders: ["docs"] });
+    expect(back.status).toBe(201);
+    const both = async () => { for (const id of [there, back.body.id, there, back.body.id]) await t.again(id); };
+    await both();
+    t.fake(t.source).files.set("docs/a.md", "changed in the source");
+    t.fake(t.destination).files.set("docs/b.md", "changed at the destination");
+    await both();
+    for (const worker of [t.fake(t.source), t.fake(t.destination)]) expect(Object.fromEntries(worker.files)).toEqual({ "docs/a.md": "changed in the source", "docs/b.md": "changed at the destination" });
+    for (const id of [there, back.body.id]) expect((await t.status(id)).skipped).toEqual([]);
+    t.fake(t.source).files.set("docs/a.md", "mine"); t.fake(t.destination).files.set("docs/a.md", "yours");
+    await both();
+    expect([t.fake(t.source).files.get("docs/a.md"), t.fake(t.destination).files.get("docs/a.md")]).toEqual(["mine", "yours"]);
+    for (const id of [there, back.body.id]) expect((await t.status(id)).skipped).toEqual([{ path: "docs/a.md", reason: "conflict" }]);
+  });
+
+  it("brings a file changed before it was linked, only where the other workspace still has what the source's branch began with", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const here = t.fake(t.source), there = t.fake(t.destination);
+    for (const [name, now, began, other] of [["changed", "new", "begin", "begin"], ["both", "new", "begin", "mine"], ["newer-main", "new", "begin", "begin, then main"],
+      ["added-in-both", "new", undefined, "mine"], ["equal", "same", "begin", "same"], ["added", "new", undefined, undefined]] as const) {
+      here.files.set(`src/${name}.ts`, now);
+      if (began !== undefined) here.began.set(`src/${name}.ts`, began);
+      if (other !== undefined) there.files.set(`src/${name}.ts`, other);
+    }
+    const id = (await t.create([], {}, ["src"])).body.id;
+    await t.tick();
+    expect(there.writes).toEqual([{ path: "src/added.ts", mirrorText: "new", expectedMissing: true }, { path: "src/changed.ts", mirrorText: "new", expectedSha256: sha("begin") }]);
+    const kept = ["src/added-in-both.ts", "src/both.ts", "src/newer-main.ts"];
+    expect((await t.status(id)).skipped).toEqual(kept.map(path => ({ path, reason: "conflict" })));
+    // Asked once for each file that differs, of the source only.
+    expect(here.startReads).toEqual([["src/added-in-both.ts", "src/both.ts", "src/changed.ts", "src/newer-main.ts"]]);
+    here.files.set("src/changed.ts", "newer"); here.files.set("src/both.ts", "newer");
+    await t.again(id);
+    expect(there.files.get("src/changed.ts")).toBe("newer"); expect(there.files.get("src/both.ts")).toBe("mine");
+    // Once copied it is the link's no longer than nobody changes it there, the text it began with included.
+    there.files.set("src/changed.ts", "begin");
+    await t.again(id);
+    expect(there.files.get("src/changed.ts")).toBe("begin");
+    expect((await t.status(id)).skipped.map((file: { path: string }) => file.path)).toEqual(["src/added-in-both.ts", "src/both.ts", "src/changed.ts", "src/newer-main.ts"]);
+    expect(here.startReads).toHaveLength(1); expect(there.startReads).toEqual([]);
+  });
+
+  it("brings such a file after a first write that never arrived, and leaves it with a source that can't say what it began with", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const here = t.fake(t.source), there = t.fake(t.destination);
+    here.files.set("a.md", "new"); here.began.set("a.md", "begin"); there.files.set("a.md", "begin");
+    const id = (await t.create(["a.md"])).body.id;
+    there.beforeWrite = () => { throw new FileLinkTransient(); };
+    await t.tick();
+    expect(there.files.get("a.md")).toBe("begin");
+    there.beforeWrite = undefined;
+    await t.again(id);
+    expect(there.files.get("a.md")).toBe("new");
+    expect(await t.paths(id)).toEqual([{ path: "a.md", confirmed: sha("new"), sending: null, writing: true }]);
+
+    here.folders = false; here.files.set("b.md", "new"); here.began.set("b.md", "begin"); there.files.set("b.md", "begin");
+    await t.call(`/${id}/paths`, "POST", { add: ["b.md"] });
+    await t.again(id);
+    expect((await t.status(id)).files).toEqual([{ path: "a.md", status: "confirmed", reason: null }, { path: "b.md", status: "skipped", reason: "conflict" }]);
+  });
+
+  it("leaves a file deleted or renamed in one of two folders linked in both directions where the person put it", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const here = t.fake(t.source).files, there = t.fake(t.destination).files;
+    here.set("docs/a.md", "a"); here.set("docs/old.md", "text"); here.set("one-way.md", "o");
+    const to = (await t.create(["one-way.md"], {}, ["docs"])).body.id;
+    const back = (await t.call("", "POST", { source: { workspaceId: t.destination }, destination: { workspaceId: t.source }, folders: ["docs"] })).body.id;
+    const both = async () => { for (const id of [to, back, to, back]) await t.again(id); };
+    await both();
+    here.delete("docs/a.md"); here.delete("docs/old.md"); here.set("docs/new.md", "text");
+    await both();
+    expect([...here.keys()].sort()).toEqual(["docs/new.md", "one-way.md"]);
+    expect([...there.keys()].sort()).toEqual(["docs/a.md", "docs/new.md", "docs/old.md", "one-way.md"]);
+    for (const id of [to, back]) expect((await t.status(id)).skipped).toEqual([]);
+    // Changed there since: it comes back. And a file linked in one direction only is copied again, as before.
+    there.set("docs/a.md", "changed there"); there.delete("one-way.md");
+    await both();
+    expect(here.get("docs/a.md")).toBe("changed there");
+    expect(there.get("one-way.md")).toBe("o");
+  });
+
+  it("needs both workspaces on file-link-v2 for a folder, a new name or more than 100 files, and nothing more for the rest", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a"); t.fake(t.source).files.set("[id].tsx", "id"); t.fake(t.source).files.set("docs/b.md", "b");
+    const { body } = await t.create(["a.md"]);
+    for (const older of [t.source, t.destination]) {
+      t.fake(older).folders = false;
+      const change = (value: object) => t.call(`/${body.id}/paths`, "POST", value);
+      t.fake(t.source).files.set("a.md", `a for ${older}`);
+      await t.again(body.id);
+      expect(t.fake(t.destination).files.get("a.md")).toBe(`a for ${older}`);
+      const many = Array.from({ length: 100 }, (_, index) => `${index}.md`);
+      for (const [add, remove] of [[{ addFolders: ["docs"] }, { removeFolders: ["docs"] }], [{ add: ["[id].tsx"] }, { remove: ["[id].tsx"] }], [{ add: many }, { remove: many }]]) {
+        const writes = t.fake(t.destination).writes.length;
+        await change(add!); await t.again(body.id);
+        expect(await t.status(body.id)).toMatchObject({ waiting: "worker_unsupported", waitingEnd: older === t.source ? "source" : "destination" });
+        expect(t.fake(t.destination).writes).toHaveLength(writes);
+        await change(remove!); await t.again(body.id);
+        expect((await t.status(body.id)).waiting).toBeNull();
+      }
+      t.fake(older).folders = true;
+    }
+  });
+
+  it("leaves one changing file for the next pass and copies the others", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    for (const name of ["a.md", "b.md", "c.md"]) t.fake(t.source).files.set(name, name);
+    const { body } = await t.create(["a.md", "b.md", "c.md"]);
+    t.fake(t.source).unsettled = "a.md"; t.fake(t.destination).unsettled = "b.md";
+    await t.tick();
+    expect([...t.fake(t.destination).files.keys()]).toEqual(["c.md"]);
+    expect((await t.status(body.id)).files.map((file: { status: string }) => file.status)).toEqual(["pending", "pending", "confirmed"]);
+    t.fake(t.source).unsettled = undefined; t.fake(t.destination).unsettled = undefined;
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.size).toBe(3);
+  });
+
+  it("waits for an archived workspace and ends with a deleted one", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("a.md", "a");
+    const { body } = await t.create(["a.md"]);
+    await pool.query("UPDATE cloud_v2_workspaces SET archived_at=clock_timestamp() WHERE id=$1", [t.destination]);
+    await t.again(body.id);
+    expect(t.dials).toEqual([]);
+    expect(await t.status(body.id)).toMatchObject({ state: "active", waiting: "waiting_destination" });
+    await t.call(`/${body.id}/pause`, "POST");
+    expect((await t.call(`/${body.id}/resume`, "POST")).body).toMatchObject({ state: "active", waiting: "waiting_destination" });
+    await pool.query("UPDATE cloud_v2_workspaces SET archived_at=NULL WHERE id=$1", [t.destination]);
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+    await t.halt(t.source);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='deleting' WHERE id=$1", [t.source]);
+    await t.again(body.id);
+    expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "stopped", stop: { code: "access_changed", path: null } });
+    expect(t.fake(t.destination).files.get("a.md")).toBe("a");
+  });
+
+  it("a link never wakes a workspace, and its passes don't count as activity", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    t.fake(t.source).files.set("docs/a.md", "a");
+    const rows = async () => (await pool.query("SELECT * FROM cloud_v2_workspaces WHERE id=ANY($1::uuid[]) ORDER BY id", [[t.source, t.destination]])).rows;
+    const { body } = await t.create([], {}, ["docs"]), before = await rows();
+    await t.tick();
+    expect(t.fake(t.destination).files.get("docs/a.md")).toBe("a");
+    expect(await rows()).toEqual(before);
+    await t.halt(t.destination);
+    const stopped = await rows();
+    await t.again(body.id);
+    expect(await rows()).toEqual(stopped);
+  });
+
+  it("writes nothing of a folder taken out of the link, or after access is lost, while its files are copied", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    for (const name of ["docs/a.md", "docs/b.md", "keep/c.md"]) t.fake(t.source).files.set(name, name);
+    const { body } = await t.create([], {}, ["docs", "keep"]);
+    const original = t.links.settleFolders.bind(t.links);
+    vi.spyOn(t.links, "settleFolders").mockImplementationOnce(async (...args) => {
+      await t.links.changePaths(t.owner, body.id, { removeFolders: ["docs"] });
+      return original(...args);
+    });
+    await t.again(body.id);
+    expect([...t.fake(t.destination).files.keys()]).toEqual(["keep/c.md"]);
+    await t.links.changePaths(t.owner, body.id, { addFolders: ["docs"] });
+    t.fake(t.destination).beforeWrite = async params => {
+      if (params.path === "docs/a.md") await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [t.source]);
+    };
+    await t.again(body.id);
+    expect(t.fake(t.destination).files.has("docs/b.md")).toBe(false);
+    expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "access_changed", path: null });
+  });
+
+  it("takes a folder up again after a pass that ended halfway", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    for (const name of ["docs/a.md", "docs/b.md", "docs/c.md"]) t.fake(t.source).files.set(name, name);
+    const { body } = await t.create([], {}, ["docs"]);
+    t.fake(t.destination).beforeWrite = params => { if (params.path === "docs/b.md") throw new FileLinkTransient(); };
+    await t.tick();
+    expect((await t.status(body.id)).folders).toEqual([{ path: "docs", files: 3, pending: 2, reason: null }]);
+    t.fake(t.destination).beforeWrite = undefined;
+    await t.again(body.id);
+    expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["docs/a.md", "docs/b.md", "docs/c.md"]);
+    expect((await t.status(body.id)).folders).toEqual([{ path: "docs", files: 3, pending: 0, reason: null }]);
+  });
+
+  it("lists a link with a folder, new names and more than 100 files for a released reader", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    for (let i = 0; i < 120; i++) t.fake(t.source).files.set(`docs/${i}.md`, "x");
+    t.fake(t.source).files.set("[id].tsx", "x");
+    const { body } = await t.create(["[id].tsx"], {}, ["docs"]);
+    await t.tick();
+    const { links } = FileLinkListSchema.parse((await t.call("")).body);
+    expect(links).toMatchObject([{ id: body.id, state: "active", waiting: null, stop: null }]);
+    expect(links[0]!.paths).toHaveLength(100);
+    expect(links[0]!.paths.every(path => path.path.startsWith("docs/") && path.status === "confirmed")).toBe(true);
+    expect((await t.call("", "GET", undefined, { "x-zeros-client-features": "other, file-link-status-v1" })).body.links[0].folders).toMatchObject([{ path: "docs", files: 120 }]);
+  });
+
   it("names a repository exactly for a workspace of several, and stops when it leaves that folder or the workspace is shared", async () => {
     const t = await setup();
     await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/project', folder='zeros-app' WHERE id=$1", [t.source]);
@@ -469,12 +875,14 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await pool.query("UPDATE cloud_v2_workspace_repositories SET folder='api-renamed' WHERE workspace_id=$1 AND position=1", [t.source]);
     await t.tick();
     expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "repository_changed", path: null });
+    expect((await t.status(body.id)).stop.end).toBe("source");
     await pool.query("UPDATE cloud_v2_workspace_repositories SET folder='api' WHERE workspace_id=$1 AND position=1", [t.source]);
     expect((await t.call(`/${body.id}/resume`, "POST")).status).toBe(200);
     await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [t.destination]);
     // One pass per person per tick: the link between the source's own repositories goes first.
     await t.tick(); await t.tick();
     expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "access_changed", path: null });
+    expect((await t.status(body.id)).stop.end).toBe("destination");
   });
 
   it("leaves no rows behind when a workspace, the person or the organization is deleted", async () => {

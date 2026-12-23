@@ -4,14 +4,17 @@ import { access, link, lstat, mkdir, open, rename, unlink, type FileHandle } fro
 import { join } from "node:path";
 import { CLOUD_V2_MAX_FRAME_BYTES } from "@zeros/protocol/cloud-v2-relay";
 import type { z } from "zod";
-import { FILE_LINK_LIMITS, type FileLinkReadEntry, type FileLinkReadParamsSchema, type FileLinkReadResult, type FileLinkWriteParams,
+import { FILE_LINK_LIMITS, fileLinkLeftOut, FileLinkNameSchema, type FileLinkListResult, type FileLinkReadEntry, type FileLinkReadParamsSchema, type FileLinkReadResult, type FileLinkWriteParams,
   type FileLinkWriteResult } from "@zeros/protocol/cloud-v2-file-links";
-import type { CommandRunner } from "./commands";
+import { gitRecords, type CommandRunner } from "./commands";
 
-type FileLinkReadParams = z.infer<typeof FileLinkReadParamsSchema>;
+type FileLinkReadParams = Exclude<z.infer<typeof FileLinkReadParamsSchema>, { start: true }>;
+/** Text of the branch's start read in one Git command. */
+const START_BATCH_BYTES = 8_000_000;
 
-/** Room a read reply leaves for its envelope and its entries besides content (100 paths of up to 512 characters). */
+/** Room a read reply leaves for its envelope and its entries besides content. */
 const FRAME_RESERVE = 256 * 1024;
+const frameReserve = (paths: readonly string[]) => Math.max(FRAME_RESERVE, paths.reduce((bytes, path) => bytes + Buffer.byteLength(JSON.stringify(path)) + 200, 4096));
 const GIT_IN_PROGRESS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
 const at = (dir: FileHandle, name: string) => `/proc/self/fd/${dir.fd}/${name}`;
 const code = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
@@ -29,27 +32,57 @@ function text(data: Buffer): string | null {
 
 class Changing extends Error {}
 
+/** A name a link can't carry, with what can't be shown escaped. */
+const shown = (name: string) => name.replace(/[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, char => `\\u{${char.charCodeAt(0).toString(16)}}`).slice(0, 512);
+
 /**
- * file-link-v1's worker half for one checkout (the workspace's, or one repository of several). Every path is resolved
+ * The file links' worker half for one checkout (the workspace's, or one repository of several). Every path is resolved
  * one component at a time from the checkout's own descriptor with O_NOFOLLOW: a symbolic link anywhere, a folder,
  * socket, FIFO or device, or a file with more than one hard link is `unsupported`, found by lstat and never opened.
- * Paths are the contract's (FileLinkPathSchema: relative, never hidden, never `.git`); the caller checks they are the
+ * Paths are the contract's (FileLinkNameSchema: relative, never hidden, never `.git`); the caller checks they are the
  * link's own. Nothing here logs, and no error carries a path or content.
  */
 export class FileLinkFiles {
-  constructor(private readonly root: string, private readonly run: CommandRunner,
+  /** `began`: the commit the checkout's branch began at. */
+  constructor(private readonly root: string, private readonly run: CommandRunner, private readonly began: () => Promise<string>,
     private readonly limits: { fileBytes: number; frameBytes: number } = { fileBytes: FILE_LINK_LIMITS.fileBytes, frameBytes: CLOUD_V2_MAX_FRAME_BYTES }) {}
 
-  /** One consistent read: digests only, or content within maxBytes and the frame limit (the first file never deferred). */
-  async read(params: FileLinkReadParams): Promise<FileLinkReadResult> {
+  /** The files of one folder, by Git: tracked ones that still exist, and new ones it doesn't ignore. */
+  async list(folder: string): Promise<FileLinkListResult> {
+    if (await this.gitBusy([folder])) return { state: "git-busy" };
+    const held = await this.parent(`${folder}/-`, false);
+    if (typeof held === "string") return held === "link" ? { state: "unsupported", link: true } : { state: held };
+    await held.dir.close();
+    const records = await gitRecords(this.root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", `${folder}/`],
+      FILE_LINK_LIMITS.files, record => !fileLinkLeftOut(record.toString("utf8")));
+    if (!records) return { state: "too-many" };
+    // The folder is a repository of its own.
+    if (records.some(record => record.toString("latin1").replace(/\/$/, "") === Buffer.from(folder).toString("latin1"))) return { state: "unsupported" };
+    const files = new Set<string>(), refused = new Set<string>();
+    for (const record of records) {
+      // A repository in here is listed as `name/`. It stays one entry: a folder, which no link copies.
+      const bytes = record.at(-1) === 47 ? record.subarray(0, -1) : record;
+      let name: string | undefined;
+      try { name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { /* No name a link can carry. */ }
+      if (name === undefined || !FileLinkNameSchema.safeParse(name).success) refused.add(shown(name ?? bytes.toString("utf8")));
+      else if (await lstat(join(this.root, name)).then(() => true, () => false)) files.add(name);
+    }
+    return { state: "ready", files: [...files], refused: [...refused] };
+  }
+
+  /** One consistent read: digests only, or content within maxBytes and the frame limit (the first file never deferred).
+   * `each` (file-link-v2): a file that changes meanwhile is only that file's answer, and a symbolic link is named one. */
+  async read(params: FileLinkReadParams, each = false): Promise<FileLinkReadResult> {
     if (await this.gitBusy(params.paths)) return { state: "git-busy" };
     const contents = "maxBytes" in params, maxBytes = contents ? params.maxBytes : Infinity;
-    const frameBudget = this.limits.frameBytes - FRAME_RESERVE;
+    const frameBudget = this.limits.frameBytes - frameReserve(params.paths);
     const files: FileLinkReadEntry[] = [];
     let used = 0, framed = 0;
     try {
       for (const [index, path] of params.paths.entries()) {
-        const entry = await this.readOne(path, contents, size => index > 0 && used + size > maxBytes);
+        const entry = await this.readOne(path, contents, size => index > 0 && used + size > maxBytes)
+          .then((entry): FileLinkReadEntry => !each && entry.kind === "unsupported" ? { path, kind: "unsupported" } : entry)
+          .catch((error): FileLinkReadEntry => { if (each && error instanceof Changing) return { path, kind: "changing" }; throw error; });
         if (entry.kind === "text" && entry.content !== undefined) {
           const escaped = Buffer.byteLength(JSON.stringify(entry.content));
           if (index > 0 && framed + escaped > frameBudget) { files.push({ path, kind: "deferred" }); continue; }
@@ -64,6 +97,36 @@ export class FileLinkFiles {
     return { state: "ready", files };
   }
 
+  /** Digests of what these files held where the checkout's branch began, whatever they hold now. */
+  async started(paths: readonly string[]): Promise<FileLinkReadResult> {
+    if (await this.gitBusy(paths)) return { state: "git-busy" };
+    const { stdout } = await this.run("git", ["--literal-pathspecs", "ls-tree", "-z", "-l", "--full-tree", await this.began(), "--", ...paths], { readOnly: true });
+    const files = new Map<string, FileLinkReadEntry>(), texts: Array<{ path: string; oid: string; bytes: number }> = [];
+    for (const record of stdout.split("\0")) {
+      const [, mode, oid, size, path] = /^(\d+) \w+ ([a-f0-9]+) +(\d+|-)\t([^]*)$/.exec(record) ?? [];
+      if (!path) continue;
+      if (!mode!.startsWith("100")) files.set(path, { path, kind: "unsupported" });
+      else if (Number(size) > this.limits.fileBytes) files.set(path, { path, kind: "too-large", bytes: Number(size) });
+      else texts.push({ path, oid: oid!, bytes: Number(size) });
+    }
+    while (texts.length) {
+      const batch = [texts.shift()!];
+      for (let bytes = batch[0]!.bytes; texts.length && bytes + texts[0]!.bytes <= START_BATCH_BYTES; bytes += batch.at(-1)!.bytes) batch.push(texts.shift()!);
+      const output = (await this.run("git", ["cat-file", "--batch=%(objectsize)"], { readOnly: true, binary: true, maxBuffer: 2 * START_BATCH_BYTES,
+        input: batch.map(({ oid }) => `${oid}\n`).join("") })).bytes!;
+      let at = 0;
+      for (const { path, bytes } of batch) {
+        const from = output.indexOf(10, at) + 1;
+        // Git doesn't have this object here.
+        if (output.toString("latin1", at, from - 1) !== String(bytes)) { files.set(path, { path, kind: "unsupported" }); at = from; continue; }
+        const data = output.subarray(from, from + bytes);
+        files.set(path, text(data) === null ? { path, kind: "binary", bytes } : { path, kind: "text", bytes, sha256: sha256(data) });
+        at = from + bytes + 1;
+      }
+    }
+    return { state: "ready", files: paths.map(path => files.get(path) ?? { path, kind: "missing" }) };
+  }
+
   /** The destination's guarded write: replaces the file whose SHA-256 the pass read, or creates a missing one (and its
    * missing folders) without replacing anything that appeared meanwhile. Atomic: a temporary file in the same folder,
    * then a rename over the read file, or a hard link that fails if the name exists. */
@@ -74,7 +137,7 @@ export class FileLinkFiles {
     const creating = "expectedMissing" in params;
     const parent = await this.parent(path, creating);
     if (parent === "missing") return { kind: "changed", path };
-    if (parent === "unsupported") return { kind: "unsupported", path };
+    if (typeof parent === "string") return { kind: "unsupported", path };
     const { dir, name } = parent;
     try {
       const target = at(dir, name);
@@ -109,12 +172,12 @@ export class FileLinkFiles {
   private async readOne(path: string, contents: boolean, defer: (size: number) => boolean): Promise<FileLinkReadEntry> {
     const parent = await this.parent(path, false);
     if (parent === "missing") return { path, kind: "missing" };
-    if (parent === "unsupported") return { path, kind: "unsupported" };
+    if (typeof parent === "string") return { path, kind: "unsupported", ...(parent === "link" ? { link: true } : {}) };
     const { dir, name } = parent;
     try {
       const info = await stat(at(dir, name));
       if (!info) return { path, kind: "missing" };
-      if (!plain(info)) return { path, kind: "unsupported" };
+      if (!plain(info)) return { path, kind: "unsupported", ...(info.isSymbolicLink() ? { link: true } : {}) };
       if (info.size > BigInt(this.limits.fileBytes)) return { path, kind: "too-large", bytes: Number(info.size) };
       if (contents && defer(Number(info.size))) return { path, kind: "deferred" };
       const data = await this.content(dir, name, info);
@@ -146,8 +209,8 @@ export class FileLinkFiles {
   }
 
   /** The open folder holding `path`'s last component. Every folder is opened with O_DIRECTORY | O_NOFOLLOW from the one
-   * before it, so a link or a non-folder anywhere is `unsupported`; `create` makes missing folders, else `missing`. */
-  private async parent(path: string, create: boolean): Promise<{ dir: FileHandle; name: string } | "missing" | "unsupported"> {
+   * before it, so a link (`link`) or a non-folder (`unsupported`) anywhere ends it; `create` makes missing folders, else `missing`. */
+  private async parent(path: string, create: boolean): Promise<{ dir: FileHandle; name: string } | "missing" | "unsupported" | "link"> {
     const parts = path.split("/"), name = parts.pop()!;
     let dir = await open(this.root, constants.O_RDONLY | constants.O_DIRECTORY);
     try {
@@ -160,12 +223,12 @@ export class FileLinkFiles {
     } catch (error) { await dir.close(); throw error; }
   }
 
-  private async folder(dir: FileHandle, part: string, create: boolean): Promise<FileHandle | "missing" | "unsupported"> {
+  private async folder(dir: FileHandle, part: string, create: boolean): Promise<FileHandle | "missing" | "unsupported" | "link"> {
     const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
     for (let attempt = 0; ; attempt++) {
       try { return await open(at(dir, part), flags); }
       catch (error) {
-        if (code(error) === "ELOOP" || code(error) === "ENOTDIR") return "unsupported";
+        if (code(error) === "ELOOP" || code(error) === "ENOTDIR") return (await stat(at(dir, part)))?.isSymbolicLink() ? "link" : "unsupported";
         if (code(error) !== "ENOENT") throw error;
         if (!create || attempt > 0) return "missing";
         await mkdir(at(dir, part)).catch(error => { if (code(error) !== "EEXIST") throw error; });

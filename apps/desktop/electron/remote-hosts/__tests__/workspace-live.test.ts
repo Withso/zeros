@@ -40,7 +40,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_WORKSPACE_LIVE =
   const { runCommand } = await from<{ runCommand(command: object, options: object): Promise<unknown> }>("cloud-worker/src/local-commands/runner.ts");
   const pool = new Pool({ connectionString: DATABASE, max: 8 });
   onTestFinished(() => pool.end());
-  const f = await localCommandsFixture(pool, { deviceCommands: true, workspaceCommands: true });
+  const f = await localCommandsFixture(pool, { deviceCommands: true, workspaceCommands: true, teamSharing: true });
   onTestFinished(() => f.signals.close());
   const unused = async () => { throw new Error("unused"); };
   f.app.route("/", createCloudV2WorkerRoutes({ store: f.store, runtimeSha256: "a".repeat(64), promptOutbox: true, localCommands: { requests: f.requests, signals: f.signals, workspaces: f.workspaces }, config: unused, githubToken: unused }));
@@ -64,7 +64,7 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_WORKSPACE_LIVE =
   const mac = await f.register(randomUUID(), f.owner, randomUUID(), "Fixture Mac", WORKSPACE_COMMAND_APPROVALS_FEATURE);
   await f.submit(f.prompt(), { ...mac.headers, ...as });
   const asker = await boot(f.workspaceId);
-  const { id: other } = await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.owner.id, name: "Other", repository: "example/other", branch: "work", baseBranch: "main", computerBuildId: null });
+  const { id: other } = await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.owner.id, name: "Other", repository: "example/other", sourceRepositoryId: "43", branch: "work", baseBranch: "main", computerBuildId: null });
   await pool.query("UPDATE cloud_v2_workspaces SET title=CASE WHEN id=$1 THEN 'Fix export' ELSE 'Fix login' END WHERE org_id=$2", [other, f.organizationId]);
   await f.store.transition(other, ["creating"], "running");
 
