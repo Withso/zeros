@@ -5,6 +5,7 @@ import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
 import type { HostGithubAccess } from "./github-access";
 import type { PublishBinding } from "./publish-branch";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
+import { writesCommit } from "./git-author";
 import { hostGitActor, sameGitActor, type HostGitActor } from "./git-actor";
 import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal, type RemoteQueueEventSchema, type RemoteMessageEventSchema, type RemoteWorkspaceAccessSummarySchema } from "@zeros/protocol/remote-authority";
 import { HostPromptQueue, sameSender, type HostPrompt, type HostPromptStore, type HostSender, type RunningPrompt } from "./prompt-queue";
@@ -2309,9 +2310,7 @@ export class HostAdapter {
       const switching = checkoutSwitches.has(operation);
       if (switching) this.assertAccess(session, "edit", target, workspaceId);
       const sender = this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId;
-      const writesCommit = operation === "git.commit" || operation === "git.merge" || operation === "git.continue" ||
-        operation === "git.cherryPick" || operation === "git.revert" || operation === "git.rebase";
-      const actor = writesCommit ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
+      const actor = writesCommit(operation) ? hostGitActor(this.deps.access, session.controllerId, target.repositoryId) : undefined;
       if (actor === null) throw new HostFailure("git-actor-missing");
       const authorize = () => this.finalCheck(session, capability, target, workspaceId).ok &&
         (!this.deps.access || (!!sender && sender === this.deps.access.member(session.controllerId, target.repositoryId)?.accountId)) &&

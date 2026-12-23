@@ -4,7 +4,8 @@ import { CheckoutRefused, CheckoutUncertain, type CheckoutWrite } from "../../..
 import { runGitRead } from "../git/git-exec";
 import { gitIndexFingerprint } from "../git/index-fingerprint";
 import { abortOperation, cherryPick, continueOperation, rebase, revert } from "../git/ops";
-import { ancestor, hasConflictMarkers, identity, operationInProgress, resolve, unmergedPaths, untrackedInTheWay } from "./checkout-merge";
+import { hasGitAuthor } from "./git-author";
+import { ancestor, hasConflictMarkers, operationInProgress, resolve, unmergedPaths, untrackedInTheWay } from "./checkout-merge";
 
 type Finish = Extract<CheckoutWrite, { operation: "git.abort" | "git.continue" }>;
 type Checkout = { nativeWorkspaceId: string; path: string; admin: string; rebasingFrom?: string };
@@ -67,7 +68,7 @@ export async function finishSequence(checkout: Checkout, request: Finish, before
     if (!await unpublished(root, head + ".." + rebasingFrom, publisher)) return null;
     if ((await untrackedInTheWay(root, head, { replayRange: expectedTarget + ".." + rebasingFrom })).total) return null;
   }
-  if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
+  if (!await hasGitAuthor(root)) throw new CheckoutRefused("git-identity-missing");
   await continueOperation(nativeWorkspaceId, checked);
   const sha = await resolve(root, "HEAD");
   if (!sha) throw new CheckoutUncertain();
@@ -98,7 +99,7 @@ export async function startSequence(checkout: Checkout, request: SequenceStart, 
   if (replayRange ? !await unpublished(root, replayRange, publisher) : await resolve(root, target + "^2")) return null;
   const incoming = kind === "revert" ? await resolve(root, target + "^") : target;
   if (incoming && (await untrackedInTheWay(root, incoming, { replayRange })).total) return dirty;
-  if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
+  if (!await hasGitAuthor(root)) throw new CheckoutRefused("git-identity-missing");
   if (kind === "rebase") await rebase({ workspaceId, ontoBranch: target }, beforeSpawn);
   else if (kind === "revert") await revert({ workspaceId, sha: target }, beforeSpawn);
   else await cherryPick({ workspaceId, sha: target }, beforeSpawn);

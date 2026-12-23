@@ -295,8 +295,9 @@ it("lists at most a page of colliding paths, found over several Git calls, and c
 
 it("refuses a merge commit without a Git identity on the host, and still fast-forwards", async () => {
   const c = await checkout();
-  // Without an identity in the repository's config, Git must not invent one from the machine.
-  c.git(c.repo, "config", "user.useConfigOnly", "true");
+  vi.stubEnv("HOME", c.folder);
+  vi.stubEnv("XDG_CONFIG_HOME", c.folder);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
   c.git(c.repo, "config", "--unset", "user.name");
   c.git(c.repo, "config", "--unset", "user.email");
   const ahead = c.publish({ "added.txt": "added\n" });
@@ -308,7 +309,7 @@ it("refuses a merge commit without a Git identity on the host, and still fast-fo
   const clean = c.publish({ "README.md": "theirs\n" }, ahead);
   const refused = c.change("git.merge", { mode: "merge", expectedHead: ours, expectedTarget: clean });
   await expect(refused).rejects.toMatchObject({ code: "git-identity-missing" });
-  await expect(refused).rejects.toThrow(/user\.name and user\.email/);
+  await expect(refused).rejects.toThrow("Git has no name and email on that computer.");
   expect(c.head()).toBe(ours);
   expect((await c.status()).operation).toBeNull();
 

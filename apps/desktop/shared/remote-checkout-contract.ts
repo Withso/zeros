@@ -284,7 +284,7 @@ export class CheckoutUncertain extends Error {}
 export const CHECKOUT_REFUSALS = {
   "private-files-staged": "Unstage private files on the host before saving a stash.",
   "untracked-files-not-granted": "This device doesn't have access to new files on the host.",
-  "git-identity-missing": "This repository has no Git author on the host. Set user.name and user.email in its Git config there, then try again.",
+  "git-identity-missing": "Git has no name and email on that computer. Set them there, then try again.",
 } as const;
 
 export class CheckoutRefused extends Error {

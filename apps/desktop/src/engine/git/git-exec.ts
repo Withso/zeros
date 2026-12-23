@@ -120,6 +120,8 @@ export interface RunFileOptions {
   gitIndexFile?: string;
   /** Keep stdout as bytes (`bytes`, with an empty `stdout`), for a blob that is not text. */
   binary?: boolean;
+  /** Let Git read this account's own configuration inside a host profile too. Only for reading a setting. */
+  accountGitConfig?: true;
 }
 
 export interface RunFileResult {
@@ -222,7 +224,7 @@ export async function runFile(
   }
   if (path.basename(command) === "git") {
     const env = withWorkspaceCeiling(
-      gitProcessOptions(opts.env, opts.gitIndexFile ? { indexFile: opts.gitIndexFile } : {}).env,
+      opts.accountGitConfig ? childEnv : gitProcessOptions(opts.env, opts.gitIndexFile ? { indexFile: opts.gitIndexFile } : {}).env,
       opts.cwd,
       args,
     );
@@ -783,6 +785,7 @@ const SAFE_CALLER_CONFIG_KEYS = new Set([
   "core.quotepath",
   "user.email",
   "user.name",
+  "user.useconfigonly",
 ]);
 
 export interface ParsedEngineGitCommand {
@@ -1963,6 +1966,14 @@ export async function userGitIdentityConfigured(cwd: string): Promise<boolean> {
   }).then(result => result.stdout.trim() !== "", () => false);
   const [name, email] = await Promise.all([read("user.name"), read("user.email")]);
   return name && email;
+}
+
+/** One setting as this account's own Git reads it, also inside a host profile, which leaves ~/.gitconfig
+ * out because it can name programs to run. Reading runs none. */
+export function accountGitSetting(cwd: string, key: "user.name" | "user.email"): Promise<string> {
+  return runFile("git", ["config", "--includes", "--get", key], {
+    cwd, env: gitChildEnv(), accountGitConfig: true, timeoutMs: 5_000, maxBufferBytes: 64 * 1024,
+  }).then(result => result.stdout.trim(), () => "");
 }
 
 /** Run `git <args>` in `cwd`. Throws GitError on unexpected failures;

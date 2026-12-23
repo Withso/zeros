@@ -1,6 +1,7 @@
 import { lstatSync, type Stats } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { hasGitAuthor } from "./git-author";
 import { checkoutPath, CheckoutRefused, CheckoutUncertain, MAX_ENTRIES, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { assertDesignCommitMetadata } from "../git/design-checkpoint";
 import { GitError } from "../git/errors";
@@ -99,14 +100,6 @@ export async function untrackedInTheWay(root: string, target: string, options: {
   return { total: all.length, paths, truncated: paths.length < all.length };
 }
 
-export async function identity(root: string): Promise<boolean> {
-  try {
-    await runGit(root, ["var", "GIT_AUTHOR_IDENT"], { timeoutMs: 5_000 });
-    await runGit(root, ["var", "GIT_COMMITTER_IDENT"], { timeoutMs: 5_000 });
-    return true;
-  } catch { return false; }
-}
-
 /**
  * Merges the fetched published branch into HEAD. Null when an expectation no
  * longer holds or nothing changed. Untracked files block it only where it
@@ -128,7 +121,7 @@ export async function mergeIncoming(root: string, incoming: string, params: Para
   if (untracked.total) return params.includeUntracked
     ? { state: "untracked" as const, sha: expectedHead, paths: untracked.paths, truncated: untracked.truncated }
     : { state: "dirty" as const, sha: expectedHead };
-  if (!fastForward && !await identity(root)) throw new CheckoutRefused("git-identity-missing");
+  if (!fastForward && !await hasGitAuthor(root)) throw new CheckoutRefused("git-identity-missing");
   const before = await gitIndexFingerprint(root);
   const worktree = await read(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
   const args = fastForward ? ["merge", "--ff-only", "--no-edit", "--no-autostash", "--no-overwrite-ignore", expectedTarget]
@@ -207,7 +200,7 @@ export async function concludeMerge(root: string, params: Params<"git.continue">
       .split("\0").filter(Boolean);
     if (await hasConflictMarkers(root, snapshot.env)) return null;
     await assertDesignCommitMetadata(root, snapshot.env, staged);
-    if (!await identity(root)) throw new CheckoutRefused("git-identity-missing");
+    if (!await hasGitAuthor(root)) throw new CheckoutRefused("git-identity-missing");
     const tree = (await runGit(root, ["write-tree"], { env: snapshot.env, timeoutMs: 30_000 })).stdout.trim();
     const message = await mergeMessage(root, params.expectedTarget);
     const commit = (await runGit(root, ["commit-tree", tree, "-p", head, "-p", params.expectedTarget, "-m", message],

@@ -246,7 +246,7 @@ With publishing enabled, `git.merge` brings in the branch `git.fetch` last fetch
 - `git.continue` commits the merge from exactly the reviewed index. It takes the target and `indexFingerprint` from the latest status, and replies `conflicted` while any path is still unmerged.
 - `git.abort` takes the same values and returns to the state before the merge. It also ends a cherry-pick or revert an agent left stopped.
 
-A commit cannot conclude a merge and unstaging cannot drop a conflict. A fast-forward needs no Git author. A merge commit, from `git.merge` or `git.continue`, needs `user.name` and `user.email` in the host repository's Git config: without them the host changes nothing and fails with `git-identity-missing`.
+A commit cannot conclude a merge and unstaging cannot drop a conflict. A fast-forward needs no Git author. A merge commit, from `git.merge` or `git.continue`, needs a name and email, from the repository's Git config or, on one's own computer, the account's: without them the host changes nothing and fails with `git-identity-missing`.
 
 ```jsonl
 {"op":"operate","operation":"git.merge","destination":{"workspace":"<workspaceId>"},"params":{"mode":"merge","expectedHead":"<sha>","expectedTarget":"<sha from git.fetch>","includeUntracked":true}}
