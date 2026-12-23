@@ -130,7 +130,8 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
         await app!.evaluate(({ app }, url) => { app.emit("open-url", { preventDefault() {} }, url); }, link);
       } finally { await proxy.close(); }
       // A new account has no workspaces yet, so there is no Home to open.
-      const home = win!.getByText("My workspaces").first();
+      // Signed in again, the app is where it was left, which can be Settings.
+      const home = win!.getByText("My workspaces").or(win!.locator('nav[aria-label="Settings sections"]')).first();
       // A busy server ends the attempt with a message and the button back. A person presses it again.
       const failed = win!.getByRole("button", { name: "Sign in", exact: true }).first();
       await home.or(failed.and(win!.locator(":enabled"))).first().waitFor({ timeout: 90_000 });
