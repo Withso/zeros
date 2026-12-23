@@ -33,7 +33,7 @@ import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-t
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
-import { nativeFailure, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
+import { nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
 import type { WorkspaceApiEnvironment } from "./credentials/workspace-api";
@@ -1564,8 +1564,8 @@ export class Agents {
           await this.turnState(route, entry, "running");
         }
         let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined, failedUsage: PromptResponse["usage"];
-        let failedAt: TurnFailureDiagnostics | undefined, failedClass: ClosedFailure | undefined, native: NativeFailure | undefined;
-        // Activated: the step a failed turn stopped at, for one journal line (closed classes only).
+        let failedAt: TurnFailureDiagnostics | undefined, failedClass: ClosedFailure | undefined, native: NativeFailure | undefined, reason = "provider_error";
+        // The step a failed turn stopped at, for one journal line (closed classes only).
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
         let begun: string | undefined;
@@ -1616,10 +1616,10 @@ export class Agents {
             }
           }
           if (!response) {
-            if (acting) stage = "driver_failed";
+            stage = "driver_failed";
             if (!reusedContext) await this.ensureDriver(route);
             route.turnTiming.mark("driver_ready");
-            if (acting) stage = "prompt_failed";
+            stage = "prompt_failed";
           }
           if (response) { /* settled before any driver */ }
           else if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
@@ -1740,6 +1740,8 @@ export class Agents {
           failedAt = turnFailureOf(error);
           failedClass = classOf(error) ?? new ClosedFailure(stage ?? "prompt_failed", errorCode(error));
           native = nativeFailure(route.agentId, error);
+          // A fault of ours says so, with its kind: nobody should look for it at the provider.
+          if (programError(error)) reason = `own_${/^[A-Za-z]{1,40}$/.test(error.name) ? error.name.toLowerCase() : "error"}`;
         }
         finally {
           route.nativeRunning = false;
@@ -1760,11 +1762,11 @@ export class Agents {
             // One line for each failed turn, of closed words only: the agent's own text never enters this machine's log.
             const code = failedAt?.code ?? native?.code ?? failure.providerCode, status = failedAt?.status ?? native?.status;
             const step = failedClass ?? new ClosedFailure("reported_by_agent"), cloud = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
-            const at = { ...(failedAt ?? { reason: "provider_error" }), ...(code ? { code } : {}), ...(status !== undefined ? { status } : {}) };
+            const at = { ...(failedAt ?? { reason: route.turnFailureNotice ? "provider_error" : reason }), ...(code ? { code } : {}), ...(status !== undefined ? { status } : {}) };
             this.log?.([failureLine("turn", step), `agent=${route.agentId}`, `kind=${failure.kind}`, cloud && `cloud=${cloud}`, turnFailureFields(at),
               `answer=${route.answered ? "after" : "before"}`].filter(Boolean).join(" "));
             this.onTurnFailure?.({ agent: route.agentId, kind: failure.kind, step: step.failure, reason: at.reason, ...(cloud ? { cloud } : {}),
-              ...(code ? { code } : {}), ...(status !== undefined ? { status } : {}), answered: !!route.answered });
+              ...(code ?? step.code ? { code: code ?? step.code } : {}), ...(status !== undefined ? { status } : {}), answered: !!route.answered });
           }
           const error = failure ? sanitizeProviderDisplayText(failure.message) || "The turn failed." : undefined;
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"

@@ -707,7 +707,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   });
   app.post(`${CLOUD_V2_WORKER_API}/turn-failed`, async c => {
     const auth = await session(c, deps), failure = await body(c, CloudV2TurnFailureSchema);
-    deps.logger?.warn("[cloud-v2] turn failed", { workspaceId: auth.workspace.id.slice(0, 8), ...failure });
+    // One line: the console prints an object of this size over ten, and the host stores each as an entry of its own.
+    deps.logger?.warn(`[cloud-v2] turn failed ${JSON.stringify({ workspaceId: auth.workspace.id.slice(0, 8), ...failure })}`);
     return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/environment`, async c => {

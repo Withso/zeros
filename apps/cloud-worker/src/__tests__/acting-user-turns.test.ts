@@ -844,8 +844,17 @@ it("names the refusing step of an activated client operation and turn: a closed 
   // A turn whose lease is refused.
   f.relay.leaseReply = () => { throw Object.assign(new Error("refused"), { status: 409, contextCode: "actor_changed" }); };
   f.relay.deliver(delivery(ALEX));
-  await until(() => lines.find(line => line.startsWith("turn failed"))).toMatch(/^turn failed class=lease_refused code=actor_changed agent=\w+ kind=protocol-error reason=provider_error( native_code=actor_changed)?( status=409)? answer=before$/);
+  await until(() => lines.find(line => line.startsWith("turn failed"))).toMatch(/^turn failed class=lease_refused code=actor_changed agent=\w+ kind=protocol-error reason=own_error( native_code=actor_changed)?( status=409)? answer=before$/);
   expect(lines.join("\n")).not.toMatch(/secret|\/tmp|[0-9a-f]{8}-[0-9a-f]{4}/);
+});
+
+it("names our own fault as ours when an agent can't even be started: the step, its kind and the system's code, never the path", async () => {
+  const lines: string[] = [];
+  const f = await setup({ log: line => lines.push(line) });
+  vi.spyOn(FakeDriver.prototype, "open").mockRejectedValueOnce(Object.assign(new TypeError("spawn /private/fixture/claude ENOENT"), { code: "ENOENT" }));
+  f.relay.deliver(delivery(ALEX));
+  await until(() => lines.find(line => line.startsWith("turn failed"))).toBe("turn failed class=driver_failed code=ENOENT agent=claude kind=protocol-error reason=own_typeerror native_code=ENOENT answer=before");
+  expect(lines.join("\n")).not.toContain("/private/fixture");
 });
 
 it("records where a native turn failed: closed classes on its failure notice and its journal line, never provider text", async () => {

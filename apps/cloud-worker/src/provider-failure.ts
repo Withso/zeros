@@ -34,10 +34,13 @@ export function nativeFailure(provider: CloudV2Agent, error: unknown): NativeFai
     ...(status !== undefined ? { status } : {}) };
 }
 
+/** An error of this program: neither one that a driver cleaned nor a notice from the agent's own stream. */
+export const programError = (error: unknown): error is Error => error instanceof Error && !(NATIVE in error);
+
 /** What the agent itself said, for the person who started the turn. Only an error its driver cleaned, or a notice from its own
- * stream: the driver took its credentials out, this takes out every other known kind. Any other error is this program's. */
+ * stream: the driver took its credentials out, this takes out every other known kind. */
 function ownWords(error: unknown): string | undefined {
-  if (error instanceof Error && !(NATIVE in error)) return;
+  if (programError(error)) return;
   const said = object(error)?.message;
   return typeof said === "string" ? sanitizeProviderDisplayText(said).slice(0, OWN_WORDS_MAX).trim() || undefined : undefined;
 }

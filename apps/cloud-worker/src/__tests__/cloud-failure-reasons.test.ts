@@ -208,7 +208,7 @@ it("keeps the neutral sentence for a fault of this program, and says when the ag
   };
   const reply = await f.request("AGENT_PROMPT", { agentId: "cursor", sessionId: opened.session.sessionId, userMessageId: "own-fault", prompt: [{ type: "text", text: "A synthetic prompt" }] });
   expect(reply).toMatchObject({ type: "AGENT_PROMPT_FAILED", failure: { kind: "protocol-error", message: "The agent could not complete this request." } });
-  expect(failures).toEqual([{ agent: "cursor", kind: "protocol-error", step: "prompt_failed", reason: "provider_error", answered: true }]);
+  expect(failures).toEqual([{ agent: "cursor", kind: "protocol-error", step: "prompt_failed", reason: "own_error", answered: true }]);
 });
 
 it.each(["claude", "codex"] as const)("persists cancelled %s questions and MCP input as nonblocking transcript notices", async agentId => {
