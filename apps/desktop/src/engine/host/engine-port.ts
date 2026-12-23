@@ -955,7 +955,7 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   /** A read never mixes two states of the index. When someone else stages or commits meanwhile, it starts again, a few times. */
-  async readCheckout(...read: [nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string]) {
+  async readCheckout(...read: [nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string, seesNewFiles?: () => boolean]) {
     for (let attempt = 1; ; attempt++) {
       let indexMoved = false;
       const result = await this.readCheckoutOnce(() => { indexMoved = true; }, ...read).catch(error => { if (!indexMoved) throw error; return null; });
@@ -963,7 +963,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }
   }
 
-  private async readCheckoutOnce(moved: () => void, nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string) {
+  private async readCheckoutOnce(moved: () => void, nativeWorkspaceId: string, repositoryId: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string, seesNewFiles?: () => boolean) {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, true);
     if (!proof) return null;
     const index = worktreeIndexIdentity(proof);
@@ -974,7 +974,7 @@ export class RealHostEnginePort implements HostEnginePort {
       return false;
     };
     if (!current()) return null;
-    const untracked = () => !!controllerId && this.repositories.permitsUntracked(controllerId);
+    const untracked = seesNewFiles ?? (() => !!controllerId && this.repositories.permitsUntracked(controllerId));
     const allowed = untracked();
     const result = await readCheckout(proof.path, request, current, openedAt, async () => {
       const ws = getWorkspaceById(nativeWorkspaceId);
@@ -996,7 +996,7 @@ export class RealHostEnginePort implements HostEnginePort {
 
   get signInEnabled() { return !!this.signIns?.available; }
 
-  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }) {
+  async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }) {
     const repair = request.operation === "git.stage" || request.operation === "checkout.write" || request.operation === "checkout.delete" ||
       request.operation === "git.abort" || request.operation === "git.continue";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
@@ -1088,7 +1088,7 @@ export class RealHostEnginePort implements HostEnginePort {
           let renamed = false;
           const result = await changeOwnedRef({
             nativeWorkspaceId, workspaceId, repositoryId, path: proof.path, refs: this.repositories.refs, beforeSpawn,
-            untracked: () => this.repositories.permitsUntracked(scope.controllerId),
+            untracked: scope.seesNewFiles ?? (() => this.repositories.permitsUntracked(scope.controllerId)),
             watch: (...names) => {
               const common = path.dirname(path.dirname(proof.admin));
               const files = [...names, "packed-refs"].map(name => path.join(common, name));
@@ -1108,7 +1108,7 @@ export class RealHostEnginePort implements HostEnginePort {
         }
         if (isFileChange(request)) {
           const result = await changeReviewedFiles(nativeWorkspaceId, proof.path, request, beforeSpawn,
-            openedAt, () => !!scope && this.repositories.permitsUntracked(scope.controllerId),
+            openedAt, scope?.seesNewFiles ?? (() => !!scope && this.repositories.permitsUntracked(scope.controllerId)),
             this.publishing?.scope.repositoryId === repositoryId);
           if (dispatched && !this.stillOwned(proof)) throw new CheckoutUncertain();
           return result;

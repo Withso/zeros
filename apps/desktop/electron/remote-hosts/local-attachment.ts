@@ -98,7 +98,7 @@ export function localDevicesAt(find: (profileId: string) => string | null = loca
             !row.deviceName || row.revokedAt !== undefined || (row.expiresAt !== undefined && row.expiresAt <= Date.now())) return [];
         const capabilities = [...Object.values(row.repositories).flat(), ...row.preparation?.capabilities ?? [], ...row.allPersonalProjects ?? []];
         const key = createHash("sha256").update(JSON.stringify([hostId, profileId, controllerId, row.controllerId, row.epoch])).digest("hex");
-        return [{ row, device: { name: row.deviceName, key, fullTerminal: !!row.fullTerminal, untrackedFiles: !!row.untrackedFiles,
+        return [{ row, device: { name: row.deviceName, key, fullTerminal: !!row.fullTerminal, untrackedFiles: result.personal ? "always" as const : !!row.untrackedFiles,
           canAllowFullTerminal: !!result.enrolled && capabilities.includes("terminal") } }];
       });
     };
@@ -106,7 +106,7 @@ export function localDevicesAt(find: (profileId: string) => string | null = loca
     if (!change) return devices.map(entry => entry.device);
     const selected = devices.find(entry => entry.device.key === change.key);
     const full = change.consent === "full-terminal";
-    if (!selected || !current() || (full && change.allowed && !selected.device.canAllowFullTerminal) ||
+    if (!selected || !current() || (!full && selected.device.untrackedFiles === "always") || (full && change.allowed && !selected.device.canAllowFullTerminal) ||
         (full ? selected.device.fullTerminal : selected.device.untrackedFiles) === change.allowed) return devices.map(entry => entry.device);
     const { controllerId: target, epoch } = selected.row;
     if (change.allowed) {

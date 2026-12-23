@@ -126,6 +126,8 @@ export type Section = CachedChangesSection;
 // deck eviction or app-level scope change.
 const changesCommitsCache = new Map<string, Commit[]>();
 const changesTurnsCache = new Map<string, TurnInfo[]>();
+/** Workspaces on another computer whose new files this device may not see. */
+const changesTrackedOnly = new Map<string, boolean>();
 const trunkGitStateCache = new Map<string, boolean>();
 const MAX_CHANGES_CACHE_ENTRIES = 64;
 
@@ -523,6 +525,8 @@ export interface ChangesModel {
   busy: boolean;
   refreshing: boolean;
   hasContent: boolean;
+  /** New files are left out of these lists, which an empty one has to say. */
+  trackedOnly: boolean;
   reload: () => Promise<void>;
   retrySources: () => Promise<void>;
   discardTarget: ChangedFile | null;
@@ -864,6 +868,7 @@ export function useChangesModel({
                 summaryLimit: LARGE_CHANGE_FILE_LIMIT,
               }),
             ]);
+            writeBoundedCache(changesTrackedOnly, workspaceId, !!status.trackedOnly);
             const tracked = trackedFilesForScope(
               changedFilesFromDiffResult(scopeDiff),
               status,
@@ -910,6 +915,7 @@ export function useChangesModel({
               }),
               statusForGeneration(workspaceId, refreshKey, folder),
             ]);
+            writeBoundedCache(changesTrackedOnly, workspaceId, !!status.trackedOnly);
             const conflictedPaths = new Set(
               status.conflicted.map((f) => f.path),
             );
@@ -1182,6 +1188,7 @@ export function useChangesModel({
     busy,
     refreshing: requestSnapshot.key === sectionKey && requestSnapshot.loading,
     hasContent: hasChangesSections(sectionKey) || !!turnFilter,
+    trackedOnly: changesTrackedOnly.get(workspaceId) ?? false,
     reload,
     retrySources,
     discardTarget,

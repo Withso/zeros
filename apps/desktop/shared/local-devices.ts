@@ -4,7 +4,8 @@ export interface HostDevice {
   name: string;
   fullTerminal: boolean;
   canAllowFullTerminal: boolean;
-  untrackedFiles: boolean;
+  /** `always`: on one's own computer, where every workspace is one's own. */
+  untrackedFiles: boolean | "always";
 }
 
 /** One that may open this Mac's app. */
