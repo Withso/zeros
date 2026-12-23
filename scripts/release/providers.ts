@@ -176,15 +176,15 @@ export function createProviders(config: PromotionConfig, env: NodeJS.ProcessEnv,
     async waitPreviousDeploymentsStopped(activeId: string) {
       const stopped = new Set(["REMOVED", "FAILED", "CRASHED", "SKIPPED"]);
       await poll(async () => {
-        // Read the whole inventory: an old writer can sit beyond any first page.
+        // Read every page: an old writer can sit beyond the first. Only the ended ones stay out, because Railway keeps those for good.
         const nodes: { id: string; status: string }[] = [];
         let after: string | null = null, complete = false;
         for (let page = 0; page < 40 && !complete; page++) {
-          const result = await railway(`query CutoverDeployments($projectId:String!,$environmentId:String!,$serviceId:String!,$after:String) {
-            deployments(first:100,after:$after,input:{projectId:$projectId,environmentId:$environmentId,serviceId:$serviceId}) {
+          const result = await railway(`query CutoverDeployments($projectId:String!,$environmentId:String!,$serviceId:String!,$status:DeploymentStatusInput!,$after:String) {
+            deployments(first:100,after:$after,input:{projectId:$projectId,environmentId:$environmentId,serviceId:$serviceId,status:$status}) {
               edges { node { id status } } pageInfo { hasNextPage endCursor }
             }
-          }`, { ...target, after });
+          }`, { ...target, status: { notIn: [...stopped] }, after });
           const connection = result.deployments;
           requireCheck(Array.isArray(connection?.edges), "Railway deployment inventory is unavailable");
           nodes.push(...connection.edges.map((edge: { node: { id: string; status: string } }) => edge.node));
