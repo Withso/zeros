@@ -45,6 +45,23 @@ describe.skipIf(process.platform === "win32")("an agent's Git without the comput
     expect(at.sent()).toEqual([]);
   });
 
+  it.skipIf(!PATH.split(":").some(dir => existsSync(join(dir, "git-lfs"))))("sends no netrc with large files, which the account's own Git does", async () => {
+    const at = await loginHome(), push = ["lfs", "push", "--all", "origin"];
+    at.git("lfs", "install", "--local");
+    writeFileSync(join(at.checkout, ".gitattributes"), "*.bin filter=lfs -text\n");
+    writeFileSync(join(at.checkout, "a.bin"), "large");
+    at.git("add", ".");
+    at.git("commit", "-q", "-m", "two");
+    at.git("remote", "add", "origin", at.address);
+    at.plant("netrc");
+    await run(at, {}, push);
+    expect(at.sent()).toEqual(["netrc"]);
+    at.seen.length = 0;
+    await run(at, withoutOwnGitLogin(), push);
+    expect(at.seen.length).toBeGreaterThan(0);
+    expect(at.sent()).toEqual([]);
+  });
+
   it.skipIf(!existsSync(SSHD))("offers no SSH key, which the account's own Git does", async () => {
     const at = await loginHome(), push = ["push", at.ssh!.address, "HEAD:main"], offers = /Offering public key/;
     at.plant("ssh");

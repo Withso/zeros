@@ -9,8 +9,9 @@ export function withoutOwnGitLogin(platform: NodeJS.Platform = process.platform,
   const settings = [
     ["credential.helper", ""], ["credential.https://github.com.helper", ""],
     ["http.extraHeader", ""], ["http.https://github.com/.extraHeader", ""],
-    // Git reads .netrc whatever its helpers are, but only for the name in the address.
-    ["url.https://none@.insteadOf", "https://"], ["url.http://none@.insteadOf", "http://"],
+    // Git and Git LFS read .netrc whatever the helpers are, unless the address has both a name and a password.
+    // With a name alone, some versions of libcurl still take the login .netrc has for that server.
+    ["url.https://none:none@.insteadOf", "https://"], ["url.http://none:none@.insteadOf", "http://"],
   ];
   return {
     GIT_CONFIG_GLOBAL: windows ? "NUL" : "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
