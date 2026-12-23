@@ -50,7 +50,6 @@
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { rm, lstat } from "node:fs/promises";
 import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { opSettingsResolve } from "../settings/ops";
 import { runFile } from "./git-exec";
@@ -568,7 +567,7 @@ async function withExcludeFile<T>(
  *  TMPDIR handling stay in a single place. Only the Git execution owner can
  *  access these disposable workspace files. */
 async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await createGitTemporaryDirectory(path.join(tmpdir(), "zeros-ftc-"));
+  const dir = await createGitTemporaryDirectory("zeros-ftc-");
   try {
     return await fn(dir);
   } finally {

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, rmdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { inspectProfileOwner } from "../profile-owner";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
+import { socketPath } from "../env/private-directory";
 import { MAC_REFUSALS, type MacRefusal } from "../../../shared/mac-access";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 
@@ -88,7 +89,8 @@ const appFile = (root: string) => fileName(root) + ".app";
 // The installed profile can already exceed Darwin's 103-byte socket path.
 // Keep only the private socket and its short-lived token here.
 export function macAdminRoot(profileRoot: string) {
-  return join(realpathSync("/tmp"), "zeros-mac-" + process.getuid!() + "-" + fileName(profileRoot).slice(0, 24));
+  const socket = socketPath("mac-" + fileName(profileRoot).slice(0, 12), "runtime", "admin", "admin.sock");
+  return dirname(dirname(dirname(socket)));
 }
 
 export function prepareMacAdmin(profileRoot: string) {

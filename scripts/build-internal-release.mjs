@@ -20,7 +20,10 @@ if (key.asymmetricKeyType !== "ed25519") throw Error("Expected an Ed25519 issuer
 const issuer = createPublicKey(key).export({ type: "spki", format: "der" }).toString("base64");
 const dir = resolve(folder);
 const digest = data => createHash("sha256").update(data).digest("hex");
-execFileSync(process.execPath, ["scripts/build-internal-host.mjs", dir], { stdio: ["ignore", "ignore", "inherit"] });
+// What people call this build. Only the build itself and a file of its own say it: installed updaters read release.json strictly.
+const name = process.env.ZEROS_BUILD_NAME ?? "";
+if (name && !/^[0-9A-Za-z][0-9A-Za-z .+-]{0,31}$/.test(name)) throw Error("ZEROS_BUILD_NAME is a version such as 0.4.1.");
+execFileSync(process.execPath, ["scripts/build-internal-host.mjs", dir], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, ZEROS_BUILD_NAME: name } });
 const files = readdirSync(dir).sort().map(name => {
   const data = readFileSync(join(dir, name));
   return { name, bytes: data.length, digest: digest(data) };
@@ -35,6 +38,7 @@ function signed(name, contents) {
 const releaseHash = signed("release.json", ["zeros.internal.release.v1", process.platform, process.arch, version, files]);
 const compatibility = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "scripts/internal-release/compatibility.ts"], { encoding: "utf8" }));
 signed("update.json", ["zeros.internal.update.v1", releaseHash, compatibility]);
+if (name) signed("version.json", ["zeros.internal.version.v1", releaseHash, name]);
 const result = await build({
   entryPoints: ["apps/desktop/electron/remote-hosts/internal-installer.ts"], bundle: true, write: false,
   platform: "node", target: "node24", format: "cjs", minify: true,

@@ -7,18 +7,15 @@ import { validateGitReference } from "@zeros/protocol/git-review-actions";
 import { execFile, execFileSync, type ExecFileException } from "node:child_process";
 import {
   accessSync,
-  chmodSync,
   closeSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
-  mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
   statSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { redactSensitive } from "@zeros/protocol/scrub";
@@ -966,17 +963,7 @@ function assertNoExecutableCommandOptions(
   }
 }
 
-let emptyEngineGitDirectory: string | null = null;
-
-function engineGitEmptyDirectory(): string {
-  if (!emptyEngineGitDirectory) {
-    emptyEngineGitDirectory = mkdtempSync(
-      path.join(tmpdir(), "zeros-engine-git-empty-"),
-    );
-    chmodSync(emptyEngineGitDirectory, 0o700);
-  }
-  return emptyEngineGitDirectory;
-}
+const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
 
 interface GitConfigEntry {
   origin: string;
@@ -1535,7 +1522,6 @@ async function engineGitPolicyArgs(
   boundSshConnect = false,
 ): Promise<string[]> {
   const dynamic = await dynamicEngineGitPolicy(cwd, callerGlobalArgs, env);
-  const empty = engineGitEmptyDirectory();
   const ssh = allowSsh ? engineSshBinary() : "";
   return configArgs([
     ...dynamic,
@@ -1545,7 +1531,7 @@ async function engineGitPolicyArgs(
     ["core.editor", "true"],
     ["core.fsmonitor", "false"],
     ["core.gitProxy", "none"],
-    ["core.hooksPath", empty],
+    ["core.hooksPath", nullDevice],
     ["core.pager", "cat"],
     [
       "core.sshCommand",
@@ -1564,7 +1550,7 @@ async function engineGitPolicyArgs(
     ["gpg.ssh.defaultKeyCommand", "false"],
     ["gpg.ssh.program", "false"],
     ["gpg.x509.program", "false"],
-    ["init.templateDir", empty],
+    ["init.templateDir", ""],
     ["interactive.diffFilter", ""],
     ["merge.default", "text"],
     [`pager.${command}`, "cat"],

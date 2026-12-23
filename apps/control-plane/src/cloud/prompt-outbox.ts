@@ -18,6 +18,7 @@ import type { PromptStatusFields } from "./prompt-status-query.js";
 
 import type { CloudExecutionContexts, PromptExecutionAdmission } from "./execution/store.js";
 import { executionIntentAuthority } from "./execution/authority.js";
+import { workspaceCommandWaits } from "./local-commands/workspace-targets.js";
 import { memberOnHoldSql } from "../organization-seats.js";
 import { assertNoExecutionTransition } from "./execution/activation-state.js";
 import { ExecutionActive } from "./execution/errors.js";
@@ -395,7 +396,7 @@ export class CloudV2PromptOutbox {
    * `settle`: also report `settled`, true when this read found nothing and nothing it read can become deliverable without a
    * prompt notification: a held list (no lease expiry), a running workspace with no handoff or recovery hold, and no
    * unacknowledged chat edit (a due one is offered again after 30 s, without a notification). */
-  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits?: "new" | "due"; settle?: boolean },
+  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits?: "new" | "due"; settle?: boolean; commands?: boolean },
     session?: (tx: Tx) => Promise<void>): Promise<CloudV2PromptPullReply & { settled?: boolean }> {
     return withSystemTx(this.pool, async tx => {
       await session?.(tx);
@@ -445,7 +446,8 @@ export class CloudV2PromptOutbox {
       const chatEdits = options?.chatEdits ? await offerCloudChatEdits(tx, id, bootId, mode) : undefined;
       const settled = !!options?.settle && held !== undefined && !reply.prompts.length && !reply.stops.length && !chatEdits?.length &&
         !(options.chatEdits && (await tx.query("SELECT 1 FROM cloud_v2_chat_edits WHERE workspace_id=$1 AND version>acknowledged_version LIMIT 1", [id])).rowCount);
-      return { ...reply, ...(chatEdits ? { chatEdits } : {}), ...(settled ? { settled } : {}) };
+      const commands = options?.commands === true && await workspaceCommandWaits(tx, id);
+      return { ...reply, ...(chatEdits ? { chatEdits } : {}), ...(commands ? { commands } : {}), ...(settled ? { settled } : {}) };
     });
   }
 

@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import {
   mkdir,
+  mkdtemp,
   readdir,
   realpath,
   rename,
@@ -19,7 +20,7 @@ import {
 import path from "node:path";
 import { lstatSync } from "node:fs";
 import { archiveContext } from "../files/archived-contexts";
-import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
+import { writeGitTemporaryFile } from "./git-temporary";
 
 import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { GitError, isGitError } from "./errors";
@@ -4365,7 +4366,7 @@ export function recoverMissingWorkspace(
         // Build the admin entry outside worktrees/ and publish it atomically.
         // read-tree reconstructs the index only: deleted, untracked and ignored
         // working files remain byte-for-byte untouched, unlike a file overlay.
-        const prepared = await createGitTemporaryDirectory(path.join(common, "zeros-recovery-"));
+        const prepared = await mkdtemp(path.join(common, "zeros-recovery-"));
         try {
           await writeGitTemporaryFile(path.join(prepared, "commondir"), `${common}\n`);
           await writeGitTemporaryFile(path.join(prepared, "gitdir"), `${dotGit}\n`);

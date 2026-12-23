@@ -437,6 +437,23 @@ describe("a running turn in a shared workspace", () => {
   });
 });
 
+it("leaves the updater word in the profile when its organization turns updates by themselves off, and takes it back", async () => {
+  const host = await enrolledHost(), off = () => fs.existsSync(path.join(host.dir, "updates-off")), machine = host.plane.facts.machine;
+  // Its control plane answers in format 1 although it reads 2, as one from before format 2 does.
+  await answered(host);
+  expect(off()).toBe(false);
+  host.plane.publish({ machine: { ...machine, automaticUpdates: false } });
+  await answered(host);
+  await vi.waitFor(() => expect(off()).toBe(true));
+  // The answer it holds decides from its start on, before Zeros answers again.
+  fs.rmSync(path.join(host.dir, "updates-off"));
+  await host.running.stop();
+  await host.serve();
+  expect(off()).toBe(true);
+  host.plane.publish({ machine });
+  await vi.waitFor(() => expect(off()).toBe(false), { timeout: 5_000 });
+});
+
 describe("a workspace", () => {
   it("offers exactly what the host would then do", async () => {
     const host = await enrolledHost();

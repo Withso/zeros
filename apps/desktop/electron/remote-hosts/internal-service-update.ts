@@ -15,13 +15,14 @@ import {
   UPDATE_ID, UPDATE_WAIT, UpdateRecordError, type PendingUpdate, type RestoreStep, type UpdateBuild,
 } from "../../src/engine/host/update-record";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "../../src/engine/host/service-inventory";
+import { updatesOff } from "../../src/engine/host/update-files";
 import { syncDirectory } from "./controller-identity";
 import { moveBack, planRestore } from "./database-restore";
 
 /** A failed service-aware update, with what the operator should know. */
 export class UpdateRefused extends Error {
-  /** 1 by default; 8 when the services are left stopped for the operator. */
-  constructor(message: string, readonly exit = 1) { super(message); }
+  /** 1 by default; 8 when the services are left stopped for the operator. `busy`: only work that still runs was in the way. */
+  constructor(message: string, readonly exit = 1, readonly busy = false) { super(message); }
 }
 
 /** The installation as an update publishes into it. */
@@ -206,6 +207,11 @@ function servicesOf(root: string, deps: ServiceUpdateDeps): Target[] {
       ...(kind.says ? { says: kind.says } : {}),
     }];
   }));
+}
+
+/** Whether the organization of a host here turned updates by themselves off. They share one installation, so one no is enough. */
+export function automaticUpdatesOff(root: string, deps: ServiceUpdateDeps = {}): boolean {
+  return servicesOf(root, deps).some(target => target.host && updatesOff(target.folder));
 }
 
 // Hold the update lock through recovery and health checks. Only publication and rollback
@@ -458,7 +464,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
         restore(stopped, !uncertain);
         if (uncertain)
           throw new UpdateRefused(`The stop of the ${target.name} is unconfirmed. Check its service status before restarting.`, 8);
-        throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`);
+        throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`, 1, true);
       }
       stopped.push(target);
       log(`Stopped the ${target.name}.`);

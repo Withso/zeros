@@ -6,7 +6,7 @@
 // is really downloaded, which needs no account.
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { spawn } from "node-pty";
 import { expect, it, onTestFinished } from "vitest";
@@ -159,6 +159,20 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
     await says("Not signed in · 0.179.0");
     await says("Not installed");
     await picture("signed-out");
+  });
+  await step("see which Zeros it has, and that one started by hand is updated there", async () => {
+    const zeros = page.getByRole("region", { name: "Zeros", exact: true }).or(page.locator("[aria-label=Zeros]")).first();
+    await zeros.getByText("Build 1", { exact: true }).waitFor({ timeout: 15_000 });
+    // As the computer's own look at its feed leaves it.
+    writeFileSync(join(dirname(host.script), "update-feed"), JSON.stringify({ version: 2, at: Date.now(), name: "0.4.2" }), { mode: 0o600 });
+    // The page keeps what it read a moment ago, so come back until it has asked again.
+    await expect.poll(async () => {
+      await machines();
+      await page.getByRole("button", { name: /Online$/ }).click();
+      return zeros.textContent();
+    }, { timeout: 20_000, interval: 500 }).toContain("Build 1 · 0.4.2 available");
+    expect(await zeros.getByRole("button", { name: "Update: Zeros" }).getAttribute("aria-disabled")).toBe("true");
+    await picture("zeros");
   });
   await step("sign Claude in with a code typed in its terminal", async () => {
     await button("Sign in: Claude").click();

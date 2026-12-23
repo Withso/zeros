@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ import { mirrorServiceFolder, mirrorServiceLabel, mirrorServiceSpec } from "../.
 import { hostProfileLayout } from "../../../src/engine/host/profile";
 import { acquireHostProfileLock } from "../../../src/engine/host/profile-lock";
 import { hostServiceSpec, systemdUnit } from "../../../src/engine/host/service-definition";
+import { testCertificate } from "./fixtures/test-certificate";
 import { UpdateRefused, type PublishedVersion } from "../internal-service-update";
 
 // Run the installer's CLI entry with a private argv and no real services or processes.
@@ -90,6 +92,7 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "../../src/engine/host/approval-args": { hostApprovalCode },
     "../../src/engine/host/private-file": {},
     "../../src/engine/host/update-record": { PENDING_UPDATE: "pending-update", UPDATE_ID: "pending-update-id" },
+    "../../src/engine/host/update-files": { UPDATE_FILES: [] },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
     "../../src/engine/host/windows-profile": {},
     "../../src/engine/host/profile-lock": { acquireHostProfileLock: () => ({ release() { if (fault === "run-lock") fail(); } }) },
@@ -228,6 +231,7 @@ async function interrupted() {
       const verb = args[1] === "service" && !args.includes("--serving") ? args[2] : "health";
       const active = fs.existsSync(flag);
       if (verb === "status") console.log("Host service: enabled, " + (active ? "running (supervisor process 9)." : "not running."));
+      if (verb === "status" && process.env.GONE === path.basename(dir)) process.exitCode = 1;
       if (verb === "stop" && stage === "busy" && args.includes("--if-idle")) process.exitCode = 1;
       else if (verb === "stop" || verb === "disable") fs.rmSync(flag, {force:true});
       if (verb === "disable") {
@@ -647,10 +651,10 @@ async function automatic() {
   if (!address || typeof address === "string") throw new Error("Missing port");
   const configure = (changes = {}) => fs.writeFileSync(policy,
     JSON.stringify({ enabled: true, port: address.port, ...changes }), { mode: 0o600 });
-  const tick = (stage = "") => new Promise<{ status: number | null; output: string }>((done, fail) => {
+  const tick = (stage = "", env = {}) => new Promise<{ status: number | null; output: string }>((done, fail) => {
     const child = spawn(process.execPath, ["--require", preload, launcher, "update", "--automatic"], {
       cwd: home, timeout: 20000, env: { HOME: home, PATH: process.env.PATH, FIXTURE: preload,
-        INTERRUPT: stage, REJECT: stage === "fail" ? "1" : "" },
+        INTERRUPT: stage, REJECT: stage === "fail" ? "1" : "", ...env },
     });
     let output = "";
     child.on("error", fail);
@@ -711,28 +715,199 @@ installed("rolls back a failed automatic activation and respects its rejection",
   expect(await f.tick("fail")).toMatchObject({ status: 1, output: /previous version again/ });
   expect(f.active()).toEqual(["a", "b"]);
   const events = f.events();
+  expect((await f.tick()).output).toMatch(/No update is due/);
+  // A day later.
+  fs.unlinkSync(join(f.root, "update-ended"));
   expect((await f.tick()).output).toMatch(/rolled back|rejected/i);
   expect(f.events()).toBe(events);
 }, 30000);
 
-installed("runs an opted-in watcher until the service owner stops it", async () => {
+const left = (root: string, name: string) => { try { return JSON.parse(fs.readFileSync(join(root, name), "utf8")) as Record<string, unknown>; } catch { return null; } };
+const press = (root: string) => fs.writeFileSync(join(root, "update-request"), JSON.stringify({ at: 1 }), { mode: 0o600 });
+
+installed("looks once a day by itself, and at once when somebody pressed Update", async () => {
+  const f = await automatic();
+  fs.rmSync(f.source, { recursive: true });
+  f.release(f.source, 1);
+  fs.copyFileSync(join(f.root, "build-1/release.json"), join(f.source, "release.json"));
+  f.configure();
+  expect((await f.tick()).output).toMatch(/No newer/);
+  fs.rmSync(f.source, { recursive: true });
+  f.release(f.source, 2);
+  f.metadata(f.source);
+  const asked = f.requested.length;
+  expect((await f.tick()).output).toMatch(/No update is due/);
+  expect(f.requested).toHaveLength(asked);
+  // Neither the day nor a date set for updates by themselves holds a press back.
+  f.configure({ deferUntil: "2099-01-01T00:00:00Z" });
+  press(f.root);
+  expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
+  expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([null, { outcome: "updated", version: 2, at: expect.any(Number) }]);
+}, 30000);
+
+installed("installs nothing by itself where a host's organization turned that off, and still does when somebody presses", async () => {
   const f = await automatic();
   f.configure();
-  const child = spawn(process.execPath, [f.launcher, "update", "--automatic", "--watch"], {
-    cwd: f.home, env: { HOME: f.home, PATH: process.env.PATH, FIXTURE: f.preload },
-  });
-  const exited = new Promise(resolve => child.on("close", resolve));
-  try {
-    let output = "";
-    child.stdout.on("data", bytes => { output += bytes; });
-    await expect.poll(() => child.exitCode ?? (output.includes("version 2") ? "ready" : "pending"),
-      { timeout: 15000 }).toBe("ready");
+  fs.writeFileSync(join(f.home, "b/updates-off"), "off", { mode: 0o600 });
+  expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/off for this computer/) });
+  expect([f.requested, fs.existsSync(join(f.root, "build-2"))]).toEqual([[], false]);
+  press(f.root);
+  expect((await f.tick()).status).toBe(0);
+  expect(fs.existsSync(join(f.root, "build-2"))).toBe(true);
+}, 30000);
+
+installed("keeps a press while the host works, and drops it when it was taken back", async () => {
+  const f = await automatic();
+  f.configure();
+  press(f.root);
+  expect((await f.tick("busy")).status).toBe(1);
+  expect([left(f.root, "update-request"), left(f.root, "update-result"), f.active()]).toEqual([{ at: 1 }, null, ["a", "b"]]);
+  fs.unlinkSync(join(f.root, "update-request"));
+  f.configure({ deferUntil: "2099-01-01T00:00:00Z" });
+  expect((await f.tick()).output).toMatch(/deferred/);
+  expect(fs.existsSync(join(f.root, "build-2"))).toBe(false);
+}, 30000);
+
+installed("tries a version again that failed before when somebody presses, and says how it ended", async () => {
+  const f = await automatic();
+  f.configure();
+  expect((await f.tick("fail")).status).toBe(1);
+  expect(left(f.root, "update-result")).toBeNull();
+  press(f.root);
+  expect((await f.tick("fail")).status).toBe(1);
+  expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([null, { outcome: "not-started", version: 2, at: expect.any(Number) }]);
+  press(f.root);
+  expect((await f.tick()).status).toBe(0);
+  expect(left(f.root, "update-result")).toMatchObject({ outcome: "updated" });
+}, 30000);
+
+installed("keeps a press on a version that failed before while the host works", async () => {
+  const f = await automatic();
+  f.configure();
+  expect((await f.tick("fail")).status).toBe(1);
+  press(f.root);
+  expect((await f.tick("busy")).status).toBe(1);
+  expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([{ at: 1 }, null]);
+}, 30000);
+
+installed.each([["whose profile is gone", { GONE: "off" }], ["and updates were disabled since", {}]] as const)(
+  "says that a pressed update failed where nothing would ever let it go on (a service %s)", async (_, env) => {
+    const f = await automatic();
+    f.configure({ enabled: !!Object.keys(env).length });
+    press(f.root);
+    await f.tick("", env);
+    expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([null, { outcome: "failed", version: Object.keys(env).length ? 2 : 1, at: expect.any(Number) }]);
     expect(f.active()).toEqual(["a", "b"]);
-  } finally {
-    child.kill();
-    await exited;
+  }, 30000);
+
+installed.each(["update-request", "update-result", "update-feed", "update-ended"])("keeps every command working beside an unfinished %s, and takes it along at the end", async name => {
+  const f = await automatic();
+  f.configure();
+  fs.writeFileSync(join(f.root, `.${name}.${randomUUID()}.tmp`), "{");
+  expect(f.run("", ["build-version"]).status).toBe(0);
+  expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")]).status).toBe(0);
+  press(f.root);
+  expect((await f.tick()).status).toBe(0);
+  for (const profile of ["a", "b", "off"]) f.run("", ["host", "service", "disable", "--profile", join(f.home, profile)]);
+  expect(f.run("", ["uninstall"]).status).toBe(0);
+  // Anything else here would keep a later installation out.
+  expect(fs.readdirSync(f.root)).toEqual(["update-policy.json"]);
+}, 30000);
+
+installed("keeps the first version, the one before and the newest", async () => {
+  const f = await automatic();
+  f.configure();
+  for (const version of [2, 3, 4, 5]) {
+    fs.rmSync(f.source, { recursive: true });
+    f.release(f.source, version);
+    f.metadata(f.source);
+    press(f.root);
+    expect((await f.tick()).status).toBe(0);
   }
-}, 20000);
+  expect(fs.readdirSync(f.root).filter(name => /^build-|^\.stage-/.test(name))).toEqual(["build-1", "build-4", "build-5"]);
+  expect(f.active()).toEqual(["a", "b"]);
+}, 40000);
+
+installed("hands over on Windows to a copy without a window, which nobody can close half way", async () => {
+  const f = await automatic(), preload = join(f.home, "windows.cjs");
+  fs.writeFileSync(preload, `Object.defineProperty(process, "platform", { value: "win32" });
+    require("node:child_process").spawn = (...call) => { console.log(JSON.stringify(call)); return { unref() {} }; };`);
+  const run = spawnSync(process.execPath, ["--no-global-search-paths", "--require", preload, f.launcher, "update", "--automatic"], { cwd: f.home, encoding: "utf8", env: { HOME: f.home } });
+  expect(JSON.parse(run.stdout)).toEqual([process.execPath, ["--no-global-search-paths", "--require", preload, f.launcher, "update", "--automatic", "--detached"], { detached: true, stdio: "ignore", windowsHide: true }]);
+}, 30000);
+
+installed("says that a pressed update couldn't be downloaded", async () => {
+  const f = await automatic();
+  f.configure();
+  fs.unlinkSync(join(f.source, "host.cjs"));
+  press(f.root);
+  expect((await f.tick()).status).toBe(1);
+  expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([null, { outcome: "download-failed", version: 2, at: expect.any(Number) }]);
+  expect(f.active()).toEqual(["a", "b"]);
+}, 30000);
+
+installed("finishes an interrupted update at the system's next start, also with updates switched off", async () => {
+  const f = await automatic();
+  expect(f.run("published").signal).toBe("SIGKILL");
+  expect(f.active()).toEqual([]);
+  expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/Recovered/) });
+  expect([f.active(), fs.existsSync(f.pending)]).toEqual([["a", "b"], false]);
+}, 30000);
+
+installed("only says what is new when it is asked", async () => {
+  const f = await automatic();
+  f.configure();
+  // The feed is served by this process, so the check may not block it.
+  const child = spawn(process.execPath, ["--require", f.preload, f.launcher, "update", "--check"], { cwd: f.home, env: { HOME: f.home, PATH: process.env.PATH, FIXTURE: f.preload } });
+  expect(await new Promise(done => child.on("close", done))).toBe(0);
+  expect(left(f.root, "update-feed")).toEqual({ version: 2, at: expect.any(Number) });
+  expect([f.requested, fs.existsSync(join(f.root, ".update-ready")), f.active()]).toEqual([["release.json", "update.json", "version.json"], false, ["a", "b"]]);
+}, 30000);
+
+installed("installs what the feed has by then, and names it as its maker does", async () => {
+  const f = await automatic();
+  const named = (file: string, name: string, of = join(f.source, "release.json"), key = signedLauncher.privateKey) => {
+    const payload = JSON.stringify(["zeros.internal.version.v1", createHash("sha256").update(fs.readFileSync(of)).digest("hex"), name]);
+    fs.writeFileSync(join(f.source, file), JSON.stringify({ payload, signature: sign(null, Buffer.from(payload), key).toString("base64url") }));
+  };
+  f.configure();
+  // A name for another release, or by another maker, is no name.
+  named("version.json", "0.4.1", join(f.root, "build-1/release.json"));
+  await f.tick("busy");
+  expect(left(f.root, "update-feed")).toEqual({ version: 2, at: expect.any(Number) });
+  named("version.json", "0.4.2", undefined, generateKeyPairSync("ed25519").privateKey);
+  await f.tick("busy");
+  expect(left(f.root, "update-feed")).not.toHaveProperty("name");
+  press(f.root);
+  fs.rmSync(f.source, { recursive: true });
+  f.release(f.source, 3);
+  f.metadata(f.source);
+  named("version.json", "0.4.3");
+  expect((await f.tick()).status).toBe(0);
+  expect(left(f.root, "update-result")).toEqual({ outcome: "updated", version: 3, name: "0.4.3", at: expect.any(Number) });
+  expect(fs.readdirSync(join(f.root, "build-3"))).not.toContain("version.json");
+}, 30000);
+
+installed("takes a release over HTTPS, and follows no redirect", async () => {
+  const f = await automatic(), tls = testCertificate(), cert = join(f.home, "tls.crt");
+  fs.writeFileSync(cert, tls.cert);
+  let moved = true;
+  const server = createSecureServer(tls, (req, res) => {
+    if (moved) return res.writeHead(302, { location: "/stable/" + req.url!.split("/").at(-1) }).end();
+    if (!req.url!.startsWith("/stable/")) return res.writeHead(404).end();
+    const file = join(f.source, req.url!.slice(8));
+    if (!fs.existsSync(file)) return res.writeHead(404).end();
+    res.end(fs.readFileSync(file));
+  });
+  await new Promise<void>(done => server.listen(0, "localhost", done));
+  onTestFinished(() => { server.close(); });
+  f.configure({ port: undefined, feed: `https://localhost:${(server.address() as { port: number }).port}/stable` });
+  expect((await f.tick("", { NODE_EXTRA_CA_CERTS: cert })).status).toBe(1);
+  moved = false;
+  // A certificate nobody trusts here.
+  expect((await f.tick()).status).toBe(1);
+  expect(await f.tick("", { NODE_EXTRA_CA_CERTS: cert })).toMatchObject({ status: 0, output: expect.stringMatching(/version 2/) });
+}, 30000);
 
 installed("can uninstall after disabling a staged automatic update", async () => {
   const f = await automatic();

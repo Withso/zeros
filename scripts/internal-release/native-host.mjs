@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { spawn as pty } from "node-pty";
 import { changed, copiesIn, databases, failingProgram } from "./failing-version.mjs";
@@ -29,6 +30,7 @@ const script = join(install, "zeros.cjs"), repo = join(work, "repo");
 const ps = join(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
 const shell = windows ? ps : "/bin/sh";
 const prefix = windows ? ["-NoProfile", "-File"] : [];
+const PRESSED = "0.5.0";
 export const summary = { ok: false, step: "arguments" };
 
 export function mark(step) {
@@ -98,10 +100,11 @@ function prompt(args, answers) {
 function build() {
   const key = generateKeyPairSync("ed25519").privateKey;
   const first = join(work, "first"), second = join(work, "second"), third = join(work, "third");
-  const release = (version, dest, extra) => run(process.execPath, ["scripts/build-internal-release.mjs", version, dest, ...extra], 0,
-    { input: key.export({ type: "pkcs8", format: "pem" }) });
+  const release = (version, dest, extra, name = "") => run(process.execPath, ["scripts/build-internal-release.mjs", version, dest, ...extra], 0,
+    { input: key.export({ type: "pkcs8", format: "pem" }), env: { ...process.env, ZEROS_BUILD_NAME: name } });
   release("1", first, ["--standalone"]);
   release("2", second, []);
+  release("5", join(work, "fifth"), [], PRESSED);
   // Validly signed candidates that migrate the databases and never serve exercise the real way back.
   const failing = (folder, version, when) => {
     mkdirSync(folder);
@@ -164,11 +167,11 @@ function initialCheckout() {
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture");
 }
 
-export async function connect(controller, hostId) {
+export async function connect(controller, hostId, announce) {
   let last;
   try {
     return await wait(async () => {
-      last = await controller.connect(hostId);
+      last = await controller.connect(hostId, announce && { announce });
       if (!last.ok && last.reading.state !== "unreachable") requireSuccess(last);
       return last.ok && last.session;
     });
@@ -203,22 +206,101 @@ export async function terminal(controller, hostId, checkout) {
   } finally { controller.shutdown(); }
 }
 
-async function localTerminal(current) {
+/** A controller paired with this host over its local socket. */
+async function pairLocally(current) {
   const { directController } = require("../../apps/desktop/electron/remote-hosts/direct-controller.ts");
   const { fixtureSealing } = require("../../apps/desktop/electron/remote-hosts/__tests__/controller-fixtures.ts");
   const { callHostAdmin } = require("../../apps/desktop/src/engine/host/admin-channel.ts");
   const controller = directController(join(work, "peer"), "peer", fixtureSealing());
   try {
+    if (!existsSync(repo)) initialCheckout();
     host("repositories", "approve", "web", repo);
     let code;
     const paired = controller.pair({ carrier: "local", profileId: current.profileId, controllerName: "Test",
       confirmCode: async view => { code = view.code; return true; } });
     await wait(async () => code && (await callHostAdmin(profile, { op: "pairing.pending" })).pairings?.some(p => p.state === "confirmed"));
-    await prompt(["connect", code], [["Capabilities for web", "read edit create-workspace terminal"], ["Type yes to approve", "yes"]]);
+    await prompt(["connect", code], [["Capabilities for web", "read edit create-workspace terminal run-agent"], ["Type yes to approve", "yes"]]);
     const result = await paired;
     assert.equal(requireSuccess(result).host.hostId, current.hostId);
-    await terminal(controller, current.hostId, repo);
-  } finally { controller.shutdown(); }
+    return controller;
+  } catch (error) { controller.shutdown(); throw error; }
+}
+
+async function localTerminal(current) {
+  const controller = await pairLocally(current);
+  try { await terminal(controller, current.hostId, repo); } finally { controller.shutdown(); }
+  return controller;
+}
+
+/** Somebody presses Update on a paired device. The system's own updater does the rest. */
+async function press(controller, before) {
+  const dest = { kind: "host", hostId: before.hostId };
+  const session = () => connect(controller, before.hostId, ["agent-sessions"]);
+  // The host goes away and comes back meanwhile, so no answer is no failure.
+  const show = async () => {
+    const connected = await controller.connect(before.hostId, { announce: ["agent-sessions"] });
+    const answer = connected.ok && await connected.session.read("hostUpdate.show", dest, {});
+    return answer && answer.ok && answer.result;
+  };
+  const feed = createServer((request, response) => {
+    const file = join(work, "fifth", basename(request.url));
+    if (!existsSync(file)) return response.writeHead(404).end();
+    createReadStream(file).pipe(response);
+  });
+  await new Promise(done => feed.listen(0, "127.0.0.1", done));
+  try {
+    mark("update feed");
+    writeFileSync(join(install, "update-policy.json"), JSON.stringify({ enabled: true, port: feed.address().port }), { mode: 0o600 });
+    const offered = await wait(async () => {
+      const shown = await show();
+      return shown && shown.available && shown;
+    });
+    assert.deepEqual(offered, { version: "Build 2", available: PRESSED, state: "idle" });
+    mark("pressed update");
+    assert.equal(requireSuccess(await (await session()).operate("hostUpdate.start", dest, {})).result.version, PRESSED);
+    const done = await wait(async () => {
+      const shown = await show();
+      return shown && shown.lastUpdate && shown.state === "idle" && shown;
+    }, 420000).catch(error => { explainService(); throw error; });
+    assert.equal(done.version, PRESSED);
+    assert.equal(done.available, undefined);
+    assert.equal(done.lastUpdate.outcome, "updated");
+  } finally {
+    controller.shutdown();
+    feed.closeAllConnections();
+    feed.close();
+  }
+  mark("pressed version");
+  assert.match(cli("build-version"), /version 5$/);
+  return serving(before);
+}
+
+/**
+ * On Windows a task's program gets a console window. Both of Zeros' tasks hand over to a copy without one, so theirs
+ * close by themselves. One that is still open at the end would end the host or an update when somebody closes it. Null elsewhere.
+ */
+function watchWindows() {
+  if (!windows) return null;
+  const name = "build.zeros.windows." + id, schtasks = join(process.env.SystemRoot, "System32/schtasks.exe");
+  const report = join(work, "windows.json"), stop = join(work, "windows.stop"), command = join(work, "watch.cmd");
+  writeFileSync(command, `@"${ps}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${resolve("scripts/internal-release/native-windows-watch.ps1")}" -Install "${install}" -Report "${report}" -Stop "${stop}"\r\n`);
+  // Interactive: it runs where the person's windows are, not where this test does.
+  run(schtasks, ["/Create", "/TN", name, "/TR", `"${command}"`, "/SC", "ONCE", "/ST", "23:59", "/IT", "/F"]);
+  const remove = () => spawnSync(schtasks, ["/Delete", "/TN", name, "/F"], { windowsHide: true });
+  try { run(schtasks, ["/Run", "/TN", name]); } catch (error) { remove(); throw error; }
+  return async () => {
+    try {
+      writeFileSync(stop, "");
+      await wait(() => existsSync(report));
+      const { found, windows: seen } = json(report), stayed = seen.filter(({ open }) => open);
+      summary.windows = { found, seen: seen.length, longest: Math.max(0, ...seen.map(({ seconds }) => seconds)), open: stayed.length };
+      if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_WINDOWS=" + JSON.stringify(summary.windows) + "\n");
+      if (!found || stayed.length) {
+        detail(found ? "open windows: " + stayed.map(({ seconds, command }) => seconds + " s " + command).join(" | ") : "the watch could not see its own window");
+        throw Error("console windows");
+      }
+    } finally { remove(); }
+  };
 }
 
 function checkOwner(record) {
@@ -294,6 +376,8 @@ export async function verify(record = json(state), reconnect) {
   checkOwner(record);
   mark("restored host");
   const before = phase === "same-session" ? record.before : await serving(record.before);
+  const windowsClosed = watchWindows();
+  let controller = reconnect?.controller;
   if (windows) {
     mark("relay reentry");
     await reconnect(before);
@@ -307,7 +391,7 @@ export async function verify(record = json(state), reconnect) {
     summary.power = true;
   } else {
     mark("host terminal");
-    await localTerminal(before);
+    controller = await localTerminal(before);
     summary.terminal = true;
   }
   const program = windows ? ps : launcher, updating = folder => [...(windows ? [...prefix, launcher] : []), "update", join(work, folder)];
@@ -365,6 +449,10 @@ export async function verify(record = json(state), reconnect) {
   unchanged();
   if (windows) { mark("resumed relay"); await reconnect(restored); }
   summary.resumed = true;
+  restored = await press(controller ?? await pairLocally(restored), restored);
+  if (windows) { mark("pressed relay"); await reconnect(restored); }
+  summary.pressed = true;
+  if (windowsClosed) { mark("console windows"); await windowsClosed(); }
 }
 
 export function cleanup() {

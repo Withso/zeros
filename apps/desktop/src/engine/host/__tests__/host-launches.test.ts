@@ -46,6 +46,8 @@ const STARTS: Record<HostOperationName, HostLaunch | null> = {
   "git.deleteBranch": null, "git.renameBranch": null, "git.tagDelete": null,
   // An administrator's, on the computer itself: the agent's own login, and no workspace's.
   "hostAgents.signIn": null, "hostAgents.signInLink": null, "hostAgents.signInCancel": null, "hostAgents.write": null, "hostAgents.resize": null, "hostAgents.allow": null, "hostAgents.install": null, "hostAgents.cancel": null,
+  // An administrator's as well. The system starts the updater, which only installs what its maker signed.
+  "hostUpdate.start": null, "hostUpdate.cancel": null,
   "git.merge": null, "git.continue": null, "git.abort": null, "git.fetch": null, "git.push": null,
 };
 

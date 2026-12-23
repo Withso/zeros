@@ -1281,8 +1281,8 @@ export class RemoteHostsService {
     this.tries.get(hostId)?.stop.abort();
     this.tries.delete(hostId);
     const { generation } = this, reply = await this.reach(caller, hostId);
-    // Relay's refusal is all a computer that was removed can leave behind.
-    if (!reply.ok && ["relay-pass-revoked", "relay-room-expired"].includes(this.current()?.status(hostId).reading?.cause ?? "") && await this.removedAtZeros(hostId))
+    // Relay's word is all a computer that was removed can leave behind. "Ended": the host turned this device away before Relay heard of it.
+    if (!reply.ok && ["relay-pass-revoked", "relay-room-expired", "relay-ended"].includes(this.current()?.status(hostId).reading?.cause ?? "") && await this.removedAtZeros(hostId))
       return refuse("access-revoked");
     if (!reply.ok && this.generation === generation) this.comeBack(hostId, 1);
     return reply;

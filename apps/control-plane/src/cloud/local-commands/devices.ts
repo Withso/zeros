@@ -29,7 +29,9 @@ export type DeviceRow = { cli_mirror_workspace_id: string | null; user_id: strin
   liveness_instance_id: string | null; liveness_stream_id: string | null; machine_id: string | null; online_until: Date | null;
   presence_lease_until: Date | null;
   /** A paired machine's command registration (machines.ts): never a Mac, so never listed, connected or replaced as one. */
-  machine_ref: string | null };
+  machine_ref: string | null;
+  /** Its instance, while this registration is an app's that answers for commands in other workspaces. */
+  workspace_commands_instance_id: string | null };
 type MacRow = { device_id: string; name: string; connected: boolean; sync_connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null;
   syncing: boolean | null; sync_wanted: boolean | null; machine_id: string | null; online_lease: boolean; device_reachable: boolean };
 export const DEVICE_CAP = 20;
@@ -157,7 +159,7 @@ export class CloudLocalDevices {
       const askEachTime = !!row.machine_ref && (await tx.query<{ asked: boolean }>("SELECT ask_each_time_at IS NOT NULL AS asked FROM cloud_v2_device_machines WHERE user_id=$1 AND id=$2",
         [user.id, row.machine_ref])).rows[0]?.asked === true;
       const waiting = !approves || row.machine_ref ? "" : (await tx.query<{ ids: string | null }>(`SELECT string_agg(r.request_id::text,',' ORDER BY r.request_id) AS ids
-        FROM local_command_requests r WHERE ${WAITS_FOR_ANSWER}`, [user.id])).rows[0]?.ids ?? "";
+        FROM local_command_requests r WHERE ${WAITS_FOR_ANSWER} OR r.sender_user_id=$1 AND r.target_kind='workspace' AND r.phase='pending'`, [user.id])).rows[0]?.ids ?? "";
       return { device: device(row), presence: presence(row), hasRequests: row.has_requests, askEachTime, waiting, checkedAt: row.checked_at.toISOString() };
     }, { consistentRead: streamId === undefined });
   }
@@ -287,7 +289,7 @@ export class CloudLocalDevices {
     });
   }
 
-  async register(user: AuthedUser, deviceId: string, input: LocalDeviceRegistration, machineId: string | null = null) {
+  async register(user: AuthedUser, deviceId: string, input: LocalDeviceRegistration, machineId: string | null = null, workspaceCommands = false) {
     let replayed = false, evicted: string | null = null;
     const result = await withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user, true);
@@ -315,15 +317,15 @@ export class CloudLocalDevices {
         }
         const registrationId = old && !old.revoked_at && old.provider_session_id === user.authentication.sessionId ? old.registration_id : randomUUID();
         const instanceId = randomUUID();
-        await tx.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name,reason_instance_id,liveness_instance_id,machine_id)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(user_id,device_id) DO UPDATE SET provider_session_id=EXCLUDED.provider_session_id,
+        await tx.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name,reason_instance_id,liveness_instance_id,machine_id,workspace_commands_instance_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(user_id,device_id) DO UPDATE SET provider_session_id=EXCLUDED.provider_session_id,
             registration_id=EXCLUDED.registration_id,instance_id=EXCLUDED.instance_id,registration_request_id=EXCLUDED.registration_request_id,
             registration_hash=EXCLUDED.registration_hash,name=EXCLUDED.name,reason_instance_id=EXCLUDED.reason_instance_id,
-            liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,machine_id=EXCLUDED.machine_id,
+            liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,machine_id=EXCLUDED.machine_id,workspace_commands_instance_id=EXCLUDED.workspace_commands_instance_id,
             revoked_at=NULL,reachable_until=NULL,online_until=NULL,presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp()`,
         [user.id, deviceId, user.authentication.sessionId, registrationId, instanceId, input.requestId, hash, input.name,
           input.capabilities.some(value => value === LOCAL_COMMANDS_REASON_FEATURE) ? instanceId : null,
-          input.capabilities.some(value => value === DEVICE_LIVENESS_FEATURE) ? instanceId : null, machineId]);
+          input.capabilities.some(value => value === DEVICE_LIVENESS_FEATURE) ? instanceId : null, machineId, workspaceCommands ? instanceId : null]);
       }
       const row = (await tx.query<DeviceRow>(`SELECT d.*,${presenceSql} AS presence_required FROM local_command_devices d WHERE user_id=$1 AND device_id=$2`, [user.id, deviceId])).rows[0]!;
       return { device: device(row), presence: presence(row), heartbeatIntervalMs: DEVICE_HEARTBEAT_MS };

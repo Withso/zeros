@@ -4,7 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, InitializeRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CodeReviewError } from "@zeros/protocol/code-review";
-import { LOCAL_COMMAND_LIMITS } from "@zeros/protocol/local-commands";
+import { LOCAL_COMMAND_LIMITS, localCommandWaitMs } from "@zeros/protocol/local-commands";
 import { reportMcpProgress } from "@zeros/protocol/mcp-progress";
 import type { AgentToolSet } from "./agent-tools";
 import type { DriverMcpServers } from "./gateway";
@@ -12,8 +12,8 @@ import { McpRuntimeActivity } from "./runtime-activity";
 /** The native name of the product tools every execution receives. */
 export const WORKSPACE_TOOLS_MCP_KEY = "zeros_workspace";
 /** Codex counts from the call and ignores progress. RunLocalCommand answers within its
- * approval, the command's own limit and the client's 40 s to settle. */
-export const WORKSPACE_TOOL_TIMEOUT_MS = LOCAL_COMMAND_LIMITS.approvalMs + LOCAL_COMMAND_LIMITS.extendedTimeoutMs + 60_000;
+ * client's wait and the 10 s that settles a stopped one. */
+export const WORKSPACE_TOOL_TIMEOUT_MS = localCommandWaitMs({ workspace: "", timeoutMs: LOCAL_COMMAND_LIMITS.extendedTimeoutMs }) + 30_000;
 
 export interface WorkspaceToolAccess {
   env: Readonly<Record<string, string>>;

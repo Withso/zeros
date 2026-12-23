@@ -374,7 +374,7 @@ it("updates Zeros' own copy from the menu, and names the version that stays when
 
 it.each([["installed", "Installed Claude on Studio."], ["updated", "Updated Claude on Studio."], ["no-space", "Not enough space on Studio."], ["download-failed", "Couldn’t download Claude. Check Studio’s connection."],
   ["not-started", "Couldn’t install Claude on Studio."], ["failed", "Couldn’t install Claude on Studio."]] as const)("says how an installation ended: %s", (outcome, words) => {
-  expect(installOutcomeText(outcome, "claude", "Studio", null)).toBe(words);
+  expect(installOutcomeText(outcome, "Claude", "Studio", null)).toBe(words);
 });
 
 it("lets nobody install while the computer is offline", async () => {

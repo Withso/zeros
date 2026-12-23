@@ -105,6 +105,8 @@ import { CloudLocalCommandSignals } from "./local-commands/signals.js";
 import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { CloudTeamSharing } from "./team-sharing/store.js";
 import { CloudLocalCommands } from "./local-commands/requests.js";
+import { CloudWorkspaceCommands } from "./local-commands/workspace-commands.js";
+import { workspaceCommandWaits } from "./local-commands/workspace-targets.js";
 import { startLocalCommandMaintenance } from "./local-commands/maintenance.js";
 import { CloudNotifyUser } from "./notify-user/store.js";
 import { CloudWorkspaceSync } from "./workspace-sync/store.js";
@@ -238,6 +240,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
   // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
   localCommands.machineTargets = machineTargets(v2, devicePairings);
+  localCommands.workspaceTargets = localCommands.machineTargets && v2.workspaceCommands === true;
+  const workspaceCommands = localCommands.workspaceTargets ? new CloudWorkspaceCommands(localCommands, (tx, id, user) => store.wakeForCommand(tx, id, user)) : undefined;
   const deviceMachines = devicePairings ? new CloudDeviceMachines(pool) : undefined;
   // File links stay in Dev previews too: off, nothing below is built, so no route answers and no runner queries.
   const fileLinks = config.previewWorkOS && v2.fileLinks ? new CloudFileLinks(pool) : undefined;
@@ -753,7 +757,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
     ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings, machinePasses: new CloudMachinePasses(pool) } : {}),
     // Approving a paired machine's commands from the Zeros app: only with commands to paired machines on.
-    ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines } } : {}),
+    ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines, ...(workspaceCommands ? { workspaces: workspaceCommands } : {}) } } : {}),
     ...(fileLinks ? { fileLinks } : {}),
     workspaceGithubReadTokens,
     agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
@@ -798,7 +802,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
-    localCommandsEnabled: id => localCommands.enabled(id), deviceCommands: () => localCommands.machineTargets, historyBatch: true, turnEvents: v2.promptOutbox === true,
+    localCommandsEnabled: id => localCommands.enabled(id), deviceCommands: () => localCommands.machineTargets, workspaceCommands: () => localCommands.workspaceTargets, historyBatch: true, turnEvents: v2.promptOutbox === true,
     liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",
     historyGzip: v2.historyGzip === true,
@@ -843,7 +847,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     outboundProof: binding => { connections?.workerActive(binding.workspaceId); return liveSignals.worker(binding); },
     ...(providerStop ? { providerStop } : {}),
     apiConfiguration,
-    localCommands: { requests: localCommands, signals: localCommandSignals },
+    localCommands: { requests: localCommands, signals: localCommandSignals, ...(workspaceCommands ? { workspaces: workspaceCommands } : {}) },
     notifications,
     workspaceSync,
     repositorySetup: repositorySetupReports(pool),
@@ -1186,6 +1190,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     compute,
     runtime,
     ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+    ...(workspaceCommands ? { commandWaits: (id: string) => withSystemTx(pool, tx => workspaceCommandWaits(tx, id)) } : {}),
     runtimeForWorkspace,
     authorizeWorkspace: async workspace => {
       if (workspace.botParent) {

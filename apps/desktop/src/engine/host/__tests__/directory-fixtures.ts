@@ -2,7 +2,7 @@ import { RemoteGithubRequestSchema, remoteGithubSigned, type RemoteGithubIntent,
 import { randomBytes } from "node:crypto";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
-import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
+import { needsFormatTwo, REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
 import { REMOTE_MACHINE_CONTEXTS } from "@zeros/protocol/remote-machines";
 import { nodeRemoteCrypto } from "../device-keys";
@@ -62,7 +62,7 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
       if (rooms as string === "forgotten") return void response.writeHead(403).end();
       const reply = question.after === current.revision ? { state: "unchanged" } : {
         state: "directory", keys: issuer.links(question.keySequence) ?? [],
-        directory: issuer.sign({ format: 1, audience, nonce: question.nonce, issuedAt: Date.now(), ...current }),
+        directory: issuer.sign({ format: needsFormatTwo(current) ? 2 : 1, audience, nonce: question.nonce, issuedAt: Date.now(), ...current }),
       };
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
     })().catch(() => response.destroy());

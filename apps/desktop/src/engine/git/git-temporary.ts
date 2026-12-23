@@ -1,8 +1,9 @@
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { open, rm } from "node:fs/promises";
+import { createPrivateDirectory } from "../env/private-directory";
 
-/** Git retains private, same-user temporary storage. */
+/** Indexes, patches and files that Git writes and Zeros reads back, or the other way round. */
 export async function createGitTemporaryDirectory(prefix: string): Promise<string> {
-  return mkdtemp(prefix);
+  return createPrivateDirectory(prefix);
 }
 
 export async function writeGitTemporaryFile(
