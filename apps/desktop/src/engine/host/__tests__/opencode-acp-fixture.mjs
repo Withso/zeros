@@ -81,6 +81,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       note(method, { sessionId: params.sessionId, model });
       write({ method: "session/update", params: { sessionId: params.sessionId,
         update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Answered by ${model}` } } } });
+      if (params.prompt.some(part => part.text === "exit")) {
+        process.stderr.write("printed beside the answer\n");
+        process.exit(7);
+      }
       reply(id, { stopReason: "end_turn" });
       break;
     }
