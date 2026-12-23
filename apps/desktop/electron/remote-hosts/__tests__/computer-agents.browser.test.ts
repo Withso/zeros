@@ -120,18 +120,14 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
   const machines = async () => { await page.getByText("Machines", { exact: true }).first().click(); await page.getByRole("button", { name: "Add machine" }).waitFor(); };
   const group = () => page.locator("section").filter({ has: page.getByRole("heading", { name: "Agents", exact: true }) }), dialog = () => page.getByRole("dialog"), button = (name: string) => group().getByRole("button", { name, exact: true });
   const says = (text: string) => group().getByText(text, { exact: true }).waitFor({ timeout: 15_000 });
-  const why = async (name: string, reason: string) => {
-    expect(await button(name).getAttribute("aria-disabled")).toBe("true");
-    await page.mouse.move(0, 0);
-    await button(name).hover();
-    await page.getByRole("tooltip").filter({ hasText: reason }).first().waitFor({ state: "attached" });
-  };
   const choose = async (agent: string, item: string) => { await button(`More actions for ${agent}`).click(); await page.getByRole("menuitem", { name: item, exact: true }).click(); };
 
   await step("switch it on", async () => {
     await page.getByRole("button", { name: "Settings", exact: true }).last().click();
     await page.getByText("Internal", { exact: true }).first().click();
     await page.getByRole("switch", { name: "Remote workspaces" }).click();
+    await page.getByText("Appearance", { exact: true }).first().click();
+    await page.getByRole("radio", { name: "System" }).or(page.getByRole("button", { name: "System", exact: true })).first().click();
     await machines();
   });
   await step("add the computer, which has no workspace yet", async () => {
@@ -187,14 +183,14 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
   await step("turn Codex off, and find it off at the computer", async () => {
     await choose("Codex", "Don’t allow here");
     await says("Not allowed here");
-    expect(JSON.parse(readFileSync(at(".zeros-host/agent-rules.json"), "utf8"))).toEqual(expect.objectContaining({}));
+    expect(JSON.parse(readFileSync(at(".zeros-host/agent-rules.json"), "utf8"))).toEqual({ version: 1, forbidden: ["codex"] });
     await picture("four-states");
   });
   await step("see it allowed again after the computer's own command", async () => {
     await command(["agents", "allow", "codex"]);
     await page.getByText("Machines", { exact: true }).first().click();
     await page.getByRole("button", { name: /Online$/ }).click();
-    await expect.poll(async () => { await page.waitForTimeout(500); return group().innerText(); }, { timeout: 45_000 }).toContain("Signed in · 0.179.0");
+    await says("Signed in · 0.179.0");
   });
   await step("keep what it knew while the computer is off, and change nothing", async () => {
     host.cli("host", "stop");
@@ -207,14 +203,11 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
   });
   await step("say it is offline when it was never read", async () => {
     await page.reload({ timeout: 60_000 });
-    await page.getByText("My workspaces").or(page.getByText("Create a workspace")).first().waitFor({ timeout: 60_000 });
-    await page.getByRole("button", { name: "Settings", exact: true }).last().click();
     await machines();
     await page.getByRole("button", { name: /Offline$/ }).click();
     await says("Offline. Connect to see its agents.");
     await picture("never-read");
   });
-  void why;
   expect(operated.filter(operation => !operation.startsWith("hostAgents."))).toEqual([]);
   expect(readdirSync(home).filter(name => name.includes("claude") || name.includes("codex"))).toEqual([]);
 }, 8 * 60_000);

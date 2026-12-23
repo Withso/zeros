@@ -198,16 +198,18 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   // Without knowing which one is this Mac, it could be offered for removal as another computer.
   const thisMac = mac.view === null ? null : mac.view?.hostId;
   const unadded = thisMac === undefined ? [] : own.filter(({ hostId }) => hostId !== thisMac && !known.has(hostId));
+  // The computer says whose it is once connected, and Zeros' own list also while it is off.
+  const mayOpen = ({ hostId, organizationId }: RemoteMachine) => organizationId === null || administered.has(hostId) || own.some(machine => machine.hostId === hostId);
   const opened = openMachine && machines.find(row => row.hostId === openMachine.hostId);
   const gone = !!openMachine && !opened && !openMachine.machine;
   useEffect(() => { if (gone) onOpenMachine?.(null); }, [gone, onOpenMachine]);
   const asked = useSyncExternalStore(subscribeAskedMachine, askedForMachine, askedForMachine);
-  const askedRow = machines.find(row => row.hostId === asked), askedFor = askedRow && administered.get(askedRow.hostId);
+  const askedRow = machines.find(row => row.hostId === asked), askedFor = askedRow && administered.get(askedRow.hostId), mayOpenAsked = !!askedRow && mayOpen(askedRow);
   useEffect(() => {
-    if (!askedRow || !(askedFor || askedRow.organizationId === null)) return;
+    if (!askedRow || !mayOpenAsked) return;
     onOpenMachine?.({ machine: askedFor ?? null, hostId: askedRow.hostId, name: machineName(askedRow.name) });
     askForMachine(null);
-  }, [askedRow, askedFor, onOpenMachine]);
+  }, [askedRow, askedFor, mayOpenAsked, onOpenMachine]);
   useEffect(() => surfaceActive ? () => askForMachine(null) : undefined, [surfaceActive]);
   if (openMachine && !gone) return (
     <>
@@ -246,7 +248,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
           const machine = administered.get(row.hostId), mine = own.find(({ hostId }) => hostId === row.hostId);
           return <MachineRow key={row.pairing} machine={row} onForget={() => setDialog(row)}
             onRemove={mine && (() => setRemoving({ machine: mine, paired: row }))}
-            onOpen={onOpenMachine && (machine || row.organizationId === null) ? () => onOpenMachine({ machine: machine ?? null, hostId: row.hostId, name: machineName(row.name) }) : undefined} />;
+            onOpen={onOpenMachine && mayOpen(row) ? () => onOpenMachine({ machine: machine ?? null, hostId: row.hostId, name: machineName(row.name) }) : undefined} />;
         })}
         {unadded.map(machine => <UnaddedRow key={machine.machineId} machine={machine} onRemove={() => setRemoving({ machine })} />)}
         {failed && <SettingsRow label={<span role="alert">Couldn’t load your other machines.</span>}>

@@ -164,7 +164,7 @@ export function InlineLoginTerminal({
             </IconButton>
           </Tooltip>
         )}
-        <IconButton
+        {!remote && <IconButton
           type="button"
           size="standard"
           label="Close terminal"
@@ -172,7 +172,7 @@ export function InlineLoginTerminal({
           className="shrink-0"
         >
           <X className="size-4" aria-hidden="true" />
-        </IconButton>
+        </IconButton>}
       </div>
       {pasteError && (
         <p className="text-fg2 px-3 pt-2 text-xs" role="alert">

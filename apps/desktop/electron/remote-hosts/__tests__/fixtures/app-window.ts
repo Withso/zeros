@@ -24,6 +24,8 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
   const commands: Record<string, (args: Args) => unknown> = {
     remote_hosts_feature: args => service.setEnabled(caller, args.enabled!),
     remote_hosts_list: () => service.hosts(caller),
+    // This window runs on no Mac that others could open.
+    remote_hosts_mac_access: () => null,
     remote_hosts_connect: args => service.connect(caller, args.hostId!),
     remote_hosts_disconnect: args => service.disconnect(caller, args.hostId!),
     remote_hosts_operate: args => service.operate(caller, args.hostId!, args.operation!, args.destination!, args.params, main.ask),

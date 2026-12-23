@@ -483,6 +483,16 @@ it("opens the page of the person's own computers and of those they administer, a
   expect(document.body.textContent).toBe("Agents of office, own: false, bPeople of office");
 });
 
+it("opens the person's own computer that was off since the app started", async () => {
+  state.machines = [machine];
+  main(known);
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  const { opened } = mountWithPage();
+  await settle();
+  await openRow("studio-linux");
+  expect(opened).toMatchObject([{ hostId, machine: null }]);
+});
+
 it("goes back to the list when the computer it shows is forgotten", async () => {
   state.machines = [{ ...machine, organizationId: null }];
   const { opened, draw } = mountWithPage();

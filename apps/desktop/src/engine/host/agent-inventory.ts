@@ -21,7 +21,7 @@ import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
 import { installedManagedOpenCode, managedOpenCode, searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
-import { hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
+import { hostAgentRulesVersion, hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
 import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
 import { hostProviderHomes } from "./provider-homes";
 import type { HostRepositories } from "./repositories";
@@ -76,6 +76,8 @@ export type HostAgentInventoryOptions = {
   /** The pinned download in the host profile, for providers the Local engine manages. */
   managed?: (provider: Provider) => string | undefined;
   policy?: () => HostAgentPolicy | Promise<HostAgentPolicy>;
+  /** Differs once the policy does, which a command at this computer can change at any time. */
+  policyVersion?: () => string;
   /** Folders no PATH entry searched may be inside: the host profile and approved repositories. */
   privateRoots?: () => readonly string[];
   /** The PATH a session gets, searched after the standard folders. Default: the host account's login-shell PATH, filtered. */
@@ -199,6 +201,7 @@ export class HostAgentInventory {
   private searched = "";
   private checkedHomes?: Record<string, string>;
   private policy: HostAgentPolicy = {};
+  private checkedPolicy?: string;
   private readonly lastSignIn = new Map<Provider, { outcome: RemoteAgentSignInOutcome; at: number }>();
   /** The packaged Cursor SDK entry as last hashed, by its file's identity. */
   private cursorPin: { path: string; identity: string; sha256: string } | null = null;
@@ -221,7 +224,7 @@ export class HostAgentInventory {
       await this.list({ refresh: params.refresh });
       return this.cached ?? this.list();
     }
-    if (this.cached) this.checkHomes();
+    if (this.cached) this.checkCurrent();
     // A check that started before a sign-in changed a login doesn't answer for after it.
     for (let run = this.inflight; run; run = this.inflight) {
       if (!this.stale) return run;
@@ -241,7 +244,7 @@ export class HostAgentInventory {
 
   /** The runtime a session for `provider` would start, as last pinned, when the provider may start one. */
   runtime(provider: Provider): HostAgentRuntime | undefined {
-    this.checkHomes();
+    this.checkCurrent();
     const row = this.cached?.agents.find(agent => agent.provider === provider);
     return row && row.unavailable.length === 0 ? this.runtimes.get(provider) : undefined;
   }
@@ -252,7 +255,7 @@ export class HostAgentInventory {
    * and the provider homes it read.
    */
   signInTarget(provider: Provider): HostSignInTarget | undefined {
-    this.checkHomes();
+    this.checkCurrent();
     const runtime = this.signable.has(provider) ? this.runtimes.get(provider) : undefined;
     return runtime && { runtime, path: probePath(this.searched), homes: { ...this.checkedHomes } };
   }
@@ -286,9 +289,9 @@ export class HostAgentInventory {
     return { ...(this.options.homes ?? hostProviderHomes)(), HOME: this.options.home };
   }
 
-  private checkHomes(): void {
+  private checkCurrent(): void {
     if (!this.checkedHomes) return;
-    try { if (isDeepStrictEqual(this.checkedHomes, this.homes())) return; }
+    try { if (this.checkedPolicy === this.options.policyVersion?.() && isDeepStrictEqual(this.checkedHomes, this.homes())) return; }
     catch { /* The login location can no longer be verified. */ }
     this.invalidate();
   }
@@ -313,6 +316,7 @@ export class HostAgentInventory {
       settings = null;
       this.options.log?.("Host agent settings are not private or not readable; no provider can start until they are fixed");
     }
+    const policyVersion = this.options.policyVersion?.();
     let policy: HostAgentPolicy;
     try { policy = await this.options.policy?.() ?? {}; } catch (error) {
       this.options.log?.("Host agent rules are not private or not readable; no provider can start until they are fixed");
@@ -328,6 +332,7 @@ export class HostAgentInventory {
     const list = RemoteAgentsListResultSchema.parse({ agents, checkedAt });
     if (!this.stale) {
       this.policy = policy;
+      this.checkedPolicy = policyVersion;
       this.checkedHomes = homes;
       this.searched = searchPath;
       this.runtimes = runtimes;
@@ -540,5 +545,5 @@ export function hostPrivateRoots(repositories: Pick<HostRepositories, "profileRo
 export function hostAgentInventory(privateRoots: () => readonly string[] = () => [], packaged = packagedAgentRuntimes(), home = homedir()) {
   const cursorSandbox = packaged?.cursor ? hostCursorFiles()?.sandbox : undefined;
   const policy = async () => ({ allowed: Object.fromEntries((await readForbiddenAgents(home)).map(provider => [provider, false])) });
-  return new HostAgentInventory({ home, packaged, privateRoots, policy, ...(cursorSandbox ? { cursorSandbox } : {}), log: line => console.error(line) });
+  return new HostAgentInventory({ home, packaged, privateRoots, policy, policyVersion: () => hostAgentRulesVersion(home), ...(cursorSandbox ? { cursorSandbox } : {}), log: line => console.error(line) });
 }

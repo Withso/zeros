@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, lstatSync } from "node:fs";
 import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
@@ -99,6 +99,14 @@ async function save(file: string, value: object) {
  */
 const RulesSchema = z.strictObject({ version: z.literal(1), forbidden: z.array(RemoteAgentProviderSchema).max(16) });
 export const hostAgentRulesFile = (home: string) => join(home, ".zeros-host", "agent-rules.json");
+
+/** Differs whenever the file does. */
+export function hostAgentRulesVersion(home: string): string {
+  try {
+    const { ino, size, mode, uid, mtimeNs, ctimeNs } = lstatSync(hostAgentRulesFile(home), { bigint: true });
+    return [ino, size, mode, uid, mtimeNs, ctimeNs].join(":");
+  } catch (error) { return String((error as NodeJS.ErrnoException).code); }
+}
 
 export async function readForbiddenAgents(home: string): Promise<RemoteAgentProvider[]> {
   const text = await privateFile(hostAgentRulesFile(home));
