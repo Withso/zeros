@@ -386,7 +386,7 @@ describe("TurnEventList working groups", () => {
 
 describe("loader line label", () => {
   const label = (event: AgentMessage, streaming = false, source?: unknown) =>
-    renderToStaticMarkup(createElement(LoaderLineLabel, { subject: { kind: "thinking", event, streaming }, source: source as never }));
+    renderToStaticMarkup(createElement(LoaderLineLabel, { subject: { kind: "thinking", event, streaming }, chatId: null, source: source as never }));
 
   it("shows Thinking with the thought's opening line, like its row", () => {
     const html = label(text("t", "Reading   the partition rules.\nThen the header.", { role: "thought" }));

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { metaForEvent } from "../renderers/event-meta";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
+import { TurnEventList } from "../turn-event-list";
 import { toolPresentationReady } from "../renderers/tool-readiness";
 import { workspaceToolMeta } from "../renderers/workspace-tool-presentation";
 import { summaryIcons } from "../renderers/tool-summary";
@@ -26,6 +27,10 @@ const shapes: Array<[string, unknown, string]> = [
   ["cursor", { providerIdentifier: "zeros_workspace", toolName: "RunLocalCommand", args }, "MCP RunLocalCommand"],
 ];
 const row = (message: AgentToolMessage) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(EventRowRenderer as never, { message, ctx: { editBaselines: new Map() } }) }));
+/** A running turn as the chat draws it: its current call is on the line at its end. */
+const runningLine = (events: AgentMessage[], chatId: string) => words(renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(TurnEventList, {
+  events, isActive: true, isStreaming: true, showActivity: true, ctx: { isStreaming: true, activeTurnStartedAt: 1, editBaselines: new Map(), pendingPermission: null,
+    pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId } as never }) })));
 const words = (html: string) => html.replace(/<[^>]+>/g, "\n").split("\n").map(part => part.trim()).filter(Boolean);
 
 describe("zeros_workspace tools in the transcript", () => {
@@ -140,6 +145,24 @@ describe("zeros_workspace tools in the transcript", () => {
     } finally { acceptLocalCommandApprovalsForTests([]); }
   });
 
+  it.each(shapes)("says on the running line what the turn's command waits for, alone and under a collapsed group, for %s", (_provider, rawInput, title) => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const approval = { requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat",
+      macName: "Studio", command: args.command, timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView;
+    const call = tool(rawInput, title, "in_progress");
+    const earlier = { ...tool({ command: "ls" }, "ls", "completed", undefined, "execute"), id: "earlier", toolCallId: "earlier" };
+    const live = (events: AgentMessage[], chat = "chat-1") => runningLine(events, cloudScopedId(target, chat));
+    try {
+      for (const events of [[call], [earlier, call]]) {
+        acceptLocalCommandApprovalsForTests([approval]);
+        expect(live(events).slice(-3)).toEqual([args.description, args.command, "Waiting for approval on Studio"]);
+        expect(live(events, "chat-2")).not.toContain("Waiting for approval on Studio");
+        acceptLocalCommandApprovalsForTests([]);
+        expect(live(events).slice(-2)).toEqual([args.description, args.command]);
+      }
+    } finally { resetLocalCommandApprovalsForTests(); }
+  });
+
   it("names another workspace, waits for the answer, then wakes it only once the question was answered and it still sleeps", () => {
     const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
     const id = "33333333-3333-4333-8333-333333333333", input = { command: "make", workspace: "Fix export" };
@@ -154,9 +177,10 @@ describe("zeros_workspace tools in the transcript", () => {
       expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]);
       acceptLocalCommandApprovalsForTests([question]);
       expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waiting for approval"]);
+      expect(runningLine([running], cloudScopedId(target, "chat-1"))).toEqual(words(asRow(running)));
       expect(asRow(running)).toContain("lucide-cloud");
       acceptLocalCommandApprovalsForTests([]);
-      for (const status of ["stopped", "stopping", "waking", "setting_up"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waking w-9"]); }
+      for (const status of ["stopped", "stopping", "waking", "setting_up"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waking w-9"]); expect(runningLine([running], cloudScopedId(target, "chat-1"))).toEqual(words(asRow(running))); }
       expect(asRow(running, "chat-2")).not.toContain("Waking");
       expect(asRow(tool({ ...input, command: "ls" }, "mcp__zeros_workspace__RunLocalCommand", "in_progress"))).not.toContain("Waking");
       for (const status of ["ready", "busy"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]); }
@@ -175,6 +199,7 @@ describe("zeros_workspace tools in the transcript", () => {
     try {
       acceptLocalCommandsElsewhereForTests([{ requestId: "r", workspaceId: target.workspaceId, chatId: "chat-1", macName: "build-box" }]);
       expect(words(rowIn({ command: "make", device: "build-box" }))).toEqual(["Run a command on build-box", "make", "Waiting for approval on build-box"]);
+      expect(runningLine([tool({ command: "make", device: "build-box" }, "mcp__zeros_workspace__RunLocalCommand", "in_progress")], cloudScopedId(target, "chat-1")).at(-1)).toBe("Waiting for approval on build-box");
       for (const other of [rowIn({ command: "make", device: "other-box" }), rowIn({ command: "make" }), rowIn({ command: "make", device: "build-box" }, "chat-2")])
         expect(other).not.toContain("Waiting for approval");
     } finally { acceptLocalCommandsElsewhereForTests([]); }
