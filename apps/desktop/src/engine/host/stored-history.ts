@@ -22,10 +22,13 @@ type Dependencies = {
 type Watch = {
   workspaceId: string; generation: number; localId: string; current(): boolean;
   cursor: string; changes: { before: string; msgId: string }[];
-  timer?: ReturnType<typeof setTimeout>; stop(): void;
+  /** When the last notice went out. */
+  told: number; timer?: ReturnType<typeof setTimeout>; stop(): void;
 };
 const next = () => randomBytes(24).toString("base64url");
 const MAX_CHATS = 64, MAX_CHANGES = 512;
+/** Between two notices of one chat. The first after a pause goes out at once. */
+const NOTICE_MS = 1_000;
 const budget = REMOTE_HISTORY_MAX_BYTES - 1024;
 const size = (row: RemoteHistoryRow) => Buffer.byteLength(JSON.stringify(row)) + 1;
 const fields = "SELECT msg_id AS msgId, ord, kind, payload, created_at AS createdAt FROM chat_messages WHERE chat_id = ? AND ";
@@ -45,7 +48,7 @@ export class StoredChatHistory {
     known?.stop();
     if (this.watches.size >= MAX_CHATS) this.watches.values().next().value!.stop();
     const watch: Watch = {
-      workspaceId: scope.workspaceId, generation: scope.bindingGeneration, localId, cursor: next(), changes: [],
+      workspaceId: scope.workspaceId, generation: scope.bindingGeneration, localId, cursor: next(), changes: [], told: -Infinity,
       current: () => allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId, scope.workspaceId)?.localId === localId,
       stop: () => {
         unsubscribe();
@@ -63,12 +66,13 @@ export class StoredChatHistory {
       }
       if (!watch.timer) {
         watch.timer = setTimeout(() => {
+          watch.told = performance.now();
           try {
             if (!watch.current()) return watch.stop();
             flushStreamingChatMessages(localId);
             this.deps.notify({ kind: "history", workspaceId: scope.workspaceId, chatId, cursor: watch.cursor });
           } catch { watch.stop(); } finally { watch.timer = undefined; }
-        }, 1000);
+        }, Math.max(0, watch.told + NOTICE_MS - performance.now()));
         watch.timer.unref?.();
       }
     });

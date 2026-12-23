@@ -20,7 +20,7 @@ import { useWorkspaceStore } from "../../../state/store";
 import { peekLiveWorkspaceUnion } from "../../../state/use-projects";
 import { findProjectForFolder } from "../../../state/workspace-resolution";
 import { BLANK, useSessionsStore } from "../../agent/sessions-store";
-import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, openRemoteWorkspace } from "../open-remote-workspace";
+import { confirmRemoteWorkspaces, forgetRemoteWorkspaces, hideExpiredRemoteWorkspaces, nameRemoteChats, openRemoteWorkspace } from "../open-remote-workspace";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../remote-workspaces-sync";
 import { gated } from "../../../platform/bridge/__tests__/main-gate";
 
@@ -225,4 +225,16 @@ it("takes a forgotten computer's workspaces out of the window, and every one whe
   await show();
   stop();
   gone();
+});
+
+it("names an open chat once its computer does, and brings back none that was closed", async () => {
+  await openRemoteWorkspace(key);
+  expect(remoteChats().map(chat => chat.title).sort()).toEqual(["Chat 0", "Chat 1"]);
+  useWorkspaceStore.getState().dispatch({ type: "DELETE_CHAT", id: chatKey(0) });
+  read.mockImplementation(async () => ({ ok: true, result: { chats: CHATS.map((chatId, n) => ({ chatId, title: `Named ${n}`, agentId: "codex", updatedAt: n + 1 })) } }));
+  await nameRemoteChats(bridge, key);
+  expect(remoteChats().map(chat => chat.title)).toEqual(["Named 1"]);
+  read.mockClear();
+  await nameRemoteChats(bridge, remoteWorkspaceKey({ hostId: HOST, workspaceId: HOST }));
+  expect(read).not.toHaveBeenCalled();
 });

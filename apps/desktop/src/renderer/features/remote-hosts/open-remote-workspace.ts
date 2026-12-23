@@ -83,8 +83,19 @@ function publish(row: Pick<RemoteWorkspaceView, "key" | "hostId" | "workspaceId"
   publishRemoteProject(key, row.repository.name);
   publishRemoteWorkspaceRow(remoteWorkspaceRow({ hostId: row.hostId, workspaceId: row.workspaceId }, row));
   dispatch({ type: "MERGE_CHATS", chats: chats.map(chat => chatThread(key, chat)) });
-  const shown = new Map(useWorkspaceStore.getState().chats.map(chat => [chat.id, chat.title]));
-  for (const { key: id, title } of chats) if (shown.get(id) !== (title ?? "")) dispatch({ type: "UPDATE_CHAT_TITLE", id, title: title ?? "" });
+  nameChats(chats);
+}
+
+function nameChats(chats: readonly RemoteChatView[]): void {
+  const { chats: open, dispatch } = useWorkspaceStore.getState(), shown = new Map(open.map(chat => [chat.id, chat.title]));
+  for (const { key: id, title } of chats) if (shown.has(id) && shown.get(id) !== (title ?? "")) dispatch({ type: "UPDATE_CHAT_TITLE", id, title: title ?? "" });
+}
+
+/** A chat gets its name after its first turn. Only those the window has: one that was closed stays closed. */
+export async function nameRemoteChats(bridge: RemoteHostBridge, key: string): Promise<void> {
+  if (!openRemoteWorkspaceKeys().includes(key) || unconfirmed.has(key)) return;
+  const chats = await bridge.chats(key).catch(() => []);
+  if (activeRemoteHostBridge() === bridge) nameChats(chats);
 }
 
 function show(key: string, chatId: string | null): boolean {

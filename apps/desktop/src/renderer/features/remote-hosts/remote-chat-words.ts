@@ -15,7 +15,7 @@ export const senderLabel = ({ sender }: Pick<RemoteQueuedMessage, "sender">) => 
 
 /** Why this device's messages are still here. */
 export function waitingHere(view: Pick<RemoteQueueView, "messages" | "failed" | "problem">, host: string, connected: boolean): string | undefined {
-  if (!view.messages.some(message => message.state !== "waiting")) return undefined;
+  if (!view.messages.some(message => message.state !== "waiting" && message.state !== "starting")) return undefined;
   if (!connected) return `Sends when ${host} connects`;
   const held = view.messages.find(message => message.held)?.held;
   if (held) return held === "pairing-changed" ? `${host} was paired again. Remove this message and send it again.` : "This workspace changed. Remove this message and send it again.";

@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { RemoteHostTransport, type ControllerListener } from "../transport/remote-host";
+import { headRev } from "../db/sync";
 import { HostAdapter } from "./adapter";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, type HostControllers } from "./controllers";
@@ -84,6 +85,17 @@ export function composeMacHost(options: Options) {
     for (const id of controllers.activeControllerIds()) controllers.accessChanged(id);
   }
 
+  let named = headRev(), names = port.names();
+  // A chat gets its name a while after its first turn, and its workspace with it. Nothing else tells a device that has it open.
+  function rename() {
+    const head = headRev();
+    if (head === named) return;
+    named = head;
+    const before = names;
+    names = port.names();
+    for (const [id, now] of names) if (before.has(id) && before.get(id) !== now) transport.workspaceChanged(id);
+  }
+
   let sweep: NodeJS.Timeout | undefined;
   let sweeping: Promise<unknown> | undefined;
   const checking = new Set<Promise<unknown>>();
@@ -105,7 +117,7 @@ export function composeMacHost(options: Options) {
       await transport.start();
       sweep = setInterval(() => {
         if (sweeping) return;
-        try { refresh(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
+        try { refresh(); rename(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
         observe();
         sweeping = adapter.expirePending()
           .catch(() => undefined).finally(() => { sweeping = undefined; });

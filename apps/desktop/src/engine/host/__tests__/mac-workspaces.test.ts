@@ -659,3 +659,19 @@ it("rechecks after an index rewrite during a Mac status read and gives up after 
     await close();
   }
 });
+
+it("tells a device that has a workspace open once a chat in it was named, and nothing for a message", async () => {
+  const { host, a, close } = await servedMac(), told = vi.spyOn(host.transport, "workspaceChanged");
+  const second = async () => {
+    vi.advanceTimersByTime(1_000);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  };
+  try {
+    a.write("more");
+    await second();
+    expect(told).not.toHaveBeenCalled();
+    upsertChat({ ...a.chat, title: "Fix the login" });
+    for (let n = 0; n < 3; n += 1) await second();
+    expect(told).toHaveBeenCalledExactlyOnceWith(a.canonicalId);
+  } finally { await close(); }
+});

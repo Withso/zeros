@@ -86,6 +86,14 @@ export class MacWorkspaces implements Pick<HostEnginePort, "getWorkspace" | "lis
     });
   }
 
+  /** Each workspace with its own name and those of its chats, only to tell that one changed. */
+  names() {
+    const rows = openZerosDb().prepare(`SELECT w.canonical_id AS id, w.title AS title, (SELECT group_concat(c.id || ' ' || coalesce(c.title, ''), char(10))
+      FROM chats c WHERE c.folder = w.path AND c.archived = 0 AND c.kind IS NOT 'terminal') AS chats ${personalWorkspaces}`)
+      .all() as { id: string; title: string | null; chats: string | null }[];
+    return new Map(rows.map(({ id, title, chats }) => [id, JSON.stringify([title, chats])]));
+  }
+
   async getWorkspace(native: string, repository?: string) {
     const item = this.shared(getWorkspaceById(native));
     if (!item || (repository !== undefined && repository !== item.repositoryId)) return null;

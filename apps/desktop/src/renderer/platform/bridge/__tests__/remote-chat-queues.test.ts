@@ -161,3 +161,29 @@ it("keeps the last known choice without a connection, and offers none where the 
   w.queues.changed(HOST);
   await vi.waitFor(() => expect(w.queues.view(CHAT)!.choice).toBeUndefined());
 });
+
+it("keeps a message that starts until its row can be in the chat, whoever wrote it, and lets go of one whose row never comes", async () => {
+  const w = setup({ waiting: [{ sender: person(1, "Priya"), text: "first", cut: false }], prompts: [own(2, "waiting"), own(3, "unsent")] });
+  await vi.waitFor(() => expect(w.shown()).toEqual(["first (Priya, waiting)", "mine 2 (me, waiting)", "mine 3 (me, unsent)"]));
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    const starts = (n: number, state = "running") => w.queues.event(CHAT, { kind: "message", state, turnId: "t" + n, sender: person(n, null) });
+    // The host's list and this device's own no longer have it.
+    w.at.waiting = [];
+    starts(1);
+    await w.queues["chats"].get(CHAT)!.reading;
+    expect(w.shown()).toEqual(["first (Priya, starting)", "mine 2 (me, waiting)", "mine 3 (me, unsent)"]);
+    w.at.prompts = [own(3, "unsent")];
+    starts(2);
+    await w.queues.act(CHAT, { do: "list" });
+    expect(w.shown()).toEqual(["first (Priya, starting)", "mine 2 (me, starting)", "mine 3 (me, unsent)"]);
+    // Put back before it ran.
+    starts(2, "queued");
+    expect(w.shown()).toEqual(["first (Priya, starting)", "mine 3 (me, unsent)"]);
+    vi.advanceTimersByTime(10_000);
+    expect(w.shown()).toEqual(["mine 3 (me, unsent)"]);
+    // One nobody saw waiting is not drawn here first.
+    starts(7);
+    expect(w.shown()).toEqual(["mine 3 (me, unsent)"]);
+  } finally { vi.useRealTimers(); }
+});
