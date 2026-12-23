@@ -79,7 +79,7 @@ export function connectClicks(page: Page) {
 }
 
 /** Opens the workspace from Home, in whichever organization lists it. */
-export async function openCloudWorkspace(page: Page, title: string) {
+export async function openCloudWorkspace(page: Page, title: string, picture?: (name: string) => Promise<unknown>) {
   const card = page.getByRole("button", { name: new RegExp(`^Open (workspace )?${title.replace(/[^\w -]/g, ".")}(,|$)`) }).filter({ visible: true }).first();
   const back = page.getByRole("button", exact("Back")), home = page.getByRole("button", exact("Home"));
   if (await back.isVisible()) await back.click({ timeout });
@@ -91,7 +91,11 @@ export async function openCloudWorkspace(page: Page, title: string) {
     await page.getByRole("button", exact("Switch organization")).first().click({ timeout });
     const owners = page.locator("[data-organization-rows]").getByRole("menuitem");
     await owners.first().waitFor({ timeout });
-    if (index >= await owners.count()) throw new Error("No organization lists the Cloud workspace");
+    if (index >= await owners.count()) {
+      const cards = await page.getByRole("button", { name: /^Open / }).filter({ visible: true }).count();
+      throw new Error(`No organization lists the Cloud workspace. ${index} organizations, ${cards} workspaces on screen`);
+    }
+    await picture?.(`organization ${index}`);
     await owners.nth(index).click({ timeout });
   }
   await card.click({ timeout });
@@ -126,7 +130,7 @@ async function oneComputer(page: Page, name: string, files: Handover, workspace:
   at("ready");
   let open = true;
   try {
-    await openCloudWorkspace(page, workspace);
+    await openCloudWorkspace(page, workspace, picture);
     tell({ do: "connect", line: await clicks.add() });
     const shown = await clicks.compares(), { code } = await heard();
     const same = !!code && code.replace(/\s/g, "") === shown.code && shown.name === machine;
@@ -205,6 +209,9 @@ async function oneComputer(page: Page, name: string, files: Handover, workspace:
     open = false;
     await heard();
     at("removed");
+  } catch (error) {
+    await picture(`${name} at the failure`);
+    throw error;
   } finally {
     // What a failed run leaves is taken away by the same click.
     if (open) {
