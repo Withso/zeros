@@ -1,8 +1,9 @@
 import { shell } from "electron";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { access, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { createPrivateDirectory } from "../../../src/engine/env/private-directory";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { redactSensitive } from "@zeros/protocol/scrub";
@@ -101,7 +102,7 @@ async function probeAccount(
   const credential = useKey ? readAntigravityCredentials() : null;
   const env = antigravityEnvironment(subscriptionEnvironment(process.env), credential);
   if (useKey && !env.GEMINI_API_KEY) throw new SettingsError(SETTINGS_CHANGED);
-  const cwd = await mkdtemp(path.join(tmpdir(), "zeros-antigravity-account-"));
+  const cwd = createPrivateDirectory("zeros-antigravity-account-");
   const opts = { command: runtime.executable, cwd, env };
   const quotaSupported = antigravitySupportsUsage(runtime.version);
   try {
