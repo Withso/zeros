@@ -78,10 +78,15 @@ describe("registering a device with Zeros", () => {
     expect(await setup(() => ({ status: 503 })).registrations.standing([HOST], ME)).toBeUndefined();
   });
 
-  it("does nothing more for a device Zeros already lists", async () => {
-    const t = setup(() => list(machine({ devices: [HOST.controllerKey] })));
+  it("registers once for this sign-in where Zeros names the key already, and still counts as listed when that fails", async () => {
+    let status = 503;
+    const t = setup(method => method === "GET" ? list(machine({ devices: [HOST.controllerKey] })) : { status });
+    expect(await t.start()).toBe("held");
+    expect(t.waits).toEqual([]);
+    status = 204;
+    await vi.waitFor(async () => expect(await t.start()).toBe("listed"));
     expect(await t.start()).toBe("listed");
-    expect(t.posts()).toEqual([]);
+    expect(t.posts()).toHaveLength(2);
   });
 
   it("tries again on its own while Zeros can't be reached, and answers the first caller at once", async () => {
@@ -199,13 +204,13 @@ describe("the app with an enrolled host", () => {
         new HostDirectoryStore(deps.db).enroll({ machineId: MACHINE, origin: plane.origin, trust: plane.trust, personalOwner: null }, Date.now());
         deps.db.prepare("INSERT INTO host_repository_projects VALUES ('web', ?, 0)").run(project);
       }
-      const directory = HostDirectory.open({ ...deps, clock: { wall: Date.now, awake: () => performance.now() } })!;
+      const directory = heard = HostDirectory.open({ ...deps, clock: { wall: Date.now, awake: () => performance.now() } })!;
       requests = new DirectoryRequests(directory, askDirectoryAt(plane.origin), { timing: { look: 50, held: 50 } });
       requests.start();
       await vi.waitFor(() => expect(directory.machine).not.toBeNull(), { timeout: 5_000 });
       return directory;
     } });
-    let enrolled = options.enrolled, signer: Harness["hostSigner"] = null;
+    let heard: HostDirectory | null = null, enrolled = options.enrolled, signer: Harness["hostSigner"] = null;
     let h = await start();
     signer = h.hostSigner;
     const stopHost = async () => { await requests?.stop(); requests = null; await h.transport.stop(); h.db.close(); };
@@ -213,7 +218,7 @@ describe("the app with an enrolled host", () => {
     const c = await testController(socketCarrier(() => h.socketPath), { account });
 
     let reachable = true, identity: RemoteHostsIdentity | null = { account, session: randomUUID() };
-    const posted: string[] = [];
+    const posted: string[] = [], signIns = new Map<string, string>(), removed = new Set<string>();
     const request: MachineRequest = async (method, _path, body) => {
       if (!reachable) throw new TypeError("fetch failed");
       const audience = { hostId: h.pairings ? c.store.list()[0]!.hostId : "", profileId: c.store.list()[0]!.profileId, hostKey: signer!.publicKey };
@@ -222,8 +227,10 @@ describe("the app with an enrolled host", () => {
         lastAnsweredAt: null, administer: false, devices: member.devices }] : [] } };
       const input = RemoteMachineDeviceSchema.parse(body);
       if (!nodeRemoteCrypto.verify(input.deviceKey, Buffer.from(remoteMachineDeviceProof({ accountId: account, machineId: MACHINE, at: input.at })), input.signature)) return { status: 403, code: "machine_proof_invalid", data: null };
+      if (removed.has(input.deviceKey)) return { status: 409, code: "machine_device_removed", data: null };
       posted.push(input.deviceKey);
-      plane!.publish({ members: [{ ...member!, devices: [...member!.devices, input.deviceKey] }] });
+      signIns.set(input.deviceKey, identity!.session);
+      if (!member!.devices.includes(input.deviceKey)) plane!.publish({ members: [{ ...member!, devices: [...member!.devices, input.deviceKey] }] });
       return { status: 204, data: null };
     };
     const events: RemoteHostsEvent[] = [];
@@ -232,9 +239,21 @@ describe("the app with an enrolled host", () => {
       emit: (_owner, event) => events.push(event), registrations });
     cleanups.push(() => { registrations.stop(); app.contentsEnded(CALLER.contents); c.controller.shutdown(); });
     expect(app.setEnabled(CALLER, true)).toEqual({ enabled: true });
-    return { c, app, posted, account, registrations,
+    return { c, app, posted, account, registrations, refusal: () => heard!.refusal(c.store.list()[0]!.controllerId), session: () => identity!.session,
+      signIn() {
+        app.sessionRetired(identity!);
+        identity = { account, session: randomUUID() };
+        expect(app.setEnabled(CALLER, true)).toEqual({ enabled: true });
+      },
+      /** What the person's other device does with "Sign out". */
+      signOutFromElsewhere(session: string) {
+        const member = plane!.facts.members[0]!, lost = member.devices.filter(device => signIns.get(device) === session);
+        for (const device of lost) removed.add(device);
+        plane!.publish({ members: [{ ...member, devices: member.devices.filter(device => !lost.includes(device)) }] });
+      },
       pair: () => pairWithHarness(h, c, { web: ["read", "create-workspace"] }),
       reach: (value: boolean) => { reachable = value; }, signOut: () => { identity = null; },
+      away: () => h.transport.stop(),
       async enrollNow() { await stopHost(); enrolled = true; h = await start(); } };
   }
   const connect = (w: Awaited<ReturnType<typeof world>>) => w.app.connect(CALLER, w.c.store.list()[0]!.hostId);
@@ -271,6 +290,50 @@ describe("the app with an enrolled host", () => {
     await vi.waitFor(() => expect(w.posted).toHaveLength(1), { timeout: 8_000 });
     expect(await connect(w)).toEqual({ ok: true });
   }, 30_000);
+
+  it("keeps access when it signs out itself, and loses it for good once a later sign-in is signed out from elsewhere", async () => {
+    const w = await world({ enrolled: true }), first = w.session();
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    w.signIn();
+    await vi.waitFor(async () => expect(await connect(w)).toEqual({ ok: true }));
+    await vi.waitFor(() => expect(w.posted).toHaveLength(2));
+    // The first sign-in no longer stands for this device.
+    w.signOutFromElsewhere(first);
+    expect(await list(w)).toMatchObject({ ok: true });
+    for (let start = 0; start < 2; start++) {
+      w.app.disconnect(CALLER, w.c.store.list()[0]!.hostId);
+      expect(await connect(w)).toEqual({ ok: true });
+    }
+    expect(w.posted).toHaveLength(2);
+
+    expect(await w.app.saveWorkspaces(CALLER, w.c.store.list()[0]!.hostId, [])).toEqual({ ok: true });
+    expect(await w.app.savedWorkspaces(CALLER)).toMatchObject({ result: { hosts: [{}] } });
+    w.signOutFromElsewhere(w.session());
+    await vi.waitFor(() => expect(w.refusal()).toBe("not-a-member"));
+    w.signIn();
+    // Whichever says it first, the computer or Zeros.
+    expect(["not-a-member", "access-revoked"]).toContain((await connect(w)).reason);
+    await vi.waitFor(async () => expect(await w.app.savedWorkspaces(CALLER)).toEqual({ ok: true, result: { hosts: [] } }));
+    expect(w.posted).toHaveLength(2);
+  }, 30_000);
+
+  it("registers for a new sign-in also while the computer is away, and hears there that it was signed out from elsewhere", async () => {
+    const w = await world({ enrolled: true });
+    await w.pair();
+    expect(await connect(w)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(w.posted).toHaveLength(1));
+    expect(await w.app.saveWorkspaces(CALLER, w.c.store.list()[0]!.hostId, [])).toEqual({ ok: true });
+    await w.away();
+    w.signIn();
+    await vi.waitFor(() => expect(w.posted).toHaveLength(2));
+    expect(w.app.hosts(CALLER).hosts[0]!.state).not.toBe("access-revoked");
+    w.signOutFromElsewhere(w.session());
+    w.signIn();
+    await vi.waitFor(() => expect(w.app.hosts(CALLER).hosts[0]).toMatchObject({ state: "access-revoked" }));
+    await vi.waitFor(async () => expect(await w.app.savedWorkspaces(CALLER)).toEqual({ ok: true, result: { hosts: [] } }));
+    expect(w.posted).toHaveLength(2);
+  }, 20_000);
 
   it("registers nothing for a signed-out app", async () => {
     const w = await world({ enrolled: true });
