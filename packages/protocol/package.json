@@ -24,6 +24,7 @@
     "./remote-machines": "./src/remote-machines.ts",
     "./remote-github": "./src/remote-github.ts",
     "./remote-host-agents": "./src/remote-host-agents.ts",
+    "./remote-host-spaces": "./src/remote-host-spaces.ts",
     "./remote-host-update": "./src/remote-host-update.ts",
     "./remote-operation-catalog": "./src/remote-operation-catalog.ts",
     "./relay/admission": "./src/relay/admission.ts",

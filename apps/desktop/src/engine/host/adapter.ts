@@ -1830,9 +1830,10 @@ export class HostAdapter {
       return { ok: true, result: this.administersSignIns(session) ? list : { ...list, agents: list.agents.map(({ lastSignIn: _, ...agent }) => agent) } };
     }
 
-    if (Object.hasOwn(HOST_AGENT_READS, operation) || operation === "hostUpdate.show") {
+    if (Object.hasOwn(HOST_AGENT_READS, operation) || operation === "hostUpdate.show" || operation === "hostSpaces.show") {
       if (destination?.kind !== "host") return refuse("invalid-request");
       if (destination.hostId !== session.hostId) return refuse("wrong-host");
+      if (operation === "hostSpaces.show") return refuse(this.managesAgents(session) ? "not-available" : "capability-not-granted");
       if (operation === "hostUpdate.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.update ? { ok: true, result: HostUpdateSchema.parse(this.deps.update.show()) } : refuse("not-available");
@@ -2134,7 +2135,7 @@ export class HostAdapter {
       scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
-      hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
+      hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: false, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
     if (!port.macOwner) return catalog;

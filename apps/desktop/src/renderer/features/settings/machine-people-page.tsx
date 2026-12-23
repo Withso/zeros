@@ -14,21 +14,41 @@ import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../shared/ui/primitives/select";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { Switch } from "../../shared/ui/primitives/switch";
+import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
+import { remoteUnavailableError } from "../../platform/bridge/remote-unavailable";
+import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { useRecoveringRead } from "../../state/use-recovering-read";
+import { getOrganizationStoreGeneration } from "../team/team-store";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { controlPlane } from "../team/control-plane";
 import {
-  initials, LEVELS, levelOf, machineFailure, NOBODY, offlineChoices, personName, sameNames, termsOf, withLevel, withProjects, type Level, type MachinePerson,
+  initials, isolatedReason, levelLabel, LEVELS, levelOf, machineFailure, NOBODY, offlineChoices, personName, sameNames, termsOf, withLevel, withProjects, type Level, type MachinePerson,
 } from "./machine-people-model";
 import { useMachineDetail, useOrganizationMembers } from "./machine-people-store";
 import { SettingsAddRow, SettingsEmpty, SettingsGroup, SettingsRow } from "./settings-ui";
 
+type PairedMachine = { hostId: string; pairing: string | null; connected: boolean };
+const spaces = new KeyedAsyncCache<{ says: string | null }>({ maxEntries: 16 });
+
+/** Why nobody can be made Isolated on this computer now. Empty while it is asked, and null when they can. */
+function useIsolatedOff(paired: PairedMachine | undefined, surfaceActive: boolean): string | null {
+  const key = JSON.stringify([getOrganizationStoreGeneration(), paired?.hostId, paired?.pairing]), connected = !!paired?.connected;
+  const read = useRecoveringRead(spaces, key, async () => {
+    const bridge = activeRemoteHostBridge();
+    if (!bridge || !paired) throw remoteUnavailableError();
+    return { says: await bridge.hostSpaces(paired.hostId) };
+  }, { enabled: surfaceActive && !!paired, connected, maxAgeMs: 1_000 });
+  return isolatedReason(connected, read.data?.says);
+}
+
 type Members = ReturnType<typeof useOrganizationMembers>;
 type Organization = NonNullable<RemoteMachineDetail["organization"]>;
-const PEOPLE = "Limited: files and Git. Trusted: agents and terminals too, which can reach everything this computer’s account can.";
+const PEOPLE = "Limited: files and Git. Isolated: a terminal and scripts too, which see only their own workspace. Trusted: agents and terminals too, which can reach everything this computer’s account can.";
 const NO_ACCESS = "Your account no longer has access to this computer. Ask its administrator.";
 
 /** Who may use one of the organization's computers, for its administrators. */
-export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: RemoteMachine; surfaceActive?: boolean }) {
+export function MachinePeoplePage({ machine, paired, surfaceActive = true }: { machine: RemoteMachine; paired?: PairedMachine; surfaceActive?: boolean }) {
+  const isolatedOff = useIsolatedOff(paired, surfaceActive);
   const read = useMachineDetail(machine.machineId, surfaceActive), me = useMyUserId();
   const members = useOrganizationMembers(machine.organizationId, surfaceActive);
   const [busy, setBusy] = useState<string | null>(null);
@@ -56,7 +76,7 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
     controlPlane.setMachinePerson(machine.machineId, person.accountId, {
       ...next, expected: termsOf(person), ...(next.trusted && !settings.trustedPeople && { allowTrust: true as const }),
     }));
-  const setLevel = (person: MachinePerson, level: Level) => { if (level !== levelOf(person)) void setPerson(person, withLevel(person, level)); };
+  const setLevel = (person: MachinePerson, level: Level) => { if (level === "isolated" && isolatedOff !== null) return; if (level !== levelOf(person)) void setPerson(person, withLevel(person, level)); };
   const projectNames = new Map(organization?.projects.map(project => [project.projectId, project.name]));
   const twins = sameNames(people);
   const noProjects = organization?.projects.length ? null : "This organization has no projects yet.";
@@ -75,13 +95,15 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
               {owner && level === "full" ? <span className="text-fg3 text-xs">Full access</span> : (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="secondary" className="font-normal" disabled={busy !== null} aria-label={`Access for ${[name, twins.has(person.accountId) && member?.email].filter(Boolean).join(", ")}: ${LEVELS[level]}`}>
-                      {LEVELS[level]}<ChevronDown className="text-fg2 size-3" aria-hidden />
+                    <Button variant="secondary" className="font-normal" disabled={busy !== null} aria-label={`Access for ${[name, twins.has(person.accountId) && member?.email].filter(Boolean).join(", ")}: ${levelLabel(person)}`}>
+                      {levelLabel(person)}<ChevronDown className="text-fg2 size-3" aria-hidden />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuRadioGroup value={level} onValueChange={value => setLevel(person, value as Level)}>
-                      {Object.entries(LEVELS).map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}
+                      {Object.entries(LEVELS).map(([value, label]) => (
+                        <DropdownMenuRadioItem key={value} value={value} disabled={value === "isolated" && isolatedOff === ""} disabledReason={value === "isolated" ? isolatedOff : null}>{label}</DropdownMenuRadioItem>
+                      ))}
                     </DropdownMenuRadioGroup>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem disabledReason={noProjects} onSelect={() => setDialog({ kind: "projects", person })}>Projects…</DropdownMenuItem>

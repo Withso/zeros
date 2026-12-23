@@ -20,6 +20,15 @@ const atLevel = (project: Project, level: Level): Project => {
   const kept = project.capabilities.filter(name => !AGENTS_AND_TERMINALS.includes(name));
   return { ...project, capabilities: kept.includes("read") && kept.includes("edit") ? [...kept, ...MORE[level]] : kept };
 };
+/** `says`: what the computer answered. Null: it is from before there were spaces. Undefined: not yet. */
+export function isolatedReason(connected: boolean, says: string | null | undefined): string | null {
+  if (!connected) return "Connect to this computer first.";
+  if (says === undefined) return "";
+  if (says === null) return "Update Zeros on this computer first.";
+  if (says === "ready") return null;
+  return says === "not-linux" ? "Isolated needs a Linux computer." : "This computer isn’t ready for Isolated. Run zeros host doctor on it to see what’s missing.";
+}
+
 export const termsOf = ({ trusted, fullTerminal, projects }: Terms): Terms => ({ trusted, fullTerminal, projects });
 export const withLevel = (person: Terms, level: Level): Terms => ({
   trusted: level === "trusted" || level === "full", fullTerminal: level === "full",
