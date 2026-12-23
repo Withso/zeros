@@ -1,8 +1,9 @@
 import { createHash, randomInt } from "node:crypto";
 import path from "node:path";
 import { assertServiceSpec, type ServiceSpec } from "./service-definition";
-import { installService, runNightly, uninstallService, type ServiceInstallDeps } from "./service-install";
+import { installService, runNightly, serviceState, uninstallService, type ServiceInstallDeps } from "./service-install";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "./service-inventory";
+import { runningSupervisor } from "./service-runner";
 import { HOST_SERVICE_PREFIX } from "./update-record";
 
 /** One per installation. Its own service: whatever a host's service starts ends with it, also an update that stops that host. */
@@ -29,4 +30,14 @@ export function removeUnusedUpdater(installation: string, deps: ServiceInstallDe
   const launcher = path.join(installation, "zeros.cjs");
   if (installedServices(HOST_SERVICE_PREFIX, inventory).some(service => serviceCommand(service, ["host"], ["--profile"])?.launcher === launcher)) return;
   uninstallService(updaterLabel(installation), deps, true);
+}
+
+/** Whether an update can stop and start the host of this profile. Asks the service manager at most once a minute. */
+export function updaterManages(installation: string, profileRoot: string, now = Date.now, deps: ServiceInstallDeps = {}): () => boolean {
+  let known = { at: -Infinity, installed: false };
+  return () => {
+    if (!runningSupervisor(profileRoot, "zeros-host-service")) return false;
+    if (Math.abs(now() - known.at) >= 60_000) known = { at: now(), installed: serviceState(updaterLabel(installation), deps).installed };
+    return known.installed;
+  };
 }

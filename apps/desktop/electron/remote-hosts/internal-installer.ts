@@ -16,7 +16,8 @@ import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
-import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile, type UpdateOutcome } from "../../src/engine/host/update-files";
+import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../../src/engine/host/update-files";
+import { HostVersionSchema, type HostUpdateOutcome } from "@zeros/protocol/remote-host-update";
 import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
 import {
   checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
@@ -431,21 +432,32 @@ async function newest(root: string, feed: Feed, signal: AbortSignal) {
   if (version === current.latest) return null;
   const metadata = await download(feed, "update.json", 16384, signal);
   if (!compatible(active, parseUpdate(metadata, release).compatibility)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
-  return { version, files, release, metadata };
+  return { version, files, release, metadata, name: await versionName(feed, digest(release), signal) };
+}
+
+/**
+ * What people call that release, in a signed file of its own: every installed updater reads a release's own record strictly
+ * and would refuse one that says more. Without it the release has only its number.
+ */
+async function versionName(feed: Feed, release: string, signal: AbortSignal): Promise<string | undefined> {
+  try {
+    const [, hash, name] = z.tuple([z.literal("zeros.internal.version.v1"), asset.shape.digest, HostVersionSchema]).parse(signed(await download(feed, "version.json", 4096, signal)).contents);
+    return hash === release ? name : undefined;
+  } catch { return undefined; }
 }
 
 async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: boolean) {
   const signal = AbortSignal.timeout(30 * 60_000);
   const next = await newest(root, feed, signal);
-  writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now() });
+  writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now(), ...(next?.name && { name: next.name }) });
   if (!next) return null;
-  const { version, files, release, metadata } = next;
+  const { version, files, release, metadata, name } = next;
   if (!retry && readRejected(root)?.version === version) throw new UpdateRefused(`Version ${version} was rejected. Use a manual update to retry.`);
   const ready = join(root, READY);
   owned();
   if (lstatSync(ready, { throwIfNoEntry: false })) {
     const cached = inspect(ready, true);
-    if (cached.record.equals(release) && cached.update?.record.equals(metadata)) return { source: ready, version };
+    if (cached.record.equals(release) && cached.update?.record.equals(metadata)) return { source: ready, version, name };
     const retired = join(root, ".stage-" + randomUUID());
     owned();
     renameSync(ready, retired);
@@ -481,7 +493,7 @@ async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: b
     throw error;
   }
   if (!windows) syncDirectory(root);
-  return { source: ready, version };
+  return { source: ready, version, name };
 }
 
 /** The system starts this at sign-in and at night. After one that came to an end, the next by itself is due a day later. */
@@ -506,17 +518,19 @@ async function automaticUpdate(root: string) {
     const policyNow = () => readPolicy(root, !!pressed);
     const chosen = policyNow();
     if (!chosen || chosen === "deferred") return;
-    const end = (outcome: UpdateOutcome, version: number) => {
+    const end = (outcome: HostUpdateOutcome, version: number, name?: string) => {
       writeUpdateFile(root, UPDATE_ENDED, { at: Date.now() });
       if (!pressed) return;
-      writeUpdateFile(root, UPDATE_RESULT, { outcome, at: Date.now(), version });
+      writeUpdateFile(root, UPDATE_RESULT, { outcome, at: Date.now(), version, ...(name && { name }) });
       removeUpdateFile(root, UPDATE_REQUEST);
     };
     const { lock, owned } = lockHostInstallation(root, false);
     lock.release();
     let staged: Awaited<ReturnType<typeof stageUpdate>>;
     try { staged = await stageUpdate(root, chosen.feed, owned, !!pressed); } catch (error) {
-      if (pressed) end(diskRefused(error) ? "no-space" : error instanceof UpdateRefused ? "failed" : "download-failed", pressed.version);
+      // The release it was about, or the installed one when not even that is known.
+      const known = readUpdateFile(root, UPDATE_FEED);
+      if (pressed) end(diskRefused(error) ? "no-space" : error instanceof UpdateRefused ? "failed" : "download-failed", known?.version ?? installedVersions(root).latest, known?.name);
       throw error;
     }
     if (!staged) {
@@ -524,7 +538,7 @@ async function automaticUpdate(root: string) {
       if (pressed) removeUpdateFile(root, UPDATE_REQUEST);
       return console.log("No newer compatible version.");
     }
-    const { source, version } = staged;
+    const { source, version, name } = staged;
     const confirm = () => {
       const now = policyNow();
       if (!now || now === "deferred" || now.text !== chosen.text || (pressed && !readUpdateFile(root, UPDATE_REQUEST))) throw new UpdateRefused("Automatic update deferred.", 0);
@@ -536,11 +550,11 @@ async function automaticUpdate(root: string) {
         { releases: releases(root, source), beforeStop: confirm });
     } catch (error) {
       // A host that got busy meanwhile leaves everything as it was, and the press waits on.
-      if (readRejected(root)?.version === version) end("not-started", version);
-      else if (diskRefused(error)) end("no-space", version);
+      if (readRejected(root)?.version === version) end("not-started", version, name);
+      else if (diskRefused(error)) end("no-space", version, name);
       throw error;
     }
-    end("updated", version);
+    end("updated", version, name);
     console.log("Installed internal host version", version);
   } finally { unlock(); }
 }
@@ -550,7 +564,7 @@ async function checkFeed(root: string) {
   const configured = readPolicy(root, true);
   if (!configured || configured === "deferred") return;
   const next = await newest(root, configured.feed, AbortSignal.timeout(30_000));
-  writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now() });
+  writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now(), ...(next?.name && { name: next.name }) });
 }
 
 function installFiles(root: string, source: string) {

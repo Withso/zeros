@@ -69,6 +69,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
+import { HOST_UPDATE_CHANGES, HOST_UPDATE_READS } from "@zeros/protocol/remote-host-update";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
@@ -501,6 +502,8 @@ const OPERATION_RESULTS = {
   "hostAgents.allow": HOST_AGENT_CHANGES["hostAgents.allow"].result,
   "hostAgents.install": HOST_AGENT_CHANGES["hostAgents.install"].result,
   "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].result,
+  "hostUpdate.start": HOST_UPDATE_CHANGES["hostUpdate.start"].result,
+  "hostUpdate.cancel": HOST_UPDATE_CHANGES["hostUpdate.cancel"].result,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -533,6 +536,7 @@ const READ_RESULTS = {
   "messages.window": z.object(transcriptWindow).strict(),
   "agents.list": RemoteAgentsListResultSchema,
   "agents.signIn": RemoteAgentSignInStateSchema,
+  "hostUpdate.show": HOST_UPDATE_READS["hostUpdate.show"].result,
   "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
   "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
   "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
@@ -1923,7 +1927,7 @@ export function remoteLocalRefusal(input: {
   const parsed = RemoteDestinationSchema.safeParse(input.destination);
   if (!parsed.success) return "invalid-request";
   if (parsed.data.hostId !== principal.hostId) return "wrong-host";
-  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && (!input.required || Object.hasOwn(HOST_AGENT_READS, input.operation)) ? null : "invalid-request";
+  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && (!input.required || Object.hasOwn(HOST_AGENT_READS, input.operation) || Object.hasOwn(HOST_UPDATE_READS, input.operation)) ? null : "invalid-request";
   const capability = remoteOperationCapability(input.operation);
   if (!capability || (input.required && capability !== input.required)) return "unknown-operation";
   // A repository destination only ever creates a workspace; every other operation names a workspace.

@@ -722,7 +722,7 @@ installed("rolls back a failed automatic activation and respects its rejection",
 }, 30000);
 
 const left = (root: string, name: string) => { try { return JSON.parse(fs.readFileSync(join(root, name), "utf8")) as Record<string, unknown>; } catch { return null; } };
-const press = (root: string, version = 2) => fs.writeFileSync(join(root, "update-request"), JSON.stringify({ version, at: 1 }), { mode: 0o600 });
+const press = (root: string) => fs.writeFileSync(join(root, "update-request"), JSON.stringify({ at: 1 }), { mode: 0o600 });
 
 installed("looks once a day by itself, and at once when somebody pressed Update", async () => {
   const f = await automatic();
@@ -749,7 +749,7 @@ installed("keeps a press while the host works, and drops it when it was taken ba
   f.configure();
   press(f.root);
   expect((await f.tick("busy")).status).toBe(1);
-  expect([left(f.root, "update-request"), left(f.root, "update-result"), f.active()]).toEqual([{ version: 2, at: 1 }, null, ["a", "b"]]);
+  expect([left(f.root, "update-request"), left(f.root, "update-result"), f.active()]).toEqual([{ at: 1 }, null, ["a", "b"]]);
   fs.unlinkSync(join(f.root, "update-request"));
   f.configure({ deferUntil: "2099-01-01T00:00:00Z" });
   expect((await f.tick()).output).toMatch(/deferred/);
@@ -794,7 +794,31 @@ installed("only says what is new when it is asked", async () => {
   const child = spawn(process.execPath, ["--require", f.preload, f.launcher, "update", "--check"], { cwd: f.home, env: { HOME: f.home, PATH: process.env.PATH, FIXTURE: f.preload } });
   expect(await new Promise(done => child.on("close", done))).toBe(0);
   expect(left(f.root, "update-feed")).toEqual({ version: 2, at: expect.any(Number) });
-  expect([f.requested, fs.existsSync(join(f.root, ".update-ready")), f.active()]).toEqual([["release.json", "update.json"], false, ["a", "b"]]);
+  expect([f.requested, fs.existsSync(join(f.root, ".update-ready")), f.active()]).toEqual([["release.json", "update.json", "version.json"], false, ["a", "b"]]);
+}, 30000);
+
+installed("installs what the feed has by then, and names it as its maker does", async () => {
+  const f = await automatic();
+  const named = (file: string, name: string, of = join(f.source, "release.json"), key = signedLauncher.privateKey) => {
+    const payload = JSON.stringify(["zeros.internal.version.v1", createHash("sha256").update(fs.readFileSync(of)).digest("hex"), name]);
+    fs.writeFileSync(join(f.source, file), JSON.stringify({ payload, signature: sign(null, Buffer.from(payload), key).toString("base64url") }));
+  };
+  f.configure();
+  // A name for another release, or by another maker, is no name.
+  named("version.json", "0.4.1", join(f.root, "build-1/release.json"));
+  await f.tick("busy");
+  expect(left(f.root, "update-feed")).toEqual({ version: 2, at: expect.any(Number) });
+  named("version.json", "0.4.2", undefined, generateKeyPairSync("ed25519").privateKey);
+  await f.tick("busy");
+  expect(left(f.root, "update-feed")).not.toHaveProperty("name");
+  press(f.root);
+  fs.rmSync(f.source, { recursive: true });
+  f.release(f.source, 3);
+  f.metadata(f.source);
+  named("version.json", "0.4.3");
+  expect((await f.tick()).status).toBe(0);
+  expect(left(f.root, "update-result")).toEqual({ outcome: "updated", version: 3, name: "0.4.3", at: expect.any(Number) });
+  expect(fs.readdirSync(join(f.root, "build-3"))).not.toContain("version.json");
 }, 30000);
 
 installed("takes a release over HTTPS, and follows no redirect", async () => {
@@ -804,7 +828,9 @@ installed("takes a release over HTTPS, and follows no redirect", async () => {
   const server = createSecureServer(tls, (req, res) => {
     if (moved) return res.writeHead(302, { location: "/stable/" + req.url!.split("/").at(-1) }).end();
     if (!req.url!.startsWith("/stable/")) return res.writeHead(404).end();
-    res.end(fs.readFileSync(join(f.source, req.url!.slice(8))));
+    const file = join(f.source, req.url!.slice(8));
+    if (!fs.existsSync(file)) return res.writeHead(404).end();
+    res.end(fs.readFileSync(file));
   });
   await new Promise<void>(done => server.listen(0, "localhost", done));
   onTestFinished(() => { server.close(); });

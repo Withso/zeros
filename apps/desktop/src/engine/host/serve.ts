@@ -27,6 +27,9 @@ import { SERVICE_EXIT } from "./service-exit";
 import { openHostProfile, type OpenHostProfile } from "./start";
 import { HostWorkspaceAdmin } from "./workspace-removal";
 import { removePrivateFile } from "./private-file";
+import { HostUpdate } from "./host-update";
+import { runningInstallation } from "./installation";
+import { startUpdater, updaterManages } from "./updater-service";
 import { UPDATE_WAIT } from "./update-record";
 
 /**
@@ -66,6 +69,7 @@ export interface HostServices {
   port?: HostEnginePort;
   adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits"> & Partial<Pick<HostAdapter, "stopQueuedTurns" | "stopScripts" | "recoverPrompts">>;
   transport: { start(): Promise<void>; stop(): Promise<void> };
+  update?: Pick<HostUpdate, "stop">;
   /** Present only on an enrolled host. */
   directoryRequests?: { start(): void; stop(): Promise<void> } | null;
 }
@@ -140,6 +144,7 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // Admission stops and accepted work drains before anything the work uses
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
+    services?.update?.stop();
     await services?.directoryRequests?.stop();
     services?.adapter.stopQueuedTurns?.();
     if (transportStarted && services) await services.transport.stop();
@@ -348,7 +353,12 @@ export function composeHostServices(
   );
   const detector = access && port instanceof RealHostEnginePort ? port.scriptDetector ?? new HostCredentialTripwire() : undefined;
   detector?.useRuntime?.(profile.layout.runtimeDir);
+  const installation = runningInstallation();
+  const update = installation ? new HostUpdate({
+    installation, idle: () => !!sink.adapter?.idleForUpdate(), managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
+  }) : undefined;
   const adapter = sink.adapter = new HostAdapter({
+    update,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
     scripts: detector && new HostScripts(detector),
     ...(access ? { access } : {}),
@@ -399,7 +409,7 @@ export function composeHostServices(
   const enrollment = new HostEnrollments(db, now, directory);
   enrollment.onChanged = () => { directory?.dropLostShares(); for (const controllerId of controllers.activeControllerIds()) controllers.accessChanged(controllerId); };
   return {
-    adapter, transport, controllers, repositories, port, pairings,
+    adapter, transport, controllers, repositories, port, pairings, update,
     directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
   };
