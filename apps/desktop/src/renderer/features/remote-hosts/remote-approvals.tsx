@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { remoteSomeFilesText, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
@@ -19,6 +20,17 @@ const COMMANDS: ReadonlySet<string> = new Set(["Run command", "Bash"]);
 /** The request is over: answered on another device, run out, or its turn ended. */
 const OVER: ReadonlySet<string> = new Set(["expired", "wrong-request"]);
 
+/** Every word that this device signs, and from what it signs: the other computer's own text could say something else. */
+function pullRequestCard({ project, pullRequest: { base, body, draft, title }, files: { committed, added, leftOut } }: RemotePublishRequest) {
+  return {
+    title: `Do you want to open this ${draft ? "draft " : ""}pull request?`, text: body.trim() ? `${title}\n\n${body}` : title,
+    contextItems: [
+      `${committed ? `Commit ${committed} ${committed === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, `Into ${base}`,
+      ...(added.count ? [`${added.count} new: ${remoteSomeFilesText(added)}`] : []), ...(leftOut.count ? [`Left out: ${remoteSomeFilesText(leftOut)}`] : []),
+    ],
+  };
+}
+
 /** The host's text for the action: `<action>: <what>` first, then one line for each detail. */
 export function remotePermissionRequest(chatId: string, prompt: Extract<RemoteHostPromptView, { kind: "permission" }>): RequestPermissionRequest {
   const [first = "", ...contextItems] = prompt.title.split("\n");
@@ -31,6 +43,7 @@ export function remotePermissionRequest(chatId: string, prompt: Extract<RemoteHo
       toolCallId: prompt.requestId, title: name, kind: command ? "execute" : "other",
       rawInput: { description: name, ...(what === undefined ? {} : command ? { command: what } : { file_path: what }) },
     },
+    ...(prompt.publish && { ...pullRequestCard(prompt.publish), toolCall: { toolCallId: prompt.requestId, title: "Open pull request", kind: "other" as const } }),
     options: [{ optionId: ALLOW, name: "Approve once", kind: "allow_once" }, { optionId: DENY, name: "No", kind: "reject_once" }],
   };
 }

@@ -3074,10 +3074,10 @@ describe("shared host turns", () => {
 
   describe("an agent's pull request", () => {
     const project = "test/web", CAPABILITIES: RemoteGrant["repositories"][string] = [...COMMAND, "commit-local", "push-publish"];
-    const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main" };
-    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null } = {}) {
+    const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main", added: [] as string[], leftOut: [] as string[] };
+    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null; facts?: object; sees?: () => boolean } = {}) {
       const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [];
-      const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null };
+      const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null, refuses: false };
       const ask = vi.fn(async ({ payload }: { payload: string }) => {
         const { intent, pullRequest } = JSON.parse(payload), { use } = JSON.parse(intent.payload);
         return Buffer.from(JSON.stringify(use === "push" ? { state: "token", token: randomUUID(), expiresInMs: 60_000 }
@@ -3088,12 +3088,13 @@ describe("shared host turns", () => {
       for (const id of [ME, OTHER]) host.grants[id] = grantFor(id, { web: capabilities }, { epoch: host.grants[id]!.epoch });
       host.directory.member = (id, repository) => { const member = original(id, repository); return member && { ...member, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } }; };
       const commit = vi.fn(async (_native: string, _repository: string, _message: string, _seen: object, authorize: () => boolean) => authorize() ? state.commit : null);
-      Object.assign(host.port, { publishFacts: async () => facts, publishWaits: () => state.waits, commitEverything: commit,
+      Object.assign(host.directory, { seesNewFiles: change.sees ?? (() => true) });
+      Object.assign(host.port, { publishFacts: async () => ({ ...facts, ...change.facts }), publishWaits: () => state.waits, commitEverything: commit,
         endPublish: (_id: string, outcome: unknown) => { ended.push(outcome); return true; },
         changeCheckout: async (_: string, __: string, { params }: { params: { expectedHead: string; expectedRemote: string | null } }, current: () => boolean) => {
           if (!current()) return null;
           pushes.push(params.expectedRemote);
-          const same = params.expectedRemote === state.remote;
+          const same = params.expectedRemote === state.remote && !state.refuses;
           return { project, branch: "zeros/" + host.workspaceId, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
         } });
       host.adapter.onAgentEvent({ kind: "publish", turnId: host.turnId, providerRequestId: "call-1", ask: { title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false } });
@@ -3113,7 +3114,7 @@ describe("shared host turns", () => {
 
     it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
       const f = await asked(), pull = { head: "zeros/" + f.workspaceId, base: "main", title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false };
-      expect(f.card).toMatchObject({ publish: { project, pullRequest: pull }, title: `Open pull request: Fix the login\nCommit 4 files and push to test/web\nInto main\nCloses #7.\nWith tests.` });
+      expect(f.card).toMatchObject({ publish: { project, pullRequest: pull, files: { committed: 4, added: { count: 0, names: [] }, leftOut: { count: 0, names: [] } } }, title: `Open pull request: Fix the login\nCommit 4 files and push to test/web\nInto main\nCloses #7.\nWith tests.` });
       expect([f.commit.mock.calls.length, f.ask.mock.calls.length]).toEqual([0, 0]);
       expect(await f.allow()).toEqual({ ok: true, result: { answered: true } });
       await vi.waitFor(() => expect(f.ended).toEqual([{ state: "opened", number: 12, url: "https://github.com/test/web/pull/12", existing: false }]));
@@ -3150,14 +3151,37 @@ describe("shared host turns", () => {
 
     it.each([
       ["the workspace changed since", { commit: { state: "changed" } }, { state: "stopped", reason: "changed" }, 0],
-      ["GitHub has nothing to open", { github: "pull-request-empty" }, { state: "stopped", reason: "pull-request-empty", pushed: true }, 2],
-      ["the person isn't connected any more", { github: "github-app-required" }, { state: "stopped", reason: "github-app-required", pushed: true }, 2],
+      ["Git refuses the commit", { commit: { state: "commit-refused", why: "Git LFS." } }, { state: "stopped", reason: "commit-refused", why: "Git LFS." }, 0],
+      ["GitHub has other commits", { remote: "e".repeat(40), refuses: true }, { state: "stopped", reason: "conflict", done: "committed" }, 1],
+      ["GitHub has nothing to open", { github: "pull-request-empty" }, { state: "stopped", reason: "pull-request-empty", done: "pushed" }, 2],
+      ["the person isn't connected any more", { github: "github-app-required" }, { state: "stopped", reason: "github-app-required", done: "pushed" }, 2],
     ])("says why it stopped when %s", async (_, change, outcome, asks) => {
       const f = await asked();
       Object.assign(f.state, change);
       await f.allow();
       await vi.waitFor(() => expect(f.ended).toEqual([outcome]));
       expect(f.ask).toHaveBeenCalledTimes(asks);
+    });
+
+    it("sends new files only for someone who may see them, asked again before the commit", async () => {
+      const added = ["src/a.ts", ".github/b.yml", "c", "d"];
+      const refused = await asked({ facts: { added }, sees: () => false });
+      expect([refused.card, refused.ended]).toEqual([undefined, [{ state: "stopped", reason: "untracked-files-not-granted" }]]);
+      let sees = true;
+      const f = await asked({ facts: { added, leftOut: [".env"] }, sees: () => sees });
+      expect(f.card!.publish!.files).toEqual({ committed: 4, added: { count: 4, names: added.slice(0, 3) }, leftOut: { count: 1, names: [".env"] } });
+      sees = false;
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toEqual([{ state: "stopped", reason: "untracked-files-not-granted" }]));
+      expect([f.pushes, f.ask.mock.calls.length]).toEqual([[], 0]);
+      const own = await asked({ facts: { leftOut: [".env"] }, sees: () => false });
+      await own.allow();
+      await vi.waitFor(() => expect(own.ended).toMatchObject([{ state: "opened", leftOut: ".env" }]));
+    });
+
+    it("asks nobody while a merge isn't finished", async () => {
+      const f = await asked({ facts: { blocked: "operation-in-progress" } });
+      expect([f.card, f.ended]).toEqual([undefined, [{ state: "stopped", reason: "operation-in-progress" }]]);
     });
 
     it("goes no further once the person lost the right to push", async () => {

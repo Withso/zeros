@@ -2902,6 +2902,8 @@ export class RemoteHostSession {
   /** What Allow on a pull request carries: this device's word for exactly what its person read. */
   private async consentTo({ project, pullRequest }: RemotePublishRequest, destination: RemoteDestination, ask?: GithubDialog): Promise<RemoteCallResult & { ok: false } | { consent: RemotePublishConsent }> {
     if (!this.options.signer || !this.access?.machine || !this.access.account) return { ok: false, reason: "publish-refused" };
+    // The one signed word that the card leaves out.
+    if (destination.kind !== "workspace" || pullRequest.head !== "zeros/" + destination.workspaceId) return { ok: false, reason: "publish-refused" };
     const refused = await this.agreedProject(destination, project, "publish-refused", "git.push", ask);
     return refused ?? { consent: {
       push: this.signIntent({ operationId: randomUUID(), project, use: "push" }),

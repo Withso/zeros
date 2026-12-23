@@ -28,14 +28,14 @@ export const RemoteGithubProjectSchema = z.string().max(140)
 
 /** The branch a host publishes a workspace on. */
 export const RemotePublishedBranchSchema = z.string().regex(/^zeros\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
-/** Characters that show text in another order than it is written. */
-const reorders = /[\u202a-\u202e\u2066-\u2069]/;
+/** Characters nobody can see, or that show text in another order than it is written. Whoever signs reads every one. */
+const unseen = /(?![\n\r\t\u200c\u200d])[\p{Cc}\p{Cf}]|[\u2028\u2029]/u;
 /** What a pull request says on GitHub, in that person's name. */
 export const RemotePullRequestSchema = z.strictObject({
   head: RemotePublishedBranchSchema,
   base: z.string().min(1).max(255).regex(/^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\.lock$|[/.]$))[^\s~^:?*[\\\p{Cc}]+$/u),
-  title: z.string().max(256).refine(value => value.trim() === value && value.length > 0 && !/\p{Cc}/u.test(value) && !reorders.test(value), 'Use one line of text'),
-  body: z.string().max(8_000).refine(value => !value.includes('\0') && !reorders.test(value)), draft: z.boolean(),
+  title: z.string().max(256).refine(value => value.trim() === value && value.length > 0 && !/\p{Cc}/u.test(value) && !unseen.test(value), 'Use one line of text'),
+  body: z.string().max(8_000).refine(value => !unseen.test(value)), draft: z.boolean(),
 });
 export type RemotePullRequest = z.infer<typeof RemotePullRequestSchema>;
 /** The text whose SHA-256 the device signs, so that a host can't change a word after the press. */
@@ -63,8 +63,16 @@ export const RemoteSignedIntentSchema = z.strictObject({
 });
 export type RemoteSignedIntent = z.infer<typeof RemoteSignedIntentSchema>;
 
-/** What a card about a pull request stands for. The device signs `pullRequest` as it was shown. */
-export const RemotePublishRequestSchema = z.strictObject({ project: RemoteGithubProjectSchema, pullRequest: RemotePullRequestSchema });
+/** Some of the workspace's files, by their first names. */
+const someFiles = z.strictObject({ count: z.int().nonnegative(), names: z.array(z.string().regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,200}$/u)).max(3) });
+export type RemoteSomeFiles = z.infer<typeof someFiles>;
+export const remoteSomeFilesText = ({ count, names }: RemoteSomeFiles) => names.join(', ') + (count > names.length ? ` and ${count - names.length} more` : '');
+/** What a card about a pull request stands for. The device shows and signs `project` and `pullRequest`. `files` is only the host's word. */
+export const RemotePublishRequestSchema = z.strictObject({
+  project: RemoteGithubProjectSchema, pullRequest: RemotePullRequestSchema,
+  /** `added`: new to Git. `leftOut`: new, but never shown in Changes, such as one named like a secret. */
+  files: z.strictObject({ committed: z.int().nonnegative(), added: someFiles, leftOut: someFiles }),
+});
 export type RemotePublishRequest = z.infer<typeof RemotePublishRequestSchema>;
 /** With Allow: one intent to push, one to open it. */
 export const RemotePublishConsentSchema = z.strictObject({ push: RemoteSignedIntentSchema, pullRequest: RemoteSignedIntentSchema });

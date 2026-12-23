@@ -1,7 +1,7 @@
 import { visible } from "./permission-text";
-import type { PublishCommit, PublishFacts } from "./publish-request";
+import { someFiles, type PublishCommit, type PublishFacts } from "./publish-request";
 import type { PublishAsk, PublishOutcome } from "./publish-tool";
-import { RemotePublishConsentSchema, RemotePullRequestSchema, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
+import { RemotePublishConsentSchema, RemotePullRequestSchema, remoteSomeFilesText, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import type { StoredChatHistory } from "./stored-history";
 import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParams } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
@@ -1124,12 +1124,17 @@ export class HostAdapter {
     return delivered ? { ok: true, result: { answered: true } } : refuse("wrong-request");
   }
 
-  private endPublish(id: string, reason: string, pushed = false): void {
-    this.deps.port.endPublish?.(id, { state: "stopped", reason, ...(pushed && { pushed }) });
+  private endPublish(id: string, reason: string, more: Pick<Extract<PublishOutcome, { state: "stopped" }>, "done" | "why"> = {}): void {
+    this.deps.port.endPublish?.(id, { state: "stopped", reason, ...more });
   }
 
   private mayPublish(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string): boolean {
     return (["commit-local", "push-publish", "read"] as const).every(capability => this.finalCheck(session, capability, target, workspaceId).ok);
+  }
+
+  /** New files leave with a pull request only for someone who may see them. */
+  private maySend(session: RemotePrincipal, workspaceId: string, { added }: PublishFacts): boolean {
+    return !added.length || !!this.seesNewFiles(session, this.visibleBinding(session, workspaceId))?.();
   }
 
   /** Shows the turn's person what would be on GitHub, in the words that would be there. */
@@ -1142,11 +1147,18 @@ export class HostAdapter {
     const project = github.project(repositoryId);
     if (!project) return stop("github-not-set");
     const facts = await port.publishFacts(nativeWorkspaceId, repositoryId);
+    if (facts?.blocked) return stop(facts.blocked);
+    if (facts && !this.maySend(owner, workspaceId, facts)) {
+      this.deps.noteMissing?.(owner.controllerId, "untracked-files");
+      return stop("untracked-files-not-granted");
+    }
     const pull = facts && RemotePullRequestSchema.safeParse({ head: "zeros/" + workspaceId, base: ask.base ?? facts.base, title: ask.title, body: ask.body, draft: ask.draft });
     if (!facts || !pull?.success) return stop("host-operation-failed");
     if (this.turns.get(turn.turnId) !== turn || !port.publishWaits?.(providerRequestId)) return;
-    const { base, title, body, draft } = pull.data, files = facts.files;
-    this.onAgentEvent({ kind: "permission", turnId: turn.turnId, providerRequestId, publish: { request: { project, pullRequest: pull.data }, facts },
+    const { base, title, body, draft } = pull.data, files = facts.files, request = { project, pullRequest: pull.data,
+      files: { committed: files, added: someFiles(facts.added), leftOut: someFiles(facts.leftOut) } };
+    // An app reads `publish`. The title is for one that doesn't know it.
+    this.onAgentEvent({ kind: "permission", turnId: turn.turnId, providerRequestId, publish: { request, facts },
       title: [`Open ${draft ? "draft " : ""}pull request: ${title}`,
         `${files ? `Commit ${files} ${files === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, `Into ${base}`, ...body.split(/\r?\n/).filter(line => line.trim())].map(visible).join("\n") });
   }
@@ -1182,9 +1194,10 @@ export class HostAdapter {
     const actor = hostGitActor(access, session.controllerId, repositoryId);
     if (actor === null) return this.endPublish(id, "git-identity-missing");
     const committed = await port.commitEverything!(native, repositoryId, pullRequest.title, facts,
-      () => allowed() && (!actor || sameGitActor(actor, hostGitActor(access, session.controllerId, repositoryId))), actor);
-    if (!committed) return this.endPublish(id, allowed() ? "host-operation-failed" : "capability-not-granted");
-    if (committed.state !== "committed") return this.endPublish(id, committed.state);
+      () => allowed() && this.maySend(session, workspaceId, facts) && (!actor || sameGitActor(actor, hostGitActor(access, session.controllerId, repositoryId))), actor).catch(() => null);
+    if (!committed) return this.endPublish(id, !allowed() ? "capability-not-granted" : this.maySend(session, workspaceId, facts) ? "host-operation-failed" : "untracked-files-not-granted");
+    if (committed.state !== "committed") return this.endPublish(id, committed.state, "why" in committed ? { why: committed.why } : {});
+    const here = facts.files ? { done: "committed" as const } : {};
     const push = (expectedRemote: string | null) => ({ operation: "git.push" as const, params: { project, expectedHead: committed.head, expectedRemote, intent: consent.push } });
     const sent = await github!.transfer(scope, github!.signed(scope, consent.push, "push", pullRequest) ?? "", push(null), allowed, async (github, current) => {
       const send = async (expectedRemote: string | null) => checkoutWriteResults["git.push"].safeParse(await port.changeCheckout?.(native, repositoryId, push(expectedRemote), current,
@@ -1193,11 +1206,11 @@ export class HostAdapter {
       // It was published before. The host itself proves that this branch contains the commit it names.
       return first?.state === "conflict" && first.sha ? send(first.sha) : first;
     });
-    if ("refusal" in sent) return this.endPublish(id, sent.refusal);
-    if (sent.result?.state !== "published") return this.endPublish(id, sent.result?.state ?? "github-unavailable");
+    if ("refusal" in sent) return this.endPublish(id, sent.refusal, here);
+    if (sent.result?.state !== "published") return this.endPublish(id, sent.result?.state ?? "github-unavailable", here);
     const opened = await github!.openPullRequest(scope, consent.pullRequest, pullRequest, allowed);
-    if (opened?.state !== "pull-request") return this.endPublish(id, opened?.reason ?? "github-unavailable", true);
-    port.endPublish?.(id, { state: "opened", number: opened.number, url: opened.url, existing: opened.existing });
+    if (opened?.state !== "pull-request") return this.endPublish(id, opened?.reason ?? "github-unavailable", { done: "pushed" });
+    port.endPublish?.(id, { state: "opened", number: opened.number, url: opened.url, existing: opened.existing, ...(facts.leftOut.length && { leftOut: remoteSomeFilesText(someFiles(facts.leftOut)) }) });
   }
 
   /** Only the profile writer observes these turns. The wire carries their

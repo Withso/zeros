@@ -1324,11 +1324,13 @@ it("signs an agent's pull request exactly as its person saw it, once they agreed
   await until(() => h.port.turns.has(turnId), "the provider start");
   h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
   const pullRequest = { head: "zeros/" + workspaceId, base: "main", title: "Fix the login", body: "Closes #7.", draft: false };
+  const files = { committed: 1, added: { count: 1, names: ["a.ts"] }, leftOut: { count: 0, names: [] } };
+  const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 1, base: "main", added: ["a.ts"], leftOut: [] };
   h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-1", title: "Open pull request: Fix the login",
-    publish: { request: { project, pullRequest }, facts: { head: "a".repeat(40), changes: "c".repeat(64), files: 1, base: "main" } } });
+    publish: { request: { project, pullRequest, files }, facts } });
   const card = () => delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[0]!;
   await until(() => !!card(), "the card");
-  expect(card().publish).toEqual({ project, pullRequest });
+  expect(card().publish).toEqual({ project, pullRequest, files });
   const { requestId, resolverEpoch } = card(), ask = vi.fn(async () => false), answers = () => sent.filter(frame => frame.type === "answer");
   const press = (response: object) => service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" } as never, response, ask);
   expect(await press({ decision: "allow" })).toMatchObject({ ok: false, reason: "github-declined" });
@@ -1345,6 +1347,14 @@ it("signs an agent's pull request exactly as its person saw it, once they agreed
       ...(use === "pull-request" && { pullRequest: pullRequestDigest(pullRequest) }) });
   }
   expect(JSON.parse(publish.push.payload).operationId).not.toBe(JSON.parse(publish.pullRequest.payload).operationId);
+  // It shows no branch, so it signs only this workspace's own.
+  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login",
+    publish: { request: { project, pullRequest: { ...pullRequest, head: "zeros/" + crypto.randomUUID() }, files }, facts } });
+  const second = () => delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[1];
+  await until(() => !!second(), "the second card");
+  expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask))
+    .toMatchObject({ ok: false, reason: "publish-refused" });
+  expect(answers()).toHaveLength(1);
   // Saying no needs no word about GitHub.
   await press({ decision: "deny" });
   expect((answers().at(-1)!.request as { response: object }).response).toEqual({ decision: "deny" });
