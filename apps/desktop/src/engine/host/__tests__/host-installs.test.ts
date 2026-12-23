@@ -39,9 +39,9 @@ describe.skipIf(process.platform === "win32")("Zeros' own copies following the v
 
   it("updates its own copy by itself, says nothing about it, and keeps the version before", async () => {
     const { idle, row, has, install, installs } = await prepare();
-    expect(await row()).toEqual({ installable: true, newer: "2.0.0" });
+    expect(await row()).toEqual({ installable: "2.0.0", newer: "2.0.0" });
     await idle();
-    expect([has("1.0.0"), has("2.0.0"), await row(), installs.activeForUpdate]).toEqual([true, true, { installable: true }, false]);
+    expect([has("1.0.0"), has("2.0.0"), await row(), installs.activeForUpdate]).toEqual([true, true, { installable: "2.0.0" }, false]);
     await idle();
     expect(install).toHaveBeenCalledTimes(1);
   });
@@ -77,7 +77,7 @@ describe.skipIf(process.platform === "win32")("Zeros' own copies following the v
     state.now = 48 * HOUR;
     await idle(again);
     expect(install).toHaveBeenCalledTimes(1);
-    expect(await row(again)).toEqual({ installable: true, newer: "2.0.0" });
+    expect(await row(again)).toEqual({ installable: "2.0.0", newer: "2.0.0" });
     expect(again.start("claude", () => true)).toBe(true);
     await vi.waitFor(async () => expect((await row(again)).lastInstall).toEqual({ outcome: "not-started", at: 48 * HOUR }));
     state.fails = null;

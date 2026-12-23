@@ -20,7 +20,7 @@ import { hostSessionPath } from "../agents/host-policy";
 import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
 import { managedAgent } from "./agent-install";
-import { isInstallableAgent } from "./agent-releases";
+import { isInstallableAgent, knowsOpenCode } from "./agent-releases";
 import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { hostAgentRulesVersion, hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
@@ -413,8 +413,9 @@ export class HostAgentInventory {
     }
 
     const version = usable(observed) ? observed.pin.version : null;
-    const supported = (value: string | null) => provider === "cursor" ||
-      (value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
+    // OpenCode's commands are known for the versions Zeros installs alone, so a newer one can't run here either.
+    const supported = (value: string | null) => provider === "cursor" || (provider === "opencode" ? knowsOpenCode(value)
+      : value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
     const installedVersion = usable(installed) ? installed.pin.version : null;
     // A packaged Cursor without its sandbox helper can't run a session here.
     const platformRefused = (provider === "antigravity" && platform === "win32") ||

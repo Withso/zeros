@@ -32,8 +32,8 @@ export const HostAgentRowSchema = RemoteAgentRowSchema.safeExtend({
     z.strictObject({ by: z.literal('another-device') }),
   ]).optional(),
   // The next four only when `installs` asked for them (revision 2 of the list).
-  /** Zeros has a copy of its own for this computer, and would use it. */
-  installable: z.boolean().optional(),
+  /** The version Zeros would install here, and use. Null: it has none, or its owner chose the program by hand. */
+  installable: RemoteAgentVersionSchema.nullable().optional(),
   /** Everyone who may manage the agents sees it and may cancel it. Null: nothing to count now. */
   installing: z.strictObject({ percent: z.int().min(0).max(100).nullable() }).optional(),
   /** The version that would replace the copy of Zeros' own that runs here. */

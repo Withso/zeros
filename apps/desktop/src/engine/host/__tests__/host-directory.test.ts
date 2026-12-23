@@ -1182,8 +1182,8 @@ describe("agents on the computer itself", () => {
     });
     const { as } = withAgents(host, undefined, install as never), arun = as(host.people.arun), priya = as(host.people.priya);
     const row = async (who: typeof arun, provider = "claude") => (await who.read("hostAgents.list", { installs: true })).result.agents.find((agent: { provider: string }) => agent.provider === provider);
-    expect(await row(arun)).toMatchObject({ installable: true });
-    expect(await row(arun, "cursor")).toMatchObject({ installable: false });
+    expect(await row(arun)).toMatchObject({ installable: "2.1.353" });
+    expect(await row(arun, "cursor")).toMatchObject({ installable: null });
     expect(await arun.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true, result: { provider: "claude" } });
     expect(await priya.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true });
     expect(install).toHaveBeenCalledTimes(1);

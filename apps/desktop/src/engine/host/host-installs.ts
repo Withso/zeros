@@ -96,13 +96,13 @@ export class HostInstalls {
 
   /** What an app that asks about installations is told beside `row`. */
   async shown({ provider, runtime }: RemoteAgentRow): Promise<Shown> {
-    if (!isInstallableAgent(provider)) return { installable: false };
+    if (!isInstallableAgent(provider)) return { installable: null };
     const [newest] = agentReleases(provider), entry = this.running.get(provider), lastInstall = this.last.get(provider);
     // A program the owner chose by hand stays in use whatever is installed beside it.
-    const installable = !!newest && runtime?.source !== "override";
+    const installable = newest && runtime?.source !== "override" ? newest.version : null;
     const own = installable && runtime?.source === "managed" ? await managedAgent(this.inventory.home, provider) : undefined;
     return { installable, ...(entry && !entry.stop.signal.aborted && { installing: { percent: entry.percent } }),
-      ...(own && own.release.version !== newest!.version && { newer: newest!.version }), ...(lastInstall && { lastInstall }) };
+      ...(own && installable && own.release.version !== installable && { newer: installable }), ...(lastInstall && { lastInstall }) };
   }
 
   get activeForUpdate(): boolean { return this.running.size > 0; }

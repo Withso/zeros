@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Ellipsis } from "lucide-react";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import type { HostAgentRow, HostAgentsList } from "@zeros/protocol/remote-host-agents";
@@ -19,13 +19,13 @@ import { NOT_CONNECTED } from "../remote-hosts/remote-chat-words";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { getOrganizationStoreGeneration } from "../team/team-store";
 import { MachineAgentSignIn, type SignInEnd } from "./machine-agent-sign-in";
-import { agentsRefusalText, machineAgentView, signInOutcomeText } from "./machine-agents-model";
+import { agentsRefusalText, installOutcomeText, machineAgentView, signInOutcomeText } from "./machine-agents-model";
 import { SettingsEmpty, SettingsGroup, SettingsRow } from "./settings-ui";
 
 /** The key names the account and the pairing, so neither another person's nor an earlier pairing's list shows. */
 const lists = new KeyedAsyncCache<HostAgentsList | keyof typeof NOT_LISTED>({ maxEntries: 16 });
 const NOT_LISTED = { update: "Update Zeros on that computer to see its agents.", there: "Manage its agents in Zeros on that Mac." };
-const SIGNING_IN_POLL_MS = 3_000;
+const SIGNING_IN_POLL_MS = 3_000, INSTALLING_POLL_MS = 1_000;
 
 /** The agents of a computer, for whoever may manage them. `own`: it belongs to this person alone. */
 export function MachineAgents({ machine, computer, own, surfaceActive }: { machine: RemoteMachine; computer: string; own: boolean; surfaceActive: boolean }) {
@@ -44,14 +44,29 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
   // Leaving the page closes its dialog, which ends the sign-in: coming back must not start another one by itself.
   useEffect(() => { if (!surfaceActive) setSigningIn(null); }, [surfaceActive]);
 
-  // Another device's sign-in ends there, and nothing tells this one.
-  const waiting = !!list?.agents.some(row => row.signingIn) && active && connected && !signingIn;
+  // Another device's sign-in ends there, and so does an installation: nothing tells this one.
+  const installing = !!list?.agents.some(row => row.installing), waiting = (installing || !!list?.agents.some(row => row.signingIn)) && active && connected && !signingIn;
   useEffect(() => {
     if (!waiting) return;
-    const timer = setInterval(() => void reload(), SIGNING_IN_POLL_MS);
+    const timer = setInterval(() => void reload(), installing ? INSTALLING_POLL_MS : SIGNING_IN_POLL_MS);
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `reload` follows the key.
-  }, [waiting, key]);
+  }, [waiting, installing, key]);
+
+  /** The installations asked for here, with the version each would replace and when the last one before had ended. */
+  const asked = useRef(new Map<HostAgentRow["provider"], { kept: string | null; before?: number }>());
+  useEffect(() => {
+    for (const { provider, installing: runs, lastInstall } of list?.agents ?? []) {
+      const mine = asked.current.get(provider);
+      if (!mine || runs) continue;
+      asked.current.delete(provider);
+      // One that was cancelled leaves the last one's end, and says nothing.
+      if (!lastInstall || lastInstall.at === mine.before) continue;
+      const { outcome } = lastInstall, done = outcome === "installed" || outcome === "updated";
+      toast[done ? "success" : "error"](installOutcomeText(outcome, provider, computer, mine.kept));
+      void activeRemoteHostBridge()?.agentLists.refresh(hostId);
+    }
+  }, [list, computer, hostId]);
 
   const run = async (row: HostAgentRow, change: () => Promise<void>, done: (now: HostAgentRow | undefined) => boolean) => {
     setBusy(row.provider);
@@ -63,6 +78,13 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
     if (failed && !done(rows?.find(({ provider }) => provider === row.provider))) toast.error(agentsRefusalText(failed.error));
   };
   const allow = (row: HostAgentRow, allowed: boolean) => run(row, async () => activeRemoteHostBridge()!.hostAgents.allow(hostId, row.provider, allowed), now => now?.allowed === allowed);
+  const install = (row: HostAgentRow) => run(row, async () => {
+    const usable = !row.unavailable.some(reason => ["not-installed", "unsupported-version", "untrusted-location", "changed"].includes(reason));
+    // Before the answer, which can be lost on its way while the installation runs.
+    asked.current.set(row.provider, { kept: usable ? row.runtime?.version ?? null : null, before: row.lastInstall?.at });
+    await activeRemoteHostBridge()!.hostAgents.install(hostId, row.provider);
+  }, now => !!now && (!!now.installing || now.lastInstall?.at !== row.lastInstall?.at));
+  const cancelInstall = (row: HostAgentRow) => run(row, async () => activeRemoteHostBridge()!.hostAgents.cancelInstall(hostId, row.provider), now => !!now && !now.installing);
   const cancel = (row: HostAgentRow) => run(row, async () => {
     const mine = row.signingIn;
     if (mine && mine.by !== "another-device") await activeRemoteHostBridge()!.hostAgents.cancel(hostId, "signInId" in mine ? { signInId: mine.signInId } : { terminalId: mine.terminalId });
@@ -89,12 +111,15 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
   return (
     <Agents>
       {list.agents.filter(row => row.offered).map(row => {
-        const { name } = AGENT_PROVIDERS[row.provider], { line, offers, off } = machineAgentView(row, own), reason = connected ? off : NOT_CONNECTED;
+        const { name } = AGENT_PROVIDERS[row.provider], { line, offers, off, newer } = machineAgentView(row, own), reason = connected ? off : NOT_CONNECTED;
         const button = (label: string, press: () => void) => <Action label={label} name={name} off={reason} disabled={busy !== null} onPress={press} />;
         return (
           <SettingsRow key={row.provider} label={name} hint={line} leading={<span className="flex shrink-0" aria-hidden><AgentIcon agentId={row.provider} iconUrl={null} size={16} /></span>}>
             {offers === "sign-in" ? button("Sign in", () => setSigningIn(row))
               : offers === "cancel" ? button("Cancel", () => void cancel(row))
+              : offers === "install" ? button("Install", () => void install(row))
+              : offers === "update" ? button("Update", () => void install(row))
+              : offers === "cancel-install" ? button("Cancel", () => void cancelInstall(row))
               : offers === "retry" ? button("Retry", () => { setBusy(row.provider); void reload(true).then(() => setBusy(null)); })
               : offers && (
                 <DropdownMenu>
@@ -102,6 +127,7 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
                     <IconButton size="inline" label={`More actions for ${name}`} disabled={busy !== null}><Ellipsis /></IconButton>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    {newer && <DropdownMenuItem disabledReason={connected ? undefined : NOT_CONNECTED} onSelect={() => void install(row)}>Update to {newer}</DropdownMenuItem>}
                     {offers === "menu" && <DropdownMenuItem disabledReason={reason} onSelect={() => setSigningIn(row)}>Sign in again</DropdownMenuItem>}
                     <DropdownMenuItem disabledReason={connected ? undefined : NOT_CONNECTED} onSelect={() => void allow(row, offers === "allow")}>
                       {offers === "allow" ? "Allow here" : "Don’t allow here"}
