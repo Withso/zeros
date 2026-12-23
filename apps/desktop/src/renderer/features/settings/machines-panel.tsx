@@ -16,6 +16,7 @@ import { lastSeen, machineName } from "./machine-text";
 import { connectMachine, disconnectMachine, useOwnHosts, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
 import { MachineAgents } from "./machine-agents";
+import { MachineUpdate } from "./machine-update";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines, useOwnMachines } from "./machine-people-store";
 import { OfflineChats } from "./offline-chats";
@@ -229,6 +230,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   useEffect(() => surfaceActive ? () => askForMachine(null) : undefined, [surfaceActive]);
   if (openMachine && !gone) return (
     <>
+      {opened && <MachineUpdate key={`update ${opened.pairing}`} machine={opened} computer={openMachine.name} surfaceActive={surfaceActive} />}
       {opened && <MachineAgents key={opened.pairing} machine={opened} computer={openMachine.name} own={!openMachine.machine} surfaceActive={surfaceActive} />}
       {openMachine.machine && <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} surfaceActive={surfaceActive} />}
     </>
