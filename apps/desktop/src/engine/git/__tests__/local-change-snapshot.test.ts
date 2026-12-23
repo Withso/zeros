@@ -11,7 +11,7 @@ vi.mock("../worktree", () => ({ resolveRepoForGitOp: async (id: string) => fixtu
 vi.mock("../../settings/repo-git", () => ({ resolveRepoGit: () => ({ remote: "origin" }) }));
 
 import { changeCounts, changeLineCounts, diff, hasWorkspaceChanges, log, stampChangeState, status } from "../diff";
-import { engineGitBinary } from "../git-exec";
+import { engineGitBinary, runGit } from "../git-exec";
 
 const exec = promisify(execFile);
 let directory: string;
@@ -53,6 +53,8 @@ beforeEach(async () => {
   vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
   vi.stubEnv("ZEROS_TEST_GIT_SPAWNS", spawnLog);
   vi.stubEnv("ZEROS_TEST_GIT_BINARY", realGit);
+  // Once for each Git, Zeros makes and tries its program folder. That isn't counted here.
+  await runGit(directory, ["init", "-q", "first"]);
   await writeFile(spawnLog, "");
 });
 

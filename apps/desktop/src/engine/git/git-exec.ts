@@ -42,7 +42,8 @@ import {
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
 import { gitProcessOptions } from "./git-process-options";
 import { gitUserHome, hostGitEnvironment } from "./host-git-environment";
-import { withWorkspaceCeiling } from "./workspace-ceiling";
+import { effectiveGitDirectory, withWorkspaceCeiling } from "./workspace-ceiling";
+import { checkoutOf, foreignSubmodules, gitProgramFolder } from "./git-programs";
 import { hasLocalDevelopmentEnvironment, withoutLocalDevelopment } from "../env/local-development";
 import { currentGitReadLane, type GitReadLane } from "./git-read-lane";
 
@@ -201,6 +202,36 @@ function subprocessFailure(args: {
   );
 }
 
+/** Commands that never start another Git in a submodule. */
+const STAYS_OUTSIDE = new Set(["blame", "cat-file", "check-attr", "check-ignore", "check-ref-format", "commit-tree", "config", "for-each-ref",
+  "hash-object", "ls-files", "ls-tree", "merge-base", "merge-file", "mktree", "remote", "rev-list", "rev-parse", "show-ref", "symbolic-ref",
+  "update-ref", "var", "write-tree"]);
+const COMPARES = new Set(["diff", "diff-files", "diff-index", "status"]);
+/** Others that looked into no submodule when tried with Git 2.30, 2.50 and 2.52. They still get the program folder. */
+const TRIED = new Set(["apply", "archive", "branch", "checkout-index", "clean", "clone", "count-objects", "diff-tree", "fetch", "gc", "init", "log",
+  "ls-remote", "name-rev", "push", "read-tree", "reflog", "reset", "restore", "shortlog", "show", "tag", "update-index", "worktree"]);
+
+/** Git reads a submodule only through the workspace's own Git data (./git-programs.ts). Where that can't be arranged, a
+ * checkout with a submodule that has other Git data gets fewer commands. */
+async function withoutSubmoduleSettings(binary: string, args: string[], env: NodeJS.ProcessEnv, opts: RunFileOptions) {
+  const index = subcommandIndex(args), name = args[index], cwd = effectiveGitDirectory(opts.cwd, args) ?? process.cwd();
+  if (name === undefined || STAYS_OUTSIDE.has(name)) return { args, env };
+  const programs = await gitProgramFolder((command, list, options) => runFile(command, list, { ...options, accountGitConfig: true }), binary);
+  const checkout = checkoutOf(cwd);
+  if (programs) return { args, env: { ...env, GIT_EXEC_PATH: programs, ZEROS_GIT_ROOT: checkout?.root ?? "", ZEROS_GIT_MODULES: checkout?.modules ?? "" } };
+  if (TRIED.has(name)) return { args, env };
+  // All of them, also when the command starts in a folder of the checkout.
+  const from = checkout?.root ?? cwd;
+  const listing = await runFile("git", ["ls-files", "--stage", "-z"], { cwd: from, env: opts.env, gitIndexFile: opts.gitIndexFile, timeoutMs: 30_000,
+    maxBufferBytes: 256 * 1024 * 1024 }).catch(() => null);
+  // Outside a repository there is nothing to list. In one that can't be listed, nothing is known.
+  if (listing ? !foreignSubmodules(from, listing.stdout).length : !checkout) return { args, env };
+  if (COMPARES.has(name)) return { args: [...args.slice(0, index + 1), "--ignore-submodules=dirty", ...args.slice(index + 1)], env };
+  throw new GitError({ code: "VALIDATION_FAILED",
+    message: "This repository has a submodule with a Git folder of its own, and Zeros can't run this Git command around it on this computer.",
+    remediation: "Run it in a terminal, or let Git move that folder with git submodule absorbgitdirs." });
+}
+
 /** Run one non-shell command without crossing Bun's Node child-process
  * compatibility layer.
  *
@@ -220,7 +251,7 @@ export async function runFile(
     opts = { ...opts, env: withoutLocalDevelopment(childEnv) };
   }
   if (path.basename(command) === "git") {
-    const env = withWorkspaceCeiling(
+    let env = withWorkspaceCeiling(
       opts.accountGitConfig ? childEnv : gitProcessOptions(opts.env, opts.gitIndexFile ? { indexFile: opts.gitIndexFile } : {}).env,
       opts.cwd,
       args,
@@ -232,6 +263,7 @@ export async function runFile(
         .map((directory) => path.resolve(opts.cwd ?? process.cwd(), directory || "."))
         .join(path.delimiter);
       command = engineExecutable("git", effectivePath);
+      ({ args, env } = await withoutSubmoduleSettings(command, args, env, opts));
     }
     opts = {
       ...opts,
@@ -1544,6 +1576,8 @@ async function engineGitPolicyArgs(
     ["core.useReplaceRefs", "false"],
     ["credential.helper", ""],
     ["diff.external", ""],
+    // The other forms start a Git in the submodule, or print something else than a patch.
+    ["diff.submodule", "short"],
     ["fetch.recurseSubmodules", "false"],
     ["gc.recentObjectsHook", ""],
     ["gpg.program", "false"],
@@ -2088,6 +2122,8 @@ export async function runGit(
         }
         return result;
       } catch (err) {
+        // Refused before Git started.
+        if (err instanceof GitError) throw err;
         const e = err as ExecFileException & {
           stdout?: string;
           stderr?: string;

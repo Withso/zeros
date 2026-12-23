@@ -1,8 +1,9 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { lstat, mkdtemp, open, realpath, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { lstat, open, rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import {
@@ -126,7 +127,7 @@ function probePath(searchPath: string) {
 
 /** `--version` from a private scratch folder with no inherited environment or provider keys. */
 async function probeVersion(home: string, executable: string, searchPath: string): Promise<string | null> {
-  const scratch = await mkdtemp(join(await realpath(tmpdir()), "zeros-agent-version-"));
+  const scratch = createPrivateDirectory("agent-version-");
   try {
     const paths = process.platform === "win32" ? windowsProviderEnvironment(home, scratch, process.env.SystemRoot)
       : { PATH: probePath(searchPath) };
