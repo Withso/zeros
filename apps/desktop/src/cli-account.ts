@@ -76,6 +76,7 @@ const RENEW_AHEAD_MS = 60_000;
 const ENDED_CODES = new Set(["session_revoked", "account_deleted", "account_suspended", "identity_superseded",
   "session_identity_mismatch", "email_unverified", "reauthentication_required"]);
 const SIGN_OUT_UNCONFIRMED = "Could not confirm sign-out. Retry logout.";
+export const LOGIN_EXPIRED = "Login expired. Run zeros login again.";
 const LOGIN_ENDED = "Zeros ended this CLI login. Run zeros logout, then zeros login.";
 /** The access token's issue time, from a token the WorkOS client already verified. */
 function issuedAt(token: string) {
@@ -479,7 +480,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           if (next.status === "terminal") {
             vault.remove();
             if (unpaired) return undefined;
-            throw signedOut("Login expired. Run zeros login again.");
+            throw signedOut(LOGIN_EXPIRED);
           }
           if (next.status !== "active") {
             // WorkOS can rotate the refresh token even if verification is
@@ -561,7 +562,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         const next = await client.refresh({ refreshToken: latest.session.refreshToken,
           expectedSubject: live.providerSubject, expectedSessionId: live.sessionId });
         if (next.status === "terminal") {
-          const error = end("Login expired. Run zeros login again.");
+          const error = end(LOGIN_EXPIRED);
           store.remove();
           throw error;
         }

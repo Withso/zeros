@@ -351,7 +351,8 @@ it.each(["recover", "mid-read", "two-files", "proxy", "git-change", "revoke", "r
     if (scenario === "mid-read" || scenario === "two-files") expect(readFileSync(join(folder, "text"), "utf8")).toBe("a");
   });
 
-it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's login under the vault lock (%s)", async kind => {
+it.each(["renew", "adopt", "ended", "ended-remembered", "ended-service", "logout"])("renews a continuous mirror's login under the vault lock (%s)", async scenario => {
+  const kind = scenario.split("-")[0]!, flag = { "ended-remembered": "--remember", "ended-service": "--service" }[scenario];
   const { run, deps, home, account, session, setTime, lines } = setup();
   expect(await run("login")).toBe(0);
   const { runCloudCli } = await import("../../../cli-cloud");
@@ -374,7 +375,7 @@ it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's log
   });
   const stop = new AbortController();
   const delays: number[] = [];
-  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver")], {
+  const code = await runCloudCli(["connect", "--cloud", randomUUID(), "--preview", preview, "--folder", join(home, "receiver"), ...flag ? [flag] : []], {
     ...deps, signal: stop.signal,
     wait: async ms => {
       delays.push(ms);
@@ -407,11 +408,12 @@ it.each(["renew", "adopt", "ended", "logout"])("renews a continuous mirror's log
     const store = vault();
     try { expect(store.open(phrase)).toMatchObject({ account, session: { refreshToken: renewed.refreshToken } }); } finally { store.release(); }
   } else {
-    expect(code).toBe(1);
+    expect(code).toBe(scenario === "ended-service" ? 5 : 1);
     expect(delays).toEqual([30000]);
     expect(calls.filter(call => !call.startsWith("end-current"))).toEqual(["me " + first, "device " + first, "grant " + first]);
-    expect(lines.at(-1)).toBe((kind === "ended" ? "Login expired." : "Signed out.") +
-      " Run zeros login again. Then run zeros disconnect --cloud for this workspace.");
+    expect(lines.at(-1)).toBe(kind === "logout" ? "Signed out. Run zeros login again. Then run zeros disconnect --cloud for this workspace."
+      : "This computer's sign-in ran out. Run zeros login to go on copying." + ({ ended: " Then run this command again with a new folder.",
+        "ended-remembered": " Then run this command again with --resume." }[scenario] ?? ""));
     expect(await run("whoami")).toBe(1);
     expect(lines.at(-1)).toBe("Signed out. Run zeros login first.");
   }
