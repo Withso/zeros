@@ -326,11 +326,16 @@ export class Room extends DurableObject<Bindings> {
           ? Response.json(cert, { headers: { "Cache-Control": "no-store" } })
           : empty(404);
       }
-      const times = recent(this.kv.get<number[]>("attempts") ?? [], now);
-      if (times.length >= 30) return empty(429);
-      this.kv.put("attempts", [...times, now]);
+      // The host counts apart, and a device once its pass is accepted.
+      const counted = (name: "attempts" | "hostAttempts") => {
+        const times = recent(this.kv.get<number[]>(name) ?? [], now);
+        if (times.length >= 30) return false;
+        this.kv.put(name, [...times, now]);
+        return true;
+      };
       let attachment: Attachment;
       if (path === "/host") {
+        if (!counted("hostAttempts")) return empty(429);
         const seen = (
           this.kv.get<{ at: number; nonce: string }[]>("seen") ?? []
         ).filter((x) => x.at > now - 30_000);
@@ -373,7 +378,7 @@ export class Room extends DurableObject<Bindings> {
         )
           return empty(403);
         const window = recent(p.upgrades ?? [], now);
-        if (window.length >= 10) return empty(429);
+        if (window.length >= 10 || !counted("attempts")) return empty(429);
         p.upgrades = [...window, now];
         this.kv.put("pass:" + pass.passId, p);
         const currentHost = this.host();
