@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import BetterSqlite3 from "better-sqlite3";
 import { hostAdminPaths } from "../admin-channel";
-import { environmentSecrets, HostCredentialTripwire, providerCredentialSources, TOO_LARGE, type SourceValues } from "../credential-sources";
+import { environmentSecrets, gitCredentialSources, HostCredentialTripwire, providerCredentialSources, TOO_LARGE, type SourceValues } from "../credential-sources";
 import { CredentialTripwire, credentialForms, secretValueOf, normalizedForMatch, TRIPWIRE_WINDOW } from "../credential-tripwire";
 
 // Every value here is made up at run time: nothing secret-looking is checked in.
@@ -320,6 +320,27 @@ describe("the host's credential sources", () => {
     } finally {
       running.close();
     }
+  });
+
+  it("knows the GitHub and Git logins kept in files, and the ones made after the host started", async () => {
+    const [first, second, stored, elsewhere, machine] = Array.from({ length: 5 }, () => `gho_${randomBytes(27).toString("base64url").replace(/[-_]/g, "x")}`) as [string, string, string, string, string];
+    const config = path.join(home, "config"), log: string[] = [];
+    const wire = new HostCredentialTripwire(gitCredentialSources({ XDG_CONFIG_HOME: config }, home, "linux"), {}, line => log.push(line), "linux");
+    wire.refresh(true);
+    expect(wire.scan(first)).toBeNull();
+    await mkdir(path.join(config, "gh"), { recursive: true });
+    await mkdir(path.join(config, "git"));
+    await writeFile(path.join(config, "gh", "hosts.yml"), `github.com:\n    users:\n        ada:\n            oauth_token: ${first}\n        work:\n            oauth_token: "${second}"\n    user: ada\n`);
+    await writeFile(path.join(home, ".git-credentials"), `not an address\nhttps://ada:${stored}@github.com\nhttps://ada@example.test\n`);
+    await writeFile(path.join(config, "git", "credentials"), `https://ada:${encodeURIComponent(`${elsewhere}/+`)}@example.test\n`);
+    await writeFile(path.join(home, ".netrc"), `machine github.com\n  login ada\n  password ${machine}\n`);
+    wire.refresh(true);
+    for (const [secret, name] of [[first, "GitHub CLI login"], [second, "GitHub CLI login"], [stored, ".git-credentials"], [elsewhere, "Git credentials file"], [machine, ".netrc"]])
+      expect(wire.scan(`token: ${secret}`)).toBe(name);
+    expect(wire.scan("machine github.com login ada, as https://ada@example.test")).toBeNull();
+    for (const secret of [first, second, stored, elsewhere, machine]) expect(log.join("\n")).not.toContain(secret);
+    expect(gitCredentialSources({ APPDATA: "C:\\Users\\ada\\AppData\\Roaming" }, home, "win32").flatMap(source => source.watch).join("\n")).toMatch(/GitHub CLI.hosts\.yml[^]*_netrc/);
+    expect(new HostCredentialTripwire(undefined, {}, () => {}, "linux")).toBeDefined();
   });
 
   it("reads a large OpenCode database through a copy on disk, off the event loop, never holding the file in memory", async () => {
