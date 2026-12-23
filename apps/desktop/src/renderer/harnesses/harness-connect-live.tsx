@@ -46,15 +46,16 @@ async function main() {
   restoreCloudWorkspaceCatalog([workspace]);
 
   function Window() {
-    const [page, go] = React.useState<"home" | "workspace" | "Internal" | "Machines">("home"), [said, say] = React.useState<string[]>([]);
+    const [page, go] = React.useState<"start" | "home" | "workspace" | "Internal" | "Machines">("start"), [said, say] = React.useState<string[]>([]);
     const settings = page === "Internal" || page === "Machines";
     return <main className="bg-bg1 text-fg1 min-h-screen space-y-4 p-8 text-sm">
-      {settings ? <button onClick={() => go("home")}>Back</button> : <div data-app-rail=""><button onClick={() => go("Internal")}>Settings</button></div>}
+      {settings ? <button onClick={() => go("start")}>Back</button>
+        : <div data-app-rail="" className="space-x-4"><button onClick={() => go("home")}>Home</button><button onClick={() => go("Internal")}>Settings</button></div>}
       {settings && <nav aria-label="Settings sections">{(["Internal", "Machines"] as const).map(tab =>
         <button key={tab} role="tab" aria-selected={page === tab} onClick={() => go(tab)}>{tab}</button>)}</nav>}
       {page === "Internal" && <button role="switch" aria-label="Remote workspaces" aria-checked>On</button>}
       {page === "Machines" && <div className="mx-auto max-w-2xl"><h1>Machines</h1><PairedMachines surfaceActive /></div>}
-      {page === "home" && <button aria-label={`Open workspace ${title}, Cloud`} onClick={() => go("workspace")}>{title}</button>}
+      {page === "home" && <button aria-label={`Open ${title}`} onClick={() => go("workspace")}>{title}</button>}
       {page === "workspace" && <>
         <CloudWorkspaceDetails folder={`cloud://${organization}/${id}`} workspace={workspace} title={title} name="w-7" />
         {said.map((word, index) => <article key={index} data-agent-message=""><p>{word}</p></article>)}
