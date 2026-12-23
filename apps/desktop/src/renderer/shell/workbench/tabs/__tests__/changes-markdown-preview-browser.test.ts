@@ -26,7 +26,11 @@ beforeAll(async () => {
   });
   origin = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
   browser = await chromium.launch();
-}, 60_000);
+  // The first load compiles the whole page, which can take more than half a minute on a busy runner.
+  const page = await browser.newPage();
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html`, { timeout: 150_000 });
+  await page.close();
+}, 180_000);
 
 afterAll(async () => {
   await browser?.close();

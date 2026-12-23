@@ -1459,8 +1459,9 @@ describe("host session modes and models", () => {
     // Each provider's own host modes, and none of another's.
     choices.set("chat-2", { modeId: "read-only" });
     const codex = await turn(h, { chatId: "chat-2", provider: "codex" });
-    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "read-only" });
-    expect(h.texts(codex.turnId)).toEqual([]);
+    // Saved by an earlier version: Codex's commands couldn't read the checkout in it.
+    expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "ask" });
+    expect(h.texts(codex.turnId)).toEqual([HOST_MODE_RESET_TEXT]);
     choices.set("chat-3", { modeId: "plan" });
     const wrong = await turn(h, { chatId: "chat-3", provider: "codex" });
     expect(h.gateway.sessions.at(-1)!.opts.env).toEqual({ ZEROS_PERMISSION_MODE: "ask" });
