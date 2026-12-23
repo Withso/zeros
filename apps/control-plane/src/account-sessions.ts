@@ -152,9 +152,9 @@ async function revokeSessions(
   }
 }
 
-async function fenceRevokedSessions(
+export async function fenceRevokedSessions(
   pool: pg.Pool,
-  user: AuthedUser,
+  user: { id: string; identity: { subject: string } },
   ids: string[],
 ) {
   await withSystemTx(pool, async (tx) => {

@@ -7,7 +7,8 @@ import { DEVICE_APPROVER_PROOF_CONTEXT, DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAI
   deviceApproverProofMessage, devicePairingCommitmentMessage, formatDevicePairingCode, normalizeDevicePairingCode, type DeviceApproverProof } from "./machine-contract.js";
 import { DEVICE_COMMANDS_FEATURE, DEVICE_MACHINE_LIMITS, DEVICE_MACHINE_PLATFORMS, DEVICE_MACHINE_PROOF_CONTEXT, DEVICE_MACHINE_SHELLS,
   DeviceMachineChallengeReplySchema, DeviceMachineClaimRequestSchema, DeviceMachineKeySchema, DeviceMachineNameSchema,
-  DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema, DeviceMachineSignatureSchema, deviceMachineProofMessage,
+  DEVICE_MACHINE_PASS_PATH, DeviceMachinePassReplySchema, DeviceMachinePassRequestSchema, DeviceMachineRegistrationRequestSchema,
+  DeviceMachineSessionRequestSchema, DeviceMachineSignatureSchema, deviceMachineProofMessage,
   type DeviceMachineProof } from "./machine-contract.js";
 import { DEVICE_APPROVAL_CONTEXT, DEVICE_APPROVAL_DECISIONS, DEVICE_APPROVAL_INPUT_CONTEXT, DEVICE_APPROVAL_LIMITS, DEVICE_APPROVAL_VIAS,
   DeviceApprovalStatementSchema, DeviceCommandReceivedRequestSchema, deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage,
@@ -20,7 +21,7 @@ beforeAll(async () => {
   protocol = await import(new URL("device-commands.ts", root).href);
 });
 function parity(name: string, value: unknown, valid: boolean) {
-  const local = ({ DeviceCommandReceivedRequestSchema, DeviceMachineChallengeReplySchema, DeviceMachineClaimRequestSchema, DeviceMachineKeySchema, DeviceMachineNameSchema, DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema,
+  const local = ({ DeviceMachinePassReplySchema, DeviceMachinePassRequestSchema, DeviceCommandReceivedRequestSchema, DeviceMachineChallengeReplySchema, DeviceMachineClaimRequestSchema, DeviceMachineKeySchema, DeviceMachineNameSchema, DeviceMachineRegistrationRequestSchema, DeviceMachineSessionRequestSchema,
     DeviceMachineSignatureSchema, DevicePairingCodeSchema, DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema,
     DevicePairingNonceRequestSchema, DevicePairingRedeemRequestSchema } as Record<string, Schema>)[name]!;
   const a = local.safeParse(value), b = (protocol[name] as Schema).safeParse(value);
@@ -52,6 +53,16 @@ it("accepts and refuses the same keys, signatures, names and requests", () => {
   parity("DeviceMachineSessionRequestSchema", { requestId, from: "session_old", signature }, true);
   parity("DeviceMachineSessionRequestSchema", { requestId, from: "", signature }, false);
   parity("DeviceMachineSessionRequestSchema", { requestId, from: "x".repeat(513), signature }, false);
+  expect(DEVICE_MACHINE_PASS_PATH).toBe(protocol.DEVICE_MACHINE_PASS_PATH);
+  const pass = { action: "pass", machineId: requestId, sessionId: "session_old", at: "2026-12-20T10:00:00.000Z", signature };
+  parity("DeviceMachinePassRequestSchema", pass, true);
+  parity("DeviceMachinePassRequestSchema", { ...pass, action: "end" }, true);
+  parity("DeviceMachinePassRequestSchema", { ...pass, action: "session" }, false);
+  parity("DeviceMachinePassRequestSchema", { ...pass, at: "yesterday" }, false);
+  parity("DeviceMachinePassRequestSchema", { ...pass, extra: true }, false);
+  const given = { pass: `zmp_${key}`, expiresAt: pass.at, accountId: requestId, serverTime: pass.at, renewableUntil: pass.at };
+  parity("DeviceMachinePassReplySchema", given, true);
+  parity("DeviceMachinePassReplySchema", { ...given, pass: key }, false);
   parity("DeviceMachineChallengeReplySchema", { challenge: "c".repeat(43), expiresAt: "2026-12-20T10:00:00.000Z" }, true);
   parity("DeviceMachineChallengeReplySchema", { challenge: "c".repeat(42), expiresAt: "2026-12-20T10:00:00.000Z" }, false);
   parity("DeviceMachineClaimRequestSchema", { decision: "approve", signature }, true);
@@ -66,6 +77,8 @@ it("builds byte-identical proof messages, so a machine's signature verifies here
       challenge: "c".repeat(43) },
     { action: "claim", userId: "u", machineId: "m", sessionId: "s", deviceId: "d", registrationId: "r", instanceId: "i", requestId, decision: "approve" },
     { action: "session", userId: "u", machineId: "m", from: "old", sessionId: "new", requestId },
+    { action: "pass", machineId: "m", sessionId: "s", at: "2026-12-20T10:00:00.000Z" },
+    { action: "end", machineId: "m", sessionId: "s", at: "2026-12-20T10:00:00.000Z" },
   ];
   for (const proof of proofs) expect(Buffer.from(deviceMachineProofMessage(proof))).toEqual(Buffer.from(protocol.deviceMachineProofMessage(proof)));
   // Fields are positional: the same values under another action, or in another order, are other bytes.

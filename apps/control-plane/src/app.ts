@@ -26,6 +26,7 @@ import { createIosPushRoutes } from "./ios-push/routes.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
 import { createDevGithubChooser } from "./cloud/dev-github-chooser.js";
+import { createMachinePassRoute, machinePassAuth } from "./cloud/local-commands/machine-passes.js";
 import { createCloudV2ProxyRoutes, CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./cloud/proxy.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./cloud/routes.js";
 import { createMcpServices } from "./mcp/composition.js";
@@ -424,6 +425,9 @@ export function createApp(
     if (dependencies.remoteGithub) app.route("/", githubRoute(dependencies.remoteGithub));
   }
 
+  const machinePasses = dependencies.cloudV2?.routes.machinePasses;
+  if (machinePasses) app.route("/", createMachinePassRoute(machinePasses));
+
   // Bound anonymous work by Railway's X-Real-IP before body buffering or JWT
   // verification. Invalid/missing IPs share one bucket rather than arbitrary keys.
   // Logs that follow a message have their own buckets, so attaching them
@@ -459,7 +463,8 @@ export function createApp(
   });
 
   // Everything under /v1 requires a verified WorkOS access token.
-  app.use("/v1/*", createAuthMiddleware(config, pool, dependencies.signInVerdicts, dependencies.sessionVerdicts));
+  const signIn = createAuthMiddleware(config, pool, dependencies.signInVerdicts, dependencies.sessionVerdicts);
+  app.use("/v1/*", machinePasses ? machinePassAuth(machinePasses, signIn) : signIn);
 
   // Key the blanket mutation limit by verified user identity, after auth.
   // Sensitive routes retain tighter limits.

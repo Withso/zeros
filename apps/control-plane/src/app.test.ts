@@ -31,6 +31,22 @@ const pool = {
 
 const emailConfig = { from: null, token: null, apiUrl: "", inviteLinkBase: "" };
 
+it("answers a paired machine's key before any sign-in, and its pass only for its own routes", async () => {
+  const machineId = "11111111-1111-4111-8111-111111111111", issue = vi.fn(async () => ({ pass: "given" }));
+  const user = vi.fn(async () => ({ id: "22222222-2222-4222-8222-222222222222", authentication: { machinePass: { machineId } } }));
+  const cloudV2 = { routes: { store: {}, computers: {}, bridgeBaseUrl: "wss://api.example.test", machinePasses: { issue, user } },
+    workers: { store: {} }, proxy: { store: {}, logins: vi.fn() } };
+  const app = createApp(config(null), pool, emailConfig as never, { cloudV2 } as unknown as CreateAppDependencies);
+  const asked = await app.request("/v1/cloud-v2/machines/pass", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "pass",
+    machineId, sessionId: "session", at: "2026-12-20T10:00:00.000Z", signature: "A".repeat(86) }) });
+  expect([asked.status, await asked.json()]).toEqual([200, { pass: "given" }]);
+  const headers = { authorization: `Bearer zmp_${"A".repeat(43)}` };
+  expect((await app.request("/v1/me", { headers })).status).toBe(403);
+  const off = createApp(config(null), pool, emailConfig as never);
+  expect((await off.request("/v1/cloud-v2/machines/pass", { method: "POST", body: "{}" })).status).toBe(401);
+  expect((await off.request("/v1/me", { headers })).status).toBe(401);
+});
+
 it("requires a bearer before listing or revoking account sessions", async () => {
   const app = createApp(config(null), pool, emailConfig as never);
   for (const [method, path] of [

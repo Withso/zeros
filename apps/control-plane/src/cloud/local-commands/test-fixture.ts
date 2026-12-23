@@ -57,6 +57,8 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease, drain: DeployDrain | null | undefined = options.drain) => {
     const app = new Hono();
     app.use("*", async (c, next) => {
+      // Signed in before these routes, as with a paired machine's pass.
+      if (c.get("user")) return next();
       const user = c.req.header("x-test-actor") === other.id ? other : c.req.header("x-test-client") === "ios" ? ownerIos : owner;
       // `x-test-session`: another login of the same person on the same client (a suite creates its auth_sessions row).
       const sessionId = c.req.header("x-test-session");
