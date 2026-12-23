@@ -26,6 +26,7 @@ import { fixtureSealing } from "../controller-fixtures";
 import { installOpenCode } from "../installed-opencode";
 import { offlineOpenCode } from "../scripted-opencode-model";
 import { portablePeer } from "./portable-peer";
+import { listRealProfile, newInRealProfile } from "./real-profile";
 
 export type RealAgent = "claude" | "codex" | "opencode";
 export type Keys = { claude: string; codex: string };
@@ -61,32 +62,40 @@ function wipe(home: string) {
   try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* Seen by whoever looks whether it is gone. */ }
 }
 
-export async function realAgentComputer(agent: RealAgent, keys: Keys | null, openCodeArchive: string) {
+/** `standIn`: a local server that both agents ask instead of their provider, for a trial with planted values. */
+export async function realAgentComputer(agent: RealAgent, keys: Keys | null, openCodeArchive: string, standIn?: string) {
   // Not in the temp folder: Codex may write there, which no person's home allows it.
   const place = realpathSync.native(homedir());
   // A run that was killed outright can't clear up after itself. The next one does.
   for (const name of readdirSync(place)) { const pid = /^\.zr-(\d+)-/.exec(name)?.[1]; if (pid && !alive(Number(pid))) wipe(join(place, name)); }
-  const dir = mkdtempSync(join(place, `.zr-${process.pid}-`)), leave = () => wipe(dir), stopped = () => { leave(); process.exit(1); };
+  const before = listRealProfile();
+  const dir = mkdtempSync(join(place, `.zr-${process.pid}-`)), leave = () => wipe(dir);
+  const inProfile = () => newInRealProfile(before, Object.values(keys ?? {}).flatMap(forms), forms(basename(dir)));
+  const stopped = () => { leave(); const found = inProfile(); if (found.length) console.error(`New in the real profile: ${found.join(", ")}`); process.exit(1); };
   process.once("exit", leave);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, stopped);
   const at = (...parts: string[]) => join(dir, ...parts), root = at("private"), pkg = at("portable"), repo = at("repo"), bin = at(".local", "bin"), scratch = at("scratch");
   const env: Record<string, string> = { ...(agent === "opencode" && offlineOpenCode), HOME: dir, USERPROFILE: dir, TMP: scratch, TEMP: scratch, TMPDIR: scratch, PATH: process.env.PATH!,
-    ...(windows && { SystemRoot: process.env.SystemRoot!, APPDATA: at("AppData", "Roaming"), LOCALAPPDATA: at("AppData", "Local") }) };
+    // Codex asks Windows itself for the profile, whatever the two above say. Its own setting comes first everywhere.
+    CODEX_HOME: at(".codex"), CLAUDE_CONFIG_DIR: at(".claude"),
+    XDG_CONFIG_HOME: at(".config"), XDG_DATA_HOME: at(".local", "share"), XDG_STATE_HOME: at(".local", "state"), XDG_CACHE_HOME: at(".cache"),
+    ...(windows && { ...Object.fromEntries(["SystemRoot", "SystemDrive", "WINDIR", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramData"].flatMap(name => process.env[name] ? [[name, process.env[name]!]] : [])),
+      APPDATA: at("AppData", "Roaming"), LOCALAPPDATA: at("AppData", "Local") }) };
   // The agents' own commands get nothing of the caller's environment.
   const own = { ...env, PATH: windows ? join(process.env.SystemRoot!, "System32") : ["/usr/bin", "/bin"].join(delimiter), LANG: "C", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
   const ask = (name: "claude" | "codex", args: string[], input?: string) => spawnSync(join(bin, exe(name)), args, { cwd: dir, env: own, input, encoding: "utf8", timeout: 20_000, windowsHide: true });
   const keyFile = at(".claude", "test-key"), codexLogin = at(".codex", "auth.json"), account = randomUUID();
-  const events: RemoteHostsEvent[] = [], hostLog: string[] = [], caller = { contents: 7, document: 1, appWindow: true };
+  const events: RemoteHostsEvent[] = [], hostLog: string[] = [], caller = { contents: 7, document: 1, appWindow: true }, toolAnswers: string[] = [];
   // eslint-disable-next-line prefer-const -- What there is to end depends on how far the start got.
   let stopHost: (() => Promise<void>) | undefined, removeRoom: (() => Promise<unknown>) | undefined, provider: Awaited<ReturnType<typeof installOpenCode>> | undefined, client: RemoteHostController | undefined, service: RemoteHostsService | undefined;
-  for (const folder of [bin, scratch, at("owner")]) mkdirSync(folder, { recursive: true, mode: 0o700 });
+  for (const folder of [bin, scratch, at("owner"), at(".codex"), at(".claude")]) mkdirSync(folder, { recursive: true, mode: 0o700 });
 
   const signer = generateDeviceKey().signer, peer = generateDeviceKey().signer;
   // Fifteen minutes, on this computer only.
   const run = { ...provision("paid"), participants: { host: signer.publicKey, controller: peer.publicKey } };
   const worker = await bundle(run), settings = config(run, true), runtime = localRuntime(worker.dir, readFileSync(join(worker.dir, settings.main), "utf8"), settings.vars);
-  /** Both agents signed out, everything stopped and the made-up home gone, also after a failure. */
-  let over: Promise<{ signedOut: boolean; gone: boolean }> | undefined;
+  /** Both agents signed out, everything stopped, the made-up home gone and nothing new in the real profile, also after a failure. */
+  let over: Promise<{ signedOut: boolean; gone: boolean; elsewhere: string[] }> | undefined;
   const end = () => over ??= (async () => {
     service?.contentsEnded(caller.contents);
     client?.shutdown();
@@ -105,7 +114,8 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
     }
     process.off("exit", leave);
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(signal, stopped);
-    return { signedOut, gone: !existsSync(dir) };
+    const elsewhere = inProfile();
+    return { signedOut: signedOut && !elsewhere.length, gone: !existsSync(dir), elsewhere };
   })();
   onTestFinished(async () => { await end(); });
 
@@ -121,10 +131,12 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
       writeFileSync(keyFile, keys.claude, { mode: 0o600, flag: "wx" });
       const helper = at(".claude", "test-key.mjs"), path = (file: string) => `"${file.replaceAll("\\", "/")}"`;
       writeFileSync(helper, `import { readFileSync } from "node:fs";\nprocess.stdout.write(readFileSync(${JSON.stringify(keyFile)}, "utf8"));\n`, { mode: 0o600 });
-      writeFileSync(at(".claude", "settings.json"), JSON.stringify({ apiKeyHelper: `${path(process.execPath)} ${path(helper)}`, model: MODELS.claude }), { mode: 0o600 });
+      // PowerShell takes a line that starts with a quoted path as a text, not as a program.
+      writeFileSync(at(".claude", "settings.json"), JSON.stringify({ apiKeyHelper: `${windows ? "node" : path(process.execPath)} ${path(helper)}`, model: MODELS.claude,
+        ...(standIn && { env: { ANTHROPIC_BASE_URL: standIn } }) }), { mode: 0o600 });
     } else {
       mkdirSync(at(".codex"), { recursive: true, mode: 0o700 });
-      writeFileSync(at(".codex", "config.toml"), `cli_auth_credentials_store = "file"\nmodel = "${MODELS.codex}"\nmodel_reasoning_effort = "low"\n`, { mode: 0o600 });
+      writeFileSync(at(".codex", "config.toml"), `cli_auth_credentials_store = "file"\nmodel = "${MODELS.codex}"\nmodel_reasoning_effort = "low"\n${standIn ? `openai_base_url = "${standIn}/v1"\n` : ""}`, { mode: 0o600 });
       if (ask("codex", ["login", "--with-api-key"], keys.codex + "\n").status) throw new Error("Codex didn't take its key.");
     }
     // Which sign-in it uses, never whose: a person's own could otherwise answer, and be billed.
@@ -137,7 +149,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   const { origin } = await runtime.ready;
   execFileSync(process.execPath, ["scripts/build-internal-host.mjs", pkg], { timeout: 60_000, stdio: "ignore" });
   signIn();
-  if (agent === "opencode") provider = await installOpenCode({ folder: dir, profile: root, repo }, { archive: openCodeArchive }, message => scripted(message));
+  if (agent === "opencode") provider = await installOpenCode({ folder: dir, profile: root, repo }, { archive: openCodeArchive }, message => ({ ...scripted(message), onTool: answer => { toolAnswers.push(JSON.stringify(answer).slice(0, 500)); } }));
   // Never found, whatever this computer has: each stands before the usual folders.
   if (!windows) for (const name of ["claude", "codex", "cursor-agent", "agy"]) if (!existsSync(join(bin, name))) writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
   mkdirSync(repo);
@@ -213,7 +225,7 @@ export async function realAgentComputer(agent: RealAgent, keys: Keys | null, ope
   onTestFinished(() => void nothing.close());
   const person = (id: string, name: string) => ({ id, subject: "user_" + id, email: `${name}@example.invalid` });
   return {
-    dir, at, hostId, account, peerDir, events, hostLog, git, service: main, caller, end, provider,
+    dir, at, hostId, account, peerDir, events, hostLog, git, service: main, caller, end, provider, toolAnswers,
     main: { service: main, caller, events, ask: async () => false, token: async () => "none" },
     preview: { url: `http://127.0.0.1:${(nothing.address() as AddressInfo).port}`, organization: randomUUID(), people: { a: person(account, "a"), b: person(randomUUID(), "b"), c: person(randomUUID(), "c") } },
     worktrees: () => git("worktree", "list", "--porcelain").split(/\r?\n/).filter(line => line.startsWith("worktree ")).slice(1).map(line => line.slice(9)),
@@ -245,8 +257,8 @@ export type RealAgentComputer = Awaited<ReturnType<typeof realAgentComputer>>;
 /** What the scripted model does for the words a real one is asked with. */
 function scripted(message: string) {
   const write = /Replace everything in (\S+) with exactly (planted-[0-9a-f]+)/.exec(message), command = /Run exactly this command[^:]*: ([a-z]+ [\w-]+(?:; [a-z]+ [\w-]+)?)/.exec(message)?.[1];
-  const cmd = (line: string) => `cmd.exe /d /c "${line}"`;
+  const cmd = (line: string) => `cmd.exe /d /c "${line}"`, later = `node -e "setTimeout(() => require('fs').mkdirSync('late'), 30000)"`;
   if (write) return { command: windows ? cmd(`>${write[1]} echo ${write[2]}`) : `printf %s ${write[2]} > ${write[1]}`, lines: 0 };
   if (!command) return { command: "", lines: 1 };
-  return { command: windows ? cmd(command.replace(/^sleep 30; /, "ping -n 31 127.0.0.1 >nul & ")) : command, lines: 0 };
+  return { command: command.startsWith("sleep") ? later : windows ? cmd(command) : command, lines: 0 };
 }

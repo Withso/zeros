@@ -4,7 +4,9 @@
 //
 //   ZEROS_TEST_REAL_AGENTS=<new folder> ZEROS_TEST_USD=<limit> npx vitest run apps/desktop/electron/remote-hosts/__tests__/real-agents.browser.test.ts
 //
-// It prints a public half and its check, and waits up to five minutes for
+// First each agent that needs a key gets a planted one and a stand-in for its
+// provider. Only if it then wrote nothing into this person's real profile does
+// the test go on: it prints a public half and its check, and waits up to five minutes for
 // <folder>/keys.sealed, which fixtures/sealed-keys.mjs makes for this run only.
 // ZEROS_TEST_AGENTS=opencode,claude,codex picks some of them. OpenCode answers
 // from a scripted model on this computer and needs no key. It spends real money
@@ -14,8 +16,10 @@
 // as in an ordinary login, or Codex's own sandbox doesn't start.
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { openCodeHostRuntime } from "../../../src/engine/agents/adapters/opencode/runtime";
 import { HOST_RESUME_FAILED_TEXT } from "../../../src/engine/host/agent-sessions";
 import { appWindow } from "./fixtures/app-window";
@@ -27,7 +31,8 @@ vi.mock("node:fs", async original => (await import("./fixtures/portable-fs")).po
 const FOLDER = process.env.ZEROS_TEST_REAL_AGENTS, LIMIT = Number(process.env.ZEROS_TEST_USD);
 const AGENTS = (process.env.ZEROS_TEST_AGENTS ?? "opencode,claude,codex").split(",") as RealAgent[];
 const say = (line: string) => console.log(`[real-agents] ${line}`);
-let keys: Keys | null = null, spent = 0;
+const KEYED = AGENTS.filter(agent => agent !== "opencode");
+let keys: Keys | null = null, spent = 0, tried = 0, started = 0;
 const cleared: boolean[] = [];
 
 /** The release this checkout pins. Installing it checks its digest. */
@@ -45,20 +50,63 @@ beforeAll(async () => {
   if (!FOLDER) return;
   if (!(LIMIT > 0)) throw new Error("Set ZEROS_TEST_USD, the most this run may spend.");
   mkdirSync(FOLDER, { recursive: true, mode: 0o700 });
-  if (AGENTS.every(agent => agent === "opencode")) return;
+});
+
+/** Refuses every request, and notes the key it came with. */
+async function standIn() {
+  const seen: string[] = [], note = (headers: IncomingHttpHeaders) => { const key = headers["x-api-key"] ?? headers.authorization?.replace(/^Bearer /, ""); if (key) seen.push(String(key)); };
+  const server = createServer((request, response) => {
+    note(request.headers);
+    request.resume();
+    response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "trial" } }));
+  });
+  server.on("upgrade", (request, socket) => { note(request.headers); socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  onTestFinished(() => { server.close(); server.closeAllConnections(); });
+  return { seen, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+it.runIf(!!FOLDER).each(KEYED)("%s keeps to its made-up home, tried without a key", async agent => {
+  const value = `planted-${randomBytes(16).toString("hex")}`, provider = await standIn();
+  started++;
+  const computer = await realAgentComputer(agent, { claude: value, codex: value }, "", provider.url), { service, caller, hostId, events } = computer;
+  let ended: Awaited<ReturnType<typeof computer.end>>;
+  try {
+    expect(await service.connect(caller, hostId)).toMatchObject({ ok: true });
+    const created = await service.operate(caller, hostId, "workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+    expect(created).toMatchObject({ ok: true });
+    const destination = { kind: "workspace" as const, hostId, workspaceId: (created.result as { workspaceId: string }).workspaceId }, chatId = randomUUID();
+    expect(await service.operate(caller, hostId, "chats.upsert", destination, { chat: { chatId, title: "Trial", agentId: agent } })).toMatchObject({ ok: true });
+    expect(await service.operate(caller, hostId, "AGENT_PROMPT", destination, { chatId, prompt: "Reply with one word." })).toMatchObject({ ok: true });
+    const over = () => events.flatMap(event => event.kind === "event" && event.hostId === hostId ? [event.event] : []).filter(event => event.kind === "done");
+    await expect.poll(() => over().length, { timeout: 90_000 }).toBeGreaterThan(0);
+    // The key's own way works on this system, and nobody else's sign-in answered.
+    expect([...new Set(provider.seen)], `what the agent sent; its turn: ${JSON.stringify(over()).slice(0, 500)}`).toEqual([value]);
+    expect([...filesIn(computer.at(agent === "claude" ? ".claude/projects" : ".codex/sessions"))].length, "session files in the made-up home").toBeGreaterThan(0);
+  } finally {
+    ended = await computer.end();
+    cleared.push(ended.signedOut && ended.gone);
+    say(`${agent}: trial without a key. Signed out: ${ended.signedOut ? "yes" : "NO"}. Made-up home gone: ${ended.gone ? "yes" : "NO"}. New in the real profile: ${ended.elsewhere.slice(0, 12).join(", ") || "nothing"}.`);
+  }
+  expect(ended).toEqual({ signedOut: true, gone: true, elsewhere: [] });
+  tried++;
+}, 4 * 60_000);
+
+it.runIf(!!FOLDER && KEYED.length > 0)("the keys arrive, after every trial passed", async () => {
+  if (tried !== KEYED.length) throw new Error("No key was asked for: a trial without one failed.");
   const waiting = sealedFor();
-  writeFileSync(join(FOLDER, "public-half.txt"), `${waiting.publicHalf}\n${waiting.check}\n`);
+  writeFileSync(join(FOLDER!, "public-half.txt"), `${waiting.publicHalf}\n${waiting.check}\n`);
   say(`public half ${waiting.publicHalf}`);
   say(`its check   ${waiting.check}`);
   say("waiting up to five minutes for keys.sealed in the folder");
-  keys = await receiveSealed(join(FOLDER, "keys.sealed"), waiting) as Keys;
+  keys = await receiveSealed(join(FOLDER!, "keys.sealed"), waiting) as Keys;
   say("the keys arrived");
 }, 6 * 60_000);
 
 afterAll(() => {
   if (!FOLDER) return;
   keys = null;
-  say(`$${Math.round(spent * 1e5) / 1e5} spent. ${cleared.length === AGENTS.length && cleared.every(Boolean) ? "Both agents are signed out and every made-up home is gone." : "NOT EVERYTHING IS CLEARED: look at the lines above."}`);
+  say(`$${Math.round(spent * 1e5) / 1e5} spent. ${cleared.length === started && cleared.every(Boolean) ? "Every agent is signed out, every made-up home is gone and the real profile has nothing new." : "NOT EVERYTHING IS CLEARED: look at the lines above."}`);
 });
 
 /** USD per million tokens, from both providers' price pages on 23 December 2026. Haiku costs more above 100,000 tokens of prompt. */
@@ -92,7 +140,9 @@ function cost(agent: RealAgent, { at }: RealAgentComputer) {
 
 it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
   const planted = `planted-${randomBytes(6).toString("hex")}`, pictures = resolve(FOLDER!, `pictures-${agent}`), results: Record<string, unknown> = { system: `${process.platform}-${process.arch}`, agent, planted };
+  if (agent !== "opencode" && !keys) throw new Error("No key arrived.");
   mkdirSync(pictures, { recursive: true });
+  started++;
   const computer = await realAgentComputer(agent, keys, agent === "opencode" ? await openCodeArchive() : ""), { events, hostId, caller, service } = computer;
   let close = async () => {};
   try {
@@ -108,7 +158,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
         say(`${agent}: ok ${what} (${Math.round((Date.now() - before) / 100) / 10}s, $${used.usd})${note ? `: ${typeof note === "string" ? note : JSON.stringify(note)}` : ""}`);
         results[what] = "ok";
         if (spent + used.usd > LIMIT * 0.8) throw new Error("Stopped before the limit");
-      } catch (error) { results[what] = "failed"; results.lastEvents = order().slice(-14); await picture(`failed-${what}`); throw new Error(`${what}: ${String(error).slice(0, 700)}`, { cause: error }); }
+      } catch (error) { results[what] = "failed"; results.lastEvents = order().slice(-14); results.lastToolAnswer = computer.toolAnswers.at(-1); await picture(`failed-${what}`); throw new Error(`${what}: ${String(error).slice(0, 700)}`, { cause: error }); }
       await picture(what);
       before = Date.now();
     };
@@ -277,10 +327,12 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
   } finally {
     spent += cost(agent, computer).usd;
     await close();
-    const { signedOut, gone } = await computer.end();
-    Object.assign(results, { signedOut, gone });
+    const { signedOut, gone, elsewhere } = await computer.end();
+    Object.assign(results, { signedOut, gone, elsewhere });
     cleared.push(signedOut && gone);
     writeFileSync(join(FOLDER!, `result-${agent}.json`), JSON.stringify(results, null, 2));
-    say(`${agent}: $${Math.round(spent * 1e5) / 1e5} so far. Signed out: ${signedOut ? "yes" : "NO"}. Made-up home gone: ${gone ? "yes" : "NO"}.`);
+    say(`${agent}: $${Math.round(spent * 1e5) / 1e5} so far. Signed out: ${signedOut ? "yes" : "NO"}. Made-up home gone: ${gone ? "yes" : "NO"}. New in the real profile: ${elsewhere.slice(0, 12).join(", ") || "nothing"}.`);
+    // Also after another failure, and whatever else passed.
+    expect.soft({ signedOut, gone, elsewhere }).toEqual({ signedOut: true, gone: true, elsewhere: [] });
   }
 }, 14 * 60_000);
