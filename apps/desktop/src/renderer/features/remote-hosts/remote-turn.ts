@@ -1,12 +1,13 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { isUserTurnMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge, watchRemotePrompts } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { useIsNewRemoteChat } from "../../state/remote-new-chats";
 
-/** Whether the last turn shown of a chat on another computer still runs there, and waits for this person. Its session in this window says neither. */
-export function useRemoteTurn(chatId: string | undefined, messages: readonly AgentMessage[], active: boolean): { running: boolean; asking: boolean } {
+/** Whether the last turn shown of a chat on another computer still runs there, and waits for this person. Its session in this window says neither.
+ * `leading` opened the turn the messages begin in the middle of. */
+export function useRemoteTurn(chatId: string | undefined, messages: readonly AgentMessage[], active: boolean, leading?: AgentMessage | null): { running: boolean; asking: boolean } {
   const target = useMemo(() => chatId ? parseRemoteScopedId(chatId) : null, [chatId]), isNew = useIsNewRemoteChat(chatId ?? "");
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
   const queues = target && !isNew ? bridge?.queues : undefined;
@@ -18,6 +19,6 @@ export function useRemoteTurn(chatId: string | undefined, messages: readonly Age
     Object.values(bridge?.content(target!.hostId)?.prompts ?? {}).some(prompt => prompt.turnId === turnId), () => false);
   if (turnId === null) return { running: false, asking: false };
   // A turn can begin before its prompt is here: the one above it is over.
-  const prompt = [...messages].reverse().find(message => message.kind === "text" && message.role === "user");
+  const prompt: AgentMessage | null | undefined = [...messages].reverse().find(isUserTurnMessage) ?? leading;
   return { running: prompt?.turnId === turnId, asking };
 }

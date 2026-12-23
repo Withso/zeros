@@ -459,6 +459,53 @@ async function activeMac() {
   return { ...fixture, sync, pending, answer, operate, chatId, destination, permission };
 }
 
+it.each(["typed on the Mac", "sent from a device"])("gives the stored prompt the id its turn's events carry: %s", async kind => {
+  const { host, a, principal, live, cards, sync, operate, chatId, destination, close } = await activeMac();
+  const { upsertChatMessagesBulk } = await import("../../db/messages");
+  const events: Array<{ kind: string }> = [], history = host.adapter.openHistory(event => events.push(event));
+  try {
+    const read = async (operation: string, params: object) => {
+      const answer = await host.adapter.read(principal, { principal, operation, destination, params: { chatId, ...params } }, false, history);
+      if (!answer.ok) throw new Error(answer.reason);
+      return answer.result as { cursor: string; rows: Array<{ msgId: string; message: { turnId?: string } }> };
+    };
+    const running = async () => {
+      const snapshot = await host.adapter.prepareSnapshot(principal);
+      if (!snapshot.ok) throw new Error(snapshot.reason);
+      const { transcripts } = (snapshot.capture() as unknown as { result: { transcripts: Array<{ chatId: string; entries: Array<{ turnId: string }> }> } }).result;
+      return transcripts.find(item => item.chatId === chatId)?.entries.at(-1)?.turnId;
+    };
+    live.activeTurn = null;
+    cards.length = 0;
+    await sync();
+    const remote = kind === "sent from a device" ? await operate("AGENT_PROMPT", { chatId, prompt: "Go on" }) : undefined;
+    const operation = remote ? (host.port as unknown as { started: Map<string, { operation: string }> }).started.values().next().value!.operation : "user-1";
+    const say = (id: string, fields: object) => {
+      const payload = { id, kind: "text", role: "user", text: id, createdAt: 200, ...fields };
+      return { msgId: id, kind: "text", createdAt: 200, payload: JSON.stringify(payload) };
+    };
+    // The window stores the prompt first, and a device may read it before the turn is seen.
+    upsertChatMessagesBulk(a.chat.id, [say(operation, {})]);
+    const { cursor, rows } = await read("chats.history", { limit: 10 });
+    expect(rows.at(-1)).toMatchObject({ msgId: operation, message: { text: operation } });
+    live.activeTurn = { turnId: operation, startedAt: 200, cancelled: false };
+    await sync();
+    const turnId = await running();
+    expect(turnId).toMatch(/^[0-9a-f-]{36}$/);
+    const changed = await read("chats.historyChanges", { since: cursor });
+    expect(changed.rows).toMatchObject([{ msgId: operation, message: { turnId } }]);
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: "history" })));
+
+    upsertChatMessagesBulk(a.chat.id, [say("steer", { steeredTurnId: operation }), say("answer", { role: "agent", turnId: operation })]);
+    expect((await read("chats.historyChanges", { since: changed.cursor })).rows).toMatchObject([
+      { msgId: "steer", message: { turnId } }, { msgId: "answer", message: { turnId: operation } },
+    ]);
+  } finally {
+    history?.close();
+    await close();
+  }
+});
+
 it("offers a Local permission once across devices and keeps the original question on the Mac", async () => {
   const { close, a, cards, ports, pending, answer, sync, permission } = await activeMac();
   try {

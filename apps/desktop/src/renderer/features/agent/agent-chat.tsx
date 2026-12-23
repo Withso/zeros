@@ -787,7 +787,7 @@ function AgentChatBody({
     titleMessageId,
     titlePrompt,
   ]);
-  const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive);
+  const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive, session.leadingPrompt);
   const isStreaming = remoteTurn.running || (
     !readOnly &&
     !(isCloudWorkspace(session.cwd) && session.cloudPromptPending) &&

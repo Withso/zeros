@@ -35,12 +35,14 @@ function open() {
   const sync = () => frame({ kind: "sync", mode: "resynced", snapshot: { order: order(), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false }, requests: [] });
   const parent = document.createElement("div"), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); setRemoteRouter(null); vi.unstubAllGlobals(); });
-  function Turn({ chatId, messages }: { chatId: string; messages: AgentMessage[] }) {
-    const { running, asking } = useRemoteTurn(chatId, messages, true);
+  function Turn({ chatId, messages, leading }: { chatId: string; messages: AgentMessage[]; leading?: AgentMessage }) {
+    const { running, asking } = useRemoteTurn(chatId, messages, true, leading);
     return `${running ? "running" : "over"}${asking ? ", asking" : ""}`;
   }
   const show = (chatId: string, ...messages: AgentMessage[]) => act(async () => root.render(createElement(Turn, { chatId, messages })));
-  return { asks, sync, event, show, connection, text: () => parent.textContent };
+  const showFrom = (leading: AgentMessage, ...messages: AgentMessage[]) =>
+    act(async () => root.render(createElement(Turn, { chatId: remoteScopedId(target, CHAT), messages, leading })));
+  return { asks, sync, event, show, showFrom, connection, text: () => parent.textContent };
 }
 
 it("runs from its prompt until the computer ends it, also while it waits for an approval", async () => {
@@ -61,6 +63,19 @@ it("runs from its prompt until the computer ends it, also while it waits for an 
   await t.connection({ reconnects: true });
   await t.event({ kind: "done", stopReason: "end_turn" });
   expect(t.text()).toBe("over");
+});
+
+it("runs also when its prompt can't be shown, or is above the messages shown", async () => {
+  const t = open(), answer = { id: "answer", turnId: "local", kind: "text", role: "agent", text: "Step 90", createdAt: 2 } as AgentMessage;
+  await t.sync();
+  await t.event({ kind: "text", text: "On it" });
+  await t.show(remoteScopedId(target, CHAT), said("before"),
+    { id: "local", turnId: TURN, kind: "unknown", rawPayload: {}, userTurn: {}, createdAt: 1 } as AgentMessage, answer);
+  expect(t.text()).toBe("running");
+  await t.showFrom(said("before"), answer);
+  expect(t.text()).toBe("over");
+  await t.showFrom(said(TURN), answer);
+  expect(t.text()).toBe("running");
 });
 
 it("runs no more once its computer is left", async () => {

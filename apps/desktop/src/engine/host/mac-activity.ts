@@ -3,12 +3,13 @@ import { homedir } from "node:os";
 import { remoteDecisionOption } from "@zeros/protocol/remote-agents";
 import { cardKind } from "../local-orchestration/cards";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
+import { storedMessageChanged } from "../db/messages";
 import type { LocalPendingCardRecord } from "../local-orchestration/types";
 import type { HostAgentEvent, HostEnginePort } from "./adapter";
 import { questionAnswer } from "./agent-sessions";
 import { REMOTE_PROMPT_LIMITS } from "./operation-params";
 import { permissionText } from "./permission-text";
-import type { HistoryProtection } from "./stored-history-row";
+import type { HistoryProtection, RunningTurn } from "./stored-history-row";
 
 type SharedChat = { native: string; workspaceId: string; chatId: string; folder: string };
 type Live = SharedChat & {
@@ -52,7 +53,10 @@ export class MacActivity {
           startedAt: activeTurn.startedAt, turnId: remote ?? randomUUID(), fromMac: !remote });
       }
     }
+    const begun = [...turns.values()].filter(turn => this.turns.get(turn.local) !== turn);
     this.turns = turns;
+    // Its prompt may have been read before the turn had this id.
+    for (const { local, operation } of begun) storedMessageChanged(local, operation);
     const offers = new Map<string, Offer>();
     for (const card of this.ports.pendingCards()) {
       const turn = card.chatId && turns.get(card.chatId);
@@ -91,6 +95,8 @@ export class MacActivity {
       live.executionId === turn.execution && live.activeTurn?.turnId === turn.operation &&
       live.activeTurn.startedAt === turn.startedAt && !live.activeTurn.cancelled;
   }
+
+  running(local: string): RunningTurn | undefined { return this.turns.get(local); }
 
   localFor(turnId: string) {
     for (const turn of this.turns.values()) if (turn.turnId === turnId && this.current(turn)) return turn.local;
