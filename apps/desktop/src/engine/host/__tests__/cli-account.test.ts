@@ -2155,7 +2155,8 @@ it("lets file links reach only their own routes, without device headers, and kee
   const requests = sent.filter(entry => !entry.route.endsWith("/v1/me"));
   expect(requests.map(entry => entry.route)).toEqual(allowed.map(([method, path]) => `${method} ${path}`));
   // No registration headers ever; a POST sends JSON (`{}` when it has no body), a GET or DELETE sends nothing.
-  expect(requests.map(entry => entry.headers)).toEqual(allowed.map(([method]) => method === "POST" ? { "content-type": "application/json" } : {}));
+  expect(requests.map(entry => entry.headers)).toEqual(allowed.map(([method]) => ({ "x-zeros-client-features": "file-link-status-v1",
+    ...(method === "POST" && { "content-type": "application/json" }) })));
   expect(requests.map(entry => entry.body)).toEqual(allowed.map(([method, path]) =>
     method !== "POST" ? undefined : path === root ? JSON.stringify({ paths: ["a.md"] }) : "{}"));
 });

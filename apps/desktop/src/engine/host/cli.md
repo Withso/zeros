@@ -458,13 +458,15 @@ The CLI checks every 30 seconds while running. Add `--once` for a single cycle. 
 Where a Dev preview offers file links, Zeros copies files between two of your own personal Cloud workspaces itself, so nothing needs to keep running on this computer:
 
 ```sh
-zeros link create --from <source-id> --to <destination-id> docs/plan.md notes.md --preview <slot>/<lease>
+zeros link create --from <source-id> --to <destination-id> docs/plan.md --folder src/shared --preview <slot>/<lease>
 zeros link list --preview <slot>/<lease>
 zeros link status|pause|resume|remove <link-id> --preview <slot>/<lease>
-zeros link paths <link-id> --add <path> --remove <path> --preview <slot>/<lease>
+zeros link paths <link-id> --add <path> --remove <path> --add-folder <path> --remove-folder <path> --preview <slot>/<lease>
 ```
 
-A link copies up to 100 text files of up to 2 MB each, one way, about once a minute while both workspaces run. It never wakes either one. For a workspace of several repositories, name the repository by its folder with `--from-repository` or `--to-repository`. The first copy only creates missing files. A destination file that differs, or that changes later, stops the link with its path. So does a missing, binary or oversized source, or a link, folder or special file at either end. Fix the cause and run `zeros link resume`. Deleting a source file is never copied, and removing a link keeps the files already copied.
+A link copies up to 500 text files of up to 2 MB each, one way, about once a minute while both workspaces run. It never wakes either one. For a workspace of several repositories, name the repository by its folder with `--from-repository` or `--to-repository`. A linked folder brings the files Git tracks or would add, follows new ones, and leaves out everything Git ignores. A folder that would take the link past 500 files is left out whole until it fits.
+
+The first copy only creates missing files. A destination file that differs, or that you change later, is never overwritten: `zeros link status` lists it with every other file that isn't copied and the reason, and the rest go on. Make both files equal, or delete the one at the destination, and it is copied again. Deleting a source file is never copied, and removing a link keeps the files already copied.
 
 ## Installed-host integration checks
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  FileLinkListSchema, FileLinkPathListSchema, FileLinkPathSchema, FileLinkViewSchema, type FileLinkRepository, type FileLinkStopCode,
-  type FileLinkView, type FileLinkWaiting,
+  FILE_LINK_LIMITS, FileLinkNameSchema, FileLinkStatusSchema, FileLinkViewSchema, type FileLinkRepository, type FileLinkSkip, type FileLinkStatus,
+  type FileLinkStatusWaiting, type FileLinkStopCode, type FileLinkView,
 } from "@zeros/protocol/cloud-v2-file-links";
 import { SyncRepositoryListSchema } from "@zeros/protocol/workspace-sync";
 import { runCliAccount, type CliAccountDependencies } from "./cli-account";
@@ -12,10 +12,10 @@ import { runCliAccount, type CliAccountDependencies } from "./cli-account";
  * keep running here.
  */
 export const FILE_LINK_USAGE = [
-  "Usage: zeros link create --from <workspace-id> [--from-repository <folder>] --to <workspace-id> [--to-repository <folder>] <path>... --preview <slot>/<lease>",
+  "Usage: zeros link create --from <workspace-id> [--from-repository <folder>] --to <workspace-id> [--to-repository <folder>] [--folder <path>]... [<path>...] --preview <slot>/<lease>",
   "       zeros link list --preview <slot>/<lease>",
   "       zeros link status|pause|resume|remove <link-id> --preview <slot>/<lease>",
-  "       zeros link paths <link-id> [--add <path>]... [--remove <path>]... --preview <slot>/<lease>",
+  "       zeros link paths <link-id> [--add <path>]... [--remove <path>]... [--add-folder <path>]... [--remove-folder <path>]... --preview <slot>/<lease>",
 ].join("\n");
 
 const ROOT = "/v1/cloud-v2/file-links";
@@ -30,10 +30,10 @@ export type FileLinkAccount = {
 };
 type End = { workspaceId: string; folder?: string };
 export type FileLinkCommand =
-  | { verb: "create"; from: End; to: End; paths: string[] }
+  | { verb: "create"; from: End; to: End; paths: string[]; folders: string[] }
   | { verb: "list" }
   | { verb: "status" | "pause" | "resume" | "remove"; id: string }
-  | { verb: "paths"; id: string; add: string[]; remove: string[] };
+  | { verb: "paths"; id: string; add: string[]; remove: string[]; addFolders: string[]; removeFolders: string[] };
 
 const REFUSED: Record<string, string> = {
   not_found: "No such file link or workspace for this login. Both workspaces must be your own personal workspaces.",
@@ -46,14 +46,26 @@ const REFUSED: Record<string, string> = {
   file_link_repository_invalid: "That workspace has no such repository.",
   file_link_repository_changed: "A linked repository moved or left its workspace. Remove the link and create it again.",
   file_link_stopped: "This link has stopped. Fix the cause shown by zeros link status, then resume it.",
-  file_link_paths_empty: "A link keeps at least one file.",
-  file_link_paths_limit: "A link holds at most 100 files.",
+  file_link_paths_empty: "A link keeps at least one file or folder.",
+  file_link_paths_limit: "A link holds at most 500 files.",
+  file_link_folders_limit: "A link holds at most 100 folders.",
+  file_link_in_folder: "That file comes with a linked folder. Remove the folder instead.",
 };
-const WAITING: Record<FileLinkWaiting, string> = {
+const WAITING: Record<FileLinkStatusWaiting, string> = {
   waiting_source: "waiting for the source workspace to run",
   waiting_destination: "waiting for the destination workspace to run",
   worker_unsupported: "waiting for a workspace to update",
   git_busy: "waiting for a merge, rebase or conflict to finish",
+  worker_error: "waiting for a workspace that refused the copy",
+};
+const SKIPPED: Record<FileLinkSkip, string> = {
+  missing: "not in the source",
+  not_text: "not a text file",
+  too_large: "over 2 MB",
+  unsupported_file: "a link or special file",
+  conflict: "changed at the destination",
+  name: "name not allowed",
+  too_many_files: "more than 500 files",
 };
 const STOPPED: Record<FileLinkStopCode, string> = {
   conflict: "the destination file changed",
@@ -66,6 +78,9 @@ const STOPPED: Record<FileLinkStopCode, string> = {
   worker_error: "a workspace kept refusing the copy",
 };
 
+const pathList = (values: string[]) => values.length <= FILE_LINK_LIMITS.paths && new Set(values).size === values.length &&
+  values.every(value => FileLinkNameSchema.safeParse(value).success);
+
 /** The command line after `link`, or null when it is not one. */
 export function parseFileLinkArgs(args: readonly string[]): { command: FileLinkCommand; lease: string } | null {
   const [verb, ...rest] = args;
@@ -73,10 +88,11 @@ export function parseFileLinkArgs(args: readonly string[]): { command: FileLinkC
   for (let index = 0; index < rest.length; index++) {
     const token = rest[index]!;
     if (!token.startsWith("--")) { positional.push(token); continue; }
-    if (!["--preview", "--from", "--to", "--from-repository", "--to-repository", "--add", "--remove"].includes(token)) return null;
+    if (!["--preview", "--from", "--to", "--from-repository", "--to-repository", "--folder", "--add", "--remove", "--add-folder", "--remove-folder"].includes(token)) return null;
     const value = rest[++index];
     if (value === undefined || value.startsWith("--")) return null;
-    flags.set(token, [...flags.get(token) ?? [], value]);
+    // Shell completion ends a folder with a slash.
+    flags.set(token, [...flags.get(token) ?? [], token.endsWith("folder") ? value.replace(/\/$/, "") : value]);
   }
   const one = (flag: string) => { const values = flags.get(flag); return values?.length === 1 ? values[0] : values ? null : undefined; };
   const lease = one("--preview");
@@ -85,10 +101,11 @@ export function parseFileLinkArgs(args: readonly string[]): { command: FileLinkC
   const linkId = () => positional.length === 1 && id.safeParse(positional[0]).success ? positional[0]!.toLowerCase() : null;
   if (verb === "create") {
     const from = one("--from"), to = one("--to"), fromFolder = one("--from-repository"), toFolder = one("--to-repository");
-    const paths = FileLinkPathListSchema.safeParse(positional);
-    if (!allowed("--from", "--to", "--from-repository", "--to-repository") || !from || !to || !id.safeParse(from).success ||
-      !id.safeParse(to).success || fromFolder === null || toFolder === null || !paths.success) return null;
-    return { lease, command: { verb, paths: paths.data,
+    const folders = flags.get("--folder") ?? [];
+    if (!allowed("--from", "--to", "--from-repository", "--to-repository", "--folder") || !from || !to || !id.safeParse(from).success ||
+      !id.safeParse(to).success || fromFolder === null || toFolder === null || !positional.length && !folders.length ||
+      !pathList(positional) || !pathList(folders)) return null;
+    return { lease, command: { verb, paths: positional, folders,
       from: { workspaceId: from.toLowerCase(), ...(fromFolder ? { folder: fromFolder } : {}) },
       to: { workspaceId: to.toLowerCase(), ...(toFolder ? { folder: toFolder } : {}) } } };
   }
@@ -98,22 +115,32 @@ export function parseFileLinkArgs(args: readonly string[]): { command: FileLinkC
     return link && allowed() ? { lease, command: { verb, id: link } } : null;
   }
   if (verb === "paths") {
-    const link = linkId(), add = flags.get("--add") ?? [], remove = flags.get("--remove") ?? [];
-    if (!link || !allowed("--add", "--remove") || !add.length && !remove.length ||
-      [...add, ...remove].some(path => !FileLinkPathSchema.safeParse(path).success)) return null;
-    return { lease, command: { verb, id: link, add, remove } };
+    const link = linkId(), [add, remove, addFolders, removeFolders] = ["--add", "--remove", "--add-folder", "--remove-folder"].map(flag => flags.get(flag) ?? []) as
+      [string[], string[], string[], string[]];
+    if (!link || !allowed("--add", "--remove", "--add-folder", "--remove-folder") || ![add, remove, addFolders, removeFolders].every(pathList) ||
+      !add.length && !remove.length && !addFolders.length && !removeFolders.length) return null;
+    return { lease, command: { verb, id: link, add, remove, addFolders, removeFolders } };
   }
   return null;
 }
 
-/** One link as lines: its state, its two ends and each file's status. */
-export function describeFileLink(link: FileLinkView): string[] {
+/** A control plane without file-link-status-v1 answers the view. */
+const LinkSchema = z.union([FileLinkStatusSchema, FileLinkViewSchema]);
+const MARK = { confirmed: "copied ", sending: "sending", pending: "pending", skipped: "skipped" } as const;
+
+/** One link as lines: its state, its two ends and what it copies, with the reason for what it doesn't. */
+export function describeFileLink(link: FileLinkStatus | FileLinkView): string[] {
   const end = (value: FileLinkView["source"]) => value.workspaceId + (value.repository ? ` (${value.repository.folder})` : "");
   const state = link.state === "stopped" && link.stop
     ? `stopped: ${STOPPED[link.stop.code]}${link.stop.path ? ` (${link.stop.path})` : ""}`
     : link.state === "paused" ? "paused" : link.waiting ? WAITING[link.waiting] : "copying";
-  return [`${link.id} ${state}`, `  from ${end(link.source)}`, `  to   ${end(link.destination)}`,
-    ...link.paths.map(path => `  ${path.status === "confirmed" ? "copied " : path.status === "sending" ? "sending" : "pending"} ${path.path}`),
+  const why = (reason: FileLinkSkip | null) => reason ? ` (${SKIPPED[reason]})` : "";
+  const contents = "paths" in link ? link.paths.map(path => `  ${MARK[path.status]} ${path.path}`) : [
+    ...link.files.map(file => `  ${MARK[file.status]} ${file.path}${why(file.reason)}`),
+    ...link.folders.map(folder => `  ${folder.reason ? MARK.skipped : folder.pending ? MARK.pending : MARK.confirmed} ${folder.path}/${why(folder.reason) ||
+      ` (${folder.pending ? `${folder.files - folder.pending} of ` : ""}${folder.files} ${folder.files === 1 ? "file" : "files"})`}`),
+    ...link.skipped.map(file => `  ${MARK.skipped} ${file.path}${why(file.reason)}`)];
+  return [`${link.id} ${state}`, `  from ${end(link.source)}`, `  to   ${end(link.destination)}`, ...contents,
     ...(link.lastPassAt ? [`  last copied ${link.lastPassAt}`] : [])];
 }
 
@@ -148,7 +175,7 @@ export async function runFileLinkCommand(account: FileLinkAccount, command: File
       return reply.data;
     };
     if (command.verb === "list") {
-      const { links } = FileLinkListSchema.parse(await call("GET", ROOT));
+      const { links } = z.strictObject({ links: z.array(LinkSchema).max(50) }).parse(await call("GET", ROOT));
       if (!links.length) out("No file links.");
       for (const link of links) for (const line of describeFileLink(link)) out(line);
       return 0;
@@ -162,12 +189,14 @@ export async function runFileLinkCommand(account: FileLinkAccount, command: File
     if (command.verb === "create") {
       const [source, destination] = await Promise.all([repository(account, command.from), repository(account, command.to)]);
       reply = await call("POST", ROOT, { source: { workspaceId: command.from.workspaceId, ...(source ? { repository: source } : {}) },
-        destination: { workspaceId: command.to.workspaceId, ...(destination ? { repository: destination } : {}) }, paths: command.paths });
+        destination: { workspaceId: command.to.workspaceId, ...(destination ? { repository: destination } : {}) },
+        ...(command.paths.length ? { paths: command.paths } : {}), ...(command.folders.length ? { folders: command.folders } : {}) });
     } else if (command.verb === "paths") {
       reply = await call("POST", `${ROOT}/${command.id}/paths`, { ...(command.add.length ? { add: command.add } : {}),
-        ...(command.remove.length ? { remove: command.remove } : {}) });
+        ...(command.remove.length ? { remove: command.remove } : {}), ...(command.addFolders.length ? { addFolders: command.addFolders } : {}),
+        ...(command.removeFolders.length ? { removeFolders: command.removeFolders } : {}) });
     } else reply = await call(command.verb === "status" ? "GET" : "POST", command.verb === "status" ? `${ROOT}/${command.id}` : `${ROOT}/${command.id}/${command.verb}`);
-    for (const line of describeFileLink(FileLinkViewSchema.parse(reply))) out(line);
+    for (const line of describeFileLink(LinkSchema.parse(reply))) out(line);
     return 0;
   } catch (error) {
     out(error instanceof Refusal ? error.message : "File links are unavailable. Check the Dev preview and try again.");

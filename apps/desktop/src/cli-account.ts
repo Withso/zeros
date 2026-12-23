@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { WorkOSDesktopClient, type WorkOSDesktopSession } from "../electron/workos-desktop-client";
 import { PREVIEW_DESKTOP_CLIENT_ID as clientId, PREVIEW_WEB_CLIENT_ID, previewControlPlaneBase } from "../electron/dev-workos-auth-policy";
+import { FILE_LINK_STATUS_FEATURE } from "@zeros/protocol/cloud-v2-file-links";
 import { CLIENT_TOKEN_ROLLOVER_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { retryAfterMs } from "@zeros/protocol/workspace-sync";
 import {
@@ -632,11 +633,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
   // The login lock is free while the caller runs. A disconnect or logout in
   // another process needs the same vault.
   /** One signed-in JSON request to a route its caller already allowed. */
-  const call = async (method: string, path: string, body?: unknown) => {
+  const call = async (method: string, path: string, body?: unknown, features?: string) => {
     const sends = method !== "GET" && method !== "DELETE";
     const reply = await authorized(token => request(base + path, {
       method, ...(sends && { body: JSON.stringify(body ?? {}) }),
-      headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }) },
+      headers: { authorization: "Bearer " + token, ...(sends && { "content-type": "application/json" }), ...(features && { "x-zeros-client-features": features }) },
     }));
     if (reply.status === 204) { await reply.body?.cancel().catch(() => {}); return { status: 204, data: null }; }
     if (reply.status !== 200 && reply.status !== 201) {
@@ -743,7 +744,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     },
     async fileLinkRequest(method, path, body) {
       if (!Object.hasOwn(FILE_LINK_ROUTES, method) || !FILE_LINK_ROUTES[method].test(path)) throw new Error("Invalid Cloud request");
-      return call(method, path, body);
+      return call(method, path, body, FILE_LINK_STATUS_FEATURE);
     },
     async machineRequest(method, path, body) {
       if (!Object.hasOwn(MACHINE_ROUTES, method) || !MACHINE_ROUTES[method].test(path)) throw new Error("Invalid machine request");
