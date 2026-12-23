@@ -76,7 +76,7 @@ const localCommandDefinition = (reason: boolean, devices = false, workspaces = f
     mac: { type: "string", maxLength: LOCAL_COMMAND_LIMITS.macChars, description: "Another connected Mac of the same person, by name. Omit to use the Mac the latest message came from." },
     ...(devices ? { device: { type: "string", maxLength: LOCAL_COMMAND_LIMITS.macChars, description: "A computer the person paired with this workspace, by its name from ListCommandTargets. Never with mac." } } : {}),
     ...(workspaces ? { workspace: { type: "string", maxLength: LOCAL_COMMAND_LIMITS.macChars, description: "Another Cloud workspace of the same person, by its name from ListCommandTargets. " +
-      "cwd then defaults to that workspace's project folder, and relative paths resolve from it. Never with mac or device." } } : {}),
+      "cwd then defaults to that workspace's project folder, and relative paths resolve from it. Never with mac or device. If that workspace is shared, the command there has no GitHub access and none of the person's own variables." } } : {}),
   } } });
 
 const listTargetsDefinition = (workspaces: boolean): ToolDefinition => ({ name: "ListCommandTargets",

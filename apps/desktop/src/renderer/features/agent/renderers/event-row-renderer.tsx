@@ -1,9 +1,7 @@
 import { ToolResourceLink } from "./tool-resource-link";
 import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
-import { localCommandCall, localCommandReason, workspaceToolMeta } from "./workspace-tool-presentation";
-import { useAnsweredWorkspaceCommands, useLocalCommandApprovals, useLocalCommandsElsewhere } from "../../../platform/local-commands";
-import { cloudWorkspaceDocumentById, subscribeCloudWorkspaces } from "../../../state/cloud-workspace-catalog";
-import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { localCommandCall, localCommandReason } from "./workspace-tool-presentation";
+import { useLocalCommandMeta } from "./use-local-command-meta";
 import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
 import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
@@ -28,7 +26,7 @@ import { cursorSearchOutput } from "./search-output";
 // has its own EventRow-based record (QuestionRecordCard).
 // ──────────────────────────────────────────────────────────
 
-import { memo, useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useMemo, useState } from "react";
 import { useTurnDisclosure } from "../turn-disclosures";
 import {
   FileText,
@@ -213,31 +211,14 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
       }
     }
     const detail = renderDetail(message, ctx);
-    const localCommand = message.kind === "tool" ? localCommandCall(message as AgentToolMessage) : null;
-    if (localCommand) return <LocalCommandEventRow tool={message as AgentToolMessage} command={localCommand.command} device={localCommand.device} workspace={localCommand.workspace} ctx={ctx} detail={detail} />;
+    if (message.kind === "tool" && localCommandCall(message as AgentToolMessage))
+      return <LocalCommandEventRow tool={message as AgentToolMessage} ctx={ctx} detail={detail} />;
     return <EventRow message={message} ctx={ctx} detail={detail} />;
   },
 );
 
-/** RunLocalCommand. "Waiting for approval on <Mac>" only while main really holds
- * a pending approval for this chat (and this command, when known), or knows that
- * one waits on a paired computer this app may not answer for; with Always
- * allow on there is none, so a pending call is just the running row. "Waking <workspace>" only
- * between the answer and the target's start, by the catalog. The reason,
- * as Conductor shows it, is a muted line above. */
-function LocalCommandEventRow({ tool, command, device, workspace, ctx, detail }: {
-  tool: AgentToolMessage; command: string | undefined; device: string | undefined; workspace: string | undefined; ctx: RendererContext; detail: React.ReactNode;
-}) {
-  const approvals = useLocalCommandApprovals(), elsewhere = useLocalCommandsElsewhere(), answered = useAnsweredWorkspaceCommands();
-  const pending = tool.status === "pending" || tool.status === "in_progress";
-  const chat = pending ? parseCloudScopedId(ctx.chatId) : null;
-  const here = (item: { workspaceId: string; chatId: string }) => item.workspaceId.toLowerCase() === chat?.workspaceId && item.chatId === chat.id;
-  const approval = approvals.find(item => here(item) && (command === undefined || item.command === command))
-    ?? (device ? elsewhere.find(item => here(item) && item.macName === device) : undefined);
-  const waking = workspace && !approval ? answered.filter(item => here(item) && item.command === command).at(-1) : undefined;
-  const asleepNow = () => { const target = waking?.target && cloudWorkspaceDocumentById(waking.target.id); return !!target && !["ready", "busy"].includes(target.status); };
-  const asleep = useSyncExternalStore(subscribeCloudWorkspaces, asleepNow, asleepNow);
-  const meta = workspaceToolMeta(tool, approval ? { waitingOn: approval.macName } : waking && asleep ? { waking: waking.macName } : {}) ?? undefined;
+function LocalCommandEventRow({ tool, ctx, detail }: { tool: AgentToolMessage; ctx: RendererContext; detail: React.ReactNode }) {
+  const meta = useLocalCommandMeta(tool, ctx.chatId) ?? undefined;
   const reason = localCommandReason(tool);
   const row = <EventRow message={tool} ctx={ctx} detail={detail} meta={meta} />;
   return reason ? (
