@@ -203,6 +203,34 @@ describe("link sign-ins", () => {
     expect(recorded).toEqual([{ provider: "codex", outcome: "signed-out" }]);
   }, 30_000);
 
+  it("starts a new one for the same controller while the one it cancelled is still ending", async () => {
+    const codex = fakeCodex();
+    const { signIns, recorded } = registry(codex.target);
+    const first = started(await signIns.openLink(ME, "codex", () => true));
+    await until(() => signIns.linkState(ME, first.signInId), "waiting");
+    expect(signIns.cancelLink(ME, first.signInId)).toBe(true);
+    // Its code is gone at once, and nobody is told it still runs.
+    expect(signIns.linkState(ME, first.signInId)).toEqual({ state: "checking" });
+    expect(signIns.runningFor(ME, "codex")).toBeNull();
+    const [next, elsewhere] = await Promise.all([signIns.openLink(ME, "codex", () => true), signIns.openLink(OTHER, "codex", () => true)]);
+    expect(elsewhere).toBe("busy");
+    expect(started(next).signInId).not.toBe(first.signInId);
+    await until(() => signIns.linkState(ME, started(next).signInId), "waiting");
+    codex.approve();
+    expect(await until(() => signIns.linkState(ME, started(next).signInId), "ended")).toEqual({ state: "ended", outcome: "signed-in" });
+    expect(recorded.map(({ outcome }) => outcome)).toEqual(["signed-out", "signed-in"]);
+  }, 30_000);
+
+  it("starts a new one after one that was closed before it had an id", async () => {
+    const codex = fakeCodex();
+    const { signIns } = registry(codex.target);
+    const first = signIns.openLink(ME, "codex", () => true), next = signIns.openLink(ME, "codex", () => true);
+    expect(await signIns.openLink(OTHER, "codex", () => true)).toBe("busy");
+    expect(signIns.cancelLink(ME, started(await first).signInId)).toBe(true);
+    const { signInId } = started(await next);
+    await until(() => signIns.linkState(ME, signInId), "waiting");
+  }, 30_000);
+
   it("runs one sign-in per provider, a terminal or a link, and gives its controller the same one again", async () => {
     const codex = fakeCodex();
     const pty: SignInPty = { write() {}, resize() {}, kill() {}, onData() {}, onExit() {} };

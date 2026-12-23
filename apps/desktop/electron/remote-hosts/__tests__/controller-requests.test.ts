@@ -252,6 +252,22 @@ describe("a reply settles only what was asked", () => {
     expect(await ask()).toEqual({ ok: false, reason: "invalid-response" });
   });
 
+  it.each(["PTY_LIST", "PTY_RESIZE"] as const)("refuses an answer to %s about another terminal", async operation => {
+    const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: [...FULL, "edit", "terminal"] });
+    const session = await connected(c);
+    const { workspaceId } = await workspace(session), destination = workspaceDestination(workspaceId);
+    const terminalId = randomUUID(), other = randomUUID();
+    if (operation === "PTY_LIST") {
+      s.replaceNext("read", () => ({ ok: true, result: { terminalId: other, output: "theirs", next: 6, gap: false } }));
+      expect(await session.read("PTY_LIST", destination, { terminalId })).toEqual({ ok: false, reason: "invalid-response" });
+    } else {
+      s.replaceNext("operate", () => ({ ok: true, result: { terminalId: other } }));
+      expect(await session.operate("PTY_RESIZE", destination, { terminalId, cols: 80, rows: 24 })).toMatchObject({ ok: false, reason: "uncertain" });
+    }
+    expect(session.closed).toBe(true);
+  });
+
   it("rejects setup output in a status-only answer", async () => {
     const h = await deviceHarness(), s = scripted(), c = await testController(s.carrier);
     await pairWithHarness(h, c, { web: FULL });

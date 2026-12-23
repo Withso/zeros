@@ -291,6 +291,7 @@ import {
   unreadableTranscriptSendAction,
 } from "./session-reload-lifecycle";
 import { useRemoteTurn } from "../remote-hosts/remote-turn";
+import { useRemoteAgentSignIn } from "../remote-hosts/use-machine-page";
 import { startChatTitleRequest, settledFirstPromptForTitle } from "./chat-title";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
 import {
@@ -1247,12 +1248,14 @@ function AgentChatBody({
   }, [agentSessions, chatId, chatThread?.folder, session.agentId, session.status, interactive]);
 
   const signInAgentId = session.agentId ?? chatThread?.agentId ?? null;
+  const signInThere = useRemoteAgentSignIn(chatId, signInAgentId, surfaceActive);
   const handleSignIn = useCallback((provider = signInAgentId) => {
+    if (signInThere) return signInThere();
     if (!interactive || !isSubscriptionProvider(provider)) return;
     if (isCloudWorkspace(chatThread?.folder ?? session.cwd)) { openCloudProvider(provider); return; }
     requestProviderSettings(provider);
     dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
-  }, [dispatch, signInAgentId, interactive, chatThread?.folder, session.cwd, openCloudProvider]);
+  }, [dispatch, signInAgentId, signInThere, interactive, chatThread?.folder, session.cwd, openCloudProvider]);
   // Keep the ref the chat file-open closure reads in sync with the chat's
   // workspace owner. The session cwd is only a pre-hydration fallback: if an
   // engine ever reports a nested cwd, its file link still belongs to the
@@ -5361,7 +5364,7 @@ function AgentChatBody({
   const transcriptTail = useMemo<TranscriptTurnTail>(
     () => ({
       failure: session.failure,
-      failureKind: session.failure?.kind,
+      failureKind: signInThere ? "auth-required" : session.failure?.kind,
       sessionStreaming: session.status === "streaming" && !session.cloudPromptPending,
       lastStopReason: session.lastStopReason,
       activeTurnStartedAt: session.activeTurnStartedAt,
@@ -5370,6 +5373,7 @@ function AgentChatBody({
       workflow: activeWorkflow,
     }),
     [
+      signInThere,
       session.failure,
       session.status,
       session.cloudPromptPending,

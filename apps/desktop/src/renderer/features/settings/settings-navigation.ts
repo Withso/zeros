@@ -69,3 +69,20 @@ export function subscribeProviderSettingsTab(
   window.addEventListener(PROVIDER_TAB_EVENT, onRequest);
   return () => window.removeEventListener(PROVIDER_TAB_EVENT, onRequest);
 }
+
+let askedMachine: string | null = null;
+const machineListeners = new Set<() => void>();
+export function askForMachine(hostId: string | null): void {
+  askedMachine = hostId;
+  for (const listener of [...machineListeners]) listener();
+}
+/** Opens Machines, then that computer's page once the list knows this person may see it. */
+export function requestMachineSettings(hostId: string): void {
+  requestUserSettingsSection("machines");
+  askForMachine(hostId);
+}
+export const askedForMachine = () => askedMachine;
+export function subscribeAskedMachine(listener: () => void): () => void {
+  machineListeners.add(listener);
+  return () => { machineListeners.delete(listener); };
+}

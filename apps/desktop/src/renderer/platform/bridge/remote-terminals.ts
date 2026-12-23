@@ -1,6 +1,7 @@
 import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import { terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { notifyRemoteRouter, type RemoteTerminalPort, type RemoteWireRecord } from "./remote-router";
+import type { RemoteHostAgents, TerminalAgent } from "./remote-host-agents";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
 
 type Size = { cols: number; rows: number };
@@ -10,6 +11,7 @@ interface Host {
   terminal(key: string, params: TerminalQuery): Promise<Page | { terminals: { terminalId: string }[] }>;
   operate(destination: RemoteDestination, operation: string, params: Record<string, unknown>): Promise<Change>;
   connected(value: unknown): boolean;
+  readonly hostAgents: Pick<RemoteHostAgents, "connected" | "openTerminal" | "write" | "resize" | "cancel" | "output" | "runs">;
 }
 
 const WRITE_CHARS = 8192;
@@ -22,6 +24,8 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 interface Session {
   readonly id: string;
   readonly target: RemoteWorkspaceTarget;
+  /** A sign-in on the computer itself, whose target names no workspace. */
+  readonly signsIn?: TerminalAgent;
   /** The host's own name for the shell. Undefined before it opens and once it ended. */
   terminalId?: string;
   next: number;
@@ -48,8 +52,20 @@ const nameOf = (terminal: Pick<Session, "id">) => parseRemoteScopedId(terminal.i
 export class RemoteTerminals implements RemoteTerminalPort {
   private readonly sessions = new Map<string, Session>();
   private readonly shown = new Map<string, number>();
+  private readonly signIns = new Map<string, { provider: TerminalAgent; failed(error: unknown): void }>();
 
   constructor(private readonly host: Host) {}
+
+  /** Names a sign-in on the computer itself, for a terminal view to open; `failed` hears why it didn't start. Killing it ends the sign-in. */
+  signIn(hostId: string, provider: TerminalAgent, failed: (error: unknown) => void): { sessionId: string; cwd: string } {
+    const target = { hostId, workspaceId: crypto.randomUUID() }, sessionId = remoteScopedId(target, "sign-in");
+    this.signIns.set(sessionId, { provider, failed });
+    return { sessionId, cwd: remoteWorkspaceKey(target) };
+  }
+
+  isSignIn(sessionId: string): boolean {
+    return this.signIns.has(sessionId);
+  }
 
   /** Opens a shell, or shows again the one this session already has. */
   create(sessionId: string, cwd: string, size: Size): Promise<RemoteWireRecord> {
@@ -57,13 +73,17 @@ export class RemoteTerminals implements RemoteTerminalPort {
     if (cwd !== remoteWorkspaceKey(target) || parseRemoteWorkspaceKey(cwd)?.relativePath !== "") throw remoteUnavailableError();
     let session = this.sessions.get(sessionId);
     if (!session) {
-      session = { id: sessionId, target, next: 0, ended: false, closed: false, waiting: [], sending: false, reading: false, delay: FAST_MS };
+      const signsIn = this.signIns.get(sessionId)?.provider;
+      session = { id: sessionId, target, ...(signsIn && { signsIn }), next: 0, ended: false, closed: false, waiting: [], sending: false, reading: false, delay: FAST_MS };
       const name = nameOf(session);
       if (UUID.test(name)) session.terminalId = name;
       this.sessions.set(sessionId, session);
     }
     const opened = session;
-    return opened.opening ??= this.open(opened, bounded(size)).finally(() => {
+    return opened.opening ??= this.open(opened, bounded(size)).catch(error => {
+      this.signIns.get(sessionId)?.failed(error);
+      throw error;
+    }).finally(() => {
       opened.opening = undefined;
       if (opened.closed) return;
       void this.send(opened);
@@ -96,7 +116,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
     try {
       let replay = "", after = 0;
       for (;;) {
-        const page = await this.host.terminal(remoteWorkspaceKey(session.target), { terminalId, after }) as Page;
+        const page = await this.page(session, terminalId, after);
         replay = page.gap && after > 0 ? page.output : replay + page.output;
         after = page.next;
         if (!page.output) break;
@@ -130,6 +150,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const name = parseRemoteScopedId(sessionId)!.id;
     const terminalId = session ? session.terminalId : UUID.test(name) ? name : undefined;
     if (session) this.drop(session);
+    this.signIns.delete(sessionId);
     if (terminalId) void this.end(session ?? { id: sessionId, target: this.target(sessionId) }, terminalId);
   }
 
@@ -171,6 +192,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
   close(): void {
     for (const session of [...this.sessions.values()]) this.drop(session);
     this.shown.clear();
+    this.signIns.clear();
   }
 
   private target(sessionId: string): RemoteWorkspaceTarget {
@@ -198,14 +220,31 @@ export class RemoteTerminals implements RemoteTerminalPort {
     if (this.sessions.get(session.id) === session) this.sessions.delete(session.id);
   }
 
-  private async change(session: Pick<Session, "target">, { operation, params }: TerminalChange): Promise<unknown> {
+  private async page(session: Session, terminalId: string, after: number): Promise<Page> {
+    return session.signsIn ? this.host.hostAgents.output(session.target.hostId, terminalId, after)
+      : await this.host.terminal(remoteWorkspaceKey(session.target), { terminalId, after }) as Page;
+  }
+
+  private async change(session: Pick<Session, "target" | "signsIn">, change: TerminalChange): Promise<unknown> {
+    if (session.signsIn) return this.changeSignIn(session.target.hostId, session.signsIn, change);
+    const { operation, params } = change;
     const { ok, reason, result } = await this.host.operate({ kind: "workspace", ...session.target }, operation, params);
     if (ok) return result;
     if (reason === "unsupported") throw remoteUnsupportedError(operation);
     throw new RemoteRefusedError(reason ?? "refused");
   }
 
-  private async end(session: Pick<Session, "id" | "target">, terminalId: string): Promise<void> {
+  private changeSignIn(hostId: string, provider: TerminalAgent, { operation, params }: TerminalChange): Promise<unknown> {
+    const { hostAgents } = this.host;
+    switch (operation) {
+      case "PTY_CREATE": return hostAgents.openTerminal(hostId, provider, params);
+      case "PTY_WRITE": return hostAgents.write(hostId, params.terminalId, params.data);
+      case "PTY_RESIZE": return hostAgents.resize(hostId, params.terminalId, params);
+      case "PTY_KILL": return hostAgents.cancel(hostId, params);
+    }
+  }
+
+  private async end(session: Pick<Session, "id" | "target" | "signsIn">, terminalId: string): Promise<void> {
     await this.change(session, { operation: "PTY_KILL", params: { terminalId } }).catch(() => { /* It ended, or the host ends it with the connection. */ });
   }
 
@@ -249,7 +288,8 @@ export class RemoteTerminals implements RemoteTerminalPort {
   }
 
   private readable(session: Session): boolean {
-    return !!session.terminalId && !session.opening && !session.closed && this.shown.has(session.id) && this.host.connected(session.id);
+    return !!session.terminalId && !session.opening && !session.closed && this.shown.has(session.id) &&
+      (session.signsIn ? this.host.hostAgents.connected(session.target.hostId) : this.host.connected(session.id));
   }
 
   private async read(session: Session): Promise<void> {
@@ -257,7 +297,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const terminalId = session.terminalId!;
     session.reading = true;
     try {
-      const page = await this.host.terminal(remoteWorkspaceKey(session.target), { terminalId, after: session.next }) as Page;
+      const page = await this.page(session, terminalId, session.next);
       if (session.terminalId !== terminalId || session.closed || session.opening) return;
       session.next = page.next;
       if (page.output) {
@@ -281,6 +321,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
   /** Whether a shell that could not be read has ended. A lost connection says nothing about it. */
   private async gone(session: Session, terminalId: string): Promise<boolean> {
     try {
+      if (session.signsIn) return !await this.host.hostAgents.runs(session.target.hostId, terminalId);
       const listed = await this.host.terminal(remoteWorkspaceKey(session.target), {});
       return "terminals" in listed && !listed.terminals.some(row => row.terminalId === terminalId);
     } catch (error) {

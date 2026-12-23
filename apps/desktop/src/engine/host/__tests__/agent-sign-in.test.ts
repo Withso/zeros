@@ -215,6 +215,22 @@ describe("host sign-ins", () => {
     await registry.stop();
   });
 
+  it("opens a new terminal for the same controller while the one it closed is still ending", async () => {
+    const { registry, started, recorded } = signIns();
+    const { terminalId } = await registry.open(ME, "codex", SIZE, () => true) as { terminalId: string };
+    let leave!: () => void;
+    started[0]!.kill = () => { leave = () => started[0]!.exit(-1); };
+    registry.control(ME, { operation: "PTY_KILL", params: { terminalId } });
+    expect(registry.runningFor(ME, "codex")).toBeNull();
+    const next = registry.open(ME, "codex", SIZE, () => true);
+    expect(await registry.open(OTHER, "codex", SIZE, () => true)).toBe("busy");
+    expect(started).toHaveLength(1);
+    leave();
+    expect(await next).toEqual({ terminalId: expect.not.stringMatching(terminalId) });
+    expect([started.length, recorded.length]).toEqual([2, 1]);
+    await registry.stop();
+  });
+
   it("tells when a sign-in terminal has ended: when its login exits, or once the host stops even if the login lingers", async () => {
     const { registry, started } = signIns();
     expect(registry.ended("unknown")).toBeNull();

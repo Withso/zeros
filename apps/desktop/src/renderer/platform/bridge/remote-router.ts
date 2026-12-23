@@ -14,6 +14,8 @@ export interface RemoteTerminalPort {
   write(sessionId: string, data: string): void;
   resize(sessionId: string, size: { cols: number; rows: number }): void;
   kill(sessionId: string): void;
+  /** One that ends for good, so a one-time view may show it. */
+  isSignIn(sessionId: string): boolean;
   /** A view of it is shown, until the returned function is called. */
   watch(sessionId: string): () => void;
 }

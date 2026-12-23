@@ -200,6 +200,7 @@ function groupTitle(agent: BridgeRegistryAgent, family: string): string {
 export function AgentModelMenu({
   agents: agentsProp,
   offered,
+  onManageOffered,
   agentsPending = false,
   organizationLocal = false,
   initialize = null,
@@ -224,6 +225,8 @@ export function AgentModelMenu({
   /** The whole list, as another computer gives it. This Mac's own agents,
    *  favorites, model options and Settings then have no part in the menu. */
   offered?: readonly OfferedAgent[];
+  /** Opens that computer's agents in Settings, for someone who may change them. */
+  onManageOffered?: () => void;
   /** The workspace's registry has not answered yet (a cloud workspace still waking). */
   agentsPending?: boolean;
   organizationLocal?: boolean;
@@ -708,7 +711,7 @@ export function AgentModelMenu({
         data-model-picker
         className={cn(
           "bg-bg1 flex max-h-[var(--radix-popover-content-available-height)] flex-col overflow-y-auto px-1 pt-1 pb-0",
-          MODEL_PICKER_WIDTH, offered && "pb-1",
+          MODEL_PICKER_WIDTH, offered && !onManageOffered && "pb-1",
         )}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -882,8 +885,8 @@ export function AgentModelMenu({
             </div>
           )}
         </div>
-        {!offered && <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
-          <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => openSettings("models")}>
+        {(!offered || onManageOffered) && <div data-model-picker-footer className="text-fg3 flex h-8.5 shrink-0 items-center gap-2 pr-1 text-3xxs leading-4">
+          <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => { if (!onManageOffered) return openSettings("models"); onOpenChange(false); onManageOffered(); }}>
             <Settings aria-hidden="true" className="size-3.5" />
             Edit
           </Button>

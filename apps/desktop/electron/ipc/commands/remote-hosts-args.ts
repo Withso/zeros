@@ -1,6 +1,7 @@
 // What a window may ask main to read or do on another computer. The rehearsals that stand in for main check with these
 // too: a call they let through and the installed app refuses is one nobody has tried.
 import { RemoteDestinationSchema, remoteOperationDestination } from "@zeros/protocol/remote-host";
+import { HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { z } from "zod";
@@ -32,7 +33,8 @@ export const ReadArgs = z.object({
   hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
 }).strict().superRefine((args, context) => {
   const listed = args.operation === "workspace.list" || args.operation === "agents.list";
-  if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
+  const kind = Object.hasOwn(HOST_AGENT_READS, args.operation) ? "host" : "workspace";
+  if (listed ? args.destination !== undefined : args.destination?.kind !== kind) context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
 export const ForgetArgs = HostArgs.extend({ pairing: z.string().regex(/^[0-9a-f]{32}$/).optional() });

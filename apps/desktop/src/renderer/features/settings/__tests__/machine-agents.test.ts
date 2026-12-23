@@ -1,0 +1,286 @@
+// @vitest-environment jsdom
+import { act, cloneElement, createElement, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import type { HostAgentRow } from "@zeros/protocol/remote-host-agents";
+
+const hostAgents = vi.hoisted(() => ({ list: vi.fn(), allow: vi.fn(), cancel: vi.fn(), startLink: vi.fn(), linkState: vi.fn() }));
+const page = vi.hoisted(() => ({ signIn: vi.fn(), menus: vi.fn(), generation: 0, said: vi.fn(), open: vi.fn(async () => {}), terminal: null as null | { onExit(): void; onClose(): void } }));
+vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => ({ hostAgents, terminals: { signIn: page.signIn }, agentLists: { refresh: page.menus } }) }));
+vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => page.generation }));
+vi.mock("../../../platform/app", () => ({ shellOpenUrl: page.open }));
+vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
+  Tooltip: ({ label, children }: { label: string; children: ReactElement }) => cloneElement(children, { "data-reason": label }) }));
+vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: (text: string) => page.said("error", text), success: (text: string) => page.said("success", text) } }));
+vi.mock("../inline-login-terminal", () => ({ InlineLoginTerminal: (props: { onExit(): void; onClose(): void }) => { page.terminal = props; return createElement("div", { className: "xterm", tabIndex: 0 }); } }));
+
+import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
+import { MachineAgents } from "../machine-agents";
+import { machineAgentView, signInOutcomeText } from "../machine-agents-model";
+
+const machine = { hostId: "h", pairing: "p", name: "Studio", connected: true };
+const agent = (provider: HostAgentRow["provider"], change: Partial<HostAgentRow> = {}): HostAgentRow => ({
+  provider, installed: { version: "2.1.353", supported: true }, runtime: { source: "installed", version: "2.1.353", supported: true },
+  signIn: "signed-in", allowed: true, unavailable: [], offered: true, ways: [provider === "codex" ? "link" : "terminal"], ...change,
+});
+const out: Partial<HostAgentRow> = { signIn: "signed-out", unavailable: ["signed-out"] };
+let rows: HostAgentRow[];
+const list = () => ({ checkedAt: 1, agents: structuredClone(rows) });
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.resetAllMocks();
+  page.generation++;
+  page.terminal = null;
+  rows = [agent("claude"), agent("codex", out), agent("cursor", { offered: false }), agent("opencode")];
+  hostAgents.list.mockImplementation(async () => list());
+  hostAgents.cancel.mockResolvedValue(undefined);
+  page.signIn.mockReturnValue({ sessionId: "s", cwd: "c" });
+  page.open.mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => {}) } });
+});
+afterEach(() => { vi.useRealTimers(); });
+
+const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+async function show(change: object = {}, own = true, surface = { active: true }) {
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  const root = createRoot(parent);
+  onTestFinished(() => { act(() => root.unmount()); parent.remove(); document.body.innerHTML = ""; });
+  const draw = async (next: object) => {
+    await act(async () => { root.render(createElement(MachineAgents, { machine: { ...machine, ...next }, computer: "Studio", own, surfaceActive: surface.active })); });
+    await settle();
+  };
+  await draw(change);
+  return { parent, draw };
+}
+const named = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+const click = async (element: HTMLElement | null | undefined) => { if (!element) throw new Error("Nothing to click"); await act(async () => element.click()); await settle(); };
+const item = (text: string) => [...document.querySelectorAll<HTMLElement>("[role=menuitem], [role=dialog] button")].find(element => element.textContent === text);
+const menu = async (name: string) => { const trigger = named(`More actions for ${name}`)!; await act(async () => { trigger.focus(); trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); }); await settle(); };
+const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
+
+it("lists the agents Zeros runs there, in Local's order, with what each offers", async () => {
+  const { parent } = await show();
+  for (const icon of parent.querySelectorAll("[aria-hidden]")) icon.remove();
+  expect(parent.textContent).toBe("AgentsClaudeSigned in · 2.1.353CodexNot signed in · 2.1.353Sign inOpenCodeSigned in · 2.1.353");
+  await menu("Claude");
+  expect([...document.querySelectorAll("[role=menuitem]")].map(row => row.textContent)).toEqual(["Sign in again", "Don’t allow here"]);
+});
+
+it.each<[string, Partial<HostAgentRow>, object]>([
+  ["ready", {}, { line: "Signed in · 2.1.353", offers: "menu" }],
+  ["signed out", out, { line: "Not signed in · 2.1.353", offers: "sign-in" }],
+  ["signed out where no sign-in runs", { ...out, ways: [] }, { line: "Not signed in · 2.1.353", offers: "sign-in", off: "Sign in on that computer." }],
+  ["signing in here", { ...out, signingIn: { by: "this-device", signInId: "x" } }, { line: "Signing in…", offers: "cancel" }],
+  ["signing in elsewhere", { ...out, signingIn: { by: "another-device" } }, { line: "Signing in from another device", offers: "sign-in", off: "Another device is signing in. Try again when it’s done." }],
+  ["not installed", { installed: null, runtime: null, signIn: "unavailable", unavailable: ["not-installed"] }, { line: "Not installed", offers: null }],
+  ["too old", { runtime: { source: "installed", version: "1.0.0", supported: false }, unavailable: ["unsupported-version"] }, { line: "Version 1.0.0 is too old", offers: null }],
+  ["in a place others may change", { unavailable: ["untrusted-location"] }, { line: "Other people can change this program", offers: "sign-in", off: "Install it on that computer where only its owner can change it." }],
+  ["changed", { unavailable: ["changed"] }, { line: "Other people can change this program", offers: "sign-in", off: "Install it on that computer where only its owner can change it." }],
+  ["unchecked", { signIn: "unverified", unavailable: ["unverified"] }, { line: "Couldn’t check this agent", offers: "retry" }],
+  ["turned off, whatever else is true", { ...out, allowed: false, unavailable: ["signed-out", "not-allowed"] }, { line: "Not allowed here", offers: "allow" }],
+])("names an agent that is %s", (_, change, expected) => {
+  expect(machineAgentView(agent("claude", change), true)).toEqual({ off: undefined, ...expected });
+});
+
+it("lets nobody sign in from here on an organization's computer", async () => {
+  await show({}, false);
+  expect(named("Sign in: Codex")?.dataset.reason).toBe("Sign in on that computer.");
+  await click(named("Sign in: Codex"));
+  expect(dialog()).toBeNull();
+});
+
+it("keeps what it last knew while the computer is offline, and changes nothing", async () => {
+  const { parent, draw } = await show();
+  await draw({ connected: false });
+  expect(parent.textContent).toContain("Not signed in · 2.1.353");
+  expect(named("Sign in: Codex")?.dataset.reason).toBe("Connect to that computer first.");
+  await click(named("Sign in: Codex"));
+  await menu("Claude");
+  await click(item("Don’t allow here"));
+  expect([dialog(), hostAgents.allow.mock.calls]).toEqual([null, []]);
+});
+
+it.each<[string, object, () => void, string]>([
+  ["it is offline and was never read", { connected: false }, () => {}, "AgentsOffline. Connect to see its agents."],
+  ["Zeros is older there", {}, () => hostAgents.list.mockResolvedValue("update"), "AgentsUpdate Zeros on that computer to see its agents."],
+  ["it is a Mac opened through its own app", {}, () => hostAgents.list.mockResolvedValue("there"), "AgentsManage its agents in Zeros on that Mac."],
+])("says so in the empty state when %s", async (_, change, set, words) => {
+  set();
+  expect((await show(change)).parent.textContent).toBe(words);
+});
+
+it("holds the rows' place while loading, and offers to try again once it failed", async () => {
+  hostAgents.list.mockReturnValue(new Promise(() => {}));
+  expect((await show()).parent.querySelector("[aria-busy=true]")).not.toBeNull();
+  page.generation++;
+  hostAgents.list.mockRejectedValue(new RemoteRefusedError("host-operation-failed"));
+  const { parent } = await show();
+  for (let tries = 0; tries < 20 && !parent.textContent!.includes("Retry"); tries++) await settle(1_000);
+  expect(parent.textContent).toContain("Couldn’t load this computer’s agents.");
+  hostAgents.list.mockImplementation(async () => list());
+  await click([...parent.querySelectorAll("button")].find(button => button.textContent === "Retry"));
+  expect(parent.textContent).toContain("Signed in · 2.1.353");
+});
+
+it("never shows an earlier pairing's list, or another account's", async () => {
+  const { parent, draw } = await show();
+  hostAgents.list.mockReturnValue(new Promise(() => {}));
+  await draw({ pairing: "again" });
+  expect(parent.textContent).not.toContain("Claude");
+  page.generation++;
+  await draw({});
+  expect(parent.textContent).not.toContain("Claude");
+});
+
+it("turns an agent off and on without a question, and tells the agent menus", async () => {
+  hostAgents.allow.mockImplementation(async (_host, _provider, allowed) => { rows[0]!.allowed = allowed; });
+  const { parent } = await show();
+  await menu("Claude");
+  await click(item("Don’t allow here"));
+  expect(parent.textContent).toContain("ClaudeNot allowed here");
+  await menu("Claude");
+  expect(item("Sign in again")).toBeUndefined();
+  await click(item("Allow here"));
+  expect(hostAgents.allow.mock.calls).toEqual([["h", "claude", false], ["h", "claude", true]]);
+  expect(page.menus).toHaveBeenCalledWith("h");
+  expect(page.said).not.toHaveBeenCalled();
+});
+
+it.each([[true, []], [false, [["error", "That didn’t work. Try again."]]]])("after a lost answer, asks what became of it: it happened, %s", async (happened, said) => {
+  hostAgents.allow.mockImplementation(async (_host, _provider, allowed) => { if (happened) rows[0]!.allowed = allowed; throw new RemoteRefusedError("uncertain"); });
+  await show();
+  await menu("Claude");
+  await click(item("Don’t allow here"));
+  expect(page.said.mock.calls).toEqual(said);
+});
+
+it("follows another device's sign-in until it is done", async () => {
+  rows[1] = agent("codex", { ...out, signingIn: { by: "another-device" } });
+  const { parent } = await show();
+  expect(named("Sign in: Codex")?.dataset.reason).toContain("Another device is signing in.");
+  rows[1] = agent("codex");
+  await settle(3_000);
+  expect(parent.textContent).toContain("CodexSigned in · 2.1.353");
+  const { length } = hostAgents.list.mock.calls;
+  await settle(9_000);
+  expect(hostAgents.list.mock.calls.length).toBe(length);
+});
+
+it("signs in with a code, and says who it is for", async () => {
+  let state: object = { state: "starting", expiresAt: 1 };
+  hostAgents.startLink.mockResolvedValue("sign-in-1");
+  hostAgents.linkState.mockImplementation(async () => state);
+  const { parent } = await show();
+  await click(named("Sign in: Codex"));
+  expect(dialog()?.textContent).toContain("Sign in to Codex on StudioAgents on Studio use this sign-in.");
+  expect(dialog()?.textContent).toContain("Only continue if you started this sign-in on Studio.");
+  expect(dialog()?.querySelector("[aria-busy=true]")).not.toBeNull();
+  state = { state: "waiting", expiresAt: 1, link: { provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-1234" } };
+  await settle(1_000);
+  expect(dialog()?.textContent).toContain("ABCD-1234");
+  await click(item("Copy code and open ChatGPT"));
+  expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith("ABCD-1234");
+  expect(page.open).toHaveBeenCalledExactlyOnceWith("https://auth.openai.com/codex/device");
+  hostAgents.linkState.mockRejectedValueOnce(new RemoteRefusedError("not-connected"));
+  await settle(1_000);
+  expect(dialog()?.textContent).toContain("ABCD-1234");
+  state = { state: "ended", outcome: "signed-in" };
+  rows[1] = agent("codex");
+  await settle(1_000);
+  expect(dialog()).toBeNull();
+  expect(page.said.mock.calls).toEqual([["success", "Signed in to Codex on Studio."]]);
+  expect(parent.textContent).toContain("CodexSigned in · 2.1.353");
+  expect(hostAgents.cancel).not.toHaveBeenCalled();
+});
+
+it("ends the sign-in there when the dialog is closed, also before it had an id", async () => {
+  hostAgents.linkState.mockResolvedValue({ state: "starting", expiresAt: 1 });
+  let started!: (id: string) => void;
+  hostAgents.startLink.mockReturnValueOnce(new Promise(resolve => { started = resolve; }));
+  await show();
+  await click(named("Sign in: Codex"));
+  await click(item("Cancel"));
+  await act(async () => started("late"));
+  expect(hostAgents.cancel).toHaveBeenLastCalledWith("h", { signInId: "late" });
+  hostAgents.startLink.mockResolvedValue("sign-in-2");
+  await click(named("Sign in: Codex"));
+  await click(item("Cancel"));
+  expect(hostAgents.cancel).toHaveBeenLastCalledWith("h", { signInId: "sign-in-2" });
+  expect(page.said).not.toHaveBeenCalled();
+});
+
+it("says why a sign-in couldn't start", async () => {
+  hostAgents.startLink.mockRejectedValue(new RemoteRefusedError("sign-in-busy"));
+  await show();
+  await click(named("Sign in: Codex"));
+  expect([dialog(), page.said.mock.calls]).toEqual([null, [["error", "Another device is signing in. Try again when it’s done."]]]);
+});
+
+it("signs in through a terminal, and takes the computer's word for how it ended", async () => {
+  rows[0] = agent("claude", { ...out, lastSignIn: { outcome: "signed-out", at: 5 } });
+  await show();
+  await click(named("Sign in: Claude"));
+  expect(page.signIn).toHaveBeenCalledExactlyOnceWith("h", "claude", expect.any(Function));
+  rows[0] = agent("claude", { ...out, signingIn: { by: "this-device-terminal", terminalId: "t" }, lastSignIn: { outcome: "signed-out", at: 5 } });
+  await act(async () => page.terminal!.onExit());
+  await settle(1_000);
+  expect([dialog(), page.said.mock.calls]).toEqual([null, []]);
+  rows[0] = agent("claude", { ...out, lastSignIn: { outcome: "keychain-locked", at: 6 } });
+  await settle(3_000);
+  expect(page.said.mock.calls).toEqual([["error", signInOutcomeText("keychain-locked", "claude", "Studio")]]);
+  expect(page.said.mock.calls[0]![1]).toContain("Studio's login Keychain is locked");
+});
+
+it("leaves Escape to the sign-in's own terminal", async () => {
+  rows[0] = agent("claude", out);
+  await show();
+  await click(named("Sign in: Claude"));
+  const press = (element: Element) => act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await press(document.querySelector(".xterm")!);
+  expect(dialog()).not.toBeNull();
+  await press(dialog()!);
+  expect(dialog()).toBeNull();
+});
+
+it("cancels a sign-in this device left running", async () => {
+  rows[0] = agent("claude", { ...out, signingIn: { by: "this-device-terminal", terminalId: "t" } });
+  hostAgents.cancel.mockImplementation(async () => { rows[0] = agent("claude", out); });
+  const { parent } = await show();
+  await click(named("Cancel: Claude"));
+  expect(hostAgents.cancel).toHaveBeenCalledExactlyOnceWith("h", { terminalId: "t" });
+  expect(parent.textContent).toContain("ClaudeNot signed in · 2.1.353");
+});
+
+it("keeps another agent's sign-in open when the last one's outcome arrives", async () => {
+  rows[0] = agent("claude", out);
+  hostAgents.startLink.mockResolvedValue("sign-in-2");
+  hostAgents.linkState.mockResolvedValue({ state: "waiting", expiresAt: 1, link: { provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-1234" } });
+  await show();
+  await click(named("Sign in: Claude"));
+  rows[0] = agent("claude", { ...out, signingIn: { by: "this-device-terminal", terminalId: "t" } });
+  await act(async () => page.terminal!.onExit());
+  await settle();
+  await click(named("Sign in: Codex"));
+  await settle(1_000);
+  rows[0] = agent("claude", { lastSignIn: { outcome: "signed-in", at: 6 } });
+  await settle(3_000);
+  expect(page.said.mock.calls).toEqual([["success", "Signed in to Claude on Studio."]]);
+  expect(dialog()?.textContent).toContain("ABCD-1234");
+  expect(hostAgents.cancel).not.toHaveBeenCalled();
+});
+
+it("ends a sign-in when the page is left, and starts none by itself on the way back", async () => {
+  hostAgents.startLink.mockResolvedValue("sign-in-1");
+  hostAgents.linkState.mockResolvedValue({ state: "starting", expiresAt: 1 });
+  const surface = { active: true }, { draw } = await show({}, true, surface);
+  await click(named("Sign in: Codex"));
+  surface.active = false;
+  await draw({});
+  expect(hostAgents.cancel).toHaveBeenCalledExactlyOnceWith("h", { signInId: "sign-in-1" });
+  surface.active = true;
+  await draw({});
+  expect([dialog(), hostAgents.startLink.mock.calls.length]).toEqual([null, 1]);
+});

@@ -8,6 +8,7 @@ import { resolveAcpRuntime } from "../../agents/adapters/acp/runtime";
 import { openCodeRuntime } from "../../agents/adapters/opencode/runtime";
 import { HostAgentInventory } from "../agent-inventory";
 import { agentCli, hostDoctor, trustedExecutable } from "../agent-cli";
+import { hostAgentRulesFile, readForbiddenAgents } from "../agent-settings";
 import { groupWriteIsPrivate, type PrivateGroupSource } from "../private-group";
 
 function harness() {
@@ -89,6 +90,17 @@ describe.runIf(!!target)("host-managed OpenCode", () => {
     expect(await agentCli(["login", "opencode"], options)).toBe(1);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(() => statSync(marker)).toThrow();
+  });
+
+  it("turns an agent off and on for every device, and refuses rules someone else could have written", async () => {
+    const { options, home } = prepare();
+    expect(await agentCli(["disallow", "codex"], options)).toBe(0);
+    expect(await agentCli(["disallow", "claude"], options)).toBe(0);
+    expect(await agentCli(["allow", "codex"], options)).toBe(0);
+    expect(await readForbiddenAgents(home)).toEqual(["claude"]);
+    expect(await agentCli(["disallow", "everything"], options)).toBe(2);
+    chmodSync(hostAgentRulesFile(home), 0o666);
+    await expect(agentCli(["allow", "claude"], options)).rejects.toThrow("not private");
   });
 
   it("does not switch to another CLI when an existing managed installation loses execute permission", async () => {

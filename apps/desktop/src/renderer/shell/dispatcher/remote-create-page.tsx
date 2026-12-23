@@ -16,6 +16,7 @@ import {
   createDrafts, createFor, createPicks, createsVersion, createTrouble, pickForCreate, retainCreateAccount, retryCreate, showCreate, startCreate, subscribeCreates, type CreatePicks,
 } from "../../features/remote-hosts/remote-create-here";
 import { agentReason, RemoteModelPicker } from "../../features/remote-hosts/remote-model-picker";
+import { useMachinePage } from "../../features/remote-hosts/use-machine-page";
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { cn } from "../../shared/ui/cn";
@@ -64,6 +65,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
   useSyncExternalStore(subscribeCreates, createsVersion, createsVersion);
   useEffect(() => retainCreateAccount(account), [account]);
 
+  const managed = useMachinePage(hostId, active);
   const repositories = useMemo(() => host ? remoteRepositories(host, rows.filter(row => row.hostId === hostId), projects) : [], [host, hostId, projects, rows]);
   const usable = repositories.filter(row => !row.reason);
   const [picked, setPicked] = useState(() => createPicks(machine.pairing)), { base, choices = {} } = picked;
@@ -182,7 +184,7 @@ export function RemoteCreatePage({ account, machine, active, projects, picker }:
                   <div data-permission-feedback-boundary="" className="flex items-center gap-1 pt-1">
                     <Tooltip label={REMOTE_UNSUPPORTED_MESSAGE}><IconButton type="button" size="standard" label="Add attachment" aria-disabled onClick={NOTHING}><Plus /></IconButton></Tooltip>
                     <RemoteModelPicker agents={agents ?? []} agent={agent} modelId={choice.modelId} disabled={busy || holding || !host?.connected}
-                      onOpen={() => void lists?.refresh(hostId)} onCloseFocus={() => input.current?.focus()}
+                      onOpen={() => void lists?.refresh(hostId)} onManage={managed} onCloseFocus={() => input.current?.focus()}
                       onChoose={(provider, modelId) => pick({ agent: provider, choices: { ...choices, [provider]: { ...choices[provider], modelId } } })} />
                     {agent && !!agent.permissionModes?.length && (
                       <PermissionToggle agentId={agent.provider} model={choice.modelId} availableModes={agent.permissionModes} currentModeId={currentRemoteMode(agent, choice)}
