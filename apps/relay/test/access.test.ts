@@ -169,3 +169,16 @@ it("publishes within the room lifetime even with the maximum admitted host clock
   }
   host.socket.close();
 });
+
+it.each(["a removed device", "a pass with another signature"])("counts the host and each accepted device apart from %s", async who => {
+  const s = await setup();
+  const removed = await s.publish(s.book.issue("session", Date.now())), other = await s.publish(s.book.issue("session", Date.now()));
+  s.host.send({ kind: "revoke", passId: removed.passId });
+  expect(await s.host.json()).toMatchObject({ kind: "revoked" });
+  const proof = who === "a removed device" ? removed : { ...removed, signature: other.signature };
+  const answers = new Set<number>();
+  for (let i = 0; i < 60; i++) for (const path of ["/stream", "/certificate", "/host"]) answers.add((await request(path, proof)).status);
+  expect(answers).not.toContain(101);
+  expect.soft((await request("/stream", other)).status).toBe(101);
+  expect.soft(await s.connect().then(() => "connected", (error: Error) => error.message.slice(0, 80))).toBe("connected");
+});
