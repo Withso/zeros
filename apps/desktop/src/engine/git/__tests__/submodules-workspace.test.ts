@@ -35,6 +35,9 @@ import {
   type GitHubRepository,
 } from "../submodules";
 
+// A made-up home needs a short path: Zeros' sockets lie in it.
+const shortTemp = process.platform === "win32" ? tmpdir() : "/tmp";
+
 const GIT_ENV = {
   GIT_AUTHOR_NAME: "Test",
   GIT_AUTHOR_EMAIL: "test@example.com",
@@ -71,7 +74,7 @@ const cloneSource = (repository: GitHubRepository) =>
     : path.join(root, "missing", repository.repo);
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(path.join(tmpdir(), "zeros-submodule-ws-")));
+  root = realpathSync(mkdtempSync(path.join(shortTemp, "submodule-ws-")));
   process.env.HOME = path.join(root, "home");
   process.env.ZEROS_USER_SETTINGS_DIR = path.join(root, "user-settings");
   mkdirSync(process.env.HOME);

@@ -10,6 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, realpath, rm } from "node:fs/promises";
 import os from "node:os";
+import { createPrivateDirectory } from "../src/engine/env/private-directory";
 import path from "node:path";
 import {
   DESIGN_BATCH_CAPTURE_TIMEOUT_MS,
@@ -57,8 +58,6 @@ export interface DesignRecorder {
   readonly record: DesignBatchRecordHost;
   stop(): Promise<void>;
 }
-
-const DESIGN_RECORDER_PROFILE_PREFIX = "zeros-design-recorder-profile-";
 
 /** Removes a recorder's session folder, only when it is one: directly in the
  * temporary directory, with the recorder's prefix, and not a link. */
@@ -117,7 +116,7 @@ export function createDesignRecorder(options: {
   };
   const start = () => {
     const token = randomBytes(32).toString("hex");
-    const profile = path.join(os.tmpdir(), `${DESIGN_RECORDER_PROFILE_PREFIX}${randomBytes(8).toString("hex")}`);
+    const profile = createPrivateDirectory("zeros-design-recorder-profile-");
     // Removed once the child is gone, however it ended: Chromium writes its
     // profile while shutting down, and a killed host never cleans up itself.
     const folders: { root: string | null } = { root: null };

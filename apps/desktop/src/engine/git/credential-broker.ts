@@ -16,9 +16,9 @@ import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { accessSync, constants as fsConstants, realpathSync, statSync } from "node:fs";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { assertPrivateDirectory, createPrivateDirectory, createRunDirectory } from "../env/private-directory";
 
 export interface GitCredentialRequest {
   contextId: string;
@@ -228,6 +228,7 @@ export async function prepareGitCredentialInvocation(
     (!source.shouldHandle || (await source.shouldHandle(request)));
   if (!sourceOwns && !options.ambient) return null;
   const activeBroker = await ensureBroker();
+  assertPrivateDirectory(activeBroker.helpersDir);
   if (sourceOwns && source) {
     const credentialFingerprint = source.credentialFingerprint
       ? await source.credentialFingerprint(request)
@@ -353,6 +354,7 @@ const AMBIENT_CREDENTIAL_OUTPUT_LIMIT = 1024 * 1024;
 
 function ambientCredentialEnvironment(
   options: AmbientGitCredentialOptions,
+  cwd: string,
 ): Record<string, string> {
   if (
     !path.isAbsolute(options.gitBinary) ||
@@ -383,6 +385,8 @@ function ambientCredentialEnvironment(
       process.env.PATH ??
       "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
     GCM_INTERACTIVE: "Never",
+    // Only the person's own settings count, not those of a repository around this folder.
+    GIT_CEILING_DIRECTORIES: path.dirname(cwd),
     GIT_ASKPASS: "/usr/bin/false",
     GIT_TERMINAL_PROMPT: "0",
     SSH_ASKPASS: "/usr/bin/false",
@@ -456,7 +460,7 @@ async function readAmbientGitCredential(
       {
         cwd,
         encoding: "utf8",
-        env: ambientCredentialEnvironment(options),
+        env: ambientCredentialEnvironment(options, cwd),
         timeout: 10_000,
         killSignal: "SIGKILL",
         maxBuffer: AMBIENT_CREDENTIAL_OUTPUT_LIMIT,
@@ -480,7 +484,7 @@ export async function hasAmbientGitHubCredential(
 ): Promise<boolean> {
   let cwd: string | null = null;
   try {
-    cwd = await mkdtemp(path.join(tmpdir(), "zeros-git-login-"));
+    cwd = createPrivateDirectory("zeros-git-login-");
     const credential = await readAmbientGitCredential(
       {
         contextId: "probe:own-login",
@@ -753,22 +757,16 @@ class GitCredentialBroker {
   }
 
   static async start(): Promise<GitCredentialBroker> {
-    const helpersDir = await mkdtemp(path.join(tmpdir(), "zeros-git-auth-"));
+    const helpersDir = createRunDirectory("zeros-git-auth-", "s");
     const helperPath = path.join(helpersDir, "git-credential-zeros");
     const askpassPath = path.join(helpersDir, "git-askpass-zeros");
     const gitShimPath = path.join(helpersDir, "git");
     const ghShimPath = path.join(helpersDir, "gh");
-    // Keep the socket pathname short: macOS sockaddr_un.sun_path is only 104
-    // bytes, while its per-user TMPDIR can already approach that limit.
-    //
-    // The socket lives inside its own 0700 directory rather than directly in the
-    // world-writable /tmp, because `listen()` creates it with `0777 & ~umask` and
-    // the chmod to 0600 lands only afterwards. Under a permissive umask that
-    // window is connectable by another local account; an unreachable parent
-    // closes it without depending on the process umask.
-    const socketDir = await mkdtemp(path.join("/tmp", "zeros-ga-"));
-    await chmod(socketDir, 0o700);
-    const socketPath = path.join(socketDir, "s");
+    // The socket lies beside them in that 0700 directory, because `listen()`
+    // creates it with `0777 & ~umask` and the chmod to 0600 lands only
+    // afterwards. An unreachable parent closes that window without depending
+    // on the umask.
+    const socketPath = path.join(helpersDir, "s");
 
     await writeFile(helperPath, CREDENTIAL_HELPER_SCRIPT, {
       encoding: "utf8",
@@ -889,7 +887,6 @@ class GitCredentialBroker {
       return owner;
     } catch (error) {
       server.close();
-      await rm(socketDir, { recursive: true, force: true }).catch(() => {});
       await rm(helpersDir, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
@@ -900,10 +897,6 @@ class GitCredentialBroker {
     await new Promise<void>((resolve) => {
       this.server.close(() => resolve());
     });
-    await rm(path.dirname(this.socketPath), {
-      recursive: true,
-      force: true,
-    }).catch(() => {});
     await rm(this.helpersDir, { recursive: true, force: true }).catch(() => {});
   }
 }

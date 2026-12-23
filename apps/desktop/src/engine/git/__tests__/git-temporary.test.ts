@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lstat, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 
 describe("Git temporary storage", () => {
@@ -15,9 +14,7 @@ describe("Git temporary storage", () => {
 
   async function scratch() {
     const helpers = await import("../git-temporary");
-    const directory = await helpers.createGitTemporaryDirectory(
-      path.join(tmpdir(), "zeros-git-temporary-test-"),
-    );
+    const directory = await helpers.createGitTemporaryDirectory("zeros-git-temporary-test-");
     directories.push(directory);
     return { ...helpers, directory };
   }

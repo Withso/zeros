@@ -49,6 +49,9 @@ import {
   setGithubHttpsStorePathForTesting,
 } from "../github-https-fallback";
 
+// A made-up home needs a short path: Zeros' sockets lie in it.
+const shortTemp = process.platform === "win32" ? tmpdir() : "/tmp";
+
 const execFileAsync = promisify(execFile);
 
 async function withSystemConfigGitShim<T>(opts: {
@@ -527,7 +530,7 @@ describe("runGit — transient lock retry", () => {
   let repo: string;
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), "zeros-gitexec-test-"));
+    dir = await mkdtemp(path.join(shortTemp, "gitexec-"));
     repo = path.join(dir, "repo");
     await mkdir(repo, { recursive: true });
     await execFileAsync("git", ["init", "-q", "-b", "main"], { cwd: repo });
@@ -2249,7 +2252,7 @@ describe("workspace git/gh credential shims", () => {
   let dir: string;
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(tmpdir(), "zeros-git-shims-test-"));
+    dir = await mkdtemp(path.join(shortTemp, "gitshims-"));
   });
 
   afterEach(async () => {

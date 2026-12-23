@@ -38,6 +38,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import { privateStartDirectory } from "../../../../env/private-directory";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -892,14 +893,15 @@ export function resolveCursorHostExecutable(env: Readonly<Record<string, string>
  *
  * Anchoring the host at a neutral, guaranteed-non-repo dir makes the fallback
  * fail LOUD and HARMLESS instead (`fatal: not a git repository`, writes land in
- * a throwaway temp dir) — it never corrupts a real checkout. The happy path is
+ * an empty folder of Zeros') — it never corrupts a real checkout. The happy path is
  * unchanged: when `local.cwd` is present (the norm), shells still run in the
  * worktree; this only changes where the *fallback* points.
  */
-export function resolveHostCwd(): string {
+export function resolveHostCwd(ownMachine = true): string {
   const override = process.env.ZEROS_CURSOR_HOST_CWD;
   if (override && override.length > 0) return override;
-  return os.tmpdir();
+  // Where the runtime is another user, it can't enter Zeros' data folder.
+  return ownMachine ? privateStartDirectory() : os.tmpdir();
 }
 
 /**
@@ -981,7 +983,7 @@ export function spawnSubprocessTransport(
 
   // cwd is deliberately a non-repo dir — see resolveHostCwd(). NEVER inherit the
   // engine's cwd here, or a missing per-agent cwd corrupts the Zeros repo.
-  const hostCwd = options?.cwd ?? resolveHostCwd();
+  const hostCwd = options?.cwd ?? resolveHostCwd(!options || options.executionBoundary.status.backend === "none");
   // A host's runtime runs only the files it names: a require those don't
   // satisfy never reaches the account's global module folders, which its
   // agents may write.

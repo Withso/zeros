@@ -20,7 +20,6 @@ import {
 
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { configuredPullStrategy, type GitPullStrategy } from "@zeros/protocol/git-review-actions";
 import { copyGitTemporaryFile, createGitTemporaryDirectory } from "./git-temporary";
@@ -238,7 +237,7 @@ export async function createCommitIndexSnapshot(
   expectedHead: string | null,
   files?: readonly string[],
 ): Promise<CommitIndexSnapshot> {
-  const directory = await createGitTemporaryDirectory(path.join(tmpdir(), "zeros-commit-index-"));
+  const directory = await createGitTemporaryDirectory("zeros-commit-index-");
   const indexFile = path.join(directory, "index");
   const env = { GIT_INDEX_FILE: indexFile };
   try {
