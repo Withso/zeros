@@ -11,7 +11,7 @@ import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
 import { MAC_REFUSALS } from "../../../shared/mac-access";
 import { packagedEngine, packagedWriter, showMachines } from "./installed-own-mac";
-import { connector, exact, pasteInvitation, terminalInvite, until } from "./own-mac-proof";
+import { back, connector, exact, pasteInvitation, terminalInvite, until, visibleOnce } from "./own-mac-proof";
 import type { Handover } from "./relay-journey-handover";
 
 const timeout = 20_000, minutes = 60_000;
@@ -19,7 +19,7 @@ export type Account = { email: string; password: string };
 /** Which steps this window has room for: 1 while connected, 2 while it is gone, 3 with two accounts on it.
  * 4: the computer that serves takes the other one off its own list. */
 export type Round = "1" | "2" | "3" | "4";
-type Told = { line?: string; computer?: string; now?: "seen" | "started" | "back" | "away" | "remove" | "done" | "failed" };
+type Told = { line?: string; computer?: string; chat?: string; now?: "seen" | "started" | "back" | "away" | "remove" | "done" | "failed" };
 type Answered = { code?: string; ready?: true; done?: true; failed?: true };
 
 export interface Seat {
@@ -35,6 +35,8 @@ export interface RemovedSeat extends Seat {
   quit(): Promise<void>;
   /** Opens it, also after it was killed. */
   open(): Promise<Page>;
+  /** What an agent said in a chat of this computer. */
+  chat?: string;
 }
 
 const settings = (page: Page) => page.locator('nav[aria-label="Settings sections"]');
@@ -52,7 +54,7 @@ async function complains(page: Page) {
 }
 const gaveUp = "The other computer gave up";
 
-export async function beRemoved({ data, app, files, stage, login, appPid, questions, quit, open, become, accounts, round, ...seat }: RemovedSeat & { round: Round }) {
+export async function beRemoved({ data, app, files, stage, login, appPid, questions, quit, open, become, accounts, round, chat, ...seat }: RemovedSeat & { round: Round }) {
   let { page } = seat, owner = packagedWriter(data, app);
   const engine = packagedEngine(app);
   const toggle = () => page.getByRole("switch", exact("Remote access")), on = () => toggle().isChecked();
@@ -101,7 +103,7 @@ export async function beRemoved({ data, app, files, stage, login, appPid, questi
   const invited = async () => {
     const term = terminalInvite(engine);
     try {
-      tell({ line: await term.line(), computer: hostname().slice(0, 64) });
+      tell({ line: await term.line(), computer: hostname().slice(0, 64), ...(chat && { chat }) });
       const { code } = await heard();
       if (!code) throw new Error("Missing confirmation");
       await term.type(code);
@@ -367,12 +369,21 @@ export async function removeOther({ page, files, stage, become, accounts, round 
         await page.getByText("This Mac’s access to that computer has ended. Add it again.", { exact: true }).waitFor({ timeout: 90_000 });
         await listed("Offline", minutes);
       };
-      await add(await heard());
+      const kept = page.getByText("Saved chats", { exact: true });
+      const told = await heard();
+      await add(told);
+      await back(page);
+      await page.locator(`[aria-label^="Open workspace "][aria-label$=${JSON.stringify(", " + computer)}]`).first().click({ timeout: 40_000 });
+      await visibleOnce(page, told.chat!);
+      await showMachines(page);
+      await until(async () => { await machinesAgain(page); return kept.isVisible(); }, minutes);
+      stage("chat-saved");
       answer({ done: true });
       stage("added");
       await heard();
       await refused();
-      stage("refused");
+      await until(async () => { await machinesAgain(page); return !await kept.isVisible(); }, minutes);
+      stage("refused-and-chat-gone");
       await forget();
       await listed(unadded, 3 * minutes);
       answer({ done: true });
