@@ -24,8 +24,17 @@ function advanced(live: AgentToolMessage, stored: AgentToolMessage): AgentToolMe
  * the worker's version only when it is further along (settled, or a newer result). The person's messages have the same
  * ids on both sides too, so they mark the place of a turn's first tool. Rows that streamed in after the last shared one
  * stay at the end. Without any the live copy is kept.
+ *
+ * `sent` names the messages of the send queue. The chat shows those beside this copy until the worker's row for one
+ * arrives, live or here: a turn that began before this app listened gets its message and its calls together.
  */
-export function mergeStreamingWindow(live: AgentMessage[], window: AgentMessage[]): AgentMessage[] {
+export function mergeStreamingWindow(live: AgentMessage[], window: AgentMessage[], sent?: ReadonlySet<string>): AgentMessage[] {
+  for (const message of window) {
+    if (!sent?.has(message.id) || message.kind !== "text" || message.role !== "user" || live.some(row => row.id === message.id)) continue;
+    // What this turn already streamed came after its message was sent.
+    const later = live.findIndex(row => row.createdAt > message.createdAt), at = later < 0 ? live.length : later;
+    live = [...live.slice(0, at), message, ...live.slice(at)];
+  }
   const stored = window.filter(message => message.kind === "tool" || message.kind === "text" && message.role === "user");
   if (!stored.some(message => message.kind === "tool") || !live.length) return live;
   const position = new Map(stored.map((message, index) => [message.id, index]));

@@ -5863,7 +5863,7 @@ export function AgentSessionsProvider({
             transcriptRereadsRef.current.streamGapRepaired(chatId);
             // A cut during the turn is replaced when the turn ends.
             if ((page.historyState?.revision ?? 0) !== (fresh.transcriptHistoryState?.revision ?? 0)) return;
-            const merged = mergeStreamingWindow(fresh.messages, reconcileHistoryMessages(page.messages));
+            const merged = mergeStreamingWindow(fresh.messages, reconcileHistoryMessages(page.messages), new Set(fresh.cloudOutbox?.rows.map(row => row.id)));
             if (merged !== fresh.messages) getStore().setSession(chatId, { ...fresh, messages: merged, transcriptPresentation: null });
           } catch (err) {
             readFailed = true;

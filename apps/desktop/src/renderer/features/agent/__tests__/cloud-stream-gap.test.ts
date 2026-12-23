@@ -18,6 +18,8 @@ import { TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
 import { CloudCatchUp, isCloudCatchUp } from "../cloud-catch-up";
 import { mergeStreamingWindow } from "../cloud-stream-gap";
+import { projectCloudPromptSession } from "../cloud-prompt-presentation";
+import { groupMessagesIntoTurns } from "../turn-grouping";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../../../platform/bridge/workspace-runtime-client";
 import type { BridgeMessage } from "../../../platform/bridge/messages";
 
@@ -172,7 +174,11 @@ it.each([
 ] as const)("shows the first message's running call after opening a chat: %s", async (_, order) => {
   const before: AgentMessage[] = [{ ...prompt, id: "first", createdAt: 100 }, tool("old", "completed", 200), { id: "answer", kind: "text", role: "agent", text: "Ready.", createdAt: 300 }];
   useSessionsStore.getState().setSession(chat, { ...BLANK, cwd: folder, transcriptState: "resident", status: "streaming", executionId: "before-sleep", sessionId: "before-sleep",
-    transcriptSource: "control-plane", messages: [...before, prompt] });
+    transcriptSource: "control-plane", messages: before,
+    // The message just sent is only in the send queue. The chat adds it when it draws.
+    cloudOutbox: { rows: [prompt], states: { user: "accepted" }, epochs: {}, pending: { user: true }, pendingId: "user", activeId: "user", pendingCount: 1, stopping: false, waiting: false } as never });
+  const drawn = () => groupMessagesIntoTurns(projectCloudPromptSession(useSessionsStore.getState().sessions[chat]!).messages).map(turn => [turn.userPrompt?.id, ...ids(turn.providerEvents)]);
+  expect(drawn()).toEqual([["first", "old:completed", "answer"], ["user"]]);
   const running = { sessionUpdate: "turn_state", turnId: "user", state: "running", startedAt: 1_500 };
   let reads = 0;
   const m = machine(() => {
@@ -186,9 +192,10 @@ it.each([
   if (order !== "during") m.say(running);
   // What the computer said before the app listened is gone: only the history has the call.
   expect(m.said).toEqual(["running"]);
-  expect(ids(messages())).toEqual(["first", "old:completed", "answer", "user", "ask:in_progress"]);
+  expect(drawn()).toEqual([["first", "old:completed", "answer"], ["user", "ask:in_progress"]]);
   m.say({ sessionUpdate: "tool_call_update", toolCallId: "ask", status: "completed" });
-  expect(ids(messages()).at(-1)).toBe("ask:completed");
+  m.say({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Done." } });
+  expect(drawn()).toEqual([["first", "old:completed", "answer"], ["user", "ask:completed", expect.any(String)]]);
   m.stop();
 });
 
@@ -253,6 +260,10 @@ it("puts a turn's first tool under its own prompt, also after earlier turns with
     .toEqual(["first", "a:completed", "answer", "second", "ask:in_progress", "waiting"]);
   // Calls of earlier turns that are not here stay away.
   expect(ids(mergeStreamingWindow([prompt], [said("old", "user"), tool("a", "completed", 1), prompt, ask]))).toEqual(["user", "ask:in_progress"]);
+  // A message the send queue holds comes with its call, after earlier turns and before what this turn already streamed.
+  const sent = said("sent", "user"), chunk = { ...said("chunk", "agent"), createdAt: 20 }, later = { ...sent, createdAt: 10 };
+  expect(ids(mergeStreamingWindow([...earlier, chunk], [...earlier, later, ask], new Set(["sent"]))))
+    .toEqual(["first", "a:completed", "answer", "second", "sent", "ask:in_progress", "chunk"]);
   // A prompt this app doesn't show is never added, nor is a tool without any place of its own.
   expect(ids(mergeStreamingWindow([said("second", "user")], [said("other", "user"), tool("b", "pending", 1)]))).toEqual(["second"]);
 });
