@@ -1,4 +1,4 @@
-# Which windows of the installation's node.exe stay open. It runs as a task in the test user's own desktop session: from
+# Which windows of the installation's node.exe open, for how long, and which are still open at the end. It runs as a task in the test user's own desktop session: from
 # anywhere else every window handle reads as 0, and nothing could ever be found.
 param([string]$Install, [string]$Report, [string]$Stop)
 $ErrorActionPreference = 'Stop'
@@ -32,7 +32,8 @@ try {
     Start-Sleep -Milliseconds 250
   }
 } finally {
-  $windows = @($seen.Values | ForEach-Object { [ordered]@{ seconds = [Math]::Round(($_.last - $_.first).TotalSeconds, 1); command = $_.command } })
+  $open = @(Get-Window | Where-Object { $_.Id -ne $own.Id } | ForEach-Object { $_.Id })
+  $windows = @($seen.GetEnumerator() | ForEach-Object { $id = $_.Key; $_.Value | ForEach-Object { [ordered]@{ open = $open -contains $id; seconds = [Math]::Round(($_.last - $_.first).TotalSeconds, 1); command = $_.command } } })
   $text = ConvertTo-Json -Compress -Depth 4 ([ordered]@{ found = $found; windows = $windows })
   [IO.File]::WriteAllText("$Report.part", $text)
   [IO.File]::Move("$Report.part", $Report)

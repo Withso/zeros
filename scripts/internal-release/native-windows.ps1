@@ -41,7 +41,7 @@ function Get-TestFailure {
         if ($report.lastStep -eq 'rollback') { $report.updated = $true }
         if ($report.lastStep -eq 'killed rollback') { $report.rolledBack = $true }
         if ($report.lastStep -eq 'update feed') { $report.resumed = $true }
-        if ($report.lastStep -eq 'cleanup') { $report.pressed = $true }
+        if ($report.lastStep -in 'console windows','cleanup') { $report.pressed = $true }
       } elseif ($line -cmatch '^ZEROS_NATIVE_WINDOWS=(\{[\x20-\x7e]{1,200}\})$') {
         $report.windows = $Matches[1] | ConvertFrom-Json
       } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,600})$') {

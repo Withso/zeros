@@ -276,8 +276,8 @@ async function press(controller, before) {
 }
 
 /**
- * On Windows a task's program gets a console window. Both of Zeros' tasks hand over to a copy without one, so theirs may
- * flash and never stay: closing one would end the host or an update. Null elsewhere.
+ * On Windows a task's program gets a console window. Both of Zeros' tasks hand over to a copy without one, so theirs
+ * close by themselves. One that is still open at the end would end the host or an update when somebody closes it. Null elsewhere.
  */
 function watchWindows() {
   if (!windows) return null;
@@ -292,8 +292,8 @@ function watchWindows() {
     try {
       writeFileSync(stop, "");
       await wait(() => existsSync(report));
-      const { found, windows: seen } = json(report), stayed = seen.filter(({ seconds }) => seconds >= 5);
-      summary.windows = { found, flashes: seen.length - stayed.length, longest: Math.max(0, ...seen.map(({ seconds }) => seconds)), stayed: stayed.length };
+      const { found, windows: seen } = json(report), stayed = seen.filter(({ open }) => open);
+      summary.windows = { found, seen: seen.length, longest: Math.max(0, ...seen.map(({ seconds }) => seconds)), open: stayed.length };
       if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_WINDOWS=" + JSON.stringify(summary.windows) + "\n");
       if (!found || stayed.length) {
         detail(found ? "open windows: " + stayed.map(({ seconds, command }) => seconds + " s " + command).join(" | ") : "the watch could not see its own window");
@@ -451,8 +451,8 @@ export async function verify(record = json(state), reconnect) {
   summary.resumed = true;
   restored = await press(controller ?? await pairLocally(restored), restored);
   if (windows) { mark("pressed relay"); await reconnect(restored); }
-  if (windowsClosed) { mark("console windows"); await windowsClosed(); }
   summary.pressed = true;
+  if (windowsClosed) { mark("console windows"); await windowsClosed(); }
 }
 
 export function cleanup() {
