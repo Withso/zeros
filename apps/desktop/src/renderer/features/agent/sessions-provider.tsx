@@ -5854,7 +5854,10 @@ export function AgentSessionsProvider({
             const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
             if (cache?.epoch !== cacheEpoch || !isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request)) return;
             const fresh = getStore().sessions[chatId];
-            if (!fresh || fresh.transcriptState !== "resident" || fresh.executionId !== slot.executionId || fresh.sessionId !== slot.sessionId) return;
+            if (!fresh || fresh.transcriptState !== "resident") return;
+            // The turn's run became known during the read, as with the first message after opening: the gap is still owed,
+            // and nothing else asks for it before the turn ends.
+            if (fresh.executionId !== slot.executionId || fresh.sessionId !== slot.sessionId) { retryAfterChange = true; return; }
             // The turn ended during the read: the normal read replaces the transcript.
             if (fresh.status !== "streaming") { retryAfterChange = true; return; }
             transcriptRereadsRef.current.streamGapRepaired(chatId);
