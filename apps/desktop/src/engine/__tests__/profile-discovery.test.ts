@@ -9,10 +9,13 @@ import { discoverProfile, profileIdentity, requireProfileRuntime } from "../prof
 import { claimProfile } from "../profile-owner";
 import { realProfileRoots } from "../db/paths";
 
+// A made-up home needs a short path: Zeros' sockets lie in it.
+const shortTemp = process.platform === "win32" ? tmpdir() : "/tmp";
+
 describe.skipIf(process.platform === "win32")("Local service admission", () => {
   let home: string;
   beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), "zp-gate-"));
+    home = mkdtempSync(join(shortTemp, "zp-gate-"));
     for (const [key, value] of Object.entries({
       HOME: home, XDG_DATA_HOME: join(home, "xdg"), ZEROS_DEV: "1", ZEROS_CHANNEL: "dev",
       ZEROS_LOCAL_DEVELOPMENT: "1", ZEROS_HOST_PROFILE: "", ZEROS_INSTANCE: "a".repeat(16),

@@ -8,10 +8,13 @@ import { runGit } from "../../git/git-exec";
 import { macAdminRoot } from "../../host/direct-registration";
 import { assertPrivateDirectory, createPrivateDirectory, createRunDirectory, socketPath } from "../private-directory";
 
+// A made-up home needs a short path: Zeros' sockets lie in it.
+const shortTemp = process.platform === "win32" ? tmpdir() : "/tmp";
+
 let root: string;
 const before = { ZEROS_DATA_DIR: process.env.ZEROS_DATA_DIR, HOME: process.env.HOME };
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(path.join(tmpdir(), "zeros-programs-")));
+  root = realpathSync(mkdtempSync(path.join(shortTemp, "programs-")));
   process.env.ZEROS_DATA_DIR = path.join(root, "Application Support", "com.zeros");
   process.env.HOME = path.join(root, "home");
   mkdirSync(process.env.HOME);
