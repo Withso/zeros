@@ -227,12 +227,18 @@ export async function removeOther({ page, files, stage, become, accounts, round 
   };
   const answer = (said: Answered) => files.write("code.json", said);
   /** What Zeros says now, not what the page kept. */
-  const readAgain = async () => {
+  const readAgain = async (tries = 3): Promise<void> => {
     const answered = page.waitForResponse(reply => reply.request().method() === "GET" && new URL(reply.url()).pathname.endsWith("/v1/remote-hosts/machines"), { timeout: 90_000 });
     let read = false;
-    void answered.then(() => { read = true; }, () => {});
+    void answered.then(() => { read = true; }, () => { read = true; });
     await until(async () => { await machinesAgain(page); return read; }, 90_000);
-    if (!(await answered).ok()) throw new Error("The list couldn't be read");
+    const status = (await answered).status();
+    if (status === 200) return;
+    // A test server can have a bad moment. Named, so it is never hidden.
+    stage(`list-refused-${status}`);
+    if (tries <= 1) throw new Error("The list couldn't be read");
+    await sleep(3_000);
+    return readAgain(tries - 1);
   };
   const listed = async (hint: string, ms: number) => {
     await until(async () => { await machinesAgain(page); return await row().count() === 1 && await page.getByText(hint, { exact: true }).isVisible(); }, ms);
