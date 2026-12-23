@@ -55,7 +55,7 @@ export function publishText(outcome: PublishOutcome): { text: string; failed: bo
 const TOOL: Tool = {
   name: PUBLISH_TOOL,
   description: "Commit every change in this workspace, push its branch to GitHub and open a pull request. Zeros asks the person first and does it in their name. " +
-    "Use it only when they asked for a pull request. It waits for their answer. Don't use git push or gh here: they have no access.",
+    "Use it only when they asked for a pull request. It waits for their answer. Don't use git push or gh for it.",
   inputSchema: {
     type: "object",
     properties: {
@@ -67,6 +67,9 @@ const TOOL: Tool = {
     required: ["title"], additionalProperties: false,
   },
 };
+
+/** Codex shows its model such a tool only after a search. */
+const HINT = `For a pull request, call the tool ${PUBLISH_TOOL} of the MCP server "${PUBLISH_SERVER}". It also commits and pushes. Don't use git push or gh for it.`;
 
 class PublishTools implements DesignMcpToolHandler {
   readonly token = randomBytes(32).toString("base64url");
@@ -108,6 +111,6 @@ export const publishTools = (offered: () => boolean, publish: (executionId: stri
       await dispose();
       signal.throwIfAborted();
     }
-    return { env: { [CAPABILITY_ENV]: `Bearer ${tools.token}` }, mcpServers: [server.registration], listedMcpServers: () => server.listedTools ? [server.name] : [],
+    return { env: { [CAPABILITY_ENV]: `Bearer ${tools.token}` }, mcpServers: [{ ...server.registration, defaultToolsApproval: "approve" }], preparePrompt: () => HINT, listedMcpServers: () => server.listedTools ? [server.name] : [],
       revoke: () => tools.dispose(), dispose };
   };

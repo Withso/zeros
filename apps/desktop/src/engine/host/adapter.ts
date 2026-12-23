@@ -1145,10 +1145,10 @@ export class HostAdapter {
     const pull = facts && RemotePullRequestSchema.safeParse({ head: "zeros/" + workspaceId, base: ask.base ?? facts.base, title: ask.title, body: ask.body, draft: ask.draft });
     if (!facts || !pull?.success) return stop("host-operation-failed");
     if (this.turns.get(turn.turnId) !== turn || !port.publishWaits?.(providerRequestId)) return;
-    const { head, base, title, body, draft } = pull.data, files = facts.files;
+    const { base, title, body, draft } = pull.data, files = facts.files;
     this.onAgentEvent({ kind: "permission", turnId: turn.turnId, providerRequestId, publish: { request: { project, pullRequest: pull.data }, facts },
       title: [`Open ${draft ? "draft " : ""}pull request: ${title}`,
-        `${files ? `Commit ${files} ${files === 1 ? "file" : "files"}, push` : "Push"} ${head} to ${project}, for ${base}`, ...body.split(/\r?\n/).filter(line => line.trim())].map(visible).join("\n") });
+        `${files ? `Commit ${files} ${files === 1 ? "file" : "files"} and push` : "Push"} to ${project}`, `Into ${base}`, ...body.split(/\r?\n/).filter(line => line.trim())].map(visible).join("\n") });
   }
 
   private answerPublish(session: RemotePrincipal, pending: Pending, { request, facts }: PendingPublish, response: Extract<HostAnswerResponse, { decision: unknown }>): HostResult {

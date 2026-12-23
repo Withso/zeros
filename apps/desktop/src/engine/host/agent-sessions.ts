@@ -970,6 +970,8 @@ export class HostAgentSessions {
     if (runtime.interpreter) this.verify(runtime.interpreter);
     const model = PROVIDER_SESSIONS[turn.provider].model;
     const created: string[] = [];
+    // The turn's own signal ends with it. The session, and what it was opened with, stays for the chat's next turns.
+    const opening = new AbortController(), stopOpening = () => opening.abort();
     const open: HostSessionOpen = {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
@@ -981,7 +983,7 @@ export class HostAgentSessions {
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
       },
-      admissionSignal: turn.abort.signal,
+      admissionSignal: opening.signal,
       onExecutionCreated: executionId => {
         // The gateway checks admission again here, after its own async preparation.
         if (!this.allowed(turn)) return;
@@ -997,6 +999,8 @@ export class HostAgentSessions {
     let options: AgentSessionConfigOption[] | undefined;
     let fresh = false;
     let resumeFailed = false;
+    if (turn.abort.signal.aborted) opening.abort();
+    turn.abort.signal.addEventListener("abort", stopOpening, { once: true });
     try {
       if (binding) {
         this.requireAccess(turn);
@@ -1025,7 +1029,7 @@ export class HostAgentSessions {
     } catch (error) {
       for (const id of created) this.routes.delete(id);
       throw error;
-    }
+    } finally { turn.abort.signal.removeEventListener("abort", stopOpening); }
     for (const id of created) if (id !== sessionId) this.routes.delete(id);
     // Named before the provider could report activity, which is now this chat's.
     this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider });
@@ -1357,11 +1361,11 @@ export class HostAgentSessions {
     }
     this.releaseHeld(turn);
     this.flushAll(turn);
-    const id = randomUUID();
+    const id = randomUUID(), over = AbortSignal.any([signal, turn.abort.signal]);
     return new Promise(resolve => {
       const give = () => this.endPublish(id, { state: "cancelled" });
-      signal.addEventListener("abort", give, { once: true });
-      this.publishes.set(id, { turnId: turn.turnId, end: outcome => { signal.removeEventListener("abort", give); resolve(outcome); } });
+      over.addEventListener("abort", give, { once: true });
+      this.publishes.set(id, { turnId: turn.turnId, end: outcome => { over.removeEventListener("abort", give); resolve(outcome); } });
       this.publish(turn, { kind: "publish", turnId: turn.turnId, providerRequestId: id, ask });
     });
   }

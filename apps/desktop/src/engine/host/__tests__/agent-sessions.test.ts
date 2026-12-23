@@ -230,6 +230,69 @@ describe("host agent sessions", () => {
     expect(h.created).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps what a session was opened with after its first turn, and lets go of an opening that is stopped", async () => {
+    const h = harness(), first = h.start(), sessionId = await h.session();
+    h.gateway.finish(sessionId);
+    await h.done(first.turnId);
+    expect(h.gateway.sessions[0]!.opts.admissionSignal!.aborted).toBe(false);
+
+    const other = harness();
+    let signal: AbortSignal | undefined;
+    other.gateway.newSession = async (_agent, opts) => { signal = opts.admissionSignal; await new Promise((_, reject) => signal!.addEventListener("abort", () => reject(new Error("stopped")))); return new Promise(() => {}); };
+    const { turnId } = other.start();
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    other.sessions.cancel("chat-1", turnId);
+    await other.done(turnId);
+    expect(signal!.aborted).toBe(true);
+  });
+
+  describe("a request for a pull request", () => {
+    const ask = { title: "Fix the login", body: "Why.", draft: false };
+    const asked = (h: ReturnType<typeof harness>) => h.events.filter(event => event.kind === "publish");
+
+    it("waits for its end, one at a time in a turn", async () => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session();
+      const call = h.gateway.events.onPublishRequest(sessionId, ask, new AbortController().signal);
+      const [event] = asked(h) as [Extract<HostAgentEvent, { kind: "publish" }>];
+      expect(event).toMatchObject({ turnId, ask });
+      expect(await h.gateway.events.onPublishRequest(sessionId, ask, new AbortController().signal)).toEqual({ state: "cancelled" });
+      expect(h.sessions.endPublish(event.providerRequestId, { state: "declined" })).toBe(true);
+      expect(await call).toEqual({ state: "declined" });
+      expect([h.sessions.publishWaits(event.providerRequestId), h.sessions.endPublish(event.providerRequestId, { state: "declined" })]).toEqual([false, false]);
+      expect(await h.gateway.events.onPublishRequest("another", ask, new AbortController().signal)).toEqual({ state: "cancelled" });
+    });
+
+    it.each(["Stop", "the agent giving up its call"])("ends with %s", async how => {
+      const h = harness(), { turnId } = h.start(), sessionId = await h.session(), given = new AbortController();
+      const call = h.gateway.events.onPublishRequest(sessionId, ask, given.signal), { providerRequestId } = asked(h)[0] as { providerRequestId: string };
+      if (how === "Stop") h.sessions.cancel("chat-1", turnId);
+      else given.abort();
+      expect(await call).toEqual({ state: "cancelled" });
+      expect(h.sessions.publishWaits(providerRequestId)).toBe(false);
+    });
+
+    it("never shows a login in its words", async () => {
+      const tripwire = new CredentialTripwire();
+      tripwire.add("made up", "planted-login-value-123456");
+      const h = harness({ tripwire: Object.assign(tripwire, { refresh() {} }) as never }), { turnId } = h.start(), sessionId = await h.session();
+      expect(await h.gateway.events.onPublishRequest(sessionId, { ...ask, body: "planted-login-value-123456" }, new AbortController().signal)).toEqual({ state: "cancelled" });
+      expect(asked(h)).toEqual([]);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    });
+
+    it("doesn't ask for the tool itself as well, and still asks for every other", async () => {
+      const h = harness();
+      h.start();
+      const sessionId = await h.session(), tool = (title: string) => ({ toolCall: { toolCallId: "t", title, kind: "other" as const, rawInput: ask } });
+      const own = h.gateway.permission(sessionId, tool("mcp__zeros__open_pull_request")), named = h.gateway.permission(sessionId, { ...tool("x"), mcpTool: { server: "zeros", tool: "open_pull_request" } } as never);
+      expect(h.gateway.permissionAnswers).toEqual([own, named].map(id => [id, { outcome: { outcome: "selected", optionId: "yes" } }]));
+      h.gateway.permission(sessionId, { ...tool("mcp__zeros__open_pull_request"), mcpTool: { server: "other", tool: "open_pull_request" } } as never);
+      h.gateway.permission(sessionId, tool("mcp__other__open_pull_request"));
+      expect(h.gateway.permissionAnswers).toHaveLength(2);
+      expect(h.events.filter(event => event.kind === "permission")).toHaveLength(2);
+    });
+  });
+
   it("keeps the Claude Zeros installed at its version, and leaves the owner's own to itself", async () => {
     const updates = async (source: "managed" | "installed") => {
       const h = harness({ runtime: { ...RUNTIME, source } });

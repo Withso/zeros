@@ -12,19 +12,20 @@ async function session(publish: (ask: PublishAsk, signal: AbortSignal) => Promis
   const tools = await publishTools(() => offered, (_id, ask, signal) => publish(ask, signal))({ executionId: "s1", cwd: "/x", signal: new AbortController().signal });
   if (!tools) return null;
   onTestFinished(() => tools.dispose());
-  const [server] = tools.mcpServers as [{ url: string; name: string }], client = new Client({ name: "agent", version: "1" });
+  const [server] = tools.mcpServers as unknown as [{ url: string; name: string }], client = new Client({ name: "agent", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: { authorization: Object.values(tools.env)[0]! } } }));
   onTestFinished(() => client.close());
   return { tools, server, client };
 }
 
 it("gives an agent one tool, which waits for its person and says how it ended", async () => {
-  const waiting = Promise.withResolvers<PublishOutcome>(), publish = vi.fn(() => waiting.promise), s = (await session(publish))!;
+  let settle!: (outcome: PublishOutcome) => void;
+  const waiting = new Promise<PublishOutcome>(resolve => { settle = resolve; }), publish = vi.fn(() => waiting), s = (await session(publish))!;
   const { tools } = await s.client.listTools();
   expect(tools.map(({ name }) => name)).toEqual(["open_pull_request"]);
   const call = s.client.callTool({ name: "open_pull_request", arguments: { title: "Fix the login", body: "Why." } });
   await vi.waitFor(() => expect(publish).toHaveBeenCalledWith({ title: "Fix the login", body: "Why.", draft: false }, expect.anything()));
-  waiting.resolve({ state: "opened", number: 12, url: "https://github.com/owner/web/pull/12", existing: false });
+  settle({ state: "opened", number: 12, url: "https://github.com/owner/web/pull/12", existing: false });
   expect(await call).toEqual({ content: [{ type: "text", text: "Opened pull request #12: https://github.com/owner/web/pull/12" }] });
 });
 

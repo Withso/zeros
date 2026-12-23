@@ -37,7 +37,7 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
       return kind === "keep" ? service.keepHistory(caller, chat.on) : kind === "clear" ? service.clearHistory(caller) : kind === "state" ? service.historyState(caller)
         : kind === "list" ? service.savedChats(caller) : kind === "workspaces" ? service.savedWorkspaces(caller) : kind === "names" ? service.saveWorkspaces(caller, chat.hostId, chat.workspaces) : kind === "read" ? service.savedHistory(caller, chat as never) : service.saveHistory(caller, chat as never, chat as never, chat.page, chat.names);
     },
-    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response),
+    remote_hosts_answer: args => service.answer(caller, args.hostId!, args.answer!, args.response, main.ask),
     remote_hosts_pending: args => service.pending(caller, args.hostId!),
     remote_hosts_pair: args => service.startPairing(caller, args as never),
     remote_hosts_pair_answer: args => service.answerPairing(caller, args.pairingId!, args.go!),

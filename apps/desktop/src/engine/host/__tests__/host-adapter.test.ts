@@ -3113,7 +3113,7 @@ describe("shared host turns", () => {
 
     it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
       const f = await asked(), pull = { head: "zeros/" + f.workspaceId, base: "main", title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false };
-      expect(f.card).toMatchObject({ publish: { project, pullRequest: pull }, title: `Open pull request: Fix the login\nCommit 4 files, push ${pull.head} to test/web, for main\nCloses #7.\nWith tests.` });
+      expect(f.card).toMatchObject({ publish: { project, pullRequest: pull }, title: `Open pull request: Fix the login\nCommit 4 files and push to test/web\nInto main\nCloses #7.\nWith tests.` });
       expect([f.commit.mock.calls.length, f.ask.mock.calls.length]).toEqual([0, 0]);
       expect(await f.allow()).toEqual({ ok: true, result: { answered: true } });
       await vi.waitFor(() => expect(f.ended).toEqual([{ state: "opened", number: 12, url: "https://github.com/test/web/pull/12", existing: false }]));
