@@ -222,8 +222,13 @@ describe("CI and Preflight job parity", () => {
           .map((step) => step.name),
       ).toEqual(["Code + Design authoring contracts"]);
       expect(
+        steps
+          .filter((step) => step.if === "matrix.part == 3")
+          .map((step) => step.name),
+      ).toEqual(["Codex's own sandbox on a Linux computer (remote hosts)"]);
+      expect(
         steps.every(
-          (step) => !step.if || /^matrix\.part == [12]$/.test(step.if),
+          (step) => !step.if || /^matrix\.part == [123]$/.test(step.if),
         ),
       ).toBe(true);
       const suite = shared.find((step) => step.name === "Run vitest suite")!;
