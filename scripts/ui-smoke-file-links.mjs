@@ -34,10 +34,10 @@ export async function runFileLinksSmoke({ page, harnessBase, check }) {
   };
   const open = async (theme, workspace = 7) => {
     await page.goto(`${base}?workspace=${workspace}&theme=${theme}`);
-    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+    await expect.poll(() => page.evaluate(() => globalThis.document.documentElement.dataset.theme)).toBe(theme);
     await expect(page.getByText("src/api", { exact: true })).toBeVisible();
   };
-  const settled = () => page.evaluate(() => Promise.all(document.getAnimations().filter(({ effect }) => effect?.getTiming().iterations !== Infinity).map(({ finished }) => finished.catch(() => {}))).then(() => {}));
+  const settled = () => page.evaluate(() => Promise.all(globalThis.document.getAnimations().filter(({ effect }) => effect?.getTiming().iterations !== Infinity).map(({ finished }) => finished.catch(() => {}))).then(() => {}));
   const shoot = async name => {
     if (!shots) return;
     await settled();
