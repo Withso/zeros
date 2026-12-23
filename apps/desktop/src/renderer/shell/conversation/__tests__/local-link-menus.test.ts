@@ -216,6 +216,12 @@ it.each<Partial<ChatThread>>([
   expect(renderMenu("chat", { ...chat, ...patch })).not.toContain("Copy link");
 });
 
+it("offers no new name for a chat on another computer, which would not keep it", () => {
+  const key = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  expect(renderMenu("chat")).toContain("Rename");
+  expect(renderMenu("chat", { ...chat, folder: key })).not.toContain("Rename");
+});
+
 describe("cloud workspace Copy link", () => {
   const key = "cloud://5d2f8c1a-3b7e-4f90-a6d4-9c1e2b7f8a35/6e3a9d2b-4c8f-4a01-b7e5-0d2f3c8a9b46";
   const cloud = {

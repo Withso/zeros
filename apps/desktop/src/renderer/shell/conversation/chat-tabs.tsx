@@ -100,6 +100,7 @@ import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { NewChatMenu } from "./new-chat-menu";
 import { copyChatTranscript } from "../copy-chat-transcript";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import {
   copyCloudChatLink,
   isCloudChatOfWorkspace,
@@ -476,6 +477,8 @@ function TabRow({
 }: TabRowProps) {
   const dispatch = useWorkspaceDispatch();
   const cloudLink = !!linkWorkspace && isCloudWorkspace(linkWorkspace.path);
+  // Another computer keeps its chats' names, and takes none from here yet.
+  const canRename = !readOnly && !isRemoteDestinationValue(chat.folder);
   const canCopyLink = linkWorkspace && !chat.archived &&
     (cloudLink
       ? isCloudChatOfWorkspace(linkWorkspace, chat.id)
@@ -743,7 +746,7 @@ function TabRow({
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        {!readOnly && (
+        {canRename && (
           <ContextMenuItem onSelect={beginRename}>
             <Pencil />
             <span>Rename</span>
@@ -752,7 +755,7 @@ function TabRow({
         {/* Terminal tabs are PTY-backed and have no agent transcript. */}
         {!isTerminal && (
           <>
-            {!readOnly && <ContextMenuSeparator className="bg-border3" />}
+            {canRename && <ContextMenuSeparator className="bg-border3" />}
             <ContextMenuItem onSelect={() => void copyTranscript("concise")}>
               <ClipboardList />
               <span>Copy concise transcript</span>

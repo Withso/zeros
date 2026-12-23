@@ -382,6 +382,8 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
     void spawnNewChatTab({ folder, sessions, dispatch }).then((chat) => select(chat.id)).catch(() => {});
   };
   const { Icon } = WORKSPACE_PLACEMENTS[placement];
+  // Another computer keeps its chats' names, and takes none from here yet.
+  const canRename = !readOnly && !isRemoteDestinationValue(folder);
   return (
     <nav aria-label="Sessions" className={`${showPlacement ? "-ml-1.5" : ""} flex min-w-0 items-center`} data-session-switcher="">
       {lineage.map((chat, index) => {
@@ -391,7 +393,7 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
             {index > 0 && <ChevronRight className="text-fg3 size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />}
             <Crumb
               chat={chat}
-              rename={!readOnly && chat.id === shownId}
+              rename={canRename && chat.id === shownId}
               identity={index === 0 && showPlacement ? placement : undefined}
               leading={index === 0 && showPlacement
                 ? <Icon className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" data-workspace-placement={placement} />
