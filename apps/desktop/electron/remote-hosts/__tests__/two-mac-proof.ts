@@ -86,7 +86,8 @@ export async function serveThisMac({ data, app, localWorkspace, chatId, model, f
     stage("answered");
     await type(model.both.ask);
     await files.take("both.json", AbortSignal.timeout(5 * minutes));
-    await page.locator("[data-permission-card]:visible").getByRole("button", { name: /Approve once/ }).click({ timeout });
+    // Here the card has the agent's own words.
+    await page.locator("[data-permission-card]:visible").getByRole("button", { name: /^Allow once/ }).click({ timeout });
     await visibleOnce(page, model.both.done);
     stage("answered-here");
     // Time for the other Mac to see the answer before this one goes, here and below.
