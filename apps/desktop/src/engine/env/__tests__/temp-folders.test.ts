@@ -34,9 +34,7 @@ const PLACES: Record<string, [uses: number, reason: string]> = {
   "src/engine/files/attachment-temporary-directory.ts": [2, "Attachments on their way to an agent, which has to read them."],
   "src/engine/files/bounded-read-sync.ts": [1, "Knows macOS' second name for the folder."],
   "src/engine/git/cleanup.ts": [5, "Folders on their way out, such as node_modules. Nothing there is run."],
-  "src/engine/git/credential-broker.ts": [1, "A socket, whose path has to be short. Nothing is run from it."],
   "src/engine/local-orchestration/dropbox.ts": [1, "Where agents leave requests for Zeros, so they have to write there."],
-  "src/engine/profile-discovery.ts": [1, "A socket, when the path in the data folder is too long. Local development only."],
 };
 
 const TEMP = /\btmpdir\s*\(|\btmpdir:|process\.env\.(?:TMPDIR|TMP|TEMP)\b|getPath\(["']temp["']\)|["'`](?:\/private)?(?:\/var)?\/tmp(?![\w-])/;
@@ -57,6 +55,12 @@ it("names a temp folder only where somebody decided so", () => {
     if (uses) found[path.relative(desktop, file).split(path.sep).join("/")] = uses;
   }
   expect(found).toEqual(Object.fromEntries(Object.entries(PLACES).map(([file, [uses]]) => [file, uses])));
+});
+
+// Sockets have no exception: only Zeros puts one where they lie.
+it("keeps no socket in a temp folder", () => {
+  expect(Object.values(PLACES).filter(([, reason]) => /socket/i.test(reason))).toEqual([]);
+  expect(readFileSync(path.join(desktop, "src/engine/host/direct-registration.ts"), "utf8")).not.toMatch(TEMP);
 });
 
 let root: string;

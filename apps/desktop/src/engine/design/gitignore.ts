@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { createPrivateDirectory } from "../env/private-directory";
+import { createPrivateDirectory } from "./host/private-directory";
 import path from "node:path";
 import { runGitProbeSync } from "./host/git-exec";
 import { readDesignStorageFile } from "./metadata-storage";

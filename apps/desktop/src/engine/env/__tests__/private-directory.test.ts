@@ -3,20 +3,23 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { closeGitCredentialBroker, hasAmbientGitHubCredential, prepareGitCredentialInvocation, setGitCredentialSource } from "../../git/credential-broker";
+import { closeGitCredentialBroker, hasAmbientGitHubCredential, prepareGitCredentialInvocation, prepareGitCredentialShellEnvironment, setGitCredentialSource } from "../../git/credential-broker";
 import { runGit } from "../../git/git-exec";
-import { assertPrivateDirectory, createPrivateDirectory } from "../private-directory";
+import { macAdminRoot } from "../../host/direct-registration";
+import { assertPrivateDirectory, createPrivateDirectory, createRunDirectory, socketPath } from "../private-directory";
 
-let root: string, previous: string | undefined;
+let root: string;
+const before = { ZEROS_DATA_DIR: process.env.ZEROS_DATA_DIR, HOME: process.env.HOME };
 beforeEach(() => {
   root = realpathSync(mkdtempSync(path.join(tmpdir(), "zeros-programs-")));
-  previous = process.env.ZEROS_DATA_DIR;
   process.env.ZEROS_DATA_DIR = path.join(root, "Application Support", "com.zeros");
+  process.env.HOME = path.join(root, "home");
+  mkdirSync(process.env.HOME);
 });
 afterEach(async () => {
   setGitCredentialSource(null);
   await closeGitCredentialBroker();
-  if (previous === undefined) delete process.env.ZEROS_DATA_DIR; else process.env.ZEROS_DATA_DIR = previous;
+  for (const [name, value] of Object.entries(before)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -31,10 +34,10 @@ it("names no folder for hooks or templates, and Git works without one", async ()
   expect(await value("init.templateDir")).toBe("");
 });
 
-it("keeps the sign-in helpers in Zeros' data folder, where Git still runs them", async () => {
+it("keeps the sign-in helpers in the short private folder, where Git still runs them", async () => {
   setGitCredentialSource({ supports: () => true, getCredential: async () => ({ username: "someone", password: "a-made-up-value" }) } as never);
   const invocation = await prepareGitCredentialInvocation({ contextId: "test", protocol: "https", host: "example.com", authority: "example.com" });
-  const folder = path.dirname(invocation!.env.GIT_ASKPASS!), parent = path.join(process.env.ZEROS_DATA_DIR!, "private");
+  const folder = path.dirname(invocation!.env.GIT_ASKPASS!), parent = path.join(process.env.HOME!, ".zeros-run");
   expect(path.dirname(folder)).toBe(parent);
   for (const directory of [parent, folder]) expect(statSync(directory).mode & 0o777).toBe(0o700);
   const filled = await new Promise<string>((resolve, reject) => {
@@ -49,9 +52,20 @@ it("keeps the sign-in helpers in Zeros' data folder, where Git still runs them",
   expect(readdirSync(parent)).toEqual([]);
 });
 
+it.skipIf(process.platform === "win32")("hands terminals only paths without a space, which build scripts often can't take", async () => {
+  setGitCredentialSource({ supports: () => true, getCredential: async () => null } as never);
+  const theirs = ["/usr/bin", "/bin"].join(path.delimiter);
+  const shell = await prepareGitCredentialShellEnvironment("test", theirs), env = shell!.env;
+  const added = env.PATH!.split(path.delimiter).filter(entry => !theirs.split(path.delimiter).includes(entry));
+  expect(added).toEqual([path.dirname(env.ZEROS_GIT_AUTH_HELPER!)]);
+  for (const value of [...added, env.ZEROS_GIT_AUTH_HELPER, env.ZEROS_GIT_AUTH_ASKPASS, env.ZEROS_GIT_AUTH_SOCKET]) expect(value).not.toMatch(/\s/);
+  // As a Makefile with SHELL := env PATH=$(PATH) /bin/sh has it.
+  expect(execFileSync("/bin/sh", ["-c", "env PATH=$PATH sh -c 'command -v git'"], { env: { PATH: env.PATH }, encoding: "utf8" }).trim())
+    .toBe(path.join(added[0]!, "git"));
+});
+
 it("asks only the person's own settings for their sign-in", async () => {
-  const home = path.join(root, "home"), repo = path.dirname(process.env.ZEROS_DATA_DIR!), git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  mkdirSync(home);
+  const home = process.env.HOME!, repo = path.dirname(process.env.ZEROS_DATA_DIR!), git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   // A repository around Zeros' folder, with a helper of its own.
   mkdirSync(repo, { recursive: true });
   execFileSync("git", ["init", "-q", repo]);
@@ -59,6 +73,35 @@ it("asks only the person's own settings for their sign-in", async () => {
   expect(await hasAmbientGitHubCredential({ gitBinary: git, home })).toBe(false);
   execFileSync("git", ["config", "--file", path.join(home, ".gitconfig"), "credential.helper", "!f() { echo username=own; echo password=made-up; }; f"]);
   expect(await hasAmbientGitHubCredential({ gitBinary: git, home })).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("keeps sockets in a short private folder in the home, also with a long user name", async () => {
+  const bytes = (file: string) => Buffer.byteLength(file);
+  // As long as /Users/<name> gets: the longest path that all three sockets still fit in.
+  const short = realpathSync(mkdtempSync("/tmp/h-")), home = path.join(short, "n".repeat(40 - bytes(short)));
+  try {
+    mkdirSync(home);
+    process.env.HOME = home;
+    const own = createRunDirectory("zeros-git-auth-", "s");
+    expect(path.dirname(own)).toBe(path.join(home, ".zeros-run"));
+    expect(statSync(path.dirname(own)).mode & 0o777).toBe(0o700);
+    expect(bytes(path.join(own, "s"))).toBeLessThanOrEqual(103);
+    const admin = macAdminRoot("/Users/somebody/Library/Application Support/com.zeros/remote");
+    expect(admin).toBe(macAdminRoot("/Users/somebody/Library/Application Support/com.zeros/remote"));
+    expect(bytes(path.join(admin, "runtime", "admin", "admin.sock"))).toBeLessThanOrEqual(103);
+    setGitCredentialSource({ supports: () => true, getCredential: async () => ({ username: "someone", password: "a-made-up-value" }) } as never);
+    const invocation = await prepareGitCredentialInvocation({ contextId: "test", protocol: "https", host: "example.com", authority: "example.com" });
+    expect(path.dirname(path.dirname(invocation!.env.ZEROS_GIT_AUTH_SOCKET!))).toBe(path.join(home, ".zeros-run"));
+    await closeGitCredentialBroker();
+    // Too long even so: it says so, and leaves nothing.
+    process.env.HOME = path.join(home, "m".repeat(80));
+    mkdirSync(process.env.HOME);
+    expect(() => socketPath("x", "s")).toThrow("too long");
+    expect(() => createRunDirectory("zeros-git-auth-", "s")).toThrow("too long");
+    expect(readdirSync(path.join(process.env.HOME, ".zeros-run"))).toEqual([]);
+  } finally {
+    rmSync(short, { recursive: true, force: true });
+  }
 });
 
 it("removes what an engine left behind, and nothing of one that runs", () => {

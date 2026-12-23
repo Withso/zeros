@@ -12,6 +12,7 @@ import type { ProfileOwnership } from "./profile-owner";
 import type { ServiceEndpoint } from "./profile-service";
 import { isLocalDevelopmentRuntime } from "./runtime";
 import { profileIdentity } from "./profile-identity";
+import { socketPath } from "./env/private-directory";
 export { profileIdentity } from "./profile-identity";
 
 const keys = sealedKeyStore({
@@ -60,7 +61,7 @@ export async function discoverProfile(
   // macOS has a 104-byte sockaddr_un field, including the NUL.
   const filename = z.uuid().parse(bootId) + ".sock";
   const socketDir = Buffer.byteLength(path.join(dir, filename)) < 104 ? dir :
-    privateDirectory(path.join(realpathSync("/tmp"), `zeros-${process.getuid?.()}-${profile.slice(0, 24)}`), !!ownership);
+    privateDirectory(path.dirname(socketPath(profile.slice(0, 8), filename)), !!ownership);
   const location = path.join(socketDir, filename);
   if (ownership) removeCrashedSockets(socketDir);
   if (!ownership && !lstatSync(location, { throwIfNoEntry: false })?.isSocket())
