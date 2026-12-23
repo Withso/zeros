@@ -15,7 +15,7 @@ import { readPrivateFile } from "../controller-identity";
 import { openSshCarrier, readSshHostPin, recordSshHostPin } from "../ssh-carrier";
 import { replayingSsh } from "./fake-ssh";
 import {
-  fixtureSealing, hostReceipt, pairWithHarness, SSH, SSH_PIN, profileText, restartHarness, socketCarrier, testController, type DropGate,
+  fixtureSealing, hostReceipt, pairWithHarness, SSH, SSH_PIN, profileText, restartHarness, socketCarrier, testController, waitingOnly, type DropGate,
 } from "./controller-fixtures";
 
 const harnesses: Harness[] = [];
@@ -228,11 +228,11 @@ describe("the controller client: uncertain sends", () => {
   it("retries an unconfirmed send under its original id, once", async () => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
-    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate));
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     gate.dropNext = true;
-    const lost = await session.operate("workspace.create", repoDestination("web"), {});
+    const lost = await waitingOnly(session, 400, () => session.operate("workspace.create", repoDestination("web"), {}));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     expect(h.port.workspaces.size).toBe(0);
     expect(await session.statusOf(lost.operationId!)).toEqual({ ok: true, result: { state: "unconfirmed", operationId: lost.operationId } });

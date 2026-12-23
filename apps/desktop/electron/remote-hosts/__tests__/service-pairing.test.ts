@@ -41,12 +41,12 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-async function setup(options: { gate?: DropGate; script?: CarrierScript; timeoutMs?: number; scanSshHost?: SshHostScanner } = {}) {
+async function setup(options: { gate?: DropGate; script?: CarrierScript; scanSshHost?: SshHostScanner } = {}) {
   const h = await startHarness(tempDir(), { device: {} });
   harnesses.push(h);
   const carrier = socketCarrier(() => h.socketPath, options.gate, options.script);
   const c: TestController = await testController(carrier, {
-    account: A.account, now: () => h.clock.now, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    account: A.account, now: () => h.clock.now,
   });
   const other: TestController = await testController(carrier, { dir: c.dir, account: B.account, sealing: c.sealing, now: () => h.clock.now });
   const emitted: Array<{ owner: { contents: number; document: number; account: string }; event: RemoteHostsEvent }> = [];
@@ -312,7 +312,6 @@ describe("cancelling while the host decides (review 19)", () => {
   it("a verdict lost after the host approved: the cancelled pairing stays pending and the owner recovers it", async () => {
     let dropVerdicts = true;
     const s = await setup({
-      timeoutMs: 400,
       script: { inbound: frame => (dropVerdicts && frame.type === "pair-verdict" ? [] : "pass") },
     });
     const pairingId = await started(s);
