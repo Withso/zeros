@@ -1519,7 +1519,7 @@ it.each(["phrase", "stored key"] as const)("goes on after a new sign-in by the c
   if (stored) expect(await unlockKey(keyed, "store")).toBe(0);
   deps.client.refresh.mockImplementation((async () => ({ status: "terminal", reason: "invalid_grant" })) as never);
   expect(await mirror("--service", () => setTime(400_000))).toBe(5);
-  expect(lines.at(-1)).toBe(`This computer's sign-in ran out. Run zeros login, then zeros connect with ${stored ? "a new folder, then enable its service again." : "--resume to go on copying in this folder."}`);
+  expect(lines.at(-1)).toBe(`This computer's sign-in ran out. Run zeros login, then zeros connect with ${stored ? "a new folder to go on copying." : "--resume to go on copying in this folder."}`);
   Object.assign(session, { sessionId: "second", accessToken: randomUUID(), refreshToken: randomUUID(), expiresAt: 9_000_000 });
   expect(await runCliAccount(["login", "--preview", preview], { ...deps, home })).toBe(0);
   expect(await mirror("--service", () => {})).toBe(stored ? 7 : 6);
