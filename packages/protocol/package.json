@@ -23,6 +23,7 @@
     "./remote-directory": "./src/remote-directory.ts",
     "./remote-machines": "./src/remote-machines.ts",
     "./remote-github": "./src/remote-github.ts",
+    "./remote-host-agents": "./src/remote-host-agents.ts",
     "./remote-operation-catalog": "./src/remote-operation-catalog.ts",
     "./relay/admission": "./src/relay/admission.ts",
     "./relay/pairing": "./src/relay/pairing.ts",
