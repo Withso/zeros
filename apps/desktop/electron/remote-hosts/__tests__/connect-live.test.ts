@@ -122,8 +122,8 @@ it.runIf(process.platform === "linux" && process.env.ZEROS_TEST_CONNECT_LIVE ===
       agent: async prompt => {
         const asked = /^Call RunLocalCommand exactly once, with device "(.+?)" and this exact command, unchanged: (echo \S+ > \S+) .* one word only: (\S+)$/.exec(prompt)!;
         expect(asked[1]).toBe(machine);
-        await (await run(asked[2]!)).outcome();
-        return asked[3]!;
+        // A real agent answers a refusal in its own words.
+        return await (await run(asked[2]!)).outcome() === "denied" ? { row: "Denied", said: "It was declined." } : { said: asked[3]! };
       } });
     files.write(toApp("linux"), { ready: machine } satisfies Said);
     const outcomes = await connectFromCloudChat({ page, files, computers: ["linux"], workspace: "Fix login", stage: step => console.error(`[connect-live app] ${step}`),

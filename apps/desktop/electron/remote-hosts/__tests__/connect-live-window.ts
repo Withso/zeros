@@ -32,8 +32,8 @@ export async function rehearsalWindow(input: {
   device: LocalCommandDevice;
   /** Zeros, for this signed-in person. */
   zeros(path: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }): Promise<Response>;
-  /** The chat's agent: resolves with its last word. */
-  agent(prompt: string): Promise<string>;
+  /** The chat's agent: its row's ending, if that has words, and what it says last. */
+  agent(prompt: string): Promise<{ row?: string; said: string }>;
   folder: string;
 }): Promise<Page> {
   const { person, device } = input, over = new AbortController();

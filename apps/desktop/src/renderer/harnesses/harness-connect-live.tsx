@@ -7,7 +7,7 @@ import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 
 type Rehearsal = { user: string; organization: string; workspace: string; title: string };
-type Bridge = { rehearsalNative(command: string, args: unknown): Promise<unknown>; rehearsalAsk(prompt: string): Promise<string>;
+type Bridge = { rehearsalNative(command: string, args: unknown): Promise<unknown>; rehearsalAsk(prompt: string): Promise<{ row?: string; said: string }>;
   rehearsal: Rehearsal; rehearsalEmit(event: string, payload: unknown): void };
 const bridge = window as unknown as Bridge, listeners = new Map<string, Set<(payload: unknown) => void>>();
 bridge.rehearsalEmit = (event, payload) => { for (const listener of listeners.get(event) ?? []) listener(payload); };
@@ -46,7 +46,7 @@ async function main() {
   restoreCloudWorkspaceCatalog([workspace]);
 
   function Window() {
-    const [page, go] = React.useState<"start" | "home" | "workspace" | "Internal" | "Machines">("start"), [said, say] = React.useState<string[]>([]);
+    const [page, go] = React.useState<"start" | "home" | "workspace" | "Internal" | "Machines">("start"), [said, say] = React.useState<{ row?: string; said: string }[]>([]), [working, work] = React.useState(0);
     const settings = page === "Internal" || page === "Machines";
     return <main className="bg-bg1 text-fg1 min-h-screen space-y-4 p-8 text-sm">
       {settings ? <button onClick={() => go("start")}>Back</button>
@@ -58,13 +58,15 @@ async function main() {
       {page === "home" && <button aria-label={`Open ${title}`} onClick={() => go("workspace")}>{title}</button>}
       {page === "workspace" && <>
         <CloudWorkspaceDetails folder={`cloud://${organization}/${id}`} workspace={workspace} title={title} name="w-7" />
-        {said.map((word, index) => <article key={index} data-agent-message=""><p>{word}</p></article>)}
+        {said.map((turn, index) => <article key={index} data-agent-message="">{turn.row && <span>{turn.row}</span>}<p>{turn.said}</p></article>)}
+        {working > 0 && <button aria-label="Stop agent">Stop</button>}
         <div data-composer-ask=""><div contentEditable suppressContentEditableWarning className="min-h-16" onKeyDown={event => {
           if (event.key !== "Enter") return;
           event.preventDefault();
           const prompt = event.currentTarget.textContent ?? "";
           event.currentTarget.textContent = "";
-          void bridge.rehearsalAsk(prompt).then(word => say(all => [...all, word]));
+          work(count => count + 1);
+          void bridge.rehearsalAsk(prompt).then(turn => say(all => [...all, turn])).finally(() => work(count => count - 1));
         }} /></div>
       </>}
       <LocalCommandApprovalHost />
