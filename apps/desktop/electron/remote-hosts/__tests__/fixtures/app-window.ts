@@ -2,7 +2,7 @@
 // Zeros' routes answer from the preview. The sign-in, and what macOS itself
 // would draw, are imitated.
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -52,7 +52,10 @@ export async function appWindow({ main, preview, lease, personal }: { main: Retu
     auth_get_access_token: async () => ({ access_token: await main.token() }),
     auth_get_session_user: () => ({ sub: "fixture", accountId: me, sessionId: "s", email: preview.people.a.email, name: "Person A", provider: "workos" }),
   };
-  const listener = createHttpServer(), cache = mkdtempSync(join(resolve("node_modules/.cache"), "first-day-"));
+  // A fresh checkout has no cache folder yet.
+  const caches = resolve("node_modules/.cache");
+  mkdirSync(caches, { recursive: true });
+  const listener = createHttpServer(), cache = mkdtempSync(join(caches, "first-day-"));
   const server = await createServer({ mode: "ui-smoke", cacheDir: cache, logLevel: "error", define: { "import.meta.env.VITE_CONTROL_PLANE_URL": JSON.stringify("https://api.example.test") },
     server: { middlewareMode: true, watch: null, hmr: { server: listener } } });
   listener.on("request", server.middlewares);
