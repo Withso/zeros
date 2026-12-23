@@ -28,6 +28,18 @@ it("accepts the CLI copy's paths only, and orders a grant's paths by their bytes
   expect(local.fileLinkPathsDigestInput(["b", "a"])).toBe('["a","b"]');
 });
 
+it("takes every visible name for file-link-v2, and refuses what could name something else", () => {
+  for (const path of ["README.md", "app/(shop)/[id].tsx", "@scope/a+b.ts", "Größe/日本.md", "-x", "a".repeat(255)]) expect(local.FileLinkNameSchema.safeParse(path).success, path).toBe(true);
+  for (const path of ["", "/abs", "a//b", "a/", "../up", "a/../b", ".git/config", "dir/.hidden", "node_modules/x", "keys/id_rsa", "x.pem", "a/b.env", "secrets/a", "trailing.",
+    "trailing /a", "a\\b", "a\nb", "a\u0000b", "a\u009bb", "a\ud800b", "ü".repeat(128)]) expect(local.FileLinkNameSchema.safeParse(path).success, JSON.stringify(path)).toBe(false);
+  expect(local.fileLinkFoldersDigestInput(["b", "a"])).toBe('{"folders":["a","b"]}');
+  const frame = { t: "link-open", clientId: crypto.randomUUID(), grant: "v1.eA.eA" };
+  for (const names of [{ v: 2, paths: ["[id].tsx"] }, { v: 2, folders: ["docs"] }]) expect(local.FileLinkOpenFrameSchema.safeParse({ ...frame, ...names }).success).toBe(true);
+  for (const names of [{ paths: ["[id].tsx"] }, { folders: ["docs"] }, { v: 2, paths: ["a"], folders: ["docs"] }, { v: 2 }])
+    expect(local.FileLinkOpenFrameSchema.safeParse({ ...frame, ...names }).success).toBe(false);
+  expect(local.FileLinkCreateRequestSchema.safeParse({ source: { workspaceId: crypto.randomUUID() }, destination: { workspaceId: crypto.randomUUID() } }).success).toBe(false);
+});
+
 it("keeps reads, writes and the open frame closed", () => {
   const sha256 = "a".repeat(64);
   expect(local.FileLinkReadResultSchema.safeParse({ state: "ready", files: [{ path: "a", kind: "text", bytes: 1, sha256, content: "x" }] }).success).toBe(true);
@@ -61,9 +73,9 @@ it("waits without dialing when the source stops between claiming and loading a f
   const side = { repository: null, access: true, repositoryHeld: true, accessEpoch: "1" };
   const link: FileLinkSnapshot = {
     id: "link", passId: "pass", creatorUserId: "owner", cursor: null, waiting: null, failures: 1,
-    source: { ...side, workspaceId: "source", state: "stopped", bootId: null },
-    destination: { ...side, workspaceId: "destination", state: "running", bootId: "boot" },
-    paths: [{ path: "notes.md", confirmed: null, sending: null }],
+    source: { ...side, workspaceId: "source", running: false, bootId: null },
+    destination: { ...side, workspaceId: "destination", running: true, bootId: "boot" },
+    paths: [{ path: "notes.md", confirmed: null, sending: null, skipped: null, folder: null, listed: true }], folders: [],
   };
   const finish = vi.fn(), route = vi.fn(), dial = vi.fn();
   const store = { load: async () => link, finish } as unknown as CloudFileLinks;

@@ -242,9 +242,11 @@ export async function testController(
 
 /** For the one answer a test loses. Connecting and every other step keep the normal limit, however slow the machine is. */
 export async function waitingOnly<T>(session: RemoteHostSession, timeoutMs: number, work: () => Promise<T>): Promise<T> {
-  const { options } = session as unknown as { options: { timeoutMs: number } }, normal = options.timeoutMs;
+  const { options } = session as unknown as { options: { timeoutMs: number } }, normal = options.timeoutMs, prove = session.prove.bind(session);
   options.timeoutMs = timeoutMs;
-  try { return await work(); } finally { options.timeoutMs = normal; }
+  // After a lost answer the session asks whether the computer is still there. That has the normal limit too.
+  session.prove = () => { options.timeoutMs = normal; return prove(); };
+  try { return await work(); } finally { options.timeoutMs = normal; session.prove = prove; }
 }
 
 /** Pairs, with the owner approving these repositories on the host once the controller confirmed the code. */

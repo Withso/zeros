@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { createHash, createPublicKey, verify, type KeyObject } from "node:crypto";
 import { DIRECT_GRANT_LIFE } from "@zeros/protocol/workspace-sync";
-import { fileLinkPathsDigestInput, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
+import { fileLinkFoldersDigestInput, fileLinkPathsDigestInput, type FileLinkRole } from "@zeros/protocol/cloud-v2-file-links";
 
 export const WORKER_AUTH_FILE = "/opt/zeros/worker-auth.json";
 const SKEW_SECONDS = 30;
@@ -61,12 +61,13 @@ export class WorkerTokenVerifier {
       ...(result.life ? { life: result.life } : {}) } : null;
   }
 
-  /** file-link-v1: a single-use grant for one link client (scope "link"), valid only with exactly the paths whose digest it
-   * names. The paths are compared as the control plane digests them: sorted by their UTF-8 bytes. */
-  acceptLink(token: unknown, paths: readonly string[]): FileLinkGrant | null {
+  /** file-link-v1: a single-use grant for one link client (scope "link"), valid only with exactly the paths, or the
+   * folders, whose digest it names. They are compared as the control plane digests them: sorted by their UTF-8 bytes. */
+  acceptLink(token: unknown, names: { paths: readonly string[] } | { folders: readonly string[] }): FileLinkGrant | null {
     const result = this.verify(token);
     if (result?.scope !== "link" || !result.link) return null;
-    if (createHash("sha256").update(fileLinkPathsDigestInput(paths)).digest("hex") !== result.link.paths) return null;
+    const input = "paths" in names ? fileLinkPathsDigestInput(names.paths) : fileLinkFoldersDigestInput(names.folders);
+    if (createHash("sha256").update(input).digest("hex") !== result.link.paths) return null;
     return { userId: result.sub!, linkId: result.link.id, role: result.link.role, epoch: result.link.epoch,
       ...(result.repository ? { repository: result.repository } : {}) };
   }

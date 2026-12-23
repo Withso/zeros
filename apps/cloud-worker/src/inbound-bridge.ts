@@ -538,7 +538,7 @@ export class InboundBridge {
   private openLink(connection: Connection, raw: unknown): void {
     const parsed = FileLinkOpenFrameSchema.safeParse(raw);
     if (!parsed.success || connection.clients.has(parsed.data.clientId) || connection.clients.size >= 256) { connection.socket.close(4003); return; }
-    const { clientId, grant, paths } = parsed.data, accepted = this.verifier!.acceptLink(grant, paths);
+    const { t: _, clientId, grant, ...names } = parsed.data, accepted = this.verifier!.acceptLink(grant, names);
     if (!accepted || accepted.epoch < this.linkEpoch) { void this.write(connection.socket, { t: "frame", clientId, frame: linkRejected() }); return; }
     if (accepted.epoch > this.linkEpoch) {
       this.linkEpoch = accepted.epoch;
@@ -549,7 +549,7 @@ export class InboundBridge {
     connection.clients.set(clientId, id); this.routes.set(id, { connection, clientId });
     this.links.set(id, { epoch: accepted.epoch, deadline: this.now() + LINK_CLIENT_LIFE_MS, timer });
     void this.receive!({ t: "open", clientId: id, authorityClientId: clientId, link: { id: accepted.linkId, role: accepted.role, userId: accepted.userId,
-      epoch: accepted.epoch.toString(), paths, ...(accepted.repository ? { repository: accepted.repository } : {}) } }).catch(() => connection.socket.close(1011));
+      epoch: accepted.epoch.toString(), ...names, ...(accepted.repository ? { repository: accepted.repository } : {}) } }).catch(() => connection.socket.close(1011));
   }
 
   /** A link client past its life is ended now, whatever the control plane does: it answers nothing more. */
