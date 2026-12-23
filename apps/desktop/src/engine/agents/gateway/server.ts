@@ -58,6 +58,7 @@ import { re2CompatibleTools } from "./re2-schema";
 import { reportedServerIcons, type McpServerIcon } from "./server-icons";
 import { gatewayToolMode, isReadOnlyTool, type McpToolMode } from "./tool-permissions";
 import { McpGatewayCallers, type McpGatewayCaller } from "./callers";
+import { reportMcpProgress } from "@zeros/protocol/mcp-progress";
 import { isLostMcpSession } from "./lost-session";
 
 type BackendTransport = StreamableHTTPClientTransport | SSEClientTransport;
@@ -1054,7 +1055,8 @@ export class McpGateway {
       const asked = this.route.get(req.params.name);
       if (!asked) throw new Error(this.unroutedToolMessage(req.params.name));
       const args = (req.params.arguments ?? {}) as Record<string, unknown>;
-      const refused = await this.askBeforeCall(caller, asked, args, extra.signal);
+      const quiet = reportMcpProgress(extra._meta?.progressToken, (notification) => extra.sendNotification(notification));
+      const refused = await this.askBeforeCall(caller, asked, args, extra.signal).finally(quiet);
       if (refused) return refused as never;
       // The backend set can change while a person answers; route again.
       const r = this.route.get(req.params.name);

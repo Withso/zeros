@@ -53,6 +53,7 @@
     "./personal-preferences": "./src/personal-preferences.ts",
     "./codex-mcp-inventory": "./src/codex-mcp-inventory.ts",
     "./mcp-elicitation": "./src/mcp-elicitation.ts",
+    "./mcp-progress": "./src/mcp-progress.ts",
     "./mcp-tool-ask": "./src/mcp-tool-ask.ts",
     "./codex-providers": "./src/codex-providers.ts",
     "./codex-chat": "./src/codex-chat.ts",
