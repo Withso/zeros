@@ -109,7 +109,9 @@ function build() {
     payload[3] = version;
     for (const file of payload[4]) {
       const original = readFileSync(join(second, file.name));
-      const bytes = file.name === "zeros.cjs" ? Buffer.from(original.toString().replace(/^#![^\n]*\n/, line => line + failingProgram(when))) : original;
+      // With a Relay the real host is a child that starts host.cjs itself, so the fault is in there. The launcher would refuse that file.
+      const bytes = file.name === "zeros.cjs" ? Buffer.from('#!/usr/bin/env node\nrequire("./host.cjs");\n')
+        : file.name === "host.cjs" ? Buffer.concat([Buffer.from(failingProgram(when)), original]) : original;
       writeFileSync(join(folder, file.name), bytes);
       file.bytes = bytes.length;
       file.digest = createHash("sha256").update(bytes).digest("hex");

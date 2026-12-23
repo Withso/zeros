@@ -3,15 +3,16 @@ import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-/** Runs in the failing version itself, ahead of its own program. It empties every table, so nothing of its work can pass for the old content. */
+/** Runs in the failing version itself, at the start of its host.cjs. It empties every table, so nothing of its work can pass for the old content. */
 /* global require, __dirname -- it runs inside a CommonJS release */
 /* eslint-disable @typescript-eslint/no-require-imports */
 function migrate(when, code) {
-  const { basename, dirname, join } = require("node:path"), fs = require("node:fs"), args = process.argv.slice(2), profile = args[args.indexOf("--profile") + 1];
-  const starts = args[0] === "host" && (when === "service" ? args[1] === "service" && ["start", "run"].includes(args[2]) : args[1] === "start");
+  const { basename, dirname, join } = require("node:path"), fs = require("node:fs"), args = process.argv.slice(2);
+  // With a Relay the real host is a child of its own, `host relay`, which gets no profile.
+  const starts = args[0] === "host" && (when === "service" ? args[1] === "service" && ["start", "run"].includes(args[2]) : ["start", "relay"].includes(args[1]));
   if (!starts) return false;
-  const data = join(profile, "data"), root = dirname(__dirname), pending = join(root, "pending-update");
-  const migrateAll = () => {
+  const root = dirname(__dirname), pending = join(root, "pending-update");
+  const migrateAll = data => {
     for (const name of ["host.db", "zeros.db"]) {
       const { DatabaseSync } = require("node:sqlite"), file = join(data, name), db = new DatabaseSync(file);
       const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name);
@@ -29,16 +30,17 @@ function migrate(when, code) {
     const unlink = fs.unlinkSync;
     fs.unlinkSync = file => {
       if (fs.existsSync(pending) && basename(file) === "update-wait") {
-        migrateAll();
+        migrateAll(join(dirname(file), "data"));
         process.kill(process.pid, "SIGKILL");
       }
       return unlink(file);
     };
     return false;
   }
+  const profile = args[args.indexOf("--profile") + 1], data = join(profile, "data");
   if (fs.existsSync(pending) && fs.existsSync(data)) {
     fs.writeFileSync(join(profile, "update-wait"), fs.readFileSync(join(root, "pending-update-id")), { mode: 0o600 });
-    migrateAll();
+    migrateAll(data);
   }
   process.exitCode = code;
   return true;
