@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { expect, onTestFinished } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
@@ -62,10 +62,11 @@ function wipe(home: string) {
 }
 
 export async function realAgentComputer(agent: RealAgent, keys: Keys | null, openCodeArchive: string) {
-  const temp = realpathSync.native(tmpdir());
+  // Not in the temp folder: Codex may write there, which no person's home allows it.
+  const place = realpathSync.native(homedir());
   // A run that was killed outright can't clear up after itself. The next one does.
-  for (const name of readdirSync(temp)) { const pid = /^zr-(\d+)-/.exec(name)?.[1]; if (pid && !alive(Number(pid))) wipe(join(temp, name)); }
-  const dir = mkdtempSync(join(temp, `zr-${process.pid}-`)), leave = () => wipe(dir), stopped = () => { leave(); process.exit(1); };
+  for (const name of readdirSync(place)) { const pid = /^\.zr-(\d+)-/.exec(name)?.[1]; if (pid && !alive(Number(pid))) wipe(join(place, name)); }
+  const dir = mkdtempSync(join(place, `.zr-${process.pid}-`)), leave = () => wipe(dir), stopped = () => { leave(); process.exit(1); };
   process.once("exit", leave);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, stopped);
   const at = (...parts: string[]) => join(dir, ...parts), root = at("private"), pkg = at("portable"), repo = at("repo"), bin = at(".local", "bin"), scratch = at("scratch");

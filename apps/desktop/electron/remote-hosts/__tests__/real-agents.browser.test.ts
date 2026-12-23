@@ -139,7 +139,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       await page.getByRole("menuitem", { name: "Connect", exact: true }).click();
       await online().waitFor({ timeout: 40_000 });
     };
-    /** Codex's sandbox on Linux puts empty files where it hides folders that don't exist, and takes them away when its command ends. */
+    /** Codex's sandbox on Linux puts empty files where it hides folders that don't exist, if it may write there. */
     const placeholders = () => [".", ".local", ".config"].flatMap(folder => { try { return readdirSync(computer.at(folder)).map(entry => join(folder, entry)); } catch { return []; } })
       .filter(entry => { const info = statSync(computer.at(entry)); return info.isFile() && !info.size && !(info.mode & 0o222); });
     const tree = () => { const [only, ...more] = computer.worktrees(); expect(more).toEqual([]); return only!; };
@@ -225,18 +225,16 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       await waiting.getByText("Paused by you").waitFor();
       await page.waitForTimeout(1_500);
       expect(ends()).toHaveLength(from + 1);
-      const still = computer.processes().includes("sleep"), stopped = placeholders();
+      const still = computer.processes().includes("sleep");
+      expect(placeholders()).toEqual([]);
       await waiting.getByRole("button", { name: "Resume" }).click();
       await finish(from + 1, null);
-      return `after Stop the command ${still ? "still ran" : "was not seen running"}, with ${stopped.length} empty files in the home`;
+      return `after Stop the command ${still ? "still ran" : "was not seen running"}`;
     });
     const sessions = () => agent === "opencode" ? 1 : [...filesIn(agent === "claude" ? computer.at(".claude", "projects") : computer.at(".codex", "sessions"))].filter(file => file.endsWith(".jsonl") && !/subagents|agent-/.test(file)).length;
     await step("5 it still knows the first message", async () => { await turn("Which file did you change first in this chat? Reply with its name only. Use no tool.", null); return `${sessions()} session files`; });
     await step("5 also after the computer's host restarted", async () => {
-      const files = sessions(), from = Date.now();
-      // Ended before that, they stay, and a host whose ~/.local/share is a file doesn't start.
-      await expect.poll(placeholders, { timeout: 60_000 }).toEqual([]);
-      const waited = Math.round((Date.now() - from) / 1000);
+      const files = sessions();
       await computer.restart();
       await machines();
       // The app comes back by itself, sooner or later.
@@ -246,7 +244,6 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       await turn("And what did you write into it? Reply with that only. Use no tool.", null);
       expect(sessions()).toBe(files);
       expect(JSON.stringify(told())).not.toContain(HOST_RESUME_FAILED_TEXT);
-      return `waited ${waited}s for the stopped command`;
     });
     service.disconnect(caller, hostId);
     await computer.stop();
