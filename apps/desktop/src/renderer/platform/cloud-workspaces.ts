@@ -26,6 +26,7 @@ import { getTeamStoreState } from "../features/team/team-store";
 import { CloudResponseBodyError, isFetchNetworkError, parseRetryAfter, retryableCloudStatus } from "./cloud-request-retry";
 
 async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024, raw = false): Promise<unknown> {
+  if (response.status === 204) return null;
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Cloud returned an empty response");
   const decoder = new TextDecoder();

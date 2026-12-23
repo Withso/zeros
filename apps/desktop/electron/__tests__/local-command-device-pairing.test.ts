@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { deviceApproverProofMessage, devicePairingCommitmentMessage, devicePairingComparisonCode } from "@zeros/protocol/device-commands";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import { sealedApproverKeys } from "../local-commands/approver-key";
-import { DeviceControl } from "../local-commands/control";
-import { AppDevicePairing, DevicePairingError } from "../local-commands/device-pairing";
+import { DeviceControl, DeviceControlError } from "../local-commands/control";
+import { AppDevicePairing, DevicePairingError, pairingAnswer } from "../local-commands/device-pairing";
 import { fixtureSealing } from "../remote-hosts/__tests__/controller-fixtures";
 
 const accountId = "31111111-1111-4111-8111-111111111111", workspaceId = "41111111-1111-4111-8111-111111111111";
@@ -29,13 +29,13 @@ function setup() {
   const sealing = fixtureSealing();
   const keys = sealedApproverKeys(userData, sealing);
   const server = { approverKey: "", commitment: "", machineKey: null as string | null, machineNonce: null as string | null,
-    approverNonce: null as string | null, appSignature: null as string | null };
+    approverNonce: null as string | null, appSignature: null as string | null, cancelled: false, nextId: pairingId };
   const calls: string[] = [];
   const reveals: Array<{ machineKey: string; machineNonce: string }> = [];
   let afterReveal: (() => void) | undefined;
   /** Reveals whose reply is lost: the server may or may not have kept the nonce. */
   let failReveals = 0, keepLost = false, hideReveal = false;
-  const view = () => ({ pairingId, state: server.machineKey ? "redeemed" : "pending", chatId, expiresAt: new Date(Date.now() + 600_000).toISOString(),
+  const view = () => ({ pairingId, state: server.cancelled ? "cancelled" : server.machineKey ? "redeemed" : "pending", chatId, expiresAt: new Date(Date.now() + 600_000).toISOString(),
     machine: server.machineKey && { key: server.machineKey, name: "build-box", platform: "linux", shell: "posix", hardwareHash: null },
     machineNonce: server.machineNonce, approverNonce: server.approverNonce, deviceConfirmed: false, appConfirmed: server.appSignature !== null, machineId: null });
   const fetch = vi.fn(async (url: string | URL | Request, init: RequestInit = {}) => {
@@ -50,7 +50,7 @@ function setup() {
       Buffer.from(body.signature, "base64url"));
       if (!ok) return Response.json({ error: { code: "approver_proof_invalid" } }, { status: 403 });
       server.approverKey = body.approverKey; server.commitment = body.approverCommitment;
-      return Response.json({ pairingId, code: "zc-abcde-fghij-kmnpq-rstuv-wxyz23", expiresAt: new Date().toISOString() }, { status: 201 });
+      return Response.json({ pairingId: server.nextId, code: "zc-abcde-fghij-kmnpq-rstuv-wxyz23", expiresAt: new Date().toISOString() }, { status: 201 });
     }
     if (method === "GET" && target.pathname === `${base}/${pairingId}`) {
       if (!hideReveal) return Response.json(view());
@@ -210,6 +210,28 @@ describe("pairing a device from a Cloud chat, as its approver", () => {
     locked.sealing.setAvailable(false);
     await expect(locked.pairing.issue(workspaceId, chatId)).rejects.toMatchObject({ code: "encryption-unavailable" });
     expect(locked.calls).toEqual([]);
+  });
+
+  it("calls a code expired that a newer one of its chat replaced", async () => {
+    const t = setup();
+    await t.pairing.issue(workspaceId, chatId);
+    t.server.cancelled = true;
+    expect(await t.pairing.read(workspaceId, pairingId)).toMatchObject({ state: "cancelled" });
+    t.server.nextId = "52111111-1111-4111-8111-111111111111";
+    await t.pairing.issue(workspaceId, "another chat");
+    expect(await t.pairing.read(workspaceId, pairingId)).toMatchObject({ state: "cancelled" });
+    await t.pairing.issue(workspaceId, chatId);
+    expect(await t.pairing.read(workspaceId, pairingId)).toMatchObject({ state: "expired" });
+  });
+
+  it.each([
+    [new DeviceControlError(503, "unavailable"), true], [new DeviceControlError(429, "rate_limited"), true], [new TypeError("fetch failed"), true],
+    [new DOMException("late", "TimeoutError"), true], [new DevicePairingError("not_ready", ""), true], [new DeviceControlError(409, "pairing_expired"), true],
+    [new DeviceControlError(404, "not_found"), false], [new DeviceControlError(403, "approver_proof_invalid"), false],
+    [new DevicePairingError("changed", ""), false], [new DevicePairingError("signed_out", ""), false], [new Error("encryption-unavailable"), false],
+  ])("tells the window whether to ask again: %s", async (error, retry) => {
+    expect(await pairingAnswer(Promise.reject(error))).toEqual({ ok: false, retry });
+    expect(await pairingAnswer(Promise.resolve(1))).toEqual({ ok: true, value: 1 });
   });
 
   it("keeps one key per account and refuses a key that no longer unseals instead of replacing it", async () => {
