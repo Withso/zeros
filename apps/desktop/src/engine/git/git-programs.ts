@@ -123,7 +123,7 @@ export async function gitProgramFolder(run: Run, binary: string): Promise<string
 export function checkoutOf(cwd: string): { root: string; modules: string } | null {
   for (let directory = path.resolve(cwd); ; directory = path.dirname(directory)) {
     const link = path.join(directory, ".git"), stat = statSync(link, { throwIfNoEntry: false });
-    // Anything else isn't a repository to Git either, and reading a pipe would hold everything up.
+    // Git doesn't take anything else for a repository either, and reading a pipe would hold everything up.
     if (stat?.isDirectory() || stat?.isFile()) try {
       const target = stat.isDirectory() ? link : /^gitdir: (.+)$/m.exec(readFileSync(link, "utf8"))?.[1];
       // As the file system writes it, also when the path was typed in another case: the small Git compares with `pwd -P`.
