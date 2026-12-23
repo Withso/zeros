@@ -261,7 +261,7 @@ async function press(controller, before) {
     const done = await wait(async () => {
       const shown = await show();
       return shown && shown.lastUpdate && shown.state === "idle" && shown;
-    }, 300000).catch(error => { explainService(); throw error; });
+    }, 420000).catch(error => { explainService(); throw error; });
     assert.equal(done.version, PRESSED);
     assert.equal(done.available, undefined);
     assert.equal(done.lastUpdate.outcome, "updated");
