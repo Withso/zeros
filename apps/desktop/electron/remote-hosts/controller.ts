@@ -68,6 +68,7 @@ import {
   RemoteStopReasonSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
+import { HOST_AGENT_CHANGES, HOST_AGENT_READS } from "@zeros/protocol/remote-host-agents";
 import { OperationCatalogSchema, REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
@@ -490,6 +491,12 @@ const OPERATION_RESULTS = {
   AGENT_SET_MODEL: RemoteAgentSetModelResultSchema,
   "repository.prepare": RepositoryPrepareResultSchema,
   "repository.cancelPrepare": RepositoryCancelPrepareResultSchema,
+  "hostAgents.signIn": HOST_AGENT_CHANGES["hostAgents.signIn"].result,
+  "hostAgents.signInLink": HOST_AGENT_CHANGES["hostAgents.signInLink"].result,
+  "hostAgents.signInCancel": HOST_AGENT_CHANGES["hostAgents.signInCancel"].result,
+  "hostAgents.write": HOST_AGENT_CHANGES["hostAgents.write"].result,
+  "hostAgents.resize": HOST_AGENT_CHANGES["hostAgents.resize"].result,
+  "hostAgents.allow": HOST_AGENT_CHANGES["hostAgents.allow"].result,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -522,6 +529,9 @@ const READ_RESULTS = {
   "messages.window": z.object(transcriptWindow).strict(),
   "agents.list": RemoteAgentsListResultSchema,
   "agents.signIn": RemoteAgentSignInStateSchema,
+  "hostAgents.list": HOST_AGENT_READS["hostAgents.list"].result,
+  "hostAgents.signInState": HOST_AGENT_READS["hostAgents.signInState"].result,
+  "hostAgents.terminal": HOST_AGENT_READS["hostAgents.terminal"].result,
 } as const;
 export type RemoteWorkspaceList = z.infer<(typeof READ_RESULTS)["workspace.list"]>;
 const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.hasOwn(READ_RESULTS, name);
@@ -1904,7 +1914,7 @@ export function remoteLocalRefusal(input: {
   const parsed = RemoteDestinationSchema.safeParse(input.destination);
   if (!parsed.success) return "invalid-request";
   if (parsed.data.hostId !== principal.hostId) return "wrong-host";
-  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && !input.required ? null : "invalid-request";
+  if (remoteHostOperationPermission(input.operation)) return parsed.data.kind === "host" && (!input.required || Object.hasOwn(HOST_AGENT_READS, input.operation)) ? null : "invalid-request";
   const capability = remoteOperationCapability(input.operation);
   if (!capability || (input.required && capability !== input.required)) return "unknown-operation";
   // A repository destination only ever creates a workspace; every other operation names a workspace.
@@ -1975,6 +1985,13 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
       return asked.chatId === (result as { chatId: string }).chatId;
     case "PTY_LIST":
     case "PTY_RESIZE":
+    case "hostAgents.allow": {
+      const { provider, allowed } = params as { provider: string; allowed: boolean }, saved = result as typeof params & { provider: string; allowed: boolean };
+      return saved.provider === provider && saved.allowed === allowed;
+    }
+    case "hostAgents.write":
+    case "hostAgents.resize":
+    case "hostAgents.terminal":
     case "PTY_WRITE":
     case "PTY_KILL": {
       const id = (params as { terminalId?: string } | undefined)?.terminalId;
@@ -2632,7 +2649,10 @@ export class RemoteHostSession {
       ...(required ? { required } : {}),
     });
     if (reason) return refuse(reason);
-    if (remoteHostOperationPermission(operation) && !this.repositoryPreparationAccepted) return refuse("not-available");
+    const permission = remoteHostOperationPermission(operation);
+    if (permission === "prepare-repository" && !this.repositoryPreparationAccepted) return refuse("not-available");
+    // Who may manage a computer's agents is the host's to say: no grant names it.
+    if (permission === "manage-agents" && !this.agentSessions) return refuse("not-available");
     // Status and retry carry the original parameters, but only this connection's acceptance counts.
     return AGENT_SESSION_OPERATIONS.has(operation) && !this.agentSessions ? refuse("not-available") : null;
   }
