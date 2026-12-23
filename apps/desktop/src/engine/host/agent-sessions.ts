@@ -1,4 +1,5 @@
 import { gitActorEnvironment } from "../git/host-git-environment";
+import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
 import { createHash } from "node:crypto";
 import { BODY } from "@zeros/protocol/relay/records";
@@ -954,6 +955,7 @@ export class HostAgentSessions {
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
         ...gitActorEnvironment(input.gitActor),
+        ...(input.gitActor !== undefined && withoutOwnGitLogin()),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),
         ...(model !== "option" && choice.modelId ? { [model.env]: choice.modelId } : {}),
       },

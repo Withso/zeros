@@ -244,6 +244,37 @@ export function providerCredentialSources(
   ];
 }
 
+/** What `found` picks out of a text file; [] when it doesn't exist, null when it can't be read now. */
+function textFileSecrets(path: string, found: (text: string) => string[]): SourceValues {
+  try {
+    const text = smallFileText(path);
+    return text === TOO_LARGE ? TOO_LARGE : found(text).filter(value => value.length >= TRIPWIRE_WINDOW);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+  }
+}
+
+const matches = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].map(match => match[1]!);
+const passwordIn = (address: string) => {
+  try { return [decodeURIComponent(new URL(address).password)]; } catch { return []; }
+};
+
+/** Where `gh` and Git keep this account's logins in files. One in the system's key store isn't covered. */
+export function gitCredentialSources(env: NodeJS.ProcessEnv = process.env, home: string = homedir(), platform: NodeJS.Platform = process.platform): CredentialSource[] {
+  const config = env.XDG_CONFIG_HOME || join(home, ".config");
+  const gh = join(env.GH_CONFIG_DIR || (platform === "win32" && !env.XDG_CONFIG_HOME && env.APPDATA ? join(env.APPDATA, "GitHub CLI") : join(config, "gh")), "hosts.yml");
+  const source = (name: string, file: string, found: (text: string) => string[]) => ({ name, watch: [file], read: () => textFileSecrets(file, found) });
+  const addresses = (text: string) => text.split(/\r?\n/).flatMap(passwordIn);
+  const passwords = (text: string) => matches(text, /(?:^|\s)password\s+"?([^\s"]+)/g);
+  return [
+    source("GitHub CLI login", gh, text => matches(text, /^\s*oauth_token:\s*["']?([^\s"']+)/gm)),
+    source(".git-credentials", join(home, ".git-credentials"), addresses),
+    source("Git credentials file", join(config, "git", "credentials"), addresses),
+    source(".netrc", join(home, ".netrc"), passwords),
+    ...(platform === "win32" ? [source("_netrc", join(home, "_netrc"), passwords)] : []),
+  ];
+}
+
 /** Claude Code 2.1.341's login item in the macOS login Keychain. */
 const CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials";
 
@@ -328,7 +359,7 @@ function digestOf(watch: string[]): string | null {
 
 /**
  * The tripwire a host's sessions use: the host's own secrets, registered by
- * its launch path, plus the host account's provider logins and environment.
+ * its launch path, plus the host account's provider, Git and GitHub logins and environment.
  * Logins are read again at every turn start and, during a turn, when one of
  * their files changes (checked at most every five seconds).
  */
@@ -343,7 +374,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
   private readonly reading = new Map<string, Promise<void>>();
 
   constructor(
-    providerSources: CredentialSource[] = providerCredentialSources(),
+    sources: CredentialSource[] = [...providerCredentialSources(), ...gitCredentialSources()],
     env: NodeJS.ProcessEnv = process.env,
     log: (line: string) => void = line => console.error(line),
     platform: NodeJS.Platform = process.platform,
@@ -351,7 +382,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
     keychain: KeychainRead = readKeychainItem,
   ) {
     super(log);
-    this.logins = [...providerSources, ...(platform === "darwin" ? [claudeKeychainSource(keychain)] : [])];
+    this.logins = [...sources, ...(platform === "darwin" ? [claudeKeychainSource(keychain)] : [])];
     for (const { name, value } of environmentSecrets(env)) this.add(name, value);
   }
 

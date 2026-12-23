@@ -7,6 +7,7 @@ import type { PermissionOption, QuestionRequest, RequestPermissionRequest, Sessi
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { HostAgentRuntime } from "../agent-inventory";
 import type { HostAgentEvent } from "../adapter";
+import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
   HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES, HOST_SESSION_LIMITS, HOST_TURN_BUDGET_MS,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
@@ -1221,6 +1222,18 @@ describe("host session modes and models", () => {
     expect(h.gateway.calls).toContain("end:" + second.sessionId);
     expect(h.gateway.sessions.map(({ opts }) => opts.env.GIT_AUTHOR_NAME)).toEqual(["First", "Second", ""]);
     expect(h.gateway.sessions.map(({ opts }) => opts.env.GIT_COMMITTER_EMAIL)).toEqual([actor.email, next.email, ""]);
+    await h.sessions.stop();
+  });
+
+  it("keeps the computer's own Git and GitHub logins from agents on an organization's computer, and changes nothing on one's own", async () => {
+    const h = harness();
+    await turn(h, { chatId: "organization", gitActor: { accountId: randomUUID(), githubUserId: "42", name: "First", email: "first@users.noreply.github.com" } });
+    await turn(h, { chatId: "unlinked", gitActor: null });
+    await turn(h, { chatId: "own", gitActor: undefined });
+    const [organization, unlinked, own] = h.gateway.sessions.map(({ opts }) => opts.env);
+    expect(organization).toMatchObject(withoutOwnGitLogin());
+    expect(unlinked).toMatchObject(withoutOwnGitLogin());
+    expect(Object.keys(own!)).toEqual(["ZEROS_PERMISSION_MODE"]);
     await h.sessions.stop();
   });
 

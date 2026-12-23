@@ -897,6 +897,12 @@ describe("enrolled hosts", () => {
       expect(() => loadConfig({ ...dev, RAILWAY_ENVIRONMENT_NAME: channel })).toThrow("REMOTE_MACHINES_ENABLED is for Dev only");
   });
 
+  it("refuse a Dev preview's GitHub proof everywhere but in one", () => {
+    for (const channel of [undefined, "alpha", "production"]) for (const value of [secret, ""])
+      expect(() => loadConfig({ ...baseEnv(), ...(channel && { RAILWAY_ENVIRONMENT_NAME: channel }), ZEROS_PREVIEW_GITHUB_PROOF: value }))
+        .toThrow("ZEROS_PREVIEW_GITHUB_PROOF is for Zeros Dev previews only");
+  });
+
   it.each(["", secret, `0:${secret}`, `1:${secret.slice(2)}`, `1:${secret},`])("refuse a secret that is not one, without repeating it: %#", value => {
     let message = "";
     try { loadConfig({ ...dev, REMOTE_DIRECTORY_SECRETS: value }); } catch (error) { message = String(error); }
