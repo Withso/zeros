@@ -400,6 +400,7 @@ setInterval(() => {}, 1000);
       for (let tries = 0; ; tries++) {
         try { return await says(/^\{.*\}\s*$/); } catch (error) {
           if (tries === 9 || !asked.said()?.includes("needs to reach Zeros")) throw error;
+          say(`invitation tried again (${tries + 1}): Zeros was not reached yet`);
           await pause(2_000, signal);
           asked = invite();
         }
