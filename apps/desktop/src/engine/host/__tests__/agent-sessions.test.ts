@@ -14,6 +14,9 @@ import {
   HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, questionAnswer, type HostChatChoices, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
 } from "../agent-sessions";
+import { AgentFailureError, type AgentFailure } from "../../agents/types";
+import { JsonRpcClosedError, JsonRpcRequestError } from "../../agents/adapters/shared/jsonrpc";
+import { STDERR_TAIL } from "../../agents/adapters/shared/constants";
 import { CredentialTripwire, HOST_TRIPWIRE_TEXT } from "../credential-tripwire";
 import { CODEX_HOST_PROFILES, codexHostProfile } from "../../agents/adapters/codex/host-sandbox";
 
@@ -94,10 +97,10 @@ class FakeGateway implements HostSessionGateway {
     this.prompts.delete(sessionId);
     prompt?.resolve(reason);
   }
-  fail(sessionId: string) {
+  fail(sessionId: string, error: Error = new Error("provider exited")) {
     const prompt = this.prompts.get(sessionId);
     this.prompts.delete(sessionId);
-    prompt?.reject(new Error("provider exited"));
+    prompt?.reject(error);
   }
   update(sessionId: string, update: SessionUpdate, turnId?: string) {
     this.events.onSessionUpdate("claude", { sessionId, ...(turnId ? { turnId } : {}), update });
@@ -435,6 +438,76 @@ describe("host agent sessions", () => {
     expect(await h.done(first.turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(first.turnId)).toEqual(["partial", HOST_FAILED_TURN_TEXT]);
     expect(h.start().started).toBe(true);
+  });
+
+  describe("why the agent failed", () => {
+    const failure = (message: string, extra: Partial<AgentFailure> = {}) => new AgentFailureError({ kind: "protocol-error", message, stage: "prompt", ...extra });
+    const failed = async (error: Error, options: Parameters<typeof harness>[0] = {}, partial?: string) => {
+      const h = harness(options), { turnId } = h.start(), sessionId = await h.session();
+      if (partial) h.gateway.text(sessionId, partial);
+      h.gateway.fail(sessionId, error);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+      return { ...h, sessionId, said: h.texts(turnId) };
+    };
+
+    it("says the agent's own error, with paths as in its tool calls and no terminal codes", async () => {
+      expect((await failed(failure("\u001b[31mUsage limit reached\u001b[0m in /checkout/src and /home/ada/.claude"))).said).toEqual(["Usage limit reached in ./src and ~/.claude"]);
+      expect((await failed(new JsonRpcRequestError("session/new", { code: -32603, message: "No model is set up." }))).said).toEqual(["session/new: No model is set up."]);
+      expect((await failed(failure("  "))).said).toEqual([HOST_FAILED_TURN_TEXT]);
+      expect((await failed(failure("x".repeat(9_000)))).said[0]!.length).toBeLessThanOrEqual(2_000);
+    });
+
+    it("keeps what an agent printed beside its answer on that computer", async () => {
+      const { said } = await failed(failure(`codex app-server boot failed at initialize: timed out${STDERR_TAIL}secret noise`));
+      expect(said).toEqual(["codex app-server boot failed at initialize: timed out"]);
+      const exited = await failed(failure("Claude Code process exited with code 1. stderr: secret noise", { exit: { code: 1, signal: null, stderrTail: "secret noise" } }));
+      expect(exited.said).toEqual(["Claude stopped before it answered (code 1)."]);
+    });
+
+    it("says that the agent stopped, before its answer or during it, and resumes the chat in a new process", async () => {
+      const bindings = bindingStore(), exit = { code: 3, signal: null, stderrTail: "" };
+      bindings.set("chat-1", "claude", binding("native-1"));
+      const h = await failed(failure("disconnected", { exit }), { bindings }, "partial");
+      expect(h.said).toEqual(["partial", "Claude stopped before it finished (code 3)."]);
+      expect(h.gateway.calls).toContain(`end:${h.sessionId}`);
+      h.start();
+      await h.session(1);
+      expect(h.gateway.sessions[1]!.loaded).toMatchObject({ resumeId: "native-1" });
+      expect((await failed(failure("disconnected", { exit: { code: null, signal: "SIGKILL", stderrTail: "" } }))).said).toEqual(["Claude stopped before it answered."]);
+    });
+
+    it("waits for the exit of a process whose stream closed first", async () => {
+      const h = harness(), { turnId } = h.start({ provider: "opencode" }), sessionId = await h.session();
+      h.gateway.endSession = async (agentId, id) => { h.gateway.calls.push(`end:${id}`); h.gateway.events.onAgentExit(agentId, 7, null, id); };
+      h.gateway.fail(sessionId, new JsonRpcClosedError("[opencode] stdout closed"));
+      await h.done(turnId);
+      expect(h.texts(turnId)).toEqual(["OpenCode stopped before it answered (code 7)."]);
+    });
+
+    it("lets go of a session whose process ended between two turns", async () => {
+      const h = harness(), first = h.start(), sessionId = await h.session();
+      h.gateway.finish(sessionId);
+      await h.done(first.turnId);
+      h.gateway.events.onAgentExit("claude", 1, null, sessionId);
+      const next = h.start(), second = await h.session(1);
+      expect(second).not.toBe(sessionId);
+      expect(h.gateway.calls).toContain(`end:${sessionId}`);
+      // One that answered and ended before its turn did is let go as well.
+      h.gateway.events.onAgentExit("claude", 0, null, second);
+      h.gateway.finish(second);
+      expect(await h.done(next.turnId)).toMatchObject({ stopReason: "end_turn" });
+      await vi.waitFor(() => expect(h.gateway.calls).toContain(`end:${second}`));
+      h.start();
+      expect(await h.session(2)).not.toBe(second);
+    });
+
+    it("never says a login: the turn ends as for any other text that holds one", async () => {
+      const login = "planted-login-value-123456", tripwire = new CredentialTripwire();
+      tripwire.add("made up", login);
+      const h = await failed(failure(`Refused: ${login}`), { tripwire: Object.assign(tripwire, { refresh() {} }) as never });
+      expect(h.said).toEqual([HOST_TRIPWIRE_TEXT]);
+      expect(h.gateway.calls).toContain(`end:${h.sessionId}`);
+    });
   });
 
   it("publishes only what extends a replaced message, nothing of another turn, and thinking and a subagent's text apart from the reply", async () => {

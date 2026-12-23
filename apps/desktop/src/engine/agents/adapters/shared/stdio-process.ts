@@ -59,6 +59,13 @@ export interface SpawnStdioAgentOptions {
   logTag?: string;
 }
 
+export interface ProcessExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** Present when the executable could not be spawned at all. */
+  error?: Error;
+}
+
 export interface StdioAgentProcess {
   /** The underlying ChildProcess (already spawned). */
   readonly child: ChildProcess;
@@ -66,12 +73,7 @@ export interface StdioAgentProcess {
    *  (Windows or unusual platforms). */
   readonly processGroupId: number | null;
   /** Resolves with `{code, signal}` once the subprocess exits. */
-  readonly exited: Promise<{
-    code: number | null;
-    signal: NodeJS.Signals | null;
-    /** Present when the executable could not be spawned at all. */
-    error?: Error;
-  }>;
+  readonly exited: Promise<ProcessExit>;
   /** SIGTERM the whole group; on grace-timeout, SIGKILL the whole group and
    * prove the group is empty. A dead leader is not sufficient: a descendant
    * may survive and retain the old filesystem authority. */

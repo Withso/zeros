@@ -534,7 +534,7 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
       .catch((e) => e);
 
     expect(err).toBeInstanceOf(AgentFailureError);
-    expect((err as AgentFailureError).failure.kind).toBe("transport-closed");
+    expect((err as AgentFailureError).failure).toMatchObject({ kind: "transport-closed", exit: { code: 1, signal: null, stderrTail: "" } });
     // A mid-turn crash is owned by this prompt's recoverable throw — it must
     // NOT broadcast an agent-wide exit that flips sibling Codex chats.
     expect(emit.onAgentExit).not.toHaveBeenCalled();

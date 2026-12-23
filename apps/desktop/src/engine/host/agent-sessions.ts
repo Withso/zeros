@@ -1,3 +1,8 @@
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { AgentFailureError } from "../agents/types";
+import { JsonRpcClosedError, JsonRpcRequestError } from "../agents/adapters/shared/jsonrpc";
+import { STDERR_TAIL } from "../agents/adapters/shared/constants";
 import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
@@ -20,7 +25,7 @@ import { remoteToolUpdate } from "./agent-updates";
 import { HOST_TRIPWIRE_TEXT, type TripwireStream } from "./credential-tripwire";
 import { verifiedExecutable } from "./pinned-executable";
 import { inspectWindowsManagedFile } from "./windows-managed-runtime";
-import { permissionText } from "./permission-text";
+import { bounded, hostPathProjector, permissionText } from "./permission-text";
 import { SessionCommands } from "./session-commands";
 import { type SessionCommand, HOST_SESSION_MODES, HOST_SESSION_PROVIDERS, REMOTE_PROMPT_LIMITS, boundRemoteText } from "./operation-params";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV } from "../agents/adapters/opencode/checkout-instructions";
@@ -146,6 +151,8 @@ export interface HostSessionEvents {
   onSessionUpdate(agentId: string, notification: SessionNotification): void;
   onPermissionRequest(agentId: string, permissionId: string, request: RequestPermissionRequest): void;
   onQuestionRequest(agentId: string, questionId: string, request: QuestionRequest): void;
+  /** A session's process ended without being asked to. */
+  onAgentExit(agentId: string, code: number | null, signal: string | null, sessionId?: string | null): void;
   /** Whether an agent here may ask for a pull request, and its call, which waits until that ended. */
   publishing(): boolean;
   onPublishRequest(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome>;
@@ -207,6 +214,8 @@ const TOOL_STATUSES_MAX = 1024;
 /** A reply longer than this, in UTF-8 bytes, ends its turn. */
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
+/** The most of an agent's own error a turn says. */
+const FAILURE_TEXT = 2_000;
 export const HOST_OVERFLOW_TEXT = "The agent sent activity faster than the host could deliver it, so the turn was stopped.";
 
 /** What the sessions need of the credential tripwire (safeguard 3). */
@@ -277,6 +286,9 @@ interface Turn {
   tripped: boolean;
   /** Set when more updates waited than the host may hold: the turn ends as failed, after what waited. */
   overflowed: boolean;
+  /** Whether the agent has replied, and how its process ended when it did so during the turn. */
+  replied?: boolean;
+  exit?: { sessionId?: string; code: number | null };
 }
 
 function sameRuntime(pinned: HostAgentRuntime, current: HostAgentRuntime | undefined): boolean {
@@ -365,6 +377,7 @@ export class HostAgentSessions {
     onSessionUpdate: (agentId, notification) => this.onUpdate(agentId, notification),
     onPermissionRequest: (_agentId, permissionId, request) => this.onPermission(permissionId, request),
     onQuestionRequest: (_agentId, questionId, request) => this.onQuestion(questionId, request),
+    onAgentExit: (_agentId, code, _signal, sessionId) => { if (sessionId) this.onExit(sessionId, code); },
     publishing: () => this.publishing(),
     onPublishRequest: (sessionId, ask, signal) => this.onPublish(sessionId, ask, signal),
   };
@@ -593,6 +606,7 @@ export class HostAgentSessions {
     const budget = setTimeout(() => turn.abort.abort(), HOST_TURN_BUDGET_MS);
     let complete = false;
     let failed = false;
+    let reason = HOST_FAILED_TURN_TEXT;
     try {
       // The logins as they are now: a sign-in since the last turn counts from this one.
       this.tripwire?.refresh(true);
@@ -614,6 +628,8 @@ export class HostAgentSessions {
         return;
       }
       turn.sessionId = sessionId;
+      // One of the session before, which this turn has replaced, says nothing about this one.
+      if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
       this.bySession.set(sessionId, turn);
       this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: input.authorize });
       const prompt = gateway.prompt(turn.provider, sessionId, [{ type: "text", text: input.prompt }], turn.turnId);
@@ -621,8 +637,9 @@ export class HostAgentSessions {
       prompt.catch(() => undefined);
       const response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
       complete = response?.stopReason === "end_turn" && allowed();
-    } catch {
+    } catch (error) {
       failed = !signal.aborted;
+      if (failed) reason = await this.failureText(turn, error);
     } finally {
       turn.finished = true;
       clearInterval(monitor);
@@ -637,12 +654,51 @@ export class HostAgentSessions {
         this.releaseHeld(turn);
         this.flushAll(turn);
         if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
-        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_FAILED_TURN_TEXT });
+        else if (failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: reason });
       }
       const stopReason = turn.tripped || failed || turn.overflowed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
-      if (turn.sessionId && !turn.tripped) this.keepIdle(turn.chatId, turn.sessionId);
+      const session = this.sessions.get(turn.chatId);
+      if (turn.exit && session && this.gateway) void this.letGo(this.gateway, turn.chatId, session);
+      else if (turn.sessionId && !turn.tripped) this.keepIdle(turn.chatId, turn.sessionId);
     }
+  }
+
+  /**
+   * What the turn says about its failure: that the agent's process ended, or
+   * the agent's own error, checked as its other text is. Anything else, a check
+   * of the host's own included, has the fixed text. A session whose process
+   * ended is let go first, so the chat's next turn resumes it in a new one.
+   */
+  private async failureText(turn: Turn, error: unknown): Promise<string> {
+    const failure = error instanceof AgentFailureError ? error.failure : undefined;
+    if (failure?.exit) turn.exit = { code: failure.exit.code };
+    if (turn.exit || error instanceof JsonRpcClosedError) {
+      const session = this.sessions.get(turn.chatId);
+      // The process may still be ending: its exit is reported before the session's end is.
+      if (session && this.gateway) await this.letGo(this.gateway, turn.chatId, session);
+      const code = turn.exit?.code;
+      return `${AGENT_PROVIDERS[turn.provider].name} stopped before it ${turn.replied ? "finished" : "answered"}${typeof code === "number" ? ` (code ${code})` : ""}.`;
+    }
+    const own = failure?.message ?? (error instanceof JsonRpcRequestError ? error.message : "");
+    const said = own.split(STDERR_TAIL)[0]!;
+    const shown = bounded(hostPathProjector({ checkout: turn.cwd, home: this.home })(sanitizeProviderDisplayText(said)), FAILURE_TEXT);
+    const match = this.matches([said, shown]);
+    if (match) this.trip(turn, match);
+    return shown || HOST_FAILED_TURN_TEXT;
+  }
+
+  private letGo(gateway: HostSessionGateway, chatId: string, session: OpenSession): Promise<void> {
+    this.sessions.delete(chatId);
+    return this.retireIdle(gateway, chatId, session).catch(() => undefined);
+  }
+
+  private onExit(sessionId: string, code: number | null): void {
+    const running = this.bySession.get(sessionId), chatId = running?.chatId ?? this.routes.get(sessionId)?.chatId;
+    if (!chatId) return;
+    const turn = running ?? this.turns.get(chatId), session = this.sessions.get(chatId);
+    if (turn && !turn.finished) turn.exit = { sessionId, code };
+    else if (session?.sessionId === sessionId && this.gateway) void this.letGo(this.gateway, chatId, session);
   }
 
   /**
@@ -1331,6 +1387,7 @@ export class HostAgentSessions {
       turn.abort.abort();
       return;
     }
+    if (kind === "agent_message_chunk" && !parentToolId) turn.replied = true;
     const key = { kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}) };
     if (!this.tripwire) this.buffer(turn, { ...key, text });
     else {

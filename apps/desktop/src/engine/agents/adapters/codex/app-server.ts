@@ -54,6 +54,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   spawnStdioAgent,
+  type ProcessExit,
   type StdioAgentProcess,
 } from "../shared/stdio-process";
 import type { McpServerRegistration, NativePromptStage, NativePromptOutputKind } from "../../types";
@@ -62,6 +63,7 @@ import type { PreparedBoundary } from "../../containment/types";
 import { hasKernelExecutionBoundary } from "../../containment/status";
 import {
   JSON_RPC_NO_RESPONSE,
+  JsonRpcClosedError,
   JsonRpcStdioClient,
   JsonRpcRequestError,
 } from "../shared/jsonrpc";
@@ -69,7 +71,7 @@ import { buildSpawnEnvWithLoginPath } from "../shared/login-shell-path";
 import { CODEX_AUTH_ENV } from "../shared/provider-connection";
 import { AgentFailureError } from "../../types";
 import { resolveCodexBinary, type CodexBinarySource } from "./binary-resolver";
-import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../shared/constants";
+import { PERMISSION_RESPONSE_TIMEOUT_MS, STDERR_TAIL } from "../shared/constants";
 import { MAX_PENDING_MCP_ELICITATIONS } from "../shared/mcp-elicitation";
 
 // ── Type re-exports (subset of generated bindings) ─────────
@@ -738,6 +740,7 @@ export async function bootCodexAppServerRuntime(
       "initialize",
       err,
       opts.privateSettings ? undefined : (proc as unknown as { _stderrTail?: string })._stderrTail,
+      err instanceof JsonRpcClosedError ? await proc.exited.then(exit => exit.error ? undefined : exit) : undefined,
     );
   }
 
@@ -1461,14 +1464,16 @@ async function teardown(
   await proc.stop();
 }
 
+/** `exit`: how the process ended, when it ended by itself. */
 function wrapBootError(
   stage: string,
   err: unknown,
   stderrTail?: string,
-): Error {
+  exit?: ProcessExit,
+): Error & { exit?: ProcessExit } {
   const inner = err instanceof Error ? err.message : String(err);
-  const tail = stderrTail ? `\nstderr tail:\n${stderrTail.slice(-1024)}` : "";
-  return new Error(`codex app-server boot failed at ${stage}: ${inner}${tail}`, { cause: err });
+  const tail = stderrTail ? `${STDERR_TAIL}${stderrTail.slice(-1024)}` : "";
+  return Object.assign(new Error(`codex app-server boot failed at ${stage}: ${inner}${tail}`, { cause: err }), exit && { exit });
 }
 
 function truncate(s: string, n: number): string {

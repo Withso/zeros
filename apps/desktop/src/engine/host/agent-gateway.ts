@@ -45,12 +45,12 @@ export type HostGatewayFactory = (input: {
  * the host account, under the host policy (filtered PATH, no MCP servers or
  * Zeros settings layers, provider sandboxes that hide the host's secrets),
  * with every permission prompt answered by a person.
- * Provider output on stderr and process exits stay on the host.
+ * Provider output on stderr stays on the host.
  */
 export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: CursorHostFiles): HostGatewayFactory {
   return ({ profileRoot, privateRoots, events }) => new AgentGateway({
     projectRoot: profileRoot,
-    events: { ...events, onAgentStderr: () => {}, onAgentExit: () => {} },
+    events: { ...events, onAgentStderr: () => {} },
     personAnswersPermissions: true,
     hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot) },
     // Only what the host itself answers. The gateway gives a host's sessions no other server.

@@ -374,6 +374,15 @@ describe("Claude startup reason recovery", () => {
   });
 });
 
+it("keeps how Claude's process ended, whatever else its message was read as", () => {
+  for (const [message, exit] of [
+    ["Claude Code process exited with code 1. stderr: not logged in", { code: 1, signal: null }],
+    ["Claude Code process terminated by signal SIGKILL", { code: null, signal: "SIGKILL" }],
+    ["Usage limit reached", undefined],
+  ] as const)
+    expect(providerErrorFailure("claude", normalizeProviderError("claude", new Error(message)), "prompt").failure.exit).toEqual(exit && { ...exit, stderrTail: "" });
+});
+
 describe("Cursor SDK 1.5 rate-limit detail", () => {
   it("names the quota and the reset the provider reported", () => {
     const before = Date.now();
