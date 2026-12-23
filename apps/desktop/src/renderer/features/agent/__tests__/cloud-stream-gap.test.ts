@@ -18,6 +18,10 @@ import { TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
 import { CloudCatchUp, isCloudCatchUp } from "../cloud-catch-up";
 import { mergeStreamingWindow } from "../cloud-stream-gap";
+import { projectCloudPromptSession } from "../cloud-prompt-presentation";
+import { groupMessagesIntoTurns } from "../turn-grouping";
+import { WorkspaceRuntimeClient, type CloudPeer } from "../../../platform/bridge/workspace-runtime-client";
+import type { BridgeMessage } from "../../../platform/bridge/messages";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloudWorkspaceKey(target);
@@ -42,9 +46,9 @@ let reconcileSource = "", changedSubscription = "";
 const code = ts.transpileModule(`globalThis.reconcileChatMessages = ${reconcileSource};\nglobalThis.subscribeChanges = ${changedSubscription};`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function harness(window: () => AgentMessage[], options: { onScreen?: boolean } = {}) {
+function harness(window: () => AgentMessage[] | Promise<AgentMessage[]>, options: { onScreen?: boolean; bridge?: WorkspaceRuntimeClient } = {}) {
   let reads = 0;
-  const persistMessageWindow = vi.fn(async () => { reads++; return { messages: window(), source: "worker", complete: false }; });
+  const persistMessageWindow = vi.fn(async () => { reads++; return { messages: await window(), source: "worker", complete: false }; });
   let changed: (message: unknown) => void = () => {};
   const rereads = new TranscriptRereads(), warn = vi.fn();
   const context: Record<string, unknown> = {
@@ -54,7 +58,7 @@ function harness(window: () => AgentMessage[], options: { onScreen?: boolean } =
     transcriptNoticeReader, chatChangeTargets, isCloudCatchUp, transcriptRereadsRef: { current: rereads },
     reconcileInFlightRef: { current: new Map() }, pendingHydratesRef: { current: { nudge: vi.fn() } }, sendQueueRef: { current: new Map() },
     getStore: useSessionsStore.getState, persistMessageWindow, ...caches, ...presentation, resetConversationContext: vi.fn(),
-    bridge: { on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },
+    bridge: options.bridge ?? { on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },
   };
   vm.runInNewContext(code, context);
   const reconcile = context.reconcileChatMessages as (chatId: string) => Promise<void>;
@@ -113,6 +117,89 @@ it("repairs a streaming cloud transcript from the worker after a reconnect, then
   h.stop();
 });
 
+it("reads once more when the turn's run becomes known while that read is out, as with the first message after opening", async () => {
+  // Opened and sent at once: the worker began the turn, and asked its question, before this app reached it.
+  useSessionsStore.getState().setSession(chat, { ...BLANK, cwd: folder, transcriptState: "resident", status: "streaming", executionId: null, sessionId: null,
+    transcriptSource: "control-plane", messages: [prompt] });
+  let taken = false;
+  const h = harness(() => {
+    // "running" for this turn arrives between the question and the answer.
+    if (!taken) { taken = true; useSessionsStore.getState().patchSession(chat, { executionId: "exec", sessionId: "exec" }); }
+    return [prompt, tool("ask", "in_progress", 2_000, "echo run")];
+  });
+  h.changed(reconnect);
+  await h.settle();
+  expect(ids(messages())).toEqual(["user", "ask:in_progress"]);
+  expect(h.reads()).toBe(2);
+  expect(h.rereads.streamGapOwed(chat)).toBe(false);
+  h.stop();
+});
+
+/** A machine that answers for this workspace once the client reached it, and can say things before that. */
+function machine(window: () => AgentMessage[] | Promise<AgentMessage[]>) {
+  const handlers = new Map<string, Set<(message: BridgeMessage) => void>>();
+  let reached!: () => void;
+  const opening = new Promise<void>(resolve => { reached = resolve; });
+  const peer = { scope: { ...target, root: "/workspace/repo", engineWorkspaceId: "local-main" }, release: () => {}, client: {
+    status: "connected", send: () => {}, onStatusChange: () => () => {},
+    on: (type: string, fn: (message: BridgeMessage) => void) => {
+      const set = handlers.get(type) ?? new Set(); set.add(fn); handlers.set(type, set);
+      return () => set.delete(fn);
+    },
+    request: async (message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", op: message.op, result: message.op === "chats.list" ? { chats: [], chatDeletions: [] } : { messages: [] } }),
+  } } as unknown as CloudPeer;
+  const client = new WorkspaceRuntimeClient({ workspaces: () => [], historyRoot: () => "/workspace/repo", readHistory: async () => ({ chats: [], chatDeletions: [], revision: 1 }),
+    open: async () => { await opening; return peer; } });
+  const said: string[] = [];
+  // As the provider does: "running" for the message binds its session, and every update goes to the transcript.
+  client.on("AGENT_SESSION_UPDATE", raw => {
+    const { chatId, executionId, notification } = raw as unknown as { chatId: string; executionId: string; notification: { update: { sessionUpdate: string; state?: string } } };
+    said.push(notification.update.state ?? notification.update.sessionUpdate);
+    if (notification.update.state === "running") useSessionsStore.getState().patchSession(chatId, { executionId, sessionId: executionId });
+    useSessionsStore.getState().applyBridgeUpdate({ ...notification, chatId } as never);
+  });
+  const h = harness(window, { bridge: client });
+  return { h, said, open: () => { const warmed = client.warmWorkspace(target); return { reach: async () => { reached(); await warmed; } }; },
+    say: (update: Record<string, unknown>) => { for (const fn of handlers.get("AGENT_SESSION_UPDATE") ?? [])
+      fn({ type: "AGENT_SESSION_UPDATE", chatId: "d4", executionId: "exec", notification: { sessionId: "exec", executionId: "exec", turnId: "user", update } } as never); },
+    stop: () => { h.stop(); client.dispose(); } };
+}
+
+// Both orders recorded with a real computer: the chat opens while it sleeps, the message goes out by itself, and the turn
+// already waits with its call when this app reaches the computer.
+it.each([
+  ["its own row, \"running\" and the call go out before the app has reached the computer", "early"],
+  ["\"running\" comes while the history is on its way", "during"],
+  ["\"running\" comes after the history", "after"],
+] as const)("shows the first message's running call after opening a chat: %s", async (_, order) => {
+  const before: AgentMessage[] = [{ ...prompt, id: "first", createdAt: 100 }, tool("old", "completed", 200), { id: "answer", kind: "text", role: "agent", text: "Ready.", createdAt: 300 }];
+  useSessionsStore.getState().setSession(chat, { ...BLANK, cwd: folder, transcriptState: "resident", status: "streaming", executionId: "before-sleep", sessionId: "before-sleep",
+    transcriptSource: "control-plane", messages: before,
+    // The message just sent is only in the send queue. The chat adds it when it draws.
+    cloudOutbox: { rows: [prompt], states: { user: "accepted" }, epochs: {}, pending: { user: true }, pendingId: "user", activeId: "user", pendingCount: 1, stopping: false, waiting: false } as never });
+  const drawn = () => groupMessagesIntoTurns(projectCloudPromptSession(useSessionsStore.getState().sessions[chat]!).messages).map(turn => [turn.userPrompt?.id, ...ids(turn.providerEvents)]);
+  expect(drawn()).toEqual([["first", "old:completed", "answer"], ["user"]]);
+  const running = { sessionUpdate: "turn_state", turnId: "user", state: "running", startedAt: 1_500 };
+  let reads = 0;
+  const m = machine(() => {
+    if (!reads++ && order === "during") m.say(running);
+    return [...before, prompt, tool("ask", "in_progress", 2_000, "echo run")];
+  });
+  const opened = m.open();
+  // The recorded order: message, "running" and call all go out before the client listens.
+  if (order === "early") { m.say({ sessionUpdate: "user_message_recorded", message: prompt }); m.say(running); m.say({ sessionUpdate: "tool_call", toolCallId: "ask", title: "Bash", kind: "execute", status: "in_progress" }); }
+  await opened.reach();
+  await m.h.settle();
+  if (order !== "during") m.say(running);
+  // What the computer said before the app listened is gone: only the history has the call.
+  expect(m.said).toEqual(["running"]);
+  expect(drawn()).toEqual([["first", "old:completed", "answer"], ["user", "ask:in_progress"]]);
+  m.say({ sessionUpdate: "tool_call_update", toolCallId: "ask", status: "completed" });
+  m.say({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Done." } });
+  expect(drawn()).toEqual([["first", "old:completed", "answer"], ["user", "ask:completed", expect.any(String)]]);
+  m.stop();
+});
+
 it("reads nothing for named notices while the turn streams with no gap", async () => {
   const h = harness(() => [prompt, tool("bash-1", "pending", 2_000)]);
   for (let index = 0; index < 5; index++) h.changed({ type: "DB_CHANGED", kinds: ["messages"], chatIds: [chat], workspaceId: folder, cloudWorkspace: folder });
@@ -160,6 +247,26 @@ it("merges only what the worker proves newer", () => {
   // Older history above the window stays.
   const older = text("old", "earlier turn");
   expect(ids(mergeStreamingWindow([older, prompt, running], [prompt, done, tool("b", "pending", 2)]))).toEqual(["old", "user", "a:completed", "b:pending"]);
+});
+
+it("puts a turn's first tool under its own prompt, also after earlier turns with tools and before a waiting message", () => {
+  const said = (id: string, role: "user" | "agent"): AgentTextMessage => ({ id, kind: "text", role, text: id, createdAt: 1 });
+  const ask = tool("ask", "in_progress", 9);
+  expect(ids(mergeStreamingWindow([prompt], [prompt, ask]))).toEqual(["user", "ask:in_progress"]);
+  const earlier = [said("first", "user"), tool("a", "completed", 1), said("answer", "agent"), said("second", "user")];
+  expect(ids(mergeStreamingWindow(earlier, [...earlier.slice(0, 2), said("answer-worker", "agent"), earlier[3]!, ask])))
+    .toEqual(["first", "a:completed", "answer", "second", "ask:in_progress"]);
+  // A message that still waits comes after the running turn. The worker doesn't have it yet.
+  expect(ids(mergeStreamingWindow([...earlier, said("waiting", "user")], [...earlier, ask])))
+    .toEqual(["first", "a:completed", "answer", "second", "ask:in_progress", "waiting"]);
+  // Calls of earlier turns that are not here stay away.
+  expect(ids(mergeStreamingWindow([prompt], [said("old", "user"), tool("a", "completed", 1), prompt, ask]))).toEqual(["user", "ask:in_progress"]);
+  // A message the send queue holds comes with its call, after earlier turns and before what this turn already streamed.
+  const sent = said("sent", "user"), chunk = { ...said("chunk", "agent"), createdAt: 20 }, later = { ...sent, createdAt: 10 };
+  expect(ids(mergeStreamingWindow([...earlier, chunk], [...earlier, later, ask], new Set(["sent"]))))
+    .toEqual(["first", "a:completed", "answer", "second", "sent", "ask:in_progress", "chunk"]);
+  // A prompt this app doesn't show is never added, nor is a tool without any place of its own.
+  expect(ids(mergeStreamingWindow([said("second", "user")], [said("other", "user"), tool("b", "pending", 1)]))).toEqual(["second"]);
 });
 
 it("leaves a hidden streaming chat unread after a reconnect, and repairs it once it comes on screen", async () => {
