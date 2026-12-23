@@ -9,7 +9,11 @@ import type { RelayPairingAdmin } from "./admin";
 import { describeHost, HostAdminChannel } from "./admin-channel";
 import { enrolledAccount } from "./desktop-attachment";
 import { registerDirectHost } from "./direct-registration";
-import { DIRECTORY_PROBLEM_TEXT } from "./directory-requests";
+import { askDirectoryAt, DIRECTORY_PROBLEM_TEXT, type AskDirectory } from "./directory-requests";
+import { HostDirectoryStore } from "./directory-store";
+import { enrolledRoom } from "./enrollment";
+import { NamedRoom } from "./named-room";
+import { SERVICE_EXIT } from "./service-exit";
 import { cloudGrant, requestCloudText } from "./cloud-text";
 import { HostControllerError, OutdatedControllerError, type DeviceApproval } from "./controllers";
 import { devAgentLogin } from "./dev-agent-login";
@@ -45,10 +49,12 @@ export const installedRelayStart = request.extend({
   action: z.literal("start"), root: folder, mode: z.enum(["provision", "resume"]),
   terminal: z.boolean().default(false), publishing: publishBinding.optional(), agent: installedAgent.optional(), cloud: cloudGrant.optional(), bubblewrap: hostExecutable.optional(),
   unlock: z.instanceof(Buffer).refine(value => value.length === 32), token: encoded(32),
-  environment: z.enum(["dev", "staging"]), roomId: encoded(16), roomKey: deviceKey,
+  environment: z.enum(["dev", "staging"]), roomId: encoded(16), slot: encoded(16).optional(), roomKey: deviceKey,
 });
 const command = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("publish") }),
+  /** Whether Zeros says this computer was removed. */
+  request.extend({ action: z.literal("removed") }),
   request.extend({ action: z.literal("invite") }),
   request.extend({ action: z.literal("review") }),
   request.extend({ action: z.literal("refuse"), invitationId: encoded(16) }),
@@ -135,9 +141,27 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   // The parent shows this child's errors to the owner; controllers are only told terminals are unavailable.
   const bubblewrap = options.terminal && process.platform === "linux"
     ? await relayBubblewrap(root, options.bubblewrap, message => process.stderr.write(`${message}\n`)) : undefined;
+  let requestStop!: () => void;
+  const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
+  const over = new AbortController();
+  let removed = false, named: NamedRoom | undefined, people: HostDirectoryStore | undefined, ask: AskDirectory | undefined;
+  const listed = () => people?.read()?.directory?.members.some(member => member.devices.length > 0) ?? null;
+  let letIn: boolean | null = null;
   const service = await serveHost(hostServeSteps({
     root, expectRoot,
-    directory: { problem: reason => process.stderr.write(`${DIRECTORY_PROBLEM_TEXT[reason]}\n`) },
+    directory: {
+      problem: reason => {
+        process.stderr.write(`${DIRECTORY_PROBLEM_TEXT[reason]}\n`);
+        if (reason === "refused") void named?.tell();
+      },
+      ask(question, signal) {
+        // The answer before this one is saved by now.
+        const before = letIn;
+        letIn = listed();
+        if (letIn === false && before !== false) void named?.tell();
+        return (ask ??= askDirectoryAt(people!.read()!.origin))(question, signal);
+      },
+    },
     createPort: (repos, emit, signer) => {
       const { cloud, agent } = options;
       if (cloud && (agent || !signer || cloud.hostKey !== signer.publicKey || cloud.expiresAt <= Date.now() ||
@@ -166,6 +190,12 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);
       sessions.tripwire.addHostKeys({ unlock, store, invitationKey });
+      const own = options.slot ? enrolledRoom(db, store, { roomId, slot: options.slot }, over.signal) : null;
+      if (own) {
+        people = new HostDirectoryStore(db);
+        letIn = listed();
+        named = new NamedRoom({ signal: over.signal, name: own.name, removed() { removed = true; requestStop(); } });
+      }
       return { store, enrolled: enrolledAccount(root), relay: controllers => ingress = new RelayIngress({
         link, enabled: true, token, environment, roomId, roomKey, db, controllers, invitationKey,
       }) };
@@ -182,6 +212,7 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
   const execute = async (message: z.infer<typeof command>) => {
     switch (message.action) {
       case "publish": await ingress.publish(); break;
+      case "removed": return { removed: await named?.tell() === "removed" };
       case "invite": return { invitation: await ingress.authority.invite(await ingress.publish()) };
       case "review": return { offer: ingress.authority.review() };
       case "refuse": ingress.authority.cancel(message.invitationId); break;
@@ -214,8 +245,6 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
     },
     refuse: invitationId => ingress.authority.cancel(invitationId),
   };
-  let requestStop!: () => void;
-  const stopRequested = new Promise<void>(resolve => { requestStop = resolve; });
   const startedAt = Date.now();
   const controllerSocket = service.services.transport.socketPath;
   const RELAY_SERVICES = Object.freeze({ ...HOST_SERVICES, controllerSocket: controllerSocket !== null, relay: true });
@@ -262,10 +291,12 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
         catch { process.stderr.write("Local desktop discovery unavailable. The host still serves through Relay.\n"); }
       }
       reply(id, { ok: true, identity: service.profile.identity });
+      void named?.tell();
       await Promise.race([ended, stopRequested]);
     }
-    return 0;
+    return removed ? SERVICE_EXIT.ended : SERVICE_EXIT.stopped;
   } finally {
+    over.abort();
     process.off("message", receive);
     power.release();
     try { unregister?.(); } catch { process.stderr.write("Could not remove the local desktop registration.\n"); }

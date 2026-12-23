@@ -9,7 +9,7 @@ const config = { account, origin: "https://zeros-relay-staging.example.workers.d
 it("does not open a host for a status read and ends its single run on disable", async () => {
   const refresh = vi.fn();
   const start = vi.fn(async ({ signal }: { signal: AbortSignal }) => ({
-    ready: Promise.resolve(), ended: new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())), outcome: Promise.resolve(null), refresh, reachableSince: () => undefined,
+    hostId: account, ready: Promise.resolve(), ended: new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())), outcome: Promise.resolve(null), refresh, reachableSince: () => undefined,
   }));
   const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, start);
   const write = vi.fn();
@@ -25,10 +25,10 @@ it("does not open a host for a status read and ends its single run on disable", 
   expect(runtime.active).toBe(false);
 });
 
-it.each([[new MacRefusedError("other-account"), { refused: "other-account" }], [new MacRefusedError("machine-limit"), { refused: "machine-limit" }], [new Error("no room"), {}]])("tells the app why it stays off, when that has words of its own: %s", async (error, said) => {
+it.each([[new MacRefusedError("machine-limit"), { refused: "machine-limit" }], [new Error("no room"), {}]])("tells the app why it stays off, when that has words of its own: %s", async (error, said) => {
   const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, async () => { throw error; });
   const write = vi.fn(), id = randomUUID();
-  await runtime.accept({ type: "host.macAccess", id, config }, write);
+  await runtime.accept({ type: "host.macAccess", id, account, config }, write);
   expect(write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([{ type: "engine.macAccess", id, ok: false, ...said }]);
 });
 
@@ -36,7 +36,7 @@ it("does not start when a disable overtakes a pending activation", async () => {
   let finish!: () => void;
   const ready = new Promise<void>(resolve => { finish = resolve; });
   const start = vi.fn(async ({ signal }: { signal: AbortSignal }) => ({
-    ready, ended: new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())), outcome: Promise.resolve(null), refresh: vi.fn(), reachableSince: () => undefined,
+    hostId: account, ready, ended: new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())), outcome: Promise.resolve(null), refresh: vi.fn(), reachableSince: () => undefined,
   }));
   const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, start);
   const opening = runtime.configure(config, vi.fn());
@@ -50,16 +50,16 @@ it("does not start when a disable overtakes a pending activation", async () => {
 
 it("answers a switch off before it gives the room back, and starts again only once that has settled", async () => {
   const start = vi.fn(async ({ signal }: { signal: AbortSignal }) => ({
-    ready: Promise.resolve(), ended: new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())), outcome: Promise.resolve(null), refresh: vi.fn(), reachableSince: () => undefined,
+    hostId: account, ready: Promise.resolve(), ended: new Promise<void>(resolve => signal.addEventListener("abort", () => resolve())), outcome: Promise.resolve(null), refresh: vi.fn(), reachableSince: () => undefined,
   }));
   const settle: Array<() => void> = [];
   const release = vi.fn(() => new Promise<void>(resolve => { settle.push(resolve); }));
   const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, start, release);
   const write = vi.fn();
   await runtime.configure(config, write);
-  const off = () => runtime.accept({ type: "host.macAccess", id: randomUUID(), config: null }, write);
+  const off = () => runtime.accept({ type: "host.macAccess", id: randomUUID(), account, config: null }, write);
   await off();
-  expect(write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([{ type: "engine.macAccess", id: expect.any(String), ok: true, projects: [] }]);
+  expect(write.mock.calls.map(([line]) => JSON.parse(line))).toEqual([{ type: "engine.macAccess", id: expect.any(String), ok: true, projects: [], hostId: account }]);
   expect(release).toHaveBeenCalledOnce();
 
   // Off once more while it waits: it must not come on afterwards.
@@ -87,14 +87,14 @@ function serving() {
     const refresh = vi.fn(), since = performance.now();
     runs.push({ account: accountId, projects, signal, die, refresh });
     if (state.fails) throw new Error("It died before it was ready");
-    return { ready: Promise.resolve(), ended, outcome: Promise.resolve(null), refresh, reachableSince: () => state.reachable ? since : undefined };
+    return { hostId: account, ready: Promise.resolve(), ended, outcome: Promise.resolve(null), refresh, reachableSince: () => state.reachable ? since : undefined };
   });
   const unlist = vi.fn(), list = vi.fn(() => unlist), write = vi.fn();
   const runtime = new MacAccess({ data: "/unused", profileKey: randomBytes(32), ports: {} as never }, start, vi.fn(async () => {}), list);
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
   return { runtime, runs, state, list, unlist, write, pass,
     die: async () => { runs.at(-1)!.die(); await pass(0); },
-    off: () => runtime.accept({ type: "host.macAccess", id: randomUUID(), config: null }, write) };
+    off: () => runtime.accept({ type: "host.macAccess", id: randomUUID(), account, config: null }, write) };
 }
 
 it("starts a connector that ended by itself again, each time after a longer wait until it stayed up for a minute", async () => {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { inspectProfileOwner } from "../profile-owner";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
@@ -106,10 +106,9 @@ export function prepareMacAdmin(profileRoot: string) {
   };
 }
 
-export function registerMacHost(data: string, id: { hostId: string; profileId: string }, refused?: MacRefusal) {
+export function registerMacHost(data: string, id: { hostId: string; profileId: string }, profileRoot: string, refused?: MacRefusal) {
   const owner = inspectProfileOwner(data);
   if (owner?.mode !== "service" || owner.pid !== process.pid) throw new Error("Missing app writer.");
-  const profileRoot = join(data, "remote");
   const dir = directory(true);
   if (!dir) throw new Error("App discovery unavailable.");
   const name = appFile(profileRoot);
@@ -136,7 +135,7 @@ function macHosts() {
     const entry = appRecord.parse(JSON.parse(text));
     const layout = hostProfileLayout(entry.profileRoot);
     const data = dirname(layout.root);
-    if (layout.root !== entry.profileRoot || layout.root !== join(data, "remote") || name !== appFile(layout.root))
+    if (layout.root !== entry.profileRoot || !/^remote(-[0-9a-f-]{36})?$/.test(basename(layout.root)) || name !== appFile(layout.root))
       throw new Error("Invalid app registration.");
     const owner = inspectProfileOwner(data);
     if (owner?.mode !== "service" || owner.bootId !== entry.writerBootId) continue;

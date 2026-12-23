@@ -1,13 +1,13 @@
 import { createPrivateKey } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { stagingTarget } from "../../../../relay/src/staging-proof";
 import { encoded } from "@zeros/protocol/relay/credentials";
 import { RelayConnector, RelayRefusedError } from "../../../electron/remote-hosts/relay-connector";
 import { RelayChildLink } from "../transport/relay-child";
 import { askDirectoryAt } from "./directory-requests";
 import { serveDirectory } from "./mac-directory";
 import { deviceSigner } from "./device-keys";
-import { waitForMacRelay } from "./mac-relay-ready";
 import { persistentRefusal, RelayRetry, type RelayAttempt } from "./relay-retry";
 import { provisionRoom, Refused, room, type Room } from "./relay-room";
 
@@ -45,7 +45,7 @@ export async function runMacRelay() {
     process.send!({ channel: "mac-relay", id, action, ...(value === undefined ? {} : { value }) });
   });
   await call("ready");
-  await waitForMacRelay(origin, signal);
+  if (!stagingTarget(origin).startsWith("https://")) throw new Error("Expected a staging Relay");
   const account = { origin };
   let known = saved, attached = false;
   const reserve = async () => {
@@ -58,10 +58,11 @@ export async function runMacRelay() {
         if (room.registered) await save(room);
         return room;
       } catch (error) {
-        const reason = error instanceof Refused && error.limit || "other";
+        const limit = error instanceof Refused ? error.limit : undefined, reason = limit && limit !== "unsigned" ? limit : "other";
         await call("refused", reason);
-        // As a refused proof: every new reservation counts toward the account's hourly limit.
-        await sleep(refusals.next({ kind: "refused", status: 403, notice: reason }), undefined, { signal });
+        // As a refused proof: every new reservation counts toward the account's hourly limit. One that Relay can't
+        // read yet, as while it is being deployed, does not.
+        await sleep(refusals.next(limit === "unsigned" ? { kind: "failed" } : { kind: "refused", status: 403, notice: reason }), undefined, { signal });
       }
     }
   };

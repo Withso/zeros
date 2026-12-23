@@ -7,8 +7,10 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { VerifiedCliAccount } from "../../cli-account";
 import type { HostDirectory } from "./host-directory";
 import { HostDirectoryStore } from "./directory-store";
-import { withImmediate, type HostIdentity } from "./host-db";
+import { hostDeviceSigner, type HostKeyStore } from "./device-key-store";
+import { readHostIdentity, withImmediate, type HostIdentity } from "./host-db";
 import { canEdit, mayReceive } from "./launch-decision";
+import { nameRoom } from "./named-room";
 
 /** A reason written for the person at the terminal. */
 export class EnrollmentError extends Error {}
@@ -189,4 +191,12 @@ async function ask(account: EnrollmentAccount, method: Method, path: string, bod
   if (reply.status >= 200 && reply.status < 300) return reply.data;
   if (reply.status === 404 && !reply.code) throw new EnrollmentError("This Zeros server does not enroll computers.");
   throw new EnrollmentError((reply.code && REFUSED[reply.code]) ?? "Zeros did not confirm that. Try again.");
+}
+
+/** How this computer tells Zeros its Relay room, and hears whether it was removed. Null: nobody enrolled it. */
+export function enrolledRoom(db: Database.Database, keys: HostKeyStore, room: { roomId: string; slot: string } | null, signal: AbortSignal) {
+  const enrolled = new HostDirectoryStore(db).read(), identity = readHostIdentity(db);
+  if (!enrolled || !identity) return null;
+  const signer = hostDeviceSigner(db, keys);
+  return { machine: { hostId: identity.hostId, profileId: identity.profileId }, name: () => nameRoom({ origin: enrolled.origin, identity, signer, room, signal }) };
 }

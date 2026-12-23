@@ -333,7 +333,7 @@ async function servedMac() {
     cancelTurn: vi.fn(async () => "stopped"), ownerActivity: undefined as undefined | (() => void) };
   const wire = new CredentialTripwire(() => {});
   wire.add("synthetic", "unit-test-private-marker-000000");
-  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay, askDirectory: askDirectoryAt(plane.origin),
+  const host = composeMacHost({ db, identity, signer, bootId, runtimeDir: root, relay: () => relay, doubted: () => {}, askDirectory: askDirectoryAt(plane.origin),
     accountId: owner, currentAccount: () => owner, projects: () => selected, ports: ports as never, tripwire: wire });
   const close = async () => {
     await host.stop();

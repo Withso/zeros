@@ -53,7 +53,7 @@ async function serve(options: Launch) {
   const engine = new ZerosEngine({ ...options, independent: true, ownerBootId: owner.bootId });
   await engine.start();
   owner.verify();
-  const mac = lazyMacAccess(async (ports: LocalEnginePorts) => {
+  const mac = lazyMacAccess(data, async (ports: LocalEnginePorts) => {
     const { MacAccess } = await import("./host/mac-access");
     return new MacAccess({ data, profileKey: endpoint.key, ports });
   });

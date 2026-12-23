@@ -15,6 +15,7 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { WorkspaceReservation } from "./bindings";
 import { DirectoryAge, type DirectoryClock } from "./directory-age";
 import { HostDirectoryStore } from "./directory-store";
+import { hostSigned } from "./named-room";
 import { acceptDirectory, followKeys, type DirectoryRefusal, type DirectoryTrust } from "./directory-trust";
 import { decideLaunch, mayReceive, untrustedCanEdit, type LaunchFacts, type TerminalIsolation } from "./launch-decision";
 import type { HostAccessDirectory, HostMember, HostWorkspaceSharing } from "./workspace-access";
@@ -93,6 +94,9 @@ export class HostDirectory implements HostAccessDirectory {
   get expired(): boolean {
     return !!this.held && !this.age.within(this.held.maxAgeMs);
   }
+
+  /** No device is let in here by Zeros. */
+  get unlisted(): boolean { return this.held !== null && this.people.size === 0; }
 
   /** `directory-required` and `directory-expired` are everyone's: nobody lost access, the host just can't tell who has it. */
   refusal(controllerId: string): RemoteAuthorityRefusal | null {
@@ -328,18 +332,11 @@ export class HostDirectory implements HostAccessDirectory {
     const clock = this.clock;
     const wait = this.held !== null && (this.behind || !atOnce && this.age.within(Math.min(FRESH_MS, (this.held.maxAgeMs ?? Infinity) / 4)));
     const nonce = randomBytes(32).toString("base64url");
-    const payload = canonicalRemoteJson({
+    const signed = hostSigned(this.deps.signer, REMOTE_DIRECTORY_CONTEXTS.request, {
       ...this.deps.identity, nonce, at: clock.wall(), formats: { ...REMOTE_DIRECTORY_FORMATS },
       keySequence: this.trust.sequence, after: wait ? this.held?.revision ?? null : null,
     });
-    const { publicKey } = this.deps.signer;
-    return {
-      nonce, age: new DirectoryAge(clock),
-      signed: {
-        payload, keyId: createHash("sha256").update(publicKey).digest("base64url").slice(0, 16),
-        signature: this.deps.signer.sign(Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`, "utf8")),
-      },
-    };
+    return { nonce, age: new DirectoryAge(clock), signed };
   }
 
   /**

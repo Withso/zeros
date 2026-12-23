@@ -5,9 +5,9 @@ import { applicationController } from "../../remote-hosts/application-controller
 import { localDevicesAt } from "../../remote-hosts/local-attachment";
 import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
-import { powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
-import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
+import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
   getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
 } from "./auth-session";
@@ -15,9 +15,10 @@ import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { DeviceRegistrations, machineRequest } from "../../remote-hosts/device-registration";
+import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, ScanArgs, UncertainArgs, WorkspaceArgs,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -316,6 +317,7 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   }
   const result = service.setEnabled(after, true, request);
   if (result.enabled && current && macOrigin() && !ownMac) void forMac(current).catch(() => undefined);
+  if (result.enabled && current && service.authorizer === entitlements) machinesOf(current);
   return result;
 };
 declare const __ZEROS_INTERNAL_RELAY_TARGET__: { account?: { origin: string } } | undefined;
@@ -324,14 +326,15 @@ function macOrigin() {
     service.authorizer === entitlements ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined;
 }
 
-let ownMac: { owner: RemoteHostsIdentity; access: Promise<import("../../remote-hosts/mac-access").DesktopMacAccess> } | undefined;
+type OwnMac = Awaited<ReturnType<typeof import("../../remote-hosts/mac-desktop").macDesktop>>;
+let ownMac: { owner: RemoteHostsIdentity; mac: Promise<OwnMac> } | undefined;
 /** `kept`: the account's next sign-in here finds remote access as it was. */
 async function endOwnMac(kept: boolean) {
   const closing = ownMac;
   if (!closing) return;
   ownMac = undefined;
   try {
-    const mac = await closing.access;
+    const { access: mac } = await closing.mac;
     await (kept ? mac.suspend() : mac.disable());
   } catch { /* The profile may already be closed. */ }
 }
@@ -346,15 +349,15 @@ function forMac(owner: RemoteHostsIdentity) {
       await service.checked();
       if (sameIdentityOf(signedInIdentity(), owner)) await entitlements.ensure(owner);
     };
-    const access = import("../../remote-hosts/mac-desktop").then(module => module.macDesktop({
-      owner, current, settled, origin, base: controlPlaneBaseUrl(),
+    const mac = import("../../remote-hosts/mac-desktop").then(module => module.macDesktop({
+      owner, current, settled, origin, base: controlPlaneBaseUrl(), changed: () => emitEvent("mac-access-changed", {}),
       request: machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch }),
     }));
-    ownMac = { owner, access };
+    ownMac = { owner, mac };
     // Asked for again: the next time it may be readable.
-    access.catch(() => { if (ownMac?.access === access) ownMac = undefined; });
+    mac.catch(() => { if (ownMac?.mac === mac) ownMac = undefined; });
   }
-  return ownMac.access;
+  return ownMac.mac;
 }
 
 export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
@@ -373,7 +376,8 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
     return current();
   };
   if (!await allowed()) return null;
-  const mac = await forMac(owner);
+  const { access: mac, hostId } = await forMac(owner);
+  const view = () => ({ ...mac.view(), hostId: hostId() });
   if (!await allowed()) return null;
   if (request.action === "outcome") {
     const refused = await mac.outcome();
@@ -382,11 +386,40 @@ export const remoteHostsMacAccess: CommandHandler = async (args, event) => {
   if (request.action === "enable") {
     const { askForMac } = await import("../../remote-hosts/mac-access");
     const refused = await mac.enable(async () => await askForMac(window) && await allowed());
-    if (refused) return await allowed() ? { ...mac.view(), refused } : null;
+    if (refused) return await allowed() ? { ...view(), refused } : null;
   } else if (request.action === "read") await mac.tried();
   else if (request.action === "disable") await mac.disable();
   else if (request.action === "select") await mac.select(request.selection);
-  return await allowed() ? mac.view() : null;
+  return await allowed() ? view() : null;
+};
+
+let ownMachines: { owner: RemoteHostsIdentity; machines: OwnMachines } | undefined;
+function machinesOf(owner: RemoteHostsIdentity) {
+  if (!ownMachines || !sameIdentityOf(ownMachines.owner, owner)) {
+    const send = machineRequest({ token: getValidAccessTokenForMain, base: controlPlaneBaseUrl, fetch: controlPlaneFetch });
+    ownMachines = { owner, machines: new OwnMachines({
+      account: owner.account, folder: app.getPath("userData"),
+      relay: typeof __ZEROS_INTERNAL_RELAY_TARGET__ === "object" ? __ZEROS_INTERNAL_RELAY_TARGET__?.account?.origin : undefined,
+      request: async (...request) => {
+        const held = () => { if (!sameIdentityOf(signedInIdentity(), owner)) throw new Error("signed out"); };
+        held();
+        const reply = await send(...request);
+        held();
+        return reply;
+      },
+    }) };
+    ownMachines.machines.resume();
+  }
+  return ownMachines.machines;
+}
+
+/** Ends one of the person's own computers for all their devices. */
+export const remoteHostsRemoveMachine: CommandHandler = async (args, event) => {
+  const { machineId } = parsed(RemoveMachineArgs, args), caller = callerOf(event), owner = signedInIdentity();
+  await service.checked();
+  const { enabled } = service.hosts(caller);
+  if (!caller.appWindow || !enabled || !owner || service.authorizer !== entitlements || !entitlements.entitled(owner)) return false;
+  return machinesOf(owner).remove(machineId);
 };
 
 export const remoteHostsList: CommandHandler = (args, event) => {

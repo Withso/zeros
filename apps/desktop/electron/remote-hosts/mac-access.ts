@@ -33,7 +33,8 @@ export class DesktopMacAccess {
   constructor(private readonly deps: {
     login(enabled: boolean): void;
     remember(selection: MacSelection | null): void;
-    apply(selection: MacSelection | null): Promise<MacProject[]>;
+    /** `pressed`: the person just switched it on. */
+    apply(selection: MacSelection | null, pressed?: boolean): Promise<MacProject[]>;
   }) {}
 
   view(): MacAccessView {
@@ -64,10 +65,9 @@ export class DesktopMacAccess {
     this.first = { outcome, settle };
     let projects: MacProject[];
     try {
-      projects = await this.deps.apply("all");
+      projects = await this.deps.apply("all", true);
       if (generation !== this.generation) return undefined;
     } catch (error) {
-      // What another account saved here, and its login item, stay.
       if (generation === this.generation) await this.suspend();
       if (error instanceof MacRefusedError) return error.refused;
       throw error;

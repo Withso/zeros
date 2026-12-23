@@ -4,6 +4,7 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import { REMOTE_DIRECTORY_CONTEXTS, RemoteDirectoryRequestSchema, type RemoteDirectory } from "@zeros/protocol/remote-directory";
 import { directorySigner } from "../../../../../control-plane/src/remote-hosts/directory-signer";
+import { REMOTE_MACHINE_CONTEXTS } from "@zeros/protocol/remote-machines";
 import { nodeRemoteCrypto } from "../device-keys";
 
 type Facts = Omit<RemoteDirectory, "format" | "audience" | "nonce" | "issuedAt">;
@@ -13,6 +14,9 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   let current = facts, reachable = true, secrets = [{ sequence: 1, secret: randomBytes(32) }], issuer = directorySigner(secrets);
   const github: RemoteGithubIntent[] = [], received: string[] = [];
   const asked: Array<{ after: number | null; keySequence: number }> = [];
+  /** What it says to a computer that names its Relay room. An older Zeros has no such route. */
+  let rooms: "older" | "kept" | "removed" = "older";
+  const named: unknown[] = [];
   const waiting = new Set<() => void>();
   const wake = () => { for (const resume of [...waiting]) resume(); };
   const server = http.createServer((request, response) => {
@@ -33,6 +37,13 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
         github.push(signed);
         if (signed.use === "fetch") return void response.destroy();
         return void response.writeHead(200).end(JSON.stringify({ state: "refused", reason: "repository-refused" }));
+      }
+      if (request.url === "/v1/remote-hosts/room") {
+        if (rooms === "older") return void response.writeHead(404).end();
+        if (!nodeRemoteCrypto.verify(audience.hostKey, Buffer.from(`${REMOTE_MACHINE_CONTEXTS.room}\0${payload}`), signature)) return void response.writeHead(401).end();
+        named.push((JSON.parse(payload) as { room: unknown }).room);
+        if (rooms === "kept") return void response.writeHead(204).end();
+        return void response.writeHead(410, { "content-type": "application/json" }).end(JSON.stringify({ error: { code: "machine_released" } }));
       }
       if (request.url !== "/v1/remote-hosts/directory" ||
           !nodeRemoteCrypto.verify(audience.hostKey, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${payload}`), signature))
@@ -56,7 +67,8 @@ export async function loopbackDirectory(audience: RemoteDirectory["audience"], f
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   return {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github,
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked, github, named,
+    rooms(answer: typeof rooms) { rooms = answer; },
     /** Every request as it arrived: its path, headers and body. */
     received,
     trust: { sequence: issuer.sequence, key: issuer.publicKey },
