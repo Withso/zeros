@@ -58,9 +58,9 @@ const claude = 'case "$1" in --version) echo "2.1.341 (Claude Code)";; auth) ech
 const codex = 'case "$1" in --version) echo "codex-cli 0.176.0-alpha.2";; login) echo "Not logged in" >&2; exit 1;; esac';
 
 describe("host agent inventory", () => {
-  it("keeps Local's minimum versions", () => {
+  it("keeps Local's minimum versions, but for the first Claude Code that says whether it is signed in", () => {
     expect(HOST_AGENT_MINIMUM_VERSIONS).toEqual({
-      claude: findAgent("claude")!.minCliVersion, codex: findAgent("codex")!.minCliVersion,
+      claude: "2.1.40", codex: findAgent("codex")!.minCliVersion,
       opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
     });
   });
@@ -112,12 +112,12 @@ describe("host agent inventory", () => {
   });
 
   it.runIf(posix)("prefers a packaged runtime and still reports the installed CLI", async () => {
-    const { inventory, write, home } = harness({ claude: 'echo "1.0.5"' });
+    const { inventory, write, home } = harness({ claude: 'echo "2.1.40"' });
     const packaged = mkdtempSync(join(home, "package-"));
     const runtime = write("claude", claude.replace("2.1.341", "2.1.400"), packaged);
     const withPackage = new HostAgentInventory({ ...inventoryOptions(inventory), packaged: { claude: runtime } });
     const row = (await withPackage.list()).agents[0];
-    expect(row).toMatchObject({ installed: { version: "1.0.5", supported: true }, runtime: { source: "packaged", version: "2.1.400" }, unavailable: [] });
+    expect(row).toMatchObject({ installed: { version: "2.1.40", supported: true }, runtime: { source: "packaged", version: "2.1.400" }, unavailable: [] });
     expect(withPackage.runtime("claude")?.executable).toBe(runtime);
   });
 

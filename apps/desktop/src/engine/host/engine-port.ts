@@ -990,6 +990,9 @@ export class RealHostEnginePort implements HostEnginePort {
   get terminalsEnabled() { return this.terminals.hasIsolatedShell; }
   recheckTerminals() { this.terminals.recheck(); }
   readonly fullTerminalsEnabled = true;
+  /** Zeros' own copies of the agents follow the versions it comes with. */
+  keepAgentsCurrent() { this.installs?.keepCurrent(provider => !!this.sessions?.runs(provider)); }
+
   get signInEnabled() { return !!this.signIns?.available; }
 
   async changeCheckout(nativeWorkspaceId: string, repositoryId: string, request: CheckoutWrite, authorize: () => boolean, scope?: PublishScope & { gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }) {

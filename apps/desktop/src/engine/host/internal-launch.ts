@@ -284,8 +284,10 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
             : bubblewrap ? linuxWorkspaceShell(bubblewrap.confirm()) : undefined);
           if (terminal && !shell) throw new Error();
           const agents = hostAgentInventory(hostPrivateRoots(repos));
-          return new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
+          const port = new RealHostEnginePort(repos, emit, Date.now, null, shell ? new HostTerminals(shell) : undefined,
             undefined, undefined, agents, sessions, new HostSignIns(agents));
+          port.keepAgentsCurrent();
+          return port;
         },
       },
     });

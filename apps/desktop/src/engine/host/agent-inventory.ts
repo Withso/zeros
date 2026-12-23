@@ -34,9 +34,12 @@ import { windowsProviderEnvironment } from "./windows-provider-env";
 type Provider = RemoteAgentProvider;
 type Source = "override" | "packaged" | "managed" | "installed";
 
-/** The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). */
+/**
+ * The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). For Claude
+ * Code the first that knows `auth status --json`: without it a host can't tell whether it is signed in.
+ */
 export const HOST_AGENT_MINIMUM_VERSIONS = Object.freeze({
-  claude: "1.0.0", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
+  claude: "2.1.40", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
 });
 
 /** The CLI each provider installs in the host account. Cursor's runs only its own sign-in; sessions use its SDK. */
