@@ -97,7 +97,7 @@ it("pauses, resumes, changes paths, removes and lists, through exactly the link'
 });
 
 it("links folders and shows what isn't copied, with the reason", async () => {
-  const status = { ...view(), paths: undefined, files: [{ path: "[id].tsx", status: "confirmed", reason: null }, { path: "notes.md", status: "skipped", reason: "conflict" }],
+  const status = { ...view(), waitingEnd: null, paths: undefined, files: [{ path: "[id].tsx", status: "confirmed", reason: null }, { path: "notes.md", status: "skipped", reason: "conflict" }],
     folders: [{ path: "docs", files: 12, pending: 0, reason: null }, { path: "large", files: 0, pending: 0, reason: "too_many_files" }, { path: "new", files: 1, pending: 1, reason: null }],
     skipped: [{ path: "docs/image.png", reason: "not_text" }, { path: "docs/away", reason: "symbolic_link" }] };
   delete (status as { paths?: unknown }).paths;
