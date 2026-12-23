@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { HostAgentChange, HostAgentRead } from "@zeros/protocol/remote-host-agents";
+import type { HostUpdateChange, HostUpdateRead } from "@zeros/protocol/remote-host-update";
 import { expect } from "vitest";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostOperationName, type HostReadName } from "../operation-params";
 
@@ -8,7 +9,7 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** Valid params for everything a device may name a workspace in: what the host refuses is then the workspace, not the request. */
 export function requests(at: { head: string; chatId: string; terminalId: string }) {
   const { head, chatId, terminalId } = at, digest = sha("x"), turnId = randomUUID();
-  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead>, unknown> = {
+  const reads: Record<Exclude<HostReadName, "workspace.list" | "agents.list" | HostAgentRead | HostUpdateRead>, unknown> = {
     "workspace.setupInfo": {}, "workspace.runInfo": {}, "workspace.runLog": { actionId: "run", operationId: randomUUID() },
     "mcp.resolveComposed": {}, "mcp.gateway.status": {},
     AGENT_BACKGROUND_TASK_OUTPUT: { chatId, turnId, taskId: "task" },
@@ -27,7 +28,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
   const history = { expectedHead: head, expectedTarget: head, ...index };
   const stash = { expectedStash: head, expectedHead: head, ...index };
   const ref = { name: "topic", expectedTarget: head };
-  const operations: Record<Exclude<HostOperationName, "workspace.create" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange>, unknown> = {
+  const operations: Record<Exclude<HostOperationName, "workspace.create" | "workspace.createFromBranch" | "repository.prepare" | "repository.cancelPrepare" | HostAgentChange | HostUpdateChange>, unknown> = {
     "workspace.rerunSetup": {}, "workspace.startRun": { actionId: "run" },
     "workspace.stopRun": { actionId: "run", operationId: randomUUID() }, "workspace.stopSetup": { operationId: randomUUID() },
     "workspace.share": { visibility: "private", accounts: [], expectedRevision: 1 },

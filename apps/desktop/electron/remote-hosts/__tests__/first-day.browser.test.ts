@@ -11,6 +11,7 @@ import type { Page } from "@playwright/test";
 import { spawn } from "node-pty";
 import { expect, it, onTestFinished } from "vitest";
 import { runCliAccount } from "../../../src/cli-account";
+import { updatesOff } from "../../../src/engine/host/update-files";
 import { githubQuestionText } from "../../../shared/remote-github-confirmation";
 import { appWindow } from "./fixtures/app-window";
 import { livePreview } from "./fixtures/live-preview";
@@ -242,6 +243,15 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await page.getByRole("button", { name: /^Access for Person B/ }).click();
     await page.getByRole("menuitemradio", { name: "Trusted", exact: true }).click();
     await page.getByRole("button", { name: /^Access for Person B.*: Trusted$/ }).waitFor({ timeout: 10_000 });
+  });
+  await step("turn its automatic updates off and on", async () => {
+    const updates = page.getByRole("switch", { name: "Update automatically" });
+    for (const on of [false, true]) {
+      await updates.click();
+      // The computer itself has it, from its next signed list.
+      await expect.poll(() => updatesOff(host.profile), { timeout: 40_000 }).toBe(!on);
+      expect(await updates.isChecked()).toBe(on);
+    }
   });
   await step("disconnect", async () => {
     await page.getByText("Machines", { exact: true }).first().click();

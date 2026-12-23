@@ -68,7 +68,7 @@ function peer(root, origin, fixture) {
 }
 
 function relayCheck(client, paired, workspaceId) {
-  return async current => {
+  return Object.assign(async current => {
     try {
       const session = await connect(client, paired.hostId);
       expect(session.bootId).toBe(current.bootId);
@@ -79,7 +79,7 @@ function relayCheck(client, paired, workspaceId) {
       const list = requireSuccess(await session.read("workspace.list"));
       expect(list.result.workspaces.map(row => row.workspaceId)).toEqual([workspaceId]);
     } finally { client.shutdown(); }
-  };
+  }, { controller: client });
 }
 
 async function provision({ work, repo, profile, script, secret, enable, serving, terminal, fixture = windows }) {
@@ -112,7 +112,7 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
   const stop = new AbortController();
   mark("relay invitation");
   const host = runRelayHost(["--relay", origin, "--profile", profile, "--preview", lease, "--repository", "web=" + repo,
-    "--grant", "read,edit,create-workspace,terminal", "--terminal"], {
+    "--grant", "read,edit,create-workspace,terminal,run-agent", "--terminal"], {
     account: { home: work, secret: async () => phrase, send },
     secret: async () => secret, signal: stop.signal,
     launch: { file: script, execArgv: ["--no-global-search-paths"] },
@@ -216,7 +216,7 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
     await expect.poll(() => existsSync(signal + ".returned"), { timeout: 1200000, interval: 1000 }).toBe(true);
     expect(readFileSync(signal + ".returned", "utf8")).toBe("yes");
     await verify(undefined, reconnect);
-    expect(summary.updated && summary.rolledBack && summary.resumed).toBe(true);
+    expect(summary.updated && summary.rolledBack && summary.resumed && summary.pressed).toBe(true);
     expect(summary.relay && summary.terminal && summary.service && summary.storage === "dpapi").toBe(true);
     mark("cleanup");
   } finally {

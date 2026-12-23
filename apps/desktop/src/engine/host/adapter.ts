@@ -48,6 +48,8 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import { HostUpdateSchema } from "@zeros/protocol/remote-host-update";
+import type { HostUpdate } from "./host-update";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS, type HostAgentChange, type HostAgentRead } from "@zeros/protocol/remote-host-agents";
 import { REPOSITORY_PREPARE_FAILURES, RepositoryPrepareResultSchema, type RepositoryPrepareResult } from "@zeros/protocol/remote-repositories";
 import {
@@ -414,6 +416,8 @@ export interface HostAdapterDeps {
   noteMissing?: (controllerId: string, consent: "full-terminal" | "untracked-files") => void;
   /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
   publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
+  /** Zeros' own updates, where an updater manages this installation. */
+  update?: Pick<HostUpdate, "show" | "start" | "cancel">;
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
@@ -1826,9 +1830,13 @@ export class HostAdapter {
       return { ok: true, result: this.administersSignIns(session) ? list : { ...list, agents: list.agents.map(({ lastSignIn: _, ...agent }) => agent) } };
     }
 
-    if (Object.hasOwn(HOST_AGENT_READS, operation)) {
+    if (Object.hasOwn(HOST_AGENT_READS, operation) || operation === "hostUpdate.show") {
       if (destination?.kind !== "host") return refuse("invalid-request");
       if (destination.hostId !== session.hostId) return refuse("wrong-host");
+      if (operation === "hostUpdate.show") {
+        if (!this.managesAgents(session)) return refuse("capability-not-granted");
+        return this.deps.update ? { ok: true, result: HostUpdateSchema.parse(this.deps.update.show()) } : refuse("not-available");
+      }
       return this.readAgents(session, operation as HostAgentRead, params);
     }
 
@@ -2126,7 +2134,7 @@ export class HostAdapter {
       scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       agents: !!port.listAgents, choices: !!port.setChatMode && !!port.setChatModel,
-      hostAgents: !!port.hostAgents, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
+      hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
     };
     const catalog = hostOperationCatalog(new Set((Object.keys(has) as HostFeature[]).filter(feature => has[feature])));
     if (!port.macOwner) return catalog;
@@ -2340,6 +2348,12 @@ export class HostAdapter {
     if (operation === "repository.cancelPrepare") {
       const { operationId: preparing } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["repository.cancelPrepare"]>;
       return { cancelled: this.deps.port.cancelPreparation?.(session.controllerId, preparing) === true };
+    }
+    if (operation === "hostUpdate.start" || operation === "hostUpdate.cancel") {
+      if (!this.managesAgents(session)) throw new AccessChanged("capability-not-granted");
+      const done = operation === "hostUpdate.start" ? this.deps.update?.start() : this.deps.update?.cancel();
+      if (!done) throw new HostFailure("host-operation-failed");
+      return done;
     }
     if (Object.hasOwn(HOST_AGENT_CHANGES, operation)) return this.changeAgents(session, operation as HostAgentChange, params);
     if (isRemoteHostPermission(capability)) throw new HostFailure("host-operation-failed");

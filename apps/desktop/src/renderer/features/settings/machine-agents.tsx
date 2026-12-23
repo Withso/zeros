@@ -67,7 +67,7 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
       // One that was cancelled leaves the last one's end, and says nothing.
       if (!ended) continue;
       const { outcome } = lastInstall, done = outcome === "installed" || outcome === "updated";
-      toast[done ? "success" : "error"](installOutcomeText(outcome, provider, computer, mine.kept));
+      toast[done ? "success" : "error"](installOutcomeText(outcome, AGENT_PROVIDERS[provider].name, computer, mine.kept));
       void activeRemoteHostBridge()?.agentLists.refresh(hostId);
     }
   }, [list, computer, hostId]);
@@ -152,7 +152,7 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
 
 const Agents = ({ children }: { children: ReactNode }) => <SettingsGroup title="Agents">{children}</SettingsGroup>;
 
-function Action({ label, name, off, disabled, onPress }: { label: string; name: string; off?: string; disabled: boolean; onPress(): void }) {
+export function Action({ label, name, off, disabled, onPress }: { label: string; name: string; off?: string; disabled: boolean; onPress(): void }) {
   const button = <Button variant="secondary" aria-label={`${label}: ${name}`} disabled={disabled} aria-disabled={!!off || undefined} onClick={off ? undefined : onPress}>{label}</Button>;
   return off ? <Tooltip label={off}>{button}</Tooltip> : button;
 }

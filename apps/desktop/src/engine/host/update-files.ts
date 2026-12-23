@@ -1,0 +1,40 @@
+// What a host and the updater of its installation leave for each other, as private files in the installation's folder.
+import { HostUpdateOutcomeSchema, HostVersionSchema } from "@zeros/protocol/remote-host-update";
+import { z } from "zod";
+import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
+
+export const UPDATE_REQUEST = "update-request";
+export const UPDATE_RESULT = "update-result";
+/** The newest release the signed feed had, and when it was asked. */
+export const UPDATE_FEED = "update-feed";
+/** When the last run by itself or by a press came to an end. */
+export const UPDATE_ENDED = "update-ended";
+export const UPDATE_FILES: readonly string[] = [UPDATE_REQUEST, UPDATE_RESULT, UPDATE_FEED, UPDATE_ENDED];
+
+const version = z.int().positive(), at = z.int().nonnegative(), name = HostVersionSchema.optional();
+const files = {
+  [UPDATE_REQUEST]: z.strictObject({ at }),
+  [UPDATE_RESULT]: z.strictObject({ outcome: HostUpdateOutcomeSchema, at, version, name }),
+  [UPDATE_FEED]: z.strictObject({ version: version.nullable(), at, name }),
+  [UPDATE_ENDED]: z.strictObject({ at }),
+};
+
+/**
+ * Null when absent, or no longer readable: each only tells what could be asked again. So Windows isn't asked who may read
+ * them either: that takes a second in a host, and whoever could change them could at most have a signed release installed.
+ */
+export function readUpdateFile<N extends keyof typeof files>(installation: string, name: N): z.infer<(typeof files)[N]> | null {
+  try { return files[name].parse(JSON.parse(readPrivateFile(installation, name, 1024, { windowsStorage: () => undefined }) ?? "null")) as z.infer<(typeof files)[N]>; } catch { return null; }
+}
+export function writeUpdateFile<N extends keyof typeof files>(installation: string, name: N, value: z.infer<(typeof files)[N]>): void {
+  writePrivateFile(installation, name, JSON.stringify(value), { exclusive: false });
+}
+/** In a profile: its organization turned updates by themselves off. A press still updates. */
+export const UPDATES_OFF = "updates-off";
+export function keepUpdatesOff(profileRoot: string, off: boolean): void {
+  if (!off) removePrivateFile(profileRoot, UPDATES_OFF);
+  else if (readPrivateFile(profileRoot, UPDATES_OFF, 16) === null) writePrivateFile(profileRoot, UPDATES_OFF, "off", { exclusive: false });
+}
+export const updatesOff = (profileRoot: string) => readPrivateFile(profileRoot, UPDATES_OFF, 16) !== null;
+
+export const removeUpdateFile = (installation: string, name: keyof typeof files) => removePrivateFile(installation, name);
