@@ -160,6 +160,23 @@ describe("what a chat's next message runs with", () => {
   });
 });
 
+it("names what Stop overtook only to a computer that reads it", async () => {
+  const stopped = async (revision: number) => {
+    const operate = vi.fn(async (_host: string, _operation: string, _to: unknown, _params: Record<string, unknown>) => ({ ok: true, result: { cancelled: true } }));
+    const { instance } = bridge({ commands: commands({
+      operations: async () => ({ ok: true, result: { operations: [{ operation: "AGENT_CANCEL", revision, state: "available" }] } }), operate,
+      prompts: async () => ({ ok: true, result: { prompts: [{ operationId: WS2, text: "late", state: "unsent" }], failed: [], deviceId: CHAT } }),
+    }) });
+    instance.queues.subscribe(chatKey, () => {});
+    await vi.waitFor(() => expect(instance.queues.view(chatKey)).toBeDefined());
+    instance.queues.event(chatKey, { kind: "message", state: "running", turnId: "turn-1" });
+    await instance.queues.stop(chatKey);
+    return operate.mock.calls.map(([, operation, , params]) => [operation, params]);
+  };
+  expect(await stopped(1)).toEqual([["AGENT_CANCEL", { chatId: CHAT, turnId: "turn-1" }]]);
+  expect(await stopped(2)).toEqual([["AGENT_CANCEL", { chatId: CHAT, turnId: "turn-1", before: [WS2] }]]);
+});
+
 describe("a workspace whose access changed on a connected computer", () => {
   const chat = (n: number) => `4444444${n}-4444-4444-8444-444444444444`;
   const workspace = (workspaceId: string, n: number) => ({

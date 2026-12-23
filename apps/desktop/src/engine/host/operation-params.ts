@@ -103,7 +103,7 @@ export const HOST_OPERATION_PARAMS = {
   AGENT_UNQUEUE: RemoteUnqueueParamsSchema,
   AGENT_RESUME_QUEUE: RemoteResumeQueueParamsSchema,
   AGENT_STEER: promptParams.extend({ turnId: uuid }),
-  AGENT_CANCEL: turn,
+  AGENT_CANCEL: turn.extend({ before: z.array(uuid).min(1).max(32).optional() }),
   AGENT_COMPACT: turn,
   AGENT_STOP_BACKGROUND_TASK: task,
   /** The chat's permission mode from its next turn: one of its provider's `HOST_SESSION_MODES`. */

@@ -98,6 +98,7 @@ import { CloudApiCredentials } from "./api/credentials.js";
 import { CloudWorkspaceApiTokens } from "./api/workspace-tokens.js";
 import { CloudApiService } from "./api/service.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
+import { CloudMachinePasses } from "./local-commands/machine-passes.js";
 import { CloudDeviceMachines } from "./local-commands/machines.js";
 import { CloudDevicePairings } from "./local-commands/pairings.js";
 import { CloudLocalCommandSignals } from "./local-commands/signals.js";
@@ -746,7 +747,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     workspaceSync,
     ...(config.previewWorkOS ? { cliMirrors: true } : {}),
     // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
-    ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings } : {}),
+    ...(devicePairings && deviceMachines ? { deviceMachines, devicePairings, machinePasses: new CloudMachinePasses(pool) } : {}),
     // Approving a paired machine's commands from the Zeros app: only with commands to paired machines on.
     ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines } } : {}),
     ...(fileLinks ? { fileLinks } : {}),

@@ -612,6 +612,28 @@ describe("worker MCP gateway tool permissions (B16)", () => {
   }
   const text = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]?.text;
 
+  it("passes a server's own progress to the agent and keeps the session", async () => {
+    const mcp = new Server({ name: "slow", version: "1" }, { capabilities: { tools: {} } }), transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
+    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "build", inputSchema: { type: "object" as const } }] }));
+    mcp.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+      const progressToken = request.params._meta?.progressToken;
+      if (progressToken !== undefined) await extra.sendNotification({ method: "notifications/progress", params: { progressToken, progress: 1, message: "Half" } });
+      return { content: [{ type: "text", text: "built" }] };
+    });
+    await mcp.connect(transport);
+    const server = createServer((req, res) => { void transport.handleRequest(req, res); });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(async () => { await transport.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+    const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "slow", transport: "http", url: `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp` }]);
+    const client = await connect(gateway), onprogress = vi.fn();
+    for (let again = 1; again <= 2; again++) {
+      expect(text(await client.callTool({ name: "build" }, undefined, { onprogress }))).toBe("built");
+      expect(onprogress).toHaveBeenCalledTimes(again);
+    }
+    expect(onprogress).toHaveBeenLastCalledWith({ progress: 1, message: "Half" });
+  });
+
   it("hides and refuses a stdio server's Off tool", async () => {
     const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
     await gateway.configure([{ id: randomUUID(), name: "child", transport: "stdio", command: process.execPath,
@@ -639,6 +661,23 @@ describe("worker MCP gateway tool permissions (B16)", () => {
     expect(text(await client.callTool({ name: "write", arguments: { path: "a" } }))).toBe("write");
     expect(remote.calls).toEqual(["read", "write"]);
     await expect(client.callTool({ name: "plain" })).rejects.toThrow("disabled");
+  });
+
+  it("tells the agent its call is still open while the person decides", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] }); cleanups.push(async () => { vi.useRealTimers(); });
+    const remote = await annotated(); let allow!: () => void;
+    const approve = vi.fn(() => new Promise<"allow">(resolve => { allow = () => resolve("allow"); }));
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), approve }); cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id: randomUUID(), name: "annotated", transport: "http", url: remote.url, tool_permissions: { v: 1, tools: { write: "ask" } } }]);
+    const client = await connect(gateway, randomUUID()), onprogress = vi.fn(), call = client.callTool({ name: "write" }, undefined, { onprogress });
+    await expect.poll(() => approve.mock.calls.length).toBe(1);
+    for (const count of [1, 2]) {
+      vi.advanceTimersByTime(30_000);
+      await expect.poll(() => onprogress.mock.calls.length).toBe(count);
+    }
+    expect(remote.calls).toEqual([]);
+    allow();
+    expect(text(await call)).toBe("write");
   });
 
   it("names the server's account on the approval it asks for (mcp-tool-account-v1)", async () => {

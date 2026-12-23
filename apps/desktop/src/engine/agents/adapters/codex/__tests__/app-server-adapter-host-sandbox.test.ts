@@ -137,6 +137,23 @@ describe("Stop on a remote host", () => {
 });
 
 describe("codexHostSandboxArgs", () => {
+  /** What each profile hides, for a checkout at `/home/a/.zeros/workspaces/w`. */
+  const hides = (...denied: string[]) => Object.fromEntries(codexHostSandboxArgs(denied, "/home/a/.zeros/workspaces/w", "linux").flatMap(arg => {
+    const [, id, table] = /^permissions\.([\w-]+)\.filesystem=(.*)$/.exec(arg) ?? [];
+    return id ? [[id, [...table!.matchAll(/"([^"]+)"="none"/g)].map(match => match[1])]] : [];
+  }));
+
+  it("names a folder hidden inside another one only once, and one that only begins the same", () => {
+    const both = ["/home/a/.zeros", "/home/a/.zeros-cli-dev"];
+    expect(hides("/home/a/.zeros/data", ...both, "/home/a/.zeros/data/host.db")).toEqual({ "zeros-host-ask": both, "zeros-host": both, "zeros-host-read": both });
+  });
+
+  it("still names what is hidden in the checkout, wherever that is opened again inside a hidden folder", () => {
+    const login = "/home/a/.zeros/workspaces/w/login", open = ["/home/a/.zeros", login];
+    expect(hides("/home/a/.zeros", login)).toEqual({ "zeros-host-ask": open, "zeros-host": open, "zeros-host-read": ["/home/a/.zeros"] });
+    expect(hides("/home/a/.zeros", login, login + "/key")["zeros-host-ask"]).toEqual(open);
+  });
+
   it("hides each denied path in every profile, opens network only in Ask, and untrusts the checkout and its repository", () => {
     const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-args-")));
     try {

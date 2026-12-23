@@ -2645,6 +2645,40 @@ describe("shared host turns", () => {
     expect(host.prompts()).toEqual(["first", "next"]);
   });
 
+  it.each([
+    [true, "cancelled"], [false, "cancelled"], [true, "over"],
+  ] as const)("holds a message that Stop overtook on its way here, enrolled=%s, its turn %s", async (enrolled, turn) => {
+    const host = await sharedChat(undefined, enrolled);
+    const late = host.send(me, "late");
+    if (turn === "over") host.finish();
+    await flush();
+    const stop = request("AGENT_CANCEL", host.destination, { chatId: host.chatId, turnId: host.turnId, before: [late.input.operationId] });
+    expect(await host.run(stop)).toMatchObject({ ok: true, result: { cancelled: turn === "cancelled" } });
+    await flush();
+    expect(await host.run(late)).toMatchObject({ ok: true, result: { state: "queued", ahead: 0 } });
+    await flush();
+    expect(host.prompts()).toEqual(["first"]);
+    const queue = await host.adapter.read(me, { principal: me, operation: "chats.queue", destination: host.destination, params: { chatId: host.chatId } });
+    expect(queue).toMatchObject({ ok: true, result: { waiting: [{ text: "late" }], paused: { reason: "stopped", by: { controllerId: me.controllerId } } } });
+    expect(await host.run(request("AGENT_RESUME_QUEUE", host.destination, { chatId: host.chatId }))).toMatchObject({ ok: true, result: { resumed: true } });
+    await flush();
+    expect(host.prompts()).toEqual(["first", "late"]);
+  });
+
+  it("holds nobody else's message for a Stop that names it, and nothing once somebody goes on", async () => {
+    const host = await sharedChat();
+    const hers = host.send(other, "hers"), late = host.send(me, "late");
+    await host.run(request("AGENT_CANCEL", host.destination, { chatId: host.chatId, turnId: host.turnId, before: [hers.input.operationId, late.input.operationId] }));
+    await flush();
+    const started = await host.run(hers) as { result: { state: string; turnId: string } };
+    expect(started.result.state).toBe("started");
+    expect(await host.run(late)).toMatchObject({ ok: true, result: { state: "queued" } });
+    await flush();
+    host.finish(started.result.turnId);
+    await flush();
+    expect(host.prompts()).toEqual(["first", "hers", "late"]);
+  });
+
   it("goes on with a message sent after Stop, and then with one from before it", async () => {
     const host = await sharedChat();
     const checks = [deferred(), deferred()], waits = [...checks];

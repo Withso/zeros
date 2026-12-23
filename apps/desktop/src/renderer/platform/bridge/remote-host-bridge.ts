@@ -458,9 +458,12 @@ export class RemoteHostBridge implements RemoteRouter {
       const { target, chatId } = chatTarget(chatKey);
       return runningTurn(this.content(target.hostId), chatId);
     },
-    stop: async (chatKey, turnId) => {
+    stop: async (chatKey, turnId, before) => {
       const { target, chatId } = chatTarget(chatKey);
-      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_CANCEL", { chatId, turnId });
+      // Known since the connection began, so Stop waits for nothing. An earlier host would refuse the whole Stop.
+      const asked = before.length ? await this.connection(target).supports("AGENT_CANCEL", 2) : null;
+      const names = asked && "supported" in asked && asked.supported;
+      const answer = await this.operate({ kind: "workspace", ...target }, "AGENT_CANCEL", { chatId, turnId, ...(names && { before: before.slice(0, 32) }) });
       if (!answer.ok) throw refusedBy(answer);
     },
     choose: async (chatKey, change) => {

@@ -17,6 +17,7 @@ import { openLocalInput, openLocalResult, sealLocalInput, sealLocalResult } from
 import { localCommandDiagnostic, type LocalCommandDiagnostic, type LocalTargetReason } from "./diagnostics.js";
 import { commandLinkLive } from "./connection-window.js";
 import { machineLinkLive } from "./machine-links.js";
+import { deviceSignInLive } from "./machine-sign-in.js";
 import { ed25519Verified, proven } from "./machines.js";
 import { DEVICE_APPROVAL_LIMITS, deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalStatement,
   type DeviceApprovalView } from "./machine-contract.js";
@@ -85,7 +86,7 @@ const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_al
     AND p.user_message_id=r.message_id AND p.creator_user_id=r.sender_user_id AND p.sender_device_id IS NOT NULL
     AND p.sender_binding_generation=r.binding_generation AND NOT p.cancel_requested AND h.deleted_at IS NULL
     AND d.registration_id=r.target_registration_id AND d.instance_id=r.target_instance_id AND d.revoked_at IS NULL
-    AND s.status='active' AND s.revoked_at IS NULL AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+    AND ${deviceSignInLive("s", "d")}
     AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')
     AND u.auth_status='active' AND u.deleted_at IS NULL
     AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=r.sender_user_id
@@ -283,7 +284,7 @@ export class CloudLocalCommands {
           JOIN local_command_devices d ON d.user_id=mm.user_id AND d.machine_ref=mm.id AND d.provider_session_id=mm.provider_session_id
           JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
           WHERE ml.workspace_id=$1 AND ml.user_id=$2 AND ${machineLinkLive("ml")} AND mm.revoked_at IS NULL AND d.revoked_at IS NULL
-            AND s.status='active' AND s.revoked_at IS NULL AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+            AND ${deviceSignInLive("s", "d")}
             AND d.name=$3 ORDER BY d.device_id LIMIT 4 FOR UPDATE OF d`, [workspace.id, userId, input.input.device]);
         const matches = rows.filter(row => row.reachable);
         if (matches.length === 1) target = matches[0];
@@ -404,7 +405,7 @@ export class CloudLocalCommands {
         JOIN local_command_devices d ON d.user_id=mm.user_id AND d.machine_ref=mm.id AND d.provider_session_id=mm.provider_session_id
         JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
         WHERE ml.workspace_id=$1 AND ml.user_id=$2 AND ${machineLinkLive("ml")} AND mm.revoked_at IS NULL AND d.revoked_at IS NULL
-          AND s.status='active' AND s.revoked_at IS NULL AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+          AND ${deviceSignInLive("s", "d")}
         ORDER BY d.name,d.device_id LIMIT 20`, [workspace.id,userId])).rows.map(row => ({ kind: "device", ...row, isDefault: false })) : [];
       return { targets: [...macs, ...machines].slice(0, 20) };
     });

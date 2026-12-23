@@ -72,7 +72,7 @@ export function describeHost(input: {
 export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; stopping: true }
-  | { ok: true; grants: ListedController[]; enrolled?: boolean }
+  | { ok: true; grants: ListedController[]; enrolled?: boolean; personal?: boolean }
   | { ok: true; projects: PersonalProjectView }
   | { ok: true; grant: RemoteGrant | null }
   | { ok: true; listening: true }
@@ -453,9 +453,11 @@ export class HostAdminChannel {
           } catch (error) {
             return { ok: false, reason: "invalid-grant", message: (error as Error).message };
           }
-        case "grants.list":
+        case "grants.list": {
+          const enrollment = request.desktop && this.deps.admin.enrollment?.show();
           return { ok: true, grants: this.deps.admin.listControllers(),
-            ...(request.desktop && { enrolled: !!this.deps.admin.enrollment?.show() }) };
+            ...(request.desktop && { enrolled: !!enrollment, personal: enrollment?.kind === "personal" }) };
+        }
         case "grants.revoke": {
           const grant = this.deps.admin.revokeController(request.controllerId);
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
