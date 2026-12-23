@@ -95,7 +95,9 @@ export type FileLinkSide = { workspaceId: string; repository: FileLinkRepository
   repositoryHeld: boolean; bootId: string | null; accessEpoch: string };
 export type FileLinkSnapshot = { id: string; passId: string; creatorUserId: string; waiting: StoredWaiting | null;
   failures: number; cursor: string | null; source: FileLinkSide; destination: FileLinkSide;
-  paths: PathRow[]; folders: FolderRow[] };
+  paths: PathRow[]; folders: FolderRow[];
+  /** Files that a link the other way copies back, so one deleted at this destination was deleted on purpose. */
+  mutual: ReadonlySet<string> };
 /** What a pass found of one file: the source's text at the destination, or why it isn't copied. Neither clears the reason. */
 export type FileLinkResult = { path: string; confirmed?: string; skipped?: FileLinkSkip };
 export type FileLinkFolderResult = { folder: string; files: string[]; refused: string[]; skipped: FileLinkSkip | null };
@@ -336,8 +338,11 @@ export class CloudFileLinks {
   /** The claimed link with both workspaces' facts, or null once the pass no longer holds it. */
   async load(id: string, passId: string): Promise<FileLinkSnapshot | null> {
     type Side = Omit<FileLinkSide, "workspaceId" | "repository" | "repositoryHeld"> & { repository: boolean };
-    const row = (await withSystemTx(this.pool, tx => tx.query<FileLinkRow & { pass_id: string; pass_cursor: string | null; source: Side | null; destination: Side | null }>(
-      `SELECT ${COLUMNS},l.pass_id,l.pass_cursor,${side("source")} AS source,${side("destination")} AS destination
+    const row = (await withSystemTx(this.pool, tx => tx.query<FileLinkRow & { pass_id: string; pass_cursor: string | null; source: Side | null; destination: Side | null;
+      mutual: string[] }>(`SELECT ${COLUMNS},l.pass_id,l.pass_cursor,${side("source")} AS source,${side("destination")} AS destination,
+        ARRAY(SELECT p.path FROM cloud_v2_file_links o JOIN cloud_v2_file_link_paths p ON p.link_id=o.id WHERE o.creator_user_id=l.creator_user_id AND o.state<>'stopped'
+          AND (o.source_workspace_id,o.destination_workspace_id)=(l.destination_workspace_id,l.source_workspace_id)
+          AND (o.source_position,o.destination_position) IS NOT DISTINCT FROM (l.destination_position,l.source_position)) AS mutual
       FROM cloud_v2_file_links l WHERE l.id=$1 AND l.pass_id=$2 AND l.state='active' AND l.lease_until>clock_timestamp()`, [id, passId]))).rows[0];
     if (!row) return null;
     const of = (name: "source" | "destination", value: Side | null): FileLinkSide => ({
@@ -345,7 +350,7 @@ export class CloudFileLinks {
       running: value?.running === true, access: value?.access === true, repositoryHeld: value?.repository === true,
       bootId: value?.bootId ?? null, accessEpoch: value?.accessEpoch ?? "0" });
     return { id: row.id, passId: row.pass_id, creatorUserId: row.creator_user_id, waiting: row.waiting, failures: row.failures, cursor: row.pass_cursor,
-      source: of("source", row.source), destination: of("destination", row.destination), paths: row.paths, folders: row.folders };
+      source: of("source", row.source), destination: of("destination", row.destination), paths: row.paths, folders: row.folders, mutual: new Set(row.mutual) };
   }
 
   /** Records the write about to be sent, only while the pass holds the link and both workspaces are still the link's,

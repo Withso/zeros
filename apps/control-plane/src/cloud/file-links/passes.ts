@@ -182,6 +182,8 @@ export class CloudFileLinkPasses {
       if (text.kind !== "text") return settle({ skipped: unreadable(text) });
       if (current.kind === "unsupported") return settle({ skipped: unreadable(current) });
       if (current.kind === "text" && current.sha256 === text.sha256) return settle({ confirmed: text.sha256 });
+      // Linked both ways and unchanged since: the person deleted or renamed it there. Copied back, it could never be deleted.
+      if (current.kind === "missing" && row.confirmed === text.sha256 && link.mutual.has(path)) return settle({});
       // Unchanged since this link last confirmed it, or holding a write whose reply was lost: the link's to replace.
       if (current.kind === "missing") writes.push({ text, expected: null });
       else if (current.kind === "text" && (current.sha256 === row.confirmed || current.sha256 === row.sending)) writes.push({ text, expected: current.sha256 });

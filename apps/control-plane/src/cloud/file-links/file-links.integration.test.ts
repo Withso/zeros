@@ -649,6 +649,27 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     for (const id of [there, back.body.id]) expect((await t.status(id)).skipped).toEqual([{ path: "docs/a.md", reason: "conflict" }]);
   });
 
+  it("leaves a file deleted or renamed in one of two folders linked in both directions where the person put it", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const here = t.fake(t.source).files, there = t.fake(t.destination).files;
+    here.set("docs/a.md", "a"); here.set("docs/old.md", "text"); here.set("one-way.md", "o");
+    const to = (await t.create(["one-way.md"], {}, ["docs"])).body.id;
+    const back = (await t.call("", "POST", { source: { workspaceId: t.destination }, destination: { workspaceId: t.source }, folders: ["docs"] })).body.id;
+    const both = async () => { for (const id of [to, back, to, back]) await t.again(id); };
+    await both();
+    here.delete("docs/a.md"); here.delete("docs/old.md"); here.set("docs/new.md", "text");
+    await both();
+    expect([...here.keys()].sort()).toEqual(["docs/new.md", "one-way.md"]);
+    expect([...there.keys()].sort()).toEqual(["docs/a.md", "docs/new.md", "docs/old.md", "one-way.md"]);
+    for (const id of [to, back]) expect((await t.status(id)).skipped).toEqual([]);
+    // Changed there since: it comes back. And a file linked in one direction only is copied again, as before.
+    there.set("docs/a.md", "changed there"); there.delete("one-way.md");
+    await both();
+    expect(here.get("docs/a.md")).toBe("changed there");
+    expect(there.get("one-way.md")).toBe("o");
+  });
+
   it("needs both workspaces on file-link-v2 for a folder, a new name or more than 100 files, and nothing more for the rest", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
