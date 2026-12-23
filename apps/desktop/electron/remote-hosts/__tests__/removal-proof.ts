@@ -28,6 +28,8 @@ export interface Seat {
 }
 export interface RemovedSeat extends Seat {
   data: string; app: string; login(): Promise<boolean>; appPid(): number;
+  /** What macOS was asked since this app started, with the button pressed. */
+  questions(): Promise<string[]>;
   /** Quits the app and its engine. */
   quit(): Promise<void>;
   /** Opens it, also after it was killed. */
@@ -49,7 +51,7 @@ async function complains(page: Page) {
 }
 const gaveUp = "The other computer gave up";
 
-export async function beRemoved({ data, app, files, stage, login, appPid, quit, open, become, accounts, round, ...seat }: RemovedSeat & { round: Round }) {
+export async function beRemoved({ data, app, files, stage, login, appPid, questions, quit, open, become, accounts, round, ...seat }: RemovedSeat & { round: Round }) {
   let { page } = seat, owner = packagedWriter(data, app);
   const engine = packagedEngine(app);
   const toggle = () => page.getByRole("switch", exact("Remote access")), on = () => toggle().isChecked();
@@ -62,8 +64,12 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
   };
   /** One press, and macOS asks once. */
   const press = async () => {
+    const before = (await questions()).length;
     await toggle().click({ timeout });
-    await until(on, 150_000);
+    await until(on, 150_000).catch(async () => {
+      const [answer] = (await questions()).slice(before);
+      throw new Error(!answer ? "macOS never asked" : answer === "asked" ? "Nobody answered macOS" : "It stayed off after the answer");
+    });
     let said = false;
     await until(async () => { said ||= await complains(page); return served(); }, 3 * minutes);
     if (said) throw new Error("It said why it wasn't reachable");
@@ -160,6 +166,7 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
         await reopened();
         await until(() => isOff(false), minutes).catch(async error => { throw new Error(await left(false) ?? String(error)); });
         stage(`off-after-the-kill-${n}`);
+        stage(`confirm-after-the-kill-${n}`);
         await press();
         stage(`on-with-one-press-${n}`);
       }
