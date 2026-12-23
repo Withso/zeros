@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createPrivateDirectory } from "../env/private-directory";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { mcpSecretForms } from "@zeros/protocol/mcp-secret-forms";
@@ -28,7 +28,7 @@ const textChunk = z.object({ type: z.literal("text"), text: z.string() });
  * hooks from its working directory up to the enclosing repository root, so the
  * working directory is marked as its own repository, and nothing above it loads. */
 function profile() {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), "zeros-antigravity-"));
+  const root = createPrivateDirectory("antigravity-");
   const dirs = { home: join(root, "home"), tmp: join(root, "tmp"), gemini: join(root, "gemini"), work: join(root, "work") };
   for (const dir of Object.values(dirs)) mkdirSync(dir, { mode: 0o700 });
   mkdirSync(join(dirs.gemini, "config"), { mode: 0o700 });

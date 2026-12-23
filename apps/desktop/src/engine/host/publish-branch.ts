@@ -1,7 +1,7 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { execFile } from "node:child_process";
-import { lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -32,6 +32,7 @@ export type PublishBinding = z.infer<typeof publishBinding>;
 type Transfer = Extract<CheckoutWrite, { operation: "git.fetch" | "git.push" }>;
 
 const exec = promisify(execFile);
+const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
 const refused = () => new Error("Git transfer unavailable");
 const oid = /^[0-9a-f]{40}$/;
 
@@ -74,9 +75,9 @@ export async function exchangeBranch(
   const bin = process.platform === "win32"
     ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd", "git.exe")
     : "/usr/bin/git";
-  const home = mkdtempSync(join(realpathSync(tmpdir()), "zeros-transfer-"));
+  const home = createPrivateDirectory("transfer-");
   const env: NodeJS.ProcessEnv = {
-    HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: join(home, "empty"),
+    HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_GLOBAL: nullDevice,
     PATH: process.platform === "win32" ? dirname(bin) + ";" + process.env.SystemRoot + "\\System32" : "/usr/bin:/bin",
     ...(process.platform === "win32" && { SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home, USERPROFILE: home }),
     LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1",
@@ -96,7 +97,7 @@ export async function exchangeBranch(
     if (mutating) beforeMutation();
     const { stdout } = await exec(bin, [
       // Avoid replay of a receive-pack POST after a reused socket loses its response.
-      "-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close",
+      "-c", `core.hooksPath=${nullDevice}`, "-c", "http.version=HTTP/1.1", "-c", "http.extraHeader=Connection: close",
       "-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "fetch.fsckObjects=true", "-c", "fetch.unpackLimit=1",
       "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args,
     ], { env: launch, cwd: home, timeout: 45_000, maxBuffer: 64 * 1024, windowsHide: true });

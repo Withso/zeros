@@ -86,13 +86,13 @@ describe("provider sign-in commands", () => {
 
   it.skipIf(process.platform === "win32")("passes the session's provider homes and PATH, and no display, browser or provider key of the host", () => {
     const env = hostSignInEnvironment({ path: "/usr/local/bin:/usr/bin:/bin", homes: { HOME: "/home/person", CODEX_HOME: "/home/person/.codex-work" } },
-      "/usr/bin/true", process.platform, { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", ANTHROPIC_API_KEY: "ambient", OPENAI_API_KEY: "ambient", TMPDIR: "/private/tmp" });
-    expect(env).toMatchObject({ HOME: "/home/person", CODEX_HOME: "/home/person/.codex-work", PATH: "/usr/local/bin:/usr/bin:/bin", TMPDIR: "/private/tmp" });
+      "/usr/bin/true", "/profile/data/private/sign-in-1-x");
+    expect(env).toMatchObject({ HOME: "/home/person", CODEX_HOME: "/home/person/.codex-work", PATH: "/usr/local/bin:/usr/bin:/bin", TMPDIR: "/profile/data/private/sign-in-1-x" });
     for (const name of ["DISPLAY", "WAYLAND_DISPLAY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) expect(env).not.toHaveProperty(name);
     // A provider that would open a browser runs a program that does nothing instead.
     expect(env!.BROWSER).toBe("/usr/bin/true");
-    expect(hostSignInEnvironment({ path: "", homes: {} }, "/usr/bin/true", "win32")).toBeNull();
-    expect(hostSignInEnvironment({ path: "", homes: {} }, "true", "linux")).toBeNull();
+    expect(hostSignInEnvironment({ path: "", homes: {} }, "/usr/bin/true", "/x", "win32")).toBeNull();
+    expect(hostSignInEnvironment({ path: "", homes: {} }, "true", "/x", "linux")).toBeNull();
   });
 
   it.skipIf(process.platform === "win32")("always sets BROWSER for a sign-in on macOS and Linux, to a program that does nothing", async () => {

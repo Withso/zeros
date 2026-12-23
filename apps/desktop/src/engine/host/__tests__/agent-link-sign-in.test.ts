@@ -161,7 +161,7 @@ describe("link sign-ins", () => {
     expect(calls).toContain("argv app-server");
     expect(calls).toEqual(expect.arrayContaining(["method initialize", "method initialized", "method account/login/start"]));
     const cwd = calls.find(line => line.startsWith("cwd "))!.slice(4);
-    expect(cwd).toMatch(/zeros-sign-in-/);
+    expect(cwd).toMatch(/[\\/]private[\\/]sign-in-/);
     expect(existsSync(cwd)).toBe(false);
     const env = calls.find(line => line.startsWith("env "))!.slice(4).split(",");
     expect(env).toContain("BROWSER");
@@ -260,7 +260,8 @@ describe("link sign-ins", () => {
     await until(() => signIns.linkState(ME, two.signInId), "waiting");
     await signIns.stop();
     expect(signIns.linkState(ME, two.signInId)).toEqual({ state: "ended", outcome: null });
-    expect(codex.calls().filter(line => line === "terminated")).toHaveLength(2);
+    // Windows ends a program without telling it first.
+    if (process.platform !== "win32") expect(codex.calls().filter(line => line === "terminated")).toHaveLength(2);
     expect(await signIns.openLink(ME, "codex", () => true)).toBeNull();
   }, 30_000);
 
@@ -355,7 +356,7 @@ describe.skipIf(process.platform === "win32")("Cursor link sign-ins", () => {
     expect(JSON.parse(calls.find(line => line.startsWith("options "))!.slice(8)))
       .toEqual({ openBrowser: false, signal: true, apiKeyName: "Zeros host", onLoginUrl: "function" });
     const cwd = calls.find(line => line.startsWith("cwd "))!.slice(4);
-    expect(cwd).toMatch(/zeros-sign-in-/);
+    expect(cwd).toMatch(/[\\/]private[\\/]sign-in-/);
     expect(existsSync(cwd)).toBe(false);
     const env = calls.find(line => line.startsWith("env "))!.slice(4).split(",");
     expect(env).toEqual(expect.arrayContaining(["HOME", "PATH", "BROWSER"]));

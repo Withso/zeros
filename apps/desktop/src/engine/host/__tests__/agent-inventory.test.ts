@@ -65,7 +65,8 @@ describe("host agent inventory", () => {
     });
   });
 
-  it("lets Codex write nothing beside the owner's own when it only asks for its version", async () => {
+  // The made-up Codex is a shell script.
+  it.runIf(posix)("lets Codex write nothing beside the owner's own when it only asks for its version", async () => {
     const { home, inventory } = harness({ codex: `case "$1" in --version) mkdir -p "\${CODEX_HOME:-$HOME/.codex}/tmp"; echo "codex-cli 0.176.0";; login) exit 1;; esac` });
     expect((await inventory.list()).agents.find(row => row.provider === "codex")?.runtime?.version).toBe("0.176.0");
     expect(existsSync(join(home, ".codex"))).toBe(false);
