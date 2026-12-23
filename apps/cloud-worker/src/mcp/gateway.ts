@@ -6,10 +6,11 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { InitializeRequestSchema, ListToolsResultSchema, McpError, ResultSchema, ToolSchema, type Notification, type Request as McpRequest, type Result } from "@modelcontextprotocol/sdk/types.js";
+import { InitializeRequestSchema, ListToolsResultSchema, McpError, ResultSchema, ToolSchema, type Notification, type Progress, type Request as McpRequest, type Result } from "@modelcontextprotocol/sdk/types.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { Readable } from "node:stream";
 import { RuntimeMcpServerSchema, cloudFailureMessage, type CloudMcpFailure, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
+import { reportMcpProgress, type McpProgressToken } from "@zeros/protocol/mcp-progress";
 import { McpHttpLauncher, resolveMcpCwd } from "./launcher";
 import { limitMcpResponse, MAX_MCP_RESPONSE_BYTES } from "./response-limit";
 import { mcpFailure, mcpFailureError } from "./failure";
@@ -245,7 +246,7 @@ export class McpGateway {
         capabilities: session.client.getServerCapabilities() ?? {}, instructions: this.redact(entry, { instructions: session.client.getInstructions() }).instructions,
       });
       session.server = server;
-      server.fallbackRequestHandler = async (request, extra) => {
+      const handle = async (request: McpRequest, extra: { signal: AbortSignal; sendNotification(notification: Notification): Promise<void> }, token: McpProgressToken | undefined, quiet: () => void): Promise<Result> => {
         if (request.method === "tools/call") {
           const name = String(request.params?.name), mode = this.toolMode(session, name);
           if (mode === "off") throw new McpError(-32602, "This MCP tool is disabled.");
@@ -259,7 +260,12 @@ export class McpGateway {
         const forward = () => this.call(async () => {
           try {
             const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : this.options.toolCallTimeoutMs ?? TOOL_CALL_TIMEOUT_MS;
-            const result = await session.client.request(request, ResultSchema, { signal: extra.signal, timeout, maxTotalTimeout: timeout });
+            const result = await session.client.request(request, ResultSchema, { signal: extra.signal, timeout, maxTotalTimeout: timeout,
+              // The SDK sends the server a token of its own, so each update goes back under the agent's.
+              ...(token === undefined ? {} : { onprogress: (progress: Progress) => {
+                quiet();
+                void extra.sendNotification({ method: "notifications/progress", params: { ...this.redact(entry, progress), progressToken: token } }).catch(() => {});
+              } }) });
             if (request.method === "tools/list") {
               const list = this.usableTools(session, result);
               session.tools ??= new Map();
@@ -282,6 +288,11 @@ export class McpGateway {
           try { await this.waitForSignIn(entry, session, error.reason, waiting); } catch { throw this.failure(session, error.reason, "tool-call"); }
           try { return await forward(); } catch (again) { throw again instanceof SignInExpired ? this.failure(session, again.reason, "tool-call") : again; }
         }
+      };
+      server.fallbackRequestHandler = async (request, extra) => {
+        const token = request.params?._meta?.progressToken;
+        const quiet = reportMcpProgress(request.method === "tools/call" ? token : undefined, notification => extra.sendNotification(notification));
+        try { return await handle(request, extra, token, quiet); } finally { quiet(); }
       };
       session.client.fallbackRequestHandler = (request, extra) => this.call(async () => {
         try { return await server.request(request, ResultSchema, { signal: extra.signal, timeout: 120_000 }); }

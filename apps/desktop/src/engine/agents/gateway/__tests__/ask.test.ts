@@ -78,6 +78,24 @@ describe("McpGateway Ask", () => {
     return { backend, gateway, callers, asked };
   }
 
+  it("tells the agent its call is still open while the person decides", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    cleanups.push(async () => { vi.useRealTimers(); });
+    let allow!: () => void;
+    const { backend, gateway, callers, asked } = await setup({ toolPermissions: { defaults: { write: "ask" } } }, () => new Promise((resolve) => { allow = () => resolve("allow_once"); }));
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    const onprogress = vi.fn(), call = client.callTool({ name: "Linear__create_issue", arguments: {} }, undefined, { onprogress });
+    await expect.poll(() => asked.length).toBe(1);
+    for (const count of [1, 2]) {
+      vi.advanceTimersByTime(30_000);
+      await expect.poll(() => onprogress.mock.calls.length).toBe(count);
+    }
+    expect(backend.calls).toEqual([]);
+    allow();
+    expect(((await call) as TextResult).content[0]!.text).toBe("called create_issue");
+  });
+
   it("asks the calling chat before a tool set to Ask runs, and runs it on Allow once", async () => {
     const { backend, gateway, callers, asked } = await setup({ toolPermissions: { defaults: { write: "ask" } } }, async () => "allow_once");
     const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "claude", executionId: "chat-a" }));
