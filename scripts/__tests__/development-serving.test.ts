@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 import { createServer, resolveConfig } from "vite";
 import { createShowcaseServer } from "../showcase-server.mjs";
-import { developmentServerOptions } from "../dev-server-policy.mjs";
+import { developmentServerOptions, withinDevRoot } from "../dev-server-policy.mjs";
 
 const root = process.cwd();
 const hostRequest = (url: string) => new Promise<number>((resolve, reject) => {
@@ -20,6 +20,16 @@ describe("development file serving", () => {
     expect(() => developmentServerOptions([], { ZEROS_DEV_BIND_HOST: "0.0.0.0" })).toThrow();
     expect(() => developmentServerOptions([], { ZEROS_DEV_BIND_HOST: "0.0.0.0", ZEROS_DEV_PREVIEW_HOSTS: ".example.test" })).toThrow();
     expect(developmentServerOptions([], { ZEROS_DEV_BIND_HOST: "0.0.0.0", ZEROS_DEV_PREVIEW_HOSTS: "preview.example.test" }).allowedHosts).toEqual(["preview.example.test"]);
+  });
+
+  it("knows its own files by Vite's names on Windows, and still none beside or above them", () => {
+    const own = "C:\\work\\zeros\\packages", on = (file: string) => withinDevRoot(own, file, path.win32);
+    for (const file of ["C:/work/zeros/packages/a.ts", "c:/Work/zeros/packages/a.ts", "C:\\work\\zeros\\packages\\a.ts", "C:/work/zeros/packages"])
+      expect(on(file), file).toBe(true);
+    for (const file of ["C:/work/zeros/packages-private/a.ts", "C:/work/zeros/packages/../.env", "D:/work/zeros/packages/a.ts", "C:/work/zeros"])
+      expect(on(file), file).toBe(false);
+    expect(withinDevRoot("/work/packages", "/work/packages/a.ts", path.posix)).toBe(true);
+    for (const file of ["/work/Packages/a.ts", "/work/packages/../.env"]) expect(withinDevRoot("/work/packages", file, path.posix), file).toBe(false);
   });
 
   it("serves only showcase assets without directory listings, private files or escaped symlinks", async () => {
