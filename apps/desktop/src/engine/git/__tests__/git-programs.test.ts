@@ -185,6 +185,28 @@ describe("Git and submodules without a program folder", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")("passes by a pipe where a .git would be, as Git does", async () => {
+    const folder = path.join(repo, "folder"), pipe = path.join(folder, ".git");
+    mkdirSync(folder);
+    execFileSync("mkfifo", [pipe]);
+    // Whoever reads it waits for this, and then finds nothing.
+    execFileSync("sh", ["-c", `(sleep 3; timeout 1 sh -c ": > '${pipe}'") > /dev/null 2>&1 &`]);
+    const started = performance.now();
+    expect(programs.checkoutOf(folder)?.root).toBe(repo);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it.skipIf(process.platform === "win32")("runs Git beside such a pipe without waiting for it", async () => {
+    const folder = path.join(repo, "folder"), pipe = path.join(folder, ".git");
+    mkdirSync(folder);
+    expect(await status(folder)).toBe("");
+    execFileSync("mkfifo", [pipe]);
+    execFileSync("sh", ["-c", `(sleep 8; timeout 1 sh -c ": > '${pipe}'") > /dev/null 2>&1 &`]);
+    const started = performance.now();
+    expect(await status(folder)).toBe("");
+    expect(performance.now() - started).toBeLessThan(6_000);
+  });
+
   it("works from a folder of the checkout", async () => {
     const folder = path.join(repo, "folder");
     mkdirSync(folder);
