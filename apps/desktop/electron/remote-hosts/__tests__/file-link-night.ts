@@ -14,7 +14,7 @@
 // One line an hour goes to stderr, one JSON result to stdout and to
 // result.json. None of them holds a file's text, a code or an address.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -406,7 +406,7 @@ async function main() {
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stop.abort());
   const kept = join(folder, "unlock.txt");
-  if (!existsSync(kept)) writeFileSync(kept, randomBytes(24).toString("hex"), { flag: "wx", mode: 0o600 });
+  try { writeFileSync(kept, randomBytes(24).toString("hex"), { flag: "wx", mode: 0o600 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   const phrase = readFileSync(kept, "utf8"), secret = async () => phrase, silent = () => {};
   const verified = (onVerified: (account: VerifiedCliAccount) => Promise<number>) => runCliAccount(["whoami", "--preview", lease], { home: folder, secret, out: silent }, onVerified);
   if (await verified(async () => 0) !== 0) {
