@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createPrivateDirectory } from "./host/private-directory";
 import path from "node:path";
 import { runGitProbeSync } from "./host/git-exec";
 import { readDesignStorageFile } from "./metadata-storage";
@@ -89,7 +89,7 @@ export function assertDesignFilesNotIgnored(
   // A private, minimal worktree copies only ignore inputs; no authored file or
   // index is changed to test visibility, including nested rule precedence.
   if (plannedRootSource !== undefined && plannedRootSource !== readDesignStorageFile(workspace, ".gitignore")) {
-    const temporary = mkdtempSync(path.join(tmpdir(), "zeros-design-ignore-"));
+    const temporary = createPrivateDirectory("zeros-design-ignore-");
     try {
       writeFileSync(path.join(temporary, ".gitignore"), plannedRootSource);
       for (const file of ignores) {
