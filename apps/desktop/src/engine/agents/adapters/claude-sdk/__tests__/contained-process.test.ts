@@ -32,6 +32,24 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       try{sdk.kill("SIGTERM");sdk.kill("SIGKILL");expect(stop).toHaveBeenCalledOnce();expect(rawKill).not.toHaveBeenCalled();}
       finally{release();await terminateContainedClaudeProcess(tracked,{graceMs:0});}
     });
+    it("starts Claude on Windows inside a host's boundary, which then ends it whole, and never without one", async () => {
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      let tracked!: ContainedClaudeProcess;
+      const stop = vi.fn(async () => { tracked.child.kill("SIGKILL"); await tracked.exited; });
+      const boundary = { wrapSpawn: (request: unknown) => request, trackProcess: () => ({ stopAndProve: stop }) } as unknown as PreparedBoundary;
+      const start = (within?: PreparedBoundary) => spawnContainedClaudeProcess(
+        { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], env: process.env, signal: new AbortController().signal },
+        { onSpawn: value => { tracked = value; trackedProcesses.push(value); }, onStderr: () => {} }, within);
+      try {
+        expect(() => start()).toThrow("unsupported on win32");
+        const sdk = start(boundary), kill = vi.spyOn(tracked.child, "kill");
+        // The SDK gives up on it by itself.
+        sdk.kill("SIGKILL");
+        expect([stop.mock.calls.length, kill.mock.calls]).toEqual([1, [["SIGKILL"]]]);
+        await terminateContainedClaudeProcess(tracked);
+        expect(tracked.child.signalCode).toBe("SIGKILL");
+      } finally { platform.mockRestore(); }
+    });
     it("kills and verifies a query process group with a live descendant", async () => {
       const abort = new AbortController();
       let tracked: ContainedClaudeProcess | undefined;
