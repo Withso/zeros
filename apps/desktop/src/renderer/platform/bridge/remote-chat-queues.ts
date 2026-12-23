@@ -67,6 +67,8 @@ interface Chat {
   choosing: boolean;
   view?: RemoteQueueView;
   starting: Map<string, RemoteQueuedMessage>;
+  /** Taken back here, so their end is no start. */
+  removed: Set<string>;
   reading?: Promise<void>;
   again: boolean;
 }
@@ -97,7 +99,7 @@ export class RemoteChatQueues {
   subscribe(chatKey: string, listener: () => void): () => void {
     let chat = this.chats.get(chatKey);
     if (!chat) {
-      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false, starting: new Map() };
+      chat = { hostId: this.deps.hostOf(chatKey), listeners: new Set(), again: false, turnId: this.deps.turn(chatKey), wanted: {}, choosing: false, starting: new Map(), removed: new Set() };
       this.chats.set(chatKey, chat);
       void this.act(chatKey, { do: "list" }).catch(() => {});
       void this.read(chatKey, chat);
@@ -122,7 +124,14 @@ export class RemoteChatQueues {
   }
 
   async act(chatKey: string, action: RemotePromptAction): Promise<void> {
-    this.device(chatKey, await this.deps.prompts(chatKey, action));
+    const removed = action.do === "cancel" || action.do === "dismiss" ? this.chats.get(chatKey)?.removed : undefined;
+    if (removed) removed.add((action as { operationId: string }).operationId);
+    try {
+      this.device(chatKey, await this.deps.prompts(chatKey, action));
+    } catch (error) {
+      if (removed) removed.delete((action as { operationId: string }).operationId);
+      throw error;
+    }
   }
 
   async resume(chatKey: string): Promise<boolean> {
@@ -179,7 +188,12 @@ export class RemoteChatQueues {
     const device = DevicePromptsSchema.safeParse(value);
     const chat = this.chats.get(chatKey);
     if (!device.success) throw new RemoteRefusedError("invalid-response");
-    if (chat) this.show(chat, { device: device.data });
+    if (!chat) return;
+    // The answer to a send can be here before the event that says it runs.
+    const { prompts, failed } = device.data, kept = new Set([...prompts, ...failed].map(({ operationId }) => operationId));
+    for (const { operationId, sender } of chat.view?.messages ?? [])
+      if (!sender && !kept.has(operationId) && !chat.removed.has(operationId)) this.starts(chat, operationId, true);
+    this.show(chat, { device: device.data });
   }
 
   event(chatKey: string, { kind, state, turnId, sender }: Pick<RemoteChatEvent, "kind" | "state" | "turnId" | "sender">): void {
