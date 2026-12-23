@@ -46,12 +46,12 @@ const cleared: boolean[] = [];
 
 /** The release this checkout pins. Installing it checks its digest. */
 async function openCodeArchive() {
-  const file = process.env.ZEROS_TEST_OPENCODE_ARCHIVE ?? join(FOLDER!, "opencode.tgz");
-  if (!existsSync(file)) {
-    const response = await fetch(openCodeHostRuntime.targets[`${process.platform}-${process.arch}`]!.archiveUrl);
-    if (!response.ok) throw new Error("OpenCode could not be fetched.");
-    writeFileSync(file, Buffer.from(await response.arrayBuffer()));
-  }
+  if (process.env.ZEROS_TEST_OPENCODE_ARCHIVE) return process.env.ZEROS_TEST_OPENCODE_ARCHIVE;
+  const file = join(FOLDER!, "opencode.tgz"), response = await fetch(openCodeHostRuntime.targets[`${process.platform}-${process.arch}`]!.archiveUrl);
+  if (!response.ok) throw new Error("OpenCode could not be fetched.");
+  // One that is already there stays.
+  try { writeFileSync(file, Buffer.from(await response.arrayBuffer()), { flag: "wx", mode: 0o600 }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   return file;
 }
 
