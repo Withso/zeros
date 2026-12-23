@@ -5,21 +5,23 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ControlPlaneError } from "../../features/team/control-plane";
 import { useWorkspaceMacs } from "../conversation/use-workspace-macs";
 
-const zeros = vi.hoisted(() => ({ list: vi.fn() }));
+const zeros = vi.hoisted(() => ({ list: vi.fn(), machines: vi.fn() }));
 vi.mock("../../platform/local-commands", () => ({ listWorkspaceMacs: zeros.list, localCommandDevice: async () => null }));
+vi.mock("../../platform/paired-machines", () => ({ listWorkspaceMachines: zeros.machines }));
 vi.mock("../../platform/runtime", async original => ({ ...await original<object>(), isElectron: () => true }));
 vi.mock("../../platform/workspace-sync", () => ({ startWorkspaceSyncStatus: () => () => {}, useWorkspaceSyncStatus: () => null }));
 
 const workspace = "11111111-1111-4111-8111-111111111111", other = "21111111-1111-4111-8111-111111111111";
 const mac = (name: string) => ({ deviceId: name, name, connected: true, active: false, reachable: true, expiresAt: null });
-let root: ReturnType<typeof createRoot>, macs: ReturnType<typeof useWorkspaceMacs>["macs"];
+let root: ReturnType<typeof createRoot>, macs: ReturnType<typeof useWorkspaceMacs>["macs"], machines: ReturnType<typeof useWorkspaceMacs>["machines"];
 const show = (open: boolean, workspaceId = workspace) => act(async () => root.render(createElement(Reader, { workspaceId, open })));
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-function Reader({ workspaceId, open }: { workspaceId: string; open: boolean }) { macs = useWorkspaceMacs(workspaceId, open).macs; return null; }
+function Reader({ workspaceId, open }: { workspaceId: string; open: boolean }) { ({ macs, machines } = useWorkspaceMacs(workspaceId, open)); return null; }
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   zeros.list.mockReset();
+  zeros.machines.mockReset().mockResolvedValue([]);
   root = createRoot(document.body.appendChild(document.createElement("div")));
 });
 afterEach(() => { act(() => root.unmount()); document.body.replaceChildren(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -32,6 +34,19 @@ it("shows the list once a failed read is answered, while the popup stays open", 
   expect(macs).toMatchObject([{ name: "Studio" }]);
   await pass(600_000);
   expect(zeros.list).toHaveBeenCalledTimes(2);
+});
+
+it("asks again for the paired computers alone when only their list fails", async () => {
+  const box = { machineId: other, name: "build-box", platform: "linux", reachable: true };
+  zeros.list.mockResolvedValue([mac("Studio")]);
+  zeros.machines.mockRejectedValueOnce(new ControlPlaneError(503, "cloud_unavailable", "")).mockResolvedValue([box]);
+  await show(true);
+  expect(macs).toMatchObject([{ name: "Studio" }]);
+  expect(machines).toBeNull();
+  await pass(2_000);
+  expect(machines).toEqual([box]);
+  await pass(600_000);
+  expect([zeros.list.mock.calls.length, zeros.machines.mock.calls.length]).toEqual([1, 2]);
 });
 
 it("waits longer each time, and then half a minute", async () => {

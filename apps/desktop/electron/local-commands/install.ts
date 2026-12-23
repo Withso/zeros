@@ -11,7 +11,7 @@ import { controlPlaneBaseUrl } from "../workos-desktop-account";
 import { safeStorageSealing } from "../remote-hosts/controller-identity";
 import { sealedApproverKeys } from "./approver-key";
 import { DeviceControl, parseEventStream } from "./control";
-import { AppDevicePairing } from "./device-pairing";
+import { AppDevicePairing, pairingAnswer } from "./device-pairing";
 import { deviceTopicEvents } from "./device-topic";
 import { accountStreamTopic } from "../cloud-account-stream/install";
 import { alwaysAllowFor, deviceIdFor, deviceNameFor, machineIdFor, setAlwaysAllowFor } from "./device-identity";
@@ -161,19 +161,19 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     const { workspaceId } = pairingArgs({ workspaceId: args.workspaceId });
     if (typeof args.chatId !== "string" || !args.chatId || args.chatId.length > 256 || [...args.chatId].some(character => character.charCodeAt(0) < 32))
       throw new Error("Invalid device pairing request.");
-    return pairing.issue(workspaceId, args.chatId);
+    return pairingAnswer(pairing.issue(workspaceId, args.chatId));
   });
   setCommand("device_pairing_read", async (args, event) => {
     requireMainFrame(event);
     const { workspaceId, pairingId } = pairingArgs(args);
     if (!pairingId) throw new Error("Invalid device pairing request.");
-    return pairing.read(workspaceId, pairingId);
+    return pairingAnswer(pairing.read(workspaceId, pairingId));
   });
   setCommand("device_pairing_confirm", async (args, event) => {
     requireMainFrame(event);
     const { workspaceId, pairingId } = pairingArgs(args);
     if (!pairingId || typeof args.comparisonCode !== "string" || !/^[0-9A-Z]{6}$/.test(args.comparisonCode)) throw new Error("Invalid device pairing request.");
-    return pairing.confirm(workspaceId, pairingId, args.comparisonCode);
+    return pairingAnswer(pairing.confirm(workspaceId, pairingId, args.comparisonCode));
   });
   setCommand("device_pairing_cancel", async (args, event) => {
     requireMainFrame(event);

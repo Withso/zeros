@@ -6,10 +6,11 @@ import { withSystemTx, type Tx } from "../../db.js";
 import { sql } from "../../sql-fragment.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import type { LocalDeviceBinding } from "./contract.js";
-import { localUserAuthority, notFound, type CloudLocalDevices } from "./devices.js";
-import { DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, deviceApproverProofMessage, devicePairingCommitmentMessage, formatDevicePairingCode,
+import { DEVICE_REACHABLE, localUserAuthority, notFound, type CloudLocalDevices } from "./devices.js";
+import { DEVICE_MACHINE_LIMITS, DEVICE_PAIRING_CODE_ALPHABET, DEVICE_PAIRING_LIMITS, deviceApproverProofMessage, devicePairingCommitmentMessage, formatDevicePairingCode,
   normalizeDevicePairingCode, type DevicePairingConfirmRequest, type DevicePairingIssueRequest, type DevicePairingNonceRequest, type DevicePairingRedeemRequest,
   type DevicePairingState } from "./machine-contract.js";
+import { machineLinkLive } from "./machine-links.js";
 import { ed25519Verified, insertMachine, proven, requireMachineExecutor } from "./machines.js";
 
 const machineProofInvalid = () => new HttpError(403, "machine_proof_invalid", "This machine's key did not sign the request");
@@ -178,6 +179,43 @@ export class CloudDevicePairings {
       await localUserAuthority(tx, user, true);
       return this.deviceView(await this.redeemed(tx, user, pairingId, false));
     }, { consistentRead: true });
+  }
+
+  aboutForDevice(user: AuthedUser, pairingId: string): Promise<{ account: string; organization: string }> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user, true);
+      const row = await this.redeemed(tx, user, pairingId, false);
+      if (stateOf(row) !== "redeemed") throw notFound();
+      return (await tx.query<{ account: string; organization: string }>(`SELECT u.email AS account,o.name AS organization
+        FROM users u,cloud_v2_workspaces w JOIN organizations o ON o.id=w.org_id WHERE u.id=$1 AND w.id=$2`, [user.id, row.workspace_id])).rows[0]!;
+    }, { consistentRead: true });
+  }
+
+  /** The paired computers this workspace may ask for commands. */
+  machines(user: AuthedUser, workspaceId: string) {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user);
+      await ownWorkspace(tx, workspaceId, user.id);
+      const { rows } = await tx.query<{ machine_id: string; name: string; platform: "darwin" | "linux" | "win32"; reachable: boolean; expires_at: Date }>(
+        `SELECT ml.machine_id,mm.name,mm.platform,coalesce(${DEVICE_REACHABLE},false) AS reachable,
+          greatest(ml.connected_at,ml.last_used_at)+interval '12 hours' AS expires_at
+        FROM cloud_v2_machine_links ml JOIN cloud_v2_device_machines mm ON mm.user_id=ml.user_id AND mm.id=ml.machine_id AND mm.revoked_at IS NULL
+        LEFT JOIN local_command_devices d ON d.user_id=mm.user_id AND d.machine_ref=mm.id AND d.provider_session_id=mm.provider_session_id AND d.revoked_at IS NULL
+        WHERE ml.workspace_id=$1 AND ml.user_id=$2 AND ${machineLinkLive("ml")} ORDER BY mm.name,mm.id LIMIT $3`,
+        [workspaceId, user.id, DEVICE_MACHINE_LIMITS.listed]);
+      return { machines: rows.map(row => ({ machineId: row.machine_id, name: row.name, platform: row.platform, reachable: row.reachable,
+        expiresAt: row.expires_at.toISOString() })) };
+    }, { consistentRead: true });
+  }
+
+  /** Ends one computer's link here, also after the person lost the workspace. Its other workspaces keep theirs. */
+  disconnect(user: AuthedUser, workspaceId: string, machineId: string): Promise<void> {
+    return withSystemTx(this.pool, async tx => {
+      await localUserAuthority(tx, user);
+      const { rowCount } = await tx.query(`UPDATE cloud_v2_machine_links SET disconnected_at=coalesce(disconnected_at,clock_timestamp())
+        WHERE workspace_id=$1 AND user_id=$2 AND machine_id=$3`, [workspaceId, user.id, machineId]);
+      if (!rowCount) throw notFound();
+    });
   }
 
   readForApp(user: AuthedUser, workspaceId: string, pairingId: string) {
