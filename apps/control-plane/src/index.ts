@@ -21,6 +21,7 @@ import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-
 import { directorySigner } from "./remote-hosts/directory-signer.js";
 import { RemoteMachineSignals } from "./remote-hosts/machine-signals.js";
 import { remoteGithub } from "./remote-hosts/github-access.js";
+import { previewGithub } from "./remote-hosts/preview-github.js";
 import { RemoteMachines } from "./remote-hosts/machines.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
 import { startSessionVerdicts } from "./session-verdicts.js";
@@ -123,8 +124,9 @@ const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
 const remoteMachineSignals = runtimeReady && servesHttpApi && config.remoteMachines ? new RemoteMachineSignals(listenerPool) : null;
 // Without it a host still hears of a change when its question ends, within 25 seconds.
 void remoteMachineSignals?.start().catch(() => console.error("[remote-machines] notifications_unavailable"));
-const githubAccess = remoteMachineSignals && githubCredentialKeys && config.github
-  ? remoteGithub(pool, githubCredentialKeys, config.github) : null;
+const githubAccess = !remoteMachineSignals || !githubCredentialKeys ? null
+  : config.previewGithub ? previewGithub(pool, githubCredentialKeys, config.previewGithub)
+  : config.github ? remoteGithub(pool, githubCredentialKeys, config.github) : null;
 const stopRevocations = githubAccess?.revocations.start();
 const app = createApp(config, pool, emailConfig, {
   ...(githubAccess ? { remoteGithub: githubAccess } : {}),

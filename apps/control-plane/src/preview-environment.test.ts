@@ -76,6 +76,30 @@ describe("Zeros Dev preview identity", () => {
   });
 });
 
+describe("Zeros Dev preview GitHub access for enrolled hosts", () => {
+  const proof = "d".repeat(64);
+  const asked = { ...preview, REMOTE_MACHINES_ENABLED: "on", ZEROS_PREVIEW_GITHUB_PROOF: proof,
+    GITHUB_APP_ID: "1234", GITHUB_APP_CLIENT_ID: "Iv1.synthetic" };
+
+  it("is off unless Zeros Internal gives the preview its proof, and needs no App secret", () => {
+    expect(loadConfig({ ...asked, ZEROS_PREVIEW_GITHUB_PROOF: undefined }, quiet).previewGithub).toBeUndefined();
+    const config = loadConfig(asked, quiet);
+    expect(config.previewGithub).toEqual({ id: identity.id, proof, appId: 1234, clientId: "Iv1.synthetic" });
+    expect(config.github).toBeNull();
+  });
+
+  it.each([
+    ["a malformed proof", { ZEROS_PREVIEW_GITHUB_PROOF: "D".repeat(64) }], ["enrolled hosts off", { REMOTE_MACHINES_ENABLED: "off" }],
+    ["no App id", { GITHUB_APP_ID: undefined }], ["no client id", { GITHUB_APP_CLIENT_ID: undefined }],
+    ["the App's client secret", { GITHUB_APP_CLIENT_SECRET: "synthetic" }], ["the App's private key", { GITHUB_APP_PRIVATE_KEY: "synthetic" }],
+  ])("refuses to boot with %s", (_name, change) => {
+    let message = "";
+    try { loadConfig({ ...asked, ...change }, quiet); } catch (error) { message = String(error); }
+    expect(message).toContain("ZEROS_PREVIEW_GITHUB_PROOF requires");
+    expect(message).not.toContain(proof);
+  });
+});
+
 describe("Zeros Dev router proof", () => {
   const pool = { query: async () => ({ command: "SELECT", rowCount: 1, rows: [] }) } as unknown as pg.Pool;
   const emailConfig = { from: null, token: null, apiUrl: "", inviteLinkBase: "" };
