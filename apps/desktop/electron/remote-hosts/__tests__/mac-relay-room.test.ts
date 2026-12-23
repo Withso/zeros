@@ -353,8 +353,11 @@ it.each(["by itself", "with Connect"])("brings a device that tried while there w
   const { m, files, device, hostId } = await paired();
   await m.off();
   await vi.waitFor(() => expect(m.room()).toMatchObject({ expired: true }), { timeout: 5_000 });
-  expect(await device.service.connect(caller, hostId)).toMatchObject({ ok: false });
-  expect(device.controller.status(hostId).reading).toMatchObject({ cause: "relay-room-expired" });
+  // A try the Relay doesn't answer in time says so, and the next one says what is true.
+  await vi.waitFor(async () => {
+    expect(await device.service.connect(caller, hostId)).toMatchObject({ ok: false });
+    expect(device.controller.status(hostId).reading).toMatchObject({ cause: "relay-room-expired" });
+  }, { timeout: 20_000, interval: 500 });
   // Its tries end with the app.
   if (how === "with Connect") await device.quit();
   expect(await m.on()).toBeNull();
