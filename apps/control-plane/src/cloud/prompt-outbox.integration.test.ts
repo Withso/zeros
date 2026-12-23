@@ -206,7 +206,7 @@ suite("durable cloud prompt delivery", () => {
     await pool.query("INSERT INTO security_events(kind,user_id,org_id) VALUES('organization.access_revoked',$1,$2)", [creator, org]);
     expect((await worker("begin", { userMessageId: input.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(401);
     expect((await status()).status).toBe(404);
-    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows[0].state).toBe("cancelled");
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows[0].state).toBe("interrupted");
   });
 
   it("fails closed for foreign owners, Personal organizations and an absent capability", async () => {
@@ -353,18 +353,45 @@ suite("durable cloud prompt delivery", () => {
   });
 
   it.each([
-    ["a first boot that failed", "starting", "stopping", "execution_first_boot_failed", true],
-    ["an activation whose boot failed", "starting", "stopping", "activation_boot_failed", true],
-    ["an activation that timed out", "starting", "stopping", "activation_timeout", true],
-    ["a cancelled activation", "stopping", "stopping", "activation_cancelled", false],
-    ["an activation refused for access", "starting", "stopping", "member_access_revoked", false],
-  ] as const)("marks what the fence cancels for %s: %s to %s with %s", async (_name, from, to, code, startFailed) => {
+    ["a first boot that failed", "starting", "stopping", "execution_first_boot_failed", true, "cancelled"],
+    ["an activation whose boot failed", "starting", "stopping", "activation_boot_failed", true, "cancelled"],
+    ["an activation that timed out", "starting", "stopping", "activation_timeout", true, "cancelled"],
+    ["a cancelled activation", "stopping", "stopping", "activation_cancelled", false, "cancelled"],
+    ["an activation refused for access", "starting", "stopping", "member_access_revoked", false, "interrupted"],
+  ] as const)("marks what the fence ends for %s: %s to %s with %s", async (_name, from, to, code, startFailed, state) => {
     expect((await submit()).status).toBe(201);
     await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [workspace.id, from]);
     // As failExecutionCreation and failExecutionActivation do: stopping, the error, a new access epoch.
     await pool.query("UPDATE cloud_v2_workspaces SET state=$2,error_code=$3,access_epoch=access_epoch+1 WHERE id=$1", [workspace.id, to, code]);
     expect((await pool.query("SELECT state,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
-      .toEqual([{ state: "cancelled", start_failed: startFailed }]);
+      .toEqual([{ state, start_failed: startFailed }]);
+  });
+
+  it("ends what a rights change cuts off as interrupted, and what a person had stopped as cancelled", async () => {
+    const begin = async () => {
+      const item = await inbox(), dispatchId = randomUUID();
+      expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId })).status).toBe(200);
+      return { userMessageId: item.receipt.userMessageId, dispatchId };
+    };
+    expect((await submit()).status).toBe(201); await begin(); await stop();
+    expect((await submit(prompt(randomUUID(), { chatId: "another-chat" }))).status).toBe(201);
+    const running = await begin();
+    expect((await submit(prompt(randomUUID(), { chatId: "another-chat" }))).status).toBe(201);
+    await pool.query("UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1", [workspace.id]);
+    const rows = async () => (await pool.query("SELECT state,cancel_requested,start_failed,payload FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY created_at", [workspace.id])).rows;
+    const cut = { state: "interrupted", cancel_requested: false, start_failed: false, payload: null };
+    expect(await rows()).toEqual([{ ...cut, state: "cancelled", cancel_requested: true }, cut, cut]);
+    // The machine's own late report, sent with its new access, says the same.
+    token = await store.rotateWorkerToken(workspace.id); await store.acceptWorkerHello(token, boot);
+    expect(await (await worker("outcome", { ...running, state: "interrupted" })).json()).toEqual({ state: "interrupted" });
+    expect(await rows()).toEqual([{ ...cut, state: "cancelled", cancel_requested: true }, cut, cut]);
+  });
+
+  it("keeps a deleted workspace's messages cancelled", async () => {
+    expect((await submit()).status).toBe(201);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='deleting' WHERE id=$1", [workspace.id]);
+    expect((await pool.query("SELECT state,cancel_requested,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
+      .toEqual([{ state: "cancelled", cancel_requested: true, start_failed: false }]);
   });
 
   it("marks a failed workspace's sends when they are cancelled after its failure, as by a later delete", async () => {
