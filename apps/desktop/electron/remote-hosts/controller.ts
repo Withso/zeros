@@ -77,7 +77,7 @@ import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, typ
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { selectedSsh, PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
-import { OverdueList, ReconnectList } from "./reconnect-list";
+import { ListedPairings, OverdueList, ReconnectList } from "./reconnect-list";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -127,7 +127,7 @@ export type RelayPairInput = RelayConfirmation & {
   pendingAlias?: string;
   label: string;
   /** Asked where this computer is already paired: true once its old entry was forgotten because its access had ended. */
-  replace?: (hostId: string) => boolean;
+  replace?: (hostId: string) => Promise<boolean>;
 };
 
 export interface ControllerRelay {
@@ -778,11 +778,13 @@ export class RemoteHostController {
   readonly github: GithubAgreements;
   readonly reconnects: ReconnectList;
   readonly overdue: OverdueList;
+  readonly listed: ListedPairings;
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.github = new GithubAgreements(deps.profile.root, deps.confirmGithub);
     this.reconnects = new ReconnectList(deps.profile.root);
     this.overdue = new OverdueList(deps.profile.root);
+    this.listed = new ListedPairings(deps.profile.root);
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
@@ -1086,6 +1088,9 @@ export class RemoteHostController {
       this.unclearedHistory.add(hostId);
     }
   }
+
+  /** Zeros said so where the host itself no longer can. */
+  accessRevoked(hostId: string): void { this.setReading(hostId, { state: "access-revoked" }); }
 
   /** Every way a host reports lost access ends here, so none leaves its saved history behind. */
   private setReading(hostId: string, reading: RemoteHostStateReading): void {

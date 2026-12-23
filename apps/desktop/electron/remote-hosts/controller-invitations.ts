@@ -121,7 +121,7 @@ export class DevRelayInvitations {
       if (host && (input.invitation as Invitation).mode === "pair") {
         const { profileId, hostKey } = openInvitation(input.invitation, room, undefined, Date.now());
         // Another key under a known id could put a stranger's computer behind a name the person trusts.
-        if (profileId !== host.profileId || hostKey !== host.hostKey || !input.replace?.(hostId)) return failure("already-paired");
+        if (profileId !== host.profileId || hostKey !== host.hostKey || !await input.replace?.(hostId) || store.get(hostId)) return failure("already-paired");
         host = undefined;
       }
       const previous = host ?? pending;

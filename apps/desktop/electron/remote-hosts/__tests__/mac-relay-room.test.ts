@@ -29,6 +29,7 @@ import { isMacMessage, MAC_REFUSALS, type MacRefusal, type MacSelection } from "
 import { DevControllerRelay } from "../controller-relay";
 import { RemoteHostController } from "../controller";
 import { controllerResources } from "../direct-controller";
+import { DeviceRegistrations, type MachineRequest } from "../device-registration";
 import { DesktopMacAccess } from "../mac-access";
 import { MacControl } from "../mac-control";
 import { RemoteNotices } from "../notices";
@@ -104,10 +105,19 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   const asked: string[] = [], outcomes: Array<MacRefusal | null> = [], workers = new Set<ChildProcess>();
   const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, full: false, deaf: false, saved: null as MacSelection | null, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
   /** What Zeros keeps of this Mac, once for each time it was added. */
-  const kept: Array<{ machineId: string; hostId: string; key: string; removed: boolean; room: Room | null }> = [];
+  const kept: Array<{ machineId: string; hostId: string; profileId: string; key: string; removed: boolean; room: Room | null; devices: string[] }> = [];
   const latest = (hostId: string) => kept.filter(row => row.hostId === hostId).at(-1);
   const zeros = { kept, says: undefined as [number, string] | undefined, named: 0,
     /** As another device's app does: it ends the access and frees the room. */
+    /** The app's own requests: which computers the person has, and that this device is theirs. */
+    deviceRequest: (async (method, path, body) => {
+      if (method === "GET") return { status: 200, data: { machines: kept.filter(row => !row.removed).map(row => ({ machineId: row.machineId, kind: "personal", organizationId: null, name: "Mac",
+        hostId: row.hostId, profileId: row.profileId, hostKey: row.key, lastAnsweredAt: null, administer: true, devices: row.devices })) } };
+      const row = kept.find(entry => path.includes(entry.machineId)), { deviceKey } = body as { deviceKey: string };
+      if (!row || row.removed || !path.endsWith("/devices")) return { status: 404, data: null };
+      row.devices.push(deviceKey);
+      return { status: 204, data: null };
+    }) as MachineRequest,
     async remove(row = kept.at(-1)!, tell = true) {
       row.removed = true;
       if (tell) plane.publish({ members: plane.facts.members.map(member => ({ ...member, devices: [] })) });
@@ -141,7 +151,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
     directories.set(who.id, plane);
     const { close } = plane;
     onTestFinished(() => close());
-    kept.push({ machineId, hostId: body.hostId!, key: body.hostKey!, removed: false, room: null });
+    kept.push({ machineId, hostId: body.hostId!, profileId: body.profileId!, key: body.hostKey!, removed: false, room: null, devices: [] });
     return { status: 200, data: { machineId, trust: plane.trust } };
   };
   const engine = () => lazyMacAccess(data, async () => new MacAccess({ data, profileKey, ports: state.ports as never },
@@ -194,7 +204,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
 }
 
 /** The person's other computer: the app's own service over its own files. */
-function laptop(relay: Relay, account: string) {
+function laptop(relay: Relay, account: string, request?: MachineRequest) {
   const files = folder("ml-"), sealing = fixtureSealing();
   const launch = () => {
     const resources = controllerResources(files, account, sealing), created: string[] = [];
@@ -208,6 +218,7 @@ function laptop(relay: Relay, account: string) {
     const steps: Extract<RemoteHostsEvent, { kind: "pairing" }>[] = [];
     const alerts = new Set<string>(), notices = new RemoteNotices({ show: notice => { alerts.add(notice.about); }, close: () => { alerts.clear(); } });
     const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }), notices,
+      ...(request && { registrations: new DeviceRegistrations({ request, identity: () => ({ account, session: "session" }) }) }),
       authorizer: { entitled: () => true }, emit: (_, event) => {
         if (event.kind === "pairing") steps.push(event);
         setImmediate(() => window.apply(structuredClone(event) as RemoteHostsMessage));
@@ -311,7 +322,7 @@ it("says so when the account can't have another computer, and goes on once one w
 
 /** A Mac that is on and another computer that is connected and holds the pass that outlives the room. */
 async function paired() {
-  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner), files = laptop(relay, owner.id), device = files.launch();
+  const relay = await localRelay(), owner = person(relay), m = mac(relay, owner), files = laptop(relay, owner.id, m.zeros.deviceRequest), device = files.launch();
   expect(await m.on()).toBeNull();
   const hostId = await pair(m, device);
   await vi.waitFor(async () => expect(await device.service.connect(caller, hostId)).toEqual({ ok: true }), { timeout: 10_000, interval: 500 });
@@ -459,6 +470,7 @@ const off = (m: ReturnType<typeof mac>) => vi.waitFor(() => expect([m.enabled(),
 it.each([["while Zeros reaches it", true], ["while Zeros doesn't", false]])("goes off by itself when its owner removes it %s, and comes back as new only by a press", { timeout: 90_000 }, async (_, reached) => {
   const { m, device, hostId } = await paired();
   const [first] = m.zeros.kept;
+  expect(first!.devices).toHaveLength(1);
   expect(first!.room).toMatchObject({ roomId: m.zeros.kept[0]!.room!.roomId });
   m.asked.length = 0;
   await m.zeros.remove(first, reached);
@@ -474,9 +486,12 @@ it.each([["while Zeros reaches it", true], ["while Zeros doesn't", false]])("goe
   expect(await m.on()).toBeNull();
   expect(m.zeros.kept.map(row => row.removed)).toEqual([true, false]);
   expect(m.zeros.kept[1]!.room).toEqual({ roomId: first!.room!.roomId, slot: m.zeros.kept[1]!.room!.slot });
-  expect(device.service.forget(caller, hostId)).toEqual({ ok: true });
+  // The other computer's old key doesn't go back on Zeros' list by itself, so what it's told holds.
+  for (let n = 0; n < 2; n += 1) expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
+  expect(m.zeros.kept[1]!.devices).toEqual([]);
   expect(await pair(m, device)).toBe(hostId);
   expect(device.service.hosts(caller).hosts).toHaveLength(1);
+  await vi.waitFor(() => expect(m.zeros.kept[1]!.devices).toEqual([device.created.at(-1)]), { timeout: 5_000 });
   await vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 10_000 });
 });
 
