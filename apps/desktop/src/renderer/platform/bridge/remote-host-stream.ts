@@ -232,7 +232,8 @@ export function runningTurn(content: RemoteHostContent | null, chatId: string): 
   const live = Object.entries(content?.live ?? {}).filter(([, turn]) => turn.chatId === chatId).at(-1);
   if (live) return live[1].done === null ? live[0] : null;
   const last = content?.transcripts[chatId]?.entries.at(-1);
-  return last && last.kind !== "done" ? last.turnId : null;
+  // A host that starts again ends what a crash cut with a gap. In a running turn, one is always followed by what came after it.
+  return last && last.kind !== "done" && last.kind !== "gap" ? last.turnId : null;
 }
 
 /** Of all chats in a workspace. What waits for this person comes first, as in a Local workspace. */
