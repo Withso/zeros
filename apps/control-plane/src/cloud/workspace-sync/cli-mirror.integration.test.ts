@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { fenceRevokedSessions } from "../../account-sessions.js";
 import { withSystemTx } from "../../db.js";
 import { syncFixture, type SyncFixture } from "./test-fixture.js";
 
@@ -24,6 +25,9 @@ suite("Dev CLI mirror enrollment", () => {
     const a = await start(requestId);
     expect(a.status).toBe(200);
     const device = await a.json();
+    // `zeros` tells a mirror of an earlier sign-in by this id (cli-cloud.ts, mirrorDeviceId).
+    const hex = createHash("sha256").update(JSON.stringify(["zeros.cli-mirror.v1", f.owner.id, f.owner.authentication.sessionId, f.workspaceId])).digest("hex");
+    expect(device.deviceId).toBe(`${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`);
     expect(device).toEqual({ deviceId: expect.any(String), registrationId: expect.any(String), instanceId: expect.any(String) });
     expect(await (await start(requestId)).json()).toEqual(device);
     expect((await start()).status).toBe(409);
@@ -187,6 +191,82 @@ suite("Dev CLI mirror enrollment", () => {
     } finally { f.owner.authentication.sessionId = original; }
     expect((await pool.query("SELECT registration_id FROM local_command_devices WHERE device_id=$1", [mirror.device.deviceId])).rows)
       .toEqual([{ registration_id: mirror.device.registrationId }]);
+  });
+
+  /** The person's new sign-in, in place of the one that made the mirror. */
+  const signIn = async () => {
+    const before = f.owner.authentication.sessionId, sessionId = `session_${randomUUID()}`;
+    await pool.query("UPDATE auth_sessions SET last_token_expires_at=now()+interval '5 minutes' WHERE provider_session_id=$1", [before]);
+    await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at,last_token_expires_at)
+      VALUES('workos',$1,$2,$3,'desktop','active',now()+interval '30 days',now()+interval '5 minutes')`, [sessionId, f.owner.identity.subject, f.owner.id]);
+    f.owner.authentication.sessionId = sessionId;
+    return before;
+  };
+  const ranOut = (sessionId: string | null | undefined, days = 1) => pool.query(`UPDATE auth_sessions SET provider_session_expires_at=now()-$2*interval '1 day',
+    last_token_expires_at=now()-$2*interval '1 day' WHERE provider_session_id=$1`, [sessionId, days]);
+  const rows = async () => (await pool.query(`SELECT d.registration_id,d.revoked_at IS NULL AND c.disconnected_at IS NULL AS open FROM local_command_devices d
+    JOIN cloud_v2_connected_macs c ON c.user_id=d.user_id AND c.device_id=d.device_id WHERE d.cli_mirror_workspace_id=$1 ORDER BY d.created_at,open`, [f.workspaceId])).rows;
+
+  it("goes on with a mirror after its person's sign-in ran out and they signed in again, once", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mirror = await bound(await enroll({}));
+    await lapse();
+    await ranOut(await signIn());
+    const requestId = randomUUID(), asked = { ...proof(mirror.device), relink: true };
+    // A computer that copied the folder's record asks at the same moment.
+    const replies = await Promise.all([enroll({ ...asked, requestId }), enroll(asked)]);
+    expect(replies.map(reply => reply.status).sort()).toEqual([200, 409]);
+    expect(await code(replies.find(reply => reply.status === 409)!)).toBe("mirror_ended");
+    const next = await bound(replies.find(reply => reply.status === 200)!);
+    expect(next.device).not.toMatchObject({ registrationId: mirror.device.registrationId });
+    expect(next.device.instanceId).not.toBe(mirror.device.instanceId);
+    expect((await f.grant(next.headers)).status).toBe(200);
+    expect(await code(await f.grant(mirror.headers))).toBe("device_registration_changed");
+    expect(await rows()).toEqual(expect.arrayContaining([{ registration_id: mirror.device.registrationId, open: false }, { registration_id: next.device.registrationId, open: true }]));
+    // From here it renews as every mirror of this sign-in does.
+    const again = await bound(await enroll({ ...proof(next.device), relink: true }));
+    expect(again.device.deviceId).toBe(next.device.deviceId);
+  });
+
+  it("answers a renewal after a new sign-in again when its reply was lost", async () => {
+    f = await syncFixture(pool, { preview: true });
+    const mirror = await bound(await enroll({}));
+    await ranOut(await signIn());
+    const asked = { requestId: randomUUID(), ...proof(mirror.device), relink: true };
+    expect((await bound(await enroll(asked))).device).toEqual((await bound(await enroll(asked))).device);
+  });
+
+  it.each(["still signed in", "signed out", "90 days ago", "no end known", "disconnected", "disconnected in the app", "wrong numbers", "another mirror",
+    "another person", "another workspace", "archived", "deleted", "without relink"] as const)("doesn't go on with a mirror after a new sign-in (%s)", async why => {
+    f = await syncFixture(pool, { preview: true });
+    const mirror = await bound(await enroll({}));
+    if (why === "disconnected") expect((await f.call(f.path + "/sync/device/disconnect", "POST", {})).status).toBe(204);
+    if (why === "disconnected in the app") {
+      const mac = await f.register();
+      expect((await f.call(`${f.path}/macs/${mirror.device.deviceId}/disconnect`, "POST", undefined, mac.headers)).status).toBe(200);
+    }
+    const before = await signIn();
+    if (why === "another mirror") await bound(await enroll({}));
+    if (why !== "still signed in") await ranOut(before, why === "90 days ago" ? 91 : 1);
+    if (why === "no end known") await pool.query("UPDATE auth_sessions SET provider_session_expires_at=NULL WHERE provider_session_id=$1", [before]);
+    if (why === "signed out") await fenceRevokedSessions(pool, f.owner, [before!]);
+    if (why === "archived") await pool.query("UPDATE cloud_v2_workspaces SET archived_at=now() WHERE id=$1", [f.workspaceId]);
+    if (why === "deleted") await pool.query("UPDATE cloud_v2_workspaces SET state='deleting' WHERE id=$1", [f.workspaceId]);
+    const path = why === "another workspace" ? `/v1/cloud-v2/workspaces/${(await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId,
+      creatorUserId: f.owner.id, name: "Other", repository: "example/project", branch: "other", baseBranch: "main", computerBuildId: null })).id}` : f.path;
+    const held = await rows();
+    const reply = await f.call(path + "/sync/device", "POST", { requestId: randomUUID(), platform: "linux", ...proof(why === "wrong numbers"
+      ? { ...mirror.device, instanceId: randomUUID() } : mirror.device), ...why !== "without relink" && { relink: true } },
+    why === "another person" ? { "x-test-actor": f.other.id } : undefined);
+    if (why === "without relink") {
+      // An ordinary first link, which leaves the earlier one alone.
+      expect((await bound(reply)).device.deviceId).not.toBe(mirror.device.deviceId);
+      expect(await rows()).toEqual(expect.arrayContaining(held));
+      return;
+    }
+    if (["another person", "deleted"].includes(why)) expect(reply.status).not.toBe(200);
+    else expect([reply.status, await code(reply)]).toEqual([409, "mirror_ended"]);
+    expect(await rows()).toEqual(held);
   });
 
   it("keeps a lapsed desktop Mac's reply unchanged", async () => {

@@ -241,6 +241,13 @@ function resumeFolder(folder: string, saved: unknown) {
 
 type Persistence = "--remember" | "--resume" | undefined;
 
+/** The id Zeros gives this sign-in's mirror of the workspace (CloudLocalDevices.mirrorId); a record with another one is
+ * of an earlier sign-in. */
+function mirrorDeviceId(account: Pick<VerifiedCliAccount, "accountId" | "sessionId">, workspaceId: string) {
+  const hex = createHash("sha256").update(JSON.stringify(["zeros.cli-mirror.v1", account.accountId, account.sessionId, workspaceId.toLowerCase()])).digest("hex");
+  return [hex.slice(0, 8), hex.slice(8, 12), "4" + hex.slice(13, 16), "8" + hex.slice(17, 20), hex.slice(20, 32)].join("-");
+}
+
 /** A mirror's sealed record, and the lock its run holds, are named by the CLI login's account, the workspace and the
  * folder. */
 const mirrorKey = (accountId: string, workspaceId: string, folder: string) =>
@@ -261,10 +268,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   const path = "/v1/cloud-v2/workspaces/" + workspaceId + "/sync/";
   const out = deps.out ?? console.log;
   const now = deps.now ?? Date.now;
-  // The ended login is gone by now, and with it the key of a record sealed under a stored login key.
   const resumable = () => { try { return !!(persistence || service) && !!storage?.read(); } catch { return false; } };
   const loginEnded = (error: CliLoginEnded, next = "") => new LoginEnded(!folder || error.message !== LOGIN_EXPIRED ? error.message + next
-    : "This computer's sign-in ran out. Run zeros login" + (service ? `, then zeros connect with ${resumable() ? "--resume to go on copying in this folder." : "a new folder to go on copying."}`
+    : "This computer's sign-in ran out. Run zeros login" + (service ? resumable() ? ", then start this mirror's service again." : ", then zeros connect with a new folder to go on copying."
       : ` to go on copying. Then run this command again with ${resumable() ? "--resume" : "a new folder"}.`));
   const end = async (requestId?: string) => {
     const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch((error: unknown) => {
@@ -376,7 +382,9 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
         record({});
         if (relink && enrolled.status === 409) {
           ended = true;
-          throw endedBy("This mirror was disconnected or replaced by another zeros connect.");
+          throw endedBy(proof && proof.deviceId !== mirrorDeviceId(account, workspaceId)
+            ? "This mirror can't go on after the new sign-in. Run zeros connect with a new folder and --service, stop it, then enable its service."
+            : "This mirror was disconnected or replaced by another zeros connect.");
         }
       }
       // A Zeros that is briefly unavailable, or busy, is waited out as it asks; only the device limit is not.

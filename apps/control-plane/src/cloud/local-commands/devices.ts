@@ -12,7 +12,7 @@ import { DEVICE_LIVENESS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_
 import { localCommandDiagnostic } from "./diagnostics.js";
 import { commandLinkLive, syncLinkLive } from "./connection-window.js";
 import { machinePresenceSql } from "./machine-links.js";
-import { deviceSignInLive, livePass } from "./machine-sign-in.js";
+import { deviceSignInLive, livePass, MACHINE_SIGN_IN_RENEWABLE } from "./machine-sign-in.js";
 
 export const DEVICE_HEARTBEAT_MS = 25_000;
 export const DEVICE_LIVENESS_HEARTBEAT_MS = 300_000;
@@ -227,7 +227,8 @@ export class CloudLocalDevices {
   /** `takeover`: the previous registration of this login's mirror, kept sealed beside its folder. Proving it replaces a
    * mirror that is still in use (a crashed run) in this transaction, so its old process fails its next grant.
    * `relink`: a running mirror whose sync link lapsed renews it unattended, so it must not undo an end: only its own
-   * current registration, still connected and never revoked, qualifies. */
+   * current registration, still connected and never revoked, qualifies. After a new sign-in that is the one of the
+   * sign-in before, once that ran out by itself. */
   async enrollMirror(user: AuthedUser, workspaceId: string, input: { requestId: string; platform: "darwin" | "linux" | "win32";
     takeover?: { registrationId: string; instanceId: string } | undefined; relink?: boolean | undefined }) {
     const deviceId = this.mirrorId(user, workspaceId);
@@ -249,11 +250,11 @@ export class CloudLocalDevices {
           if (previous.revoked_at || previous.name !== name) throw changed();
           return { deviceId, registrationId: previous.registration_id, instanceId: previous.instance_id };
         }
-        const proven = input.takeover?.registrationId === previous.registration_id && input.takeover.instanceId === previous.instance_id;
-        if (input.relink && (!proven || previous.revoked_at || !previous.open)) throw mirrorEnded();
-        if (!previous.revoked_at && previous.connected && !proven) throw new HttpError(409, "mirror_in_use", "Disconnect the existing mirror first");
       }
-      else if (input.relink) throw mirrorEnded();
+      const held = previous && !previous.revoked_at ? previous : undefined;
+      const proven = !!held && input.takeover?.registrationId === held.registration_id && input.takeover.instanceId === held.instance_id;
+      if (input.relink && !(held ? proven && held.open : await this.takeOver(tx, user.id, workspaceId, deviceId, input.takeover!))) throw mirrorEnded();
+      if (held?.connected && !proven) throw new HttpError(409, "mirror_in_use", "Disconnect the existing mirror first");
       if (Number((await tx.query(`SELECT (${OTHER_LIVE_DEVICES}) AS count`, [user.id, deviceId])).rows[0].count) >= DEVICE_CAP) throw limited();
       const registrationId = randomUUID(), instanceId = randomUUID();
       await tx.query(`INSERT INTO local_command_devices
@@ -270,6 +271,22 @@ export class CloudLocalDevices {
       [workspaceId, user.id, deviceId, registrationId]);
       return { deviceId, registrationId, instanceId };
     });
+  }
+
+  /** Ends the person's open mirror with exactly these numbers, which only its folder's sealed record holds, if it was made
+   * by a sign-in that ran out and that nobody ended. The caller holds the account row, so one of two succeeds. */
+  private async takeOver(tx: Tx, userId: string, workspaceId: string, deviceId: string, proof: { registrationId: string; instanceId: string }) {
+    const { rows } = await tx.query<{ device_id: string }>(`UPDATE local_command_devices d SET revoked_at=clock_timestamp(),updated_at=clock_timestamp()
+      FROM auth_sessions s,cloud_v2_connected_macs c,cloud_v2_workspaces w
+      WHERE d.user_id=$1 AND d.cli_mirror_workspace_id=$2 AND d.device_id<>$3 AND d.registration_id=$4 AND d.instance_id=$5 AND d.revoked_at IS NULL
+        AND s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
+        AND s.provider_session_expires_at<=clock_timestamp() AND ${MACHINE_SIGN_IN_RENEWABLE("s")}
+        AND c.user_id=d.user_id AND c.device_id=d.device_id AND c.workspace_id=$2 AND c.registration_id=d.registration_id AND c.disconnected_at IS NULL
+        AND w.id=$2 AND w.archived_at IS NULL
+      RETURNING d.device_id`, [userId, workspaceId, deviceId, proof.registrationId, proof.instanceId]);
+    if (rows[0]) await tx.query(`UPDATE cloud_v2_connected_macs SET disconnected_at=coalesce(disconnected_at,clock_timestamp()),syncing=false,sync_wanted=false
+      WHERE user_id=$1 AND device_id=$2 AND workspace_id=$3`, [userId, rows[0].device_id, workspaceId]);
+    return !!rows[0];
   }
 
   async endMirror(user: AuthedUser, workspaceId: string, requestId?: string) {
