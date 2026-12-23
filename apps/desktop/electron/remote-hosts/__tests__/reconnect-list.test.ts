@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteHostController } from "../controller";
 import { remoteHostRefused } from "../connection-state";
-import { OverdueList, ReconnectList } from "../reconnect-list";
+import { ListedPairings, OverdueList, ReconnectList } from "../reconnect-list";
 import { RemoteHostsService, type RemoteHostsCaller } from "../service";
 import { fakePairedHost, fakeOverdue, fakeReconnects } from "./fake-host";
 
@@ -35,6 +35,25 @@ describe("the list on disk", () => {
     list.set(alias(1), false, [alias(1)]);
     list.set(alias(1), true, [alias(1)]);
     expect(list.aliases()).toEqual([alias(1)]);
+  });
+});
+
+describe("the pairings Zeros has named", () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), "zeros-listed-")); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("are registered under one sign-in, and stay named under the next", () => {
+    const list = new ListedPairings(root), paired = [alias(1), alias(2)];
+    list.add(alias(1), paired);
+    expect(list.registered("first", alias(1))).toBe(false);
+    for (const n of [1, 2]) list.register("first", alias(n), paired);
+    const again = new ListedPairings(root);
+    expect([again.registered("first", alias(1)), again.registered("first", alias(2)), again.registered("second", alias(1))]).toEqual([true, true, false]);
+    again.register("second", alias(2), paired);
+    expect([list.registered("second", alias(2)), list.registered("second", alias(1)), list.registered("first", alias(1)), list.has(alias(1))]).toEqual([true, false, false, true]);
+    writeFileSync(path.join(root, "registered.json"), "[", { mode: 0o600 });
+    expect(list.registered("second", alias(2))).toBe(false);
   });
 });
 

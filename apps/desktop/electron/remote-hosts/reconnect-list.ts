@@ -49,10 +49,12 @@ export class ReconnectList {
   }
 }
 
+const Registered = z.strictObject({ session: z.string().min(1).max(512), aliases: Aliases });
+
 /** The pairings whose own key Zeros has named for their computer. One that it no longer names was removed there. */
 export class ListedPairings {
   private readonly file: PairingFile;
-  constructor(root: string) { this.file = new PairingFile(root, "listed.json"); }
+  constructor(private readonly root: string) { this.file = new PairingFile(root, "listed.json"); }
 
   /** On a list that can't be read, none was. */
   has(alias: string): boolean { return this.file.read()?.includes(alias) ?? false; }
@@ -60,6 +62,22 @@ export class ListedPairings {
   add(alias: string, paired: readonly string[]): void {
     const current = this.file.read();
     if (!current?.includes(alias)) this.file.write(changed(current ?? [], alias, true, paired));
+  }
+
+  /** Whether Zeros has it under this sign-in. On a file that can't be read, it hasn't. */
+  registered(session: string, alias: string): boolean { return this.under(session).includes(alias); }
+
+  register(session: string, alias: string, paired: readonly string[]): void {
+    writePrivateFile(this.root, "registered.json", JSON.stringify({ session, aliases: changed(this.under(session), alias, true, paired) }), { exclusive: false });
+  }
+
+  private under(session: string): readonly string[] {
+    try {
+      const saved = Registered.parse(JSON.parse(readPrivateFile(this.root, "registered.json", 16 * 1024) ?? "null"));
+      return saved.session === session ? saved.aliases : [];
+    } catch {
+      return [];
+    }
   }
 }
 
