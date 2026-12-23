@@ -46,11 +46,13 @@ let epoch = 0;
 let catalogConfirmed = false;
 export const cloudCatalogGeneration = () => epoch;
 export const cloudWorkspaceCatalogConfirmed = () => catalogConfirmed;
-/** The organizations whose list this account has read, and whether this app reads lists at all. */
+/** The organizations whose list this account has read, whether the last read failed, and whether this app reads lists at
+ * all. Nobody waits for a list that couldn't be read. */
 const listedOrganizations = new Set<string>();
+let listsFailed = false;
 let readsLists = true;
 const listedListeners = new Set<() => void>();
-export const cloudWorkspacesListed = (organizationId: string) => !readsLists || listedOrganizations.has(organizationId);
+export const cloudWorkspacesListed = (organizationId: string) => !readsLists || listsFailed || listedOrganizations.has(organizationId);
 export const subscribeCloudWorkspacesListed = (listener: () => void) => {
   listedListeners.add(listener);
   return () => { listedListeners.delete(listener); };
@@ -58,6 +60,11 @@ export const subscribeCloudWorkspacesListed = (listener: () => void) => {
 export function setCloudWorkspaceListsRead(on: boolean): void {
   if (readsLists === on) return;
   readsLists = on;
+  announceListed();
+}
+export function setCloudWorkspaceListsFailed(failed: boolean): void {
+  if (listsFailed === failed) return;
+  listsFailed = failed;
   announceListed();
 }
 const announceListed = () => { for (const listener of listedListeners) listener(); };
@@ -461,6 +468,8 @@ function mergeCatalog(snapshot: CloudWorkspaceCatalogSnapshot, organizations: Re
   for (const row of changed) {
     if (organizations && !organizations.has(row.organizationId)) continue;
     const listed = documents.find((item) => documentKey(item) === documentKey(row));
+    // In its place already, as after the early list of the same read.
+    if (listed === row) continue;
     // A pre-list detail is not a concurrent create receipt. The newer
     // catalog omission wins regardless of which response completes first.
     if (!listed && (detailCatalogGenerations.get(row) ?? readGeneration) < readGeneration)
@@ -659,6 +668,7 @@ export function clearCloudWorkspaceCatalog(): void {
   detailOwnerGenerations.clear();
   documents = [];
   listedOrganizations.clear();
+  listsFailed = false;
   engineRows.clear();
   cloudWorkspaceDetails.clear();
   lifecycleIntents.clear();

@@ -6,8 +6,9 @@ import { getActiveCloudOrganizationIdSnapshot, useActiveOrganizationContext } fr
 import { isLocalDevelopment } from "../platform/runtime";
 import { cloudWorkspacesListed, subscribeCloudWorkspacesListed } from "./cloud-workspace-catalog";
 
-/** Whether the Cloud workspaces of the organization on screen are still unknown: its list, or before that the account
- * itself, was not read yet. Until then nothing may say that there is no workspace. */
+/** Whether the Cloud workspaces of the organization on screen are still being read: its list, or before that the account
+ * itself. Until then nothing may say that there is no workspace. A first read that failed ends the wait, also while it is
+ * tried again: without a network Home opens as it does without any workspace. */
 export function useCloudListPending(): boolean {
   const { status } = useAuth();
   const { organization, accountSnapshotConfirmed, accountSnapshotStatus, accountSnapshotError } = useActiveOrganizationContext();
@@ -15,8 +16,7 @@ export function useCloudListPending(): boolean {
   const isListed = () => owner !== null && cloudWorkspacesListed(owner);
   const listed = useSyncExternalStore(subscribeCloudWorkspacesListed, isListed, isListed);
   if (!isFeatureEnabled("cloud-workspaces") || !CONTROL_PLANE_URL || isLocalDevelopment() || status === "unauthenticated") return false;
-  // The device entry stands in until the account names its organizations. A first read that failed ends the wait, also
-  // while it is tried again.
-  if (owner === null) return !accountSnapshotConfirmed && accountSnapshotError === null && accountSnapshotStatus !== "ready";
-  return !listed && organization?.workspaceCapabilities.cloud !== false;
+  // Before the account: from the second start on, the organization's name comes from this computer.
+  if (!accountSnapshotConfirmed) return accountSnapshotError === null && accountSnapshotStatus !== "ready";
+  return owner !== null && !listed && organization?.workspaceCapabilities.cloud !== false;
 }

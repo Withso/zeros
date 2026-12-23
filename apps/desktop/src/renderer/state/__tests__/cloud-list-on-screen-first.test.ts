@@ -94,6 +94,20 @@ describe("the Cloud list of the organization on screen", () => {
     expect(getCloudWorkspaceDocuments().map(row => [row.id[0], row.version]).sort()).toEqual([["1", 1], ["1", 5], ["3", 1], ["4", 1]]);
   });
 
+  it("keeps each workspace's place when one of them changed", async () => {
+    const order = () => getCloudWorkspaceDocuments().map(row => `${row.id[0]}v${row.version}`).join(" "), seen: string[] = [];
+    for (const version of [1, 2, 2]) {
+      const mine = [doc(team, 5, version), doc(team, 6), doc(team, 7)];
+      const read = refreshCloudWorkspaceCatalog();
+      first(onScreen(mine));
+      seen.push(order());
+      all(whole([doc(personal), ...mine]));
+      await read;
+      seen.push(order());
+    }
+    expect(seen).toEqual(["5v1 6v1 7v1", "1v1 5v1 6v1 7v1", "1v1 5v2 6v1 7v1", "1v1 5v2 6v1 7v1", "1v1 5v2 6v1 7v1", "1v1 5v2 6v1 7v1"]);
+  });
+
   it("belongs to the account that asked", async () => {
     const read = refreshCloudWorkspaceCatalog();
     clearCloudWorkspaceCatalog();
@@ -127,6 +141,13 @@ describe("whether Cloud workspaces are still unknown", () => {
     const read = refreshCloudWorkspaceCatalog([team]);
     all(onScreen([]));
     await read;
+    expect(pending()).toBe(false);
+  });
+
+  it("doesn't last at a start without network, when the organization's name comes from this computer", () => {
+    io.context = { ...io.context, accountSnapshotConfirmed: false, accountSnapshotStatus: "loading" };
+    expect(pending()).toBe(true);
+    io.context = { ...io.context, accountSnapshotStatus: "error", accountSnapshotError: "Couldn't reach the organization service" };
     expect(pending()).toBe(false);
   });
 

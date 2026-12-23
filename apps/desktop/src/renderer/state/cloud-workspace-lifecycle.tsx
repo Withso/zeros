@@ -23,6 +23,7 @@ import {
   refreshCloudWorkspace,
   refreshCloudWorkspaceCatalog,
   refreshCloudWorkspaceStreamSnapshot,
+  setCloudWorkspaceListsFailed,
   setCloudWorkspaceListsRead,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
@@ -160,6 +161,8 @@ function ActiveCloudWorkspaceLifecycle() {
           timer = alive ? window.setTimeout(refresh, CATALOG_HINT_COALESCE_MS) : undefined;
           return;
         }
+        // Not when it is read again at once, as after a change of the account during the read.
+        if (alive) setCloudWorkspaceListsFailed(failed);
         schedule();
       });
       return flight;

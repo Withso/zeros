@@ -47,7 +47,7 @@ beforeAll(async () => {
       export const cloudWorkspaceCatalogConfirmed = () => true;
       export const subscribeCloudWorkspaceRefresh = () => () => {};
       export const cloudCatalogNeedsFastRefresh = () => false;
-      export const refreshCloudWorkspaceCatalog = async () => {}; export const setCloudWorkspaceListsRead = () => {};
+      export const refreshCloudWorkspaceCatalog = async () => {}; export const setCloudWorkspaceListsRead = () => {}; export const setCloudWorkspaceListsFailed = () => {};
       export const refreshCloudWorkspaceStreamSnapshot = async () => ({ complete: true });
       export const isCloudWorkspaceLifecyclePending = d => ["stopping", "waking"].includes(d?.status);
       export const manageCloudWorkspace = async () => {}; export const refreshCloudWorkspace = async () => {};`,
