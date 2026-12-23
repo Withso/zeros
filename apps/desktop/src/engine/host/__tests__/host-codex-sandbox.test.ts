@@ -296,11 +296,10 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     }
   }, 120_000);
 
-  // Offered to people only where this holds. Elsewhere Codex can't open the checkout again inside the hidden profile for reading.
-  it.runIf(process.platform === "darwin")("reads its own checkout in Read-Only, and writes nothing", async () => {
-    const { outputs } = await turn([{ cmd: "pwd; cat README.md; echo no > unwanted.txt; ls" }], "accept", { mode: "read-only" });
-    expect(outputs[0]).toContain(checkout);
-    expect(outputs[0]).toContain(readFileSync(path.join(checkout, "README.md"), "utf8").trim());
+  // Known limitation, a tripwire for a Codex that closes it: then Read-Only can be offered on a host again (HOST_SESSION_MODES).
+  it("can't read its own checkout in Read-Only, and writes nothing", async () => {
+    const { outputs } = await turn([{ cmd: "cat README.md; echo no > unwanted.txt" }], "accept", { mode: "read-only" });
+    expect(outputs[0]).not.toContain(readFileSync(path.join(checkout, "README.md"), "utf8").trim());
     expect(existsSync(path.join(checkout, "unwanted.txt"))).toBe(false);
   }, 60_000);
 
