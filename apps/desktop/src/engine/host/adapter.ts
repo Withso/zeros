@@ -673,6 +673,9 @@ export class HostAdapter {
    * grant, binding or repository approval changed meanwhile.
    */
   async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number, authority = true): Promise<HostResult> {
+    const sent = input as { operation?: unknown; operationId?: unknown } | null, { chatId } = (params ?? {}) as { chatId?: unknown };
+    const message = authority && sent?.operation === "AGENT_PROMPT" && typeof sent.operationId === "string" && typeof chatId === "string" ? sent.operationId : null;
+    if (message !== null) this.prompts?.arrives(chatId as string, message);
     try {
       const result = await this.operateOnce(session, input, params, expectedBindingGeneration, authority);
       if (!result.ok) {
@@ -687,6 +690,7 @@ export class HostAdapter {
       const receipt = await this.deps.ledger.get(parsed.data.operationId);
       return receipt?.controllerId === session.controllerId ? result : { ...result, started: false };
     } finally {
+      if (message !== null) this.prompts?.arrived(message);
       this.recordSignInWrite(input, params);
     }
   }
