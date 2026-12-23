@@ -7,7 +7,7 @@ import { build } from "esbuild";
 import { beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { claimProfile } from "../../../src/engine/profile-owner";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../../src/engine/db";
-import { runningMacHosts } from "../../../src/engine/host/direct-registration";
+import { refusedMacHost, runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { askDirectoryAt } from "../../../src/engine/host/directory-requests";
 import { MacAccess } from "../../../src/engine/host/mac-access";
 import { lazyMacAccess } from "../../../src/engine/host/mac-access-loader";
@@ -586,15 +586,10 @@ it("goes on trying while Zeros doesn't say whose Mac it is", { timeout: 60_000 }
 it.each(["while connected", "before it is ready"])("brings this Mac and a paired device back by themselves when the connector's process is killed %s", { timeout: 60_000 }, async when => {
   const { m, device } = await paired();
   const kill = () => { for (const worker of m.workers) worker.kill("SIGKILL"); };
-  const invite = async () => {
-    const said: string[] = [];
-    expect(await inviteMachine(["--app"], { out: line => said.push(line), err: line => said.push(line), prompt: async () => "" })).toBe(1);
-    return said;
-  };
   kill();
   await vi.waitFor(() => expect(m.workers.size).toBe(0));
   await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 10_000 });
-  expect(await invite()).toEqual([MAC_REFUSALS.other]);
+  expect([refusedMacHost(), runningMacHosts()]).toEqual(["other", []]);
   if (when === "before it is ready") {
     await vi.waitFor(() => expect(m.workers.size).toBe(1), { timeout: 5_000, interval: 1 });
     kill();

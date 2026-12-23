@@ -312,6 +312,8 @@ type Frame = Record<string, unknown> & { type?: unknown };
 const DEFAULT_TIMEOUT_MS = 20_000;
 /** A connection over which nothing comes back within this time is over. */
 const PROOF_MS = 5_000;
+/** How long a computer the person looks at may say nothing before it is asked. */
+const SILENCE_MS = 45_000;
 // Access checks, scoped-token propagation and Git can consume separate waits on the host.
 const GIT_TRANSFER_TIMEOUT_MS = 100_000;
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
@@ -600,6 +602,7 @@ class FrameLink {
   closed = false;
   /** How often anything arrived. */
   received = 0;
+  heardAt = performance.now();
   readonly done: Promise<void>;
 
   constructor(readonly connection: CarrierConnection | AdmittedChannel) {
@@ -607,6 +610,7 @@ class FrameLink {
     const end = () => this.end();
     const receive = (chunk: Buffer) => {
       this.received += 1;
+      this.heardAt = performance.now();
       let decoded: unknown[];
       try {
         decoded = this.decoder.push(chunk);
@@ -2220,6 +2224,7 @@ export class RemoteHostSession {
     this.granted = deepFreeze(grant);
     this.ended = link.done.then(async () => this.accessEnded ??
       (this.deliveryFailed ? { state: "unreachable" as const, cause: "delivery-failed" } : remoteHostStateOf(await link.connection.ended, { paired: true })));
+    void link.done.then(() => this.watch(false));
     link.attach(frame => this.claim(frame));
   }
 
@@ -2277,6 +2282,19 @@ export class RemoteHostSession {
       await this.call("read", { request: { principal: this.principal, operation: REMOTE_OPERATION_CATALOG_READ, params: {} } }, Math.min(PROOF_MS, this.options.timeoutMs), true);
       if (this.link.received === received) this.close();
     })().finally(() => { this.proving = undefined; });
+  }
+
+  private silence?: NodeJS.Timeout;
+
+  /** While on, a host that says nothing for {@link SILENCE_MS} has to {@link prove} it is there. */
+  watch(on: boolean): void {
+    clearTimeout(this.silence);
+    this.silence = undefined;
+    if (!on || this.closed || this.host.carrier === "local") return;
+    const timer = this.silence = setTimeout(async () => {
+      if (performance.now() - this.link.heardAt >= SILENCE_MS) await this.prove();
+      if (this.silence === timer) this.watch(true);
+    }, Math.max(0, this.link.heardAt + SILENCE_MS - performance.now()));
   }
 
   /**

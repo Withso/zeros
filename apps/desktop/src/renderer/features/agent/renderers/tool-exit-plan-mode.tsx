@@ -120,7 +120,7 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
     // Trailing status: awaiting-review spinner / rejected ✕. No green ✓ on an
     // approved plan (per design) — the "Plan approved" label already conveys it.
     const trailing =
-      status === "pending" ? (
+      status === "pending" ? cursor && ctx.offline ? undefined : (
         <ZerosSpinner
           size={12}
           label={cursor ? "Creating plan" : "Awaiting review"}

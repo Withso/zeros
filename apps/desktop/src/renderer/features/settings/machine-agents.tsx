@@ -53,15 +53,19 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `reload` follows the key.
   }, [waiting, installing, key]);
 
-  /** The installations asked for here, with the version each would replace and when the last one before had ended. */
-  const asked = useRef(new Map<HostAgentRow["provider"], { kept: string | null; before?: number }>());
+  /** The installations asked for here, with the version each would replace, when the last one before had ended, and whether it was seen running. */
+  const asked = useRef(new Map<HostAgentRow["provider"], { kept: string | null; before?: number; ran?: boolean }>());
   useEffect(() => {
     for (const { provider, installing: runs, lastInstall } of list?.agents ?? []) {
       const mine = asked.current.get(provider);
-      if (!mine || runs) continue;
+      if (!mine) continue;
+      mine.ran ||= !!runs;
+      const ended = !!lastInstall && lastInstall.at !== mine.before;
+      // While another agent installs, this may be a list from before the computer had the press.
+      if (runs || !ended && !mine.ran) continue;
       asked.current.delete(provider);
       // One that was cancelled leaves the last one's end, and says nothing.
-      if (!lastInstall || lastInstall.at === mine.before) continue;
+      if (!ended) continue;
       const { outcome } = lastInstall, done = outcome === "installed" || outcome === "updated";
       toast[done ? "success" : "error"](installOutcomeText(outcome, provider, computer, mine.kept));
       void activeRemoteHostBridge()?.agentLists.refresh(hostId);
@@ -75,15 +79,17 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
     setBusy(null);
     void activeRemoteHostBridge()?.agentLists.refresh(hostId);
     // An answer that was lost on its way changed it all the same.
-    if (failed && !done(rows?.find(({ provider }) => provider === row.provider))) toast.error(agentsRefusalText(failed.error));
+    const happened = !failed || done(rows?.find(({ provider }) => provider === row.provider));
+    if (!happened) toast.error(agentsRefusalText(failed.error));
+    return happened;
   };
   const allow = (row: HostAgentRow, allowed: boolean) => run(row, async () => activeRemoteHostBridge()!.hostAgents.allow(hostId, row.provider, allowed), now => now?.allowed === allowed);
-  const install = (row: HostAgentRow) => run(row, async () => {
+  const install = async (row: HostAgentRow) => await run(row, async () => {
     const usable = !row.unavailable.some(reason => ["not-installed", "unsupported-version", "untrusted-location", "changed"].includes(reason));
     // Before the answer, which can be lost on its way while the installation runs.
     asked.current.set(row.provider, { kept: usable ? row.runtime?.version ?? null : null, before: row.lastInstall?.at });
     await activeRemoteHostBridge()!.hostAgents.install(hostId, row.provider);
-  }, now => !!now && (!!now.installing || now.lastInstall?.at !== row.lastInstall?.at));
+  }, now => !!now && (!!now.installing || now.lastInstall?.at !== row.lastInstall?.at)) || asked.current.delete(row.provider);
   const cancelInstall = (row: HostAgentRow) => run(row, async () => activeRemoteHostBridge()!.hostAgents.cancelInstall(hostId, row.provider), now => !!now && !now.installing);
   const cancel = (row: HostAgentRow) => run(row, async () => {
     const mine = row.signingIn;

@@ -40,13 +40,16 @@ it("waits for the system answer, keeps Cancel off and shows the approved project
     .mockResolvedValueOnce({ ...off, enabled: true }).mockResolvedValueOnce(off);
   const close = await mount();
   const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  const awake = "While plugged in, it stays awake, even if you choose Sleep.";
   expect(document.body.textContent).toContain("Your other computers can use this Mac's projects.");
+  expect(document.body.textContent).not.toContain(awake);
   expect(toggle().getAttribute("aria-checked")).toBe("false");
   await act(async () => toggle().click());
   expect(state.invoke).toHaveBeenLastCalledWith("remote_hosts_mac_access", { action: "enable" });
   expect(toggle().getAttribute("aria-checked")).toBe("false");
   expect(document.body.textContent).not.toContain("All my projects");
   await act(async () => toggle().click());
+  expect(document.body.textContent).toContain(awake);
   expect(document.body.textContent).toContain("New ones are included.");
   expect(document.body.textContent).toContain("All my projects");
   await act(async () => toggle().click());

@@ -190,6 +190,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "remote_hosts_mac_access",
   "remote_hosts_connect",
   "remote_hosts_disconnect",
+  "remote_hosts_watch",
   "remote_hosts_operate",
   "remote_hosts_read",
   "remote_hosts_open_workspace",

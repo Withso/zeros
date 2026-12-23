@@ -37,6 +37,9 @@ export function useOwnMachines(surfaceActive: boolean) {
   return { own, failed: active && !data && !!error, refresh };
 }
 
+/** This Mac just added a computer, which the list may not have yet. */
+export const machineAdded = () => machines.invalidate(keyed());
+
 /** Leaves the list at once, as it has left the account. */
 export function dropMachine(machineId: string) {
   const key = keyed(), listed = machines.getSnapshot(key).data;

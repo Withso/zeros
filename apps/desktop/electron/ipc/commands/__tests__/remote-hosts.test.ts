@@ -28,7 +28,7 @@ vi.mock("../auth-session", () => ({
 
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
-  remoteHostsForTests, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsForTests, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsWatch, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsLocalDevices, remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
   remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
@@ -82,7 +82,7 @@ function fixtureController() {
     status: () => ({ paired: true, connected: true, reading: null }),
     connect: async () => {
       state.connects += 1;
-      return { ok: true, session: { closed: false, close: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
+      return { ok: true, session: { closed: false, close: () => {}, watch: () => {}, ended: new Promise(() => {}), pending: async () => ({ ok: true, result: { requests: [] } }) } };
     },
     shutdown: () => {},
     reconnects: fakeReconnects(), overdue: fakeOverdue(),
@@ -287,6 +287,9 @@ describe("remote_hosts_* arguments", () => {
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
     expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: true });
     expect(await remoteHostsPending({ hostId: HOST }, from(app))).toEqual({ ok: true, result: { requests: [] } });
+    expect(await remoteHostsWatch({ hostIds: [HOST] }, from(app))).toEqual({ ok: true });
+    expect(await remoteHostsWatch({ hostIds: [HOST] }, from(contents()))).toEqual({ ok: false, reason: "not-authorized" });
+    expect(() => remoteHostsWatch({ hostIds: ["studio"] }, from(app))).toThrow("Invalid remote host request");
   });
 });
 

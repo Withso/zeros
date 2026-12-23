@@ -1,15 +1,15 @@
 // Remote access to this Mac, through main's own command: over a launch, a sign-out and an engine that isn't there yet.
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const native = vi.hoisted(() => ({ window: null as null | { webContents: unknown; isDestroyed(): boolean }, user: null as null | { accountId: string; sessionId: string },
-  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], asking: undefined as undefined | (() => Promise<void>), starting: undefined as undefined | (() => void), answers: [] as Array<boolean | "machine-limit">, attached: () => {}, receive: (_: unknown) => {}, sent: [] as Record<string, unknown>[] }));
+  changed: [] as Array<() => void>, signOut: [] as Array<() => Promise<void>>, data: "", login: [] as boolean[], setting: undefined as undefined | (() => void), asking: undefined as undefined | (() => Promise<void>), starting: undefined as undefined | (() => void), answers: [] as Array<boolean | "machine-limit">, attached: () => {}, receive: (_: unknown) => {}, sent: [] as Record<string, unknown>[] }));
 vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event", emitEvent: (name: string) => (native.window!.webContents as { send(...args: unknown[]): void }).send("zeros:event", { name }) }));
 vi.mock("../auth-session", () => ({ getSessionUserForMain: () => native.user, onMainAuthSessionChanged: (l: () => void) => native.changed.push(l), onMainAuthSessionRetired: () => {},
   getValidAccessTokenForMain: async () => "synthetic-access", onBeforeMainSignOut: (l: () => Promise<void>) => native.signOut.push(l), onMainSignOutFailed: () => {} }));
-vi.mock("electron", () => ({ app: { getPath: () => native.data, setLoginItemSettings: ({ openAtLogin }: { openAtLogin: boolean }) => native.login.push(openAtLogin), isPackaged: false, on: () => {} },
+vi.mock("electron", () => ({ app: { getPath: () => native.data, setLoginItemSettings: ({ openAtLogin }: { openAtLogin: boolean }) => { native.setting?.(); native.login.push(openAtLogin); }, isPackaged: false, on: () => {} },
   powerMonitor: { on: () => {}, getSystemIdleState: () => "active" }, dialog: { showMessageBox: async () => { await native.asking?.(); return { response: 0 }; } }, BrowserWindow: class {}, ipcMain: { handle() {}, on() {} } }));
 vi.mock("../../../../shared/installed-dev-profile", async original => ({ ...await original<object>(), installedDevProfile: () => true }));
 vi.mock("../../../workos-desktop-account", async original => ({ ...await original<object>(), controlPlaneBaseUrl: () => "https://zeros.example.test" }));
@@ -34,7 +34,7 @@ beforeEach(() => {
   app = Object.assign(new EventEmitter(), { id: Math.floor(Math.random() * 1e6), mainFrame: {}, isDestroyed: () => false, send: () => {} });
   native.window = Object.assign(new EventEmitter(), { webContents: app, isDestroyed: () => false });
   native.user = { accountId: ACCOUNT, sessionId: "session-1" };
-  native.data = mkdtempSync(join(tmpdir(), "zmac-")); chmodSync(native.data, 0o700); native.login = []; native.answers = []; native.sent = []; native.asking = native.starting = undefined;
+  native.data = mkdtempSync(join(tmpdir(), "zmac-")); chmodSync(native.data, 0o700); native.login = []; native.answers = []; native.sent = []; native.asking = native.starting = native.setting = undefined;
   writeFileSync(file(), JSON.stringify({ account: ACCOUNT, base: controlPlaneBaseUrl(), origin: ORIGIN, selection: "all" }), { mode: 0o600 });
   remoteHostsForTests.setAuthorizationRetryDelays([]);
   remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({ lookup: async () => ({ accountId: native.user!.accountId, staffRole: "developer" }), api: () => controlPlaneBaseUrl() }),
@@ -173,4 +173,38 @@ it("stays off and says why when the account can't have another computer", async 
   expect(await ask("enable")).toMatchObject({ enabled: false, refused: "machine-limit" });
   expect([existsSync(file()), native.login]).toEqual([false, []]);
   expect(await ask("enable")).toEqual({ enabled: true, selection: "all", projects: [], hostId: HOST });
+});
+
+it.each(["disable", "enable"])("takes the login item away at the next start when it was killed while macOS changed it: %s", async action => {
+  if (action === "enable") rmSync(file());
+  const again = async (sessionId: string) => {
+    native.user = null;
+    for (const changed of native.changed) changed();
+    await settle();
+    native.user = { accountId: ACCOUNT, sessionId };
+    for (const changed of native.changed) changed();
+    await remoteHostsFeature({ enabled: true } as never, from());
+    await settle();
+  };
+  await again("session-1");
+  const killed = mkdtempSync(join(tmpdir(), "zmac-"));
+  native.setting = () => { cpSync(native.data, killed, { recursive: true }); native.setting = undefined; };
+  await ask(action);
+  // What a kill at that moment leaves on the disk.
+  rmSync(native.data, { recursive: true, force: true });
+  [native.data, native.login] = [killed, []];
+  await again("session-2");
+  expect(await ask("read")).toMatchObject({ enabled: false });
+  expect([native.login, readdirSync(native.data)]).toEqual([[false], []]);
+  // One that somebody sets by hand afterwards stays.
+  await again("session-3");
+  expect(native.login).toEqual([false]);
+});
+
+it("still goes off, and stays off, when the note about the login item can't be written", async () => {
+  await remoteHostsFeature({ enabled: true } as never, from());
+  await settle();
+  mkdirSync(join(native.data, "remote-access-login-item"));
+  expect(await ask("disable")).toMatchObject({ enabled: false });
+  expect([existsSync(file()), native.login]).toEqual([false, [false]]);
 });

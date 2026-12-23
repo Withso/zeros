@@ -133,7 +133,8 @@ async function probeVersion(home: string, executable: string, searchPath: string
     if (!paths) return null;
     const { stdout } = await promisify(execFile)(executable, ["--version"], {
       cwd: scratch, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 4096, windowsHide: true, killSignal: "SIGKILL",
-      env: { ...paths, HOME: home, TMPDIR: scratch, LANG: "C", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      // On Windows Codex and Claude Code find the real profile unless their own folder is named, and Codex writes there.
+      env: { ...paths, HOME: home, TMPDIR: scratch, CODEX_HOME: scratch, CLAUDE_CONFIG_DIR: scratch, LANG: "C", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" },
     });
     return parseAgentVersion(stdout);

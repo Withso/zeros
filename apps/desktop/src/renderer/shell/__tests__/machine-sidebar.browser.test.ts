@@ -88,7 +88,20 @@ async function app({ paired = true, feature = true, project = true }: Options = 
       Object.assign(hosts[0]!, { expired: true, ...(unconfirmed && { unconfirmed }) });
       for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
     };
-    Object.assign(window, { calls, expire, __ZEROS_NATIVE__: {
+    let sequence = 0;
+    const order = () => ({ bootId: ids[5], sequence });
+    const send = (body: object) => { for (const listener of listeners) listener({ hostId: HOST, stream: ids[4], seq: sequence++, ...body }); };
+    /** What an agent does in the first workspace there. */
+    const works = (event: object) => {
+      if (!sequence) send({ kind: "sync", mode: "resynced", requests: [],
+        snapshot: { order: order(), workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false } });
+      send({ kind: "event", order: order(), event: { workspaceId: ids[1], chatId: ids[9], turnId: ids[3], ...event } });
+    };
+    const falls = (silent: boolean) => {
+      Object.assign(hosts[0]!, { connected: !silent, reconnects: true });
+      for (const listener of listeners) listener({ kind: "hosts", enabled: true, hosts: structuredClone(hosts) });
+    };
+    Object.assign(window, { calls, expire, works, falls, __ZEROS_NATIVE__: {
       on: (name: string, listener: (event: unknown) => void) => { if (name === "remote-hosts") listeners.add(listener); return () => listeners.delete(listener); },
       invoke: async (op: string, params: Record<string, unknown> = {}) => { calls.push({ op, params }); if (answers[op]) return structuredClone(answers[op](params)); throw new Error(`${op} is unavailable`); },
     } });
@@ -136,6 +149,35 @@ it("opens one in the ordinary panels", async () => {
     await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
     expect(await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).getAttribute("aria-current")).toBe("page");
     expect(await remoteCalls(page)).toEqual(expect.arrayContaining(["workspace.get", "chats.list"]));
+  } finally { await page.close(); }
+}, 60_000);
+
+it("shows an agent at work there in the row and the tab, and that its computer went away", async () => {
+  const page = await app();
+  const works = (event: object) => page.evaluate(event => (window as unknown as { works(event: object): void }).works(event), event);
+  const watches = () => page.evaluate(() => (window as unknown as { calls: { op: string; params: { hostIds?: string[] } }[] }).calls.filter(call => call.op === "remote_hosts_watch").map(call => call.params.hostIds));
+  const watched = async () => (await watches()).at(-1);
+  const picture = async (name: string) => { if (process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR, `${name}.png`) }); };
+  try {
+    const row = list(page).locator("[data-active]").filter({ hasText: "boston" });
+    await row.waitFor({ timeout: 10_000 });
+    expect(await watched()).toEqual([]);
+    await works({ kind: "text", text: "On it" });
+    await row.getByText("Working").waitFor({ timeout: 10_000 });
+    await expect.poll(watched).toEqual([HOST]);
+    await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click();
+    await page.getByRole("tab", { name: "boston" }).getByLabel("Agent working").waitFor({ timeout: 10_000 });
+    await picture("remote-working");
+    await works({ kind: "permission", requestId: id(2), resolverEpoch: 1, expiresAt: Date.now() + 600_000, title: "Bash: ls" });
+    await row.getByText("Needs approval").waitFor({ timeout: 10_000 });
+    await picture("remote-needs-approval");
+    const before = (await watches()).length;
+    await page.evaluate(() => (window as unknown as { falls(silent: boolean): void }).falls(true));
+    await row.getByText("Offline").waitFor({ timeout: 10_000 });
+    expect(await row.innerText()).not.toMatch(/Working|Needs/);
+    // Its workspace is still open, so main is told to go on trying it.
+    await expect.poll(async () => (await watches()).slice(before)).toEqual([[HOST]]);
+    await picture("remote-offline");
   } finally { await page.close(); }
 }, 60_000);
 

@@ -316,6 +316,34 @@ it("installs an agent, shows how far it is, and says so once it is there", async
   expect(hostAgents.list.mock.calls.length).toBe(length);
 });
 
+it("says how the second of two installations ended, though a list from before its press arrived in between", async () => {
+  rows = [agent("claude", { ...missing, installing: { percent: 10 } }), agent("codex", missing)];
+  let answer!: () => void;
+  hostAgents.install.mockImplementation(() => new Promise<void>(resolve => { answer = () => { rows[1]!.installing = { percent: 0 }; resolve(); }; }));
+  await show();
+  await click(named("Install: Codex"));
+  await settle(1_000);
+  answer();
+  await settle(1_000);
+  rows[1] = agent("codex", { ...out, installable: "2.1.353", lastInstall: { outcome: "installed", at: 9 } });
+  await settle(1_000);
+  expect(page.said.mock.calls).toEqual([["success", "Installed Codex on Studio."]]);
+});
+
+it("takes nothing another device installs later for its own, once its press was refused", async () => {
+  rows[0] = agent("claude", missing);
+  hostAgents.install.mockRejectedValue(new RemoteRefusedError("host-operation-failed"));
+  await show();
+  await click(named("Install: Claude"));
+  expect(page.said).toHaveBeenCalledOnce();
+  rows[0] = agent("claude", { ...missing, installing: { percent: 50 } });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settle(30_000);
+  rows[0] = agent("claude", { ...out, lastInstall: { outcome: "installed", at: 9 } });
+  await settle(5_000);
+  expect(page.said).toHaveBeenCalledOnce();
+});
+
 it("says nothing about one that was cancelled, or that another device or the computer itself started", async () => {
   rows[0] = agent("claude", { ...missing, lastInstall: { outcome: "failed", at: 5 } });
   hostAgents.install.mockImplementation(async () => { rows[0]!.installing = { percent: 1 }; });

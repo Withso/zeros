@@ -19,7 +19,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { memo } from "react";
-import { CircleCheckBig, CircleSlash } from "lucide-react";
+import { CircleCheckBig, CircleDot, CircleSlash } from "lucide-react";
 
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { Badge } from "@/renderer/shared/ui/primitives";
@@ -84,7 +84,7 @@ export const CompactionRecordCard: Renderer<AgentToolMessage> = memo(
 
     const meta: EventMeta = running
       ? {
-          Icon: CompactingIcon,
+          Icon: ctx.offline ? CircleDot : CompactingIcon,
           label: "Compacting..",
           expandable: false,
         }

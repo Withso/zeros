@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { hostAgentInventory } from "../agent-inventory";
@@ -14,6 +14,8 @@ it.runIf(process.env.ZEROS_TEST_AGENT_DOWNLOADS === "1")("installs every agent f
     if (process.platform !== "win32") execFileSync("chmod", ["-R", "u+rwX", home]);
     rmSync(home, { recursive: true, force: true, maxRetries: 4 });
   });
+  const real = userInfo().homedir, theirs = () => [".codex", ".claude", ".opencode"].flatMap(name => existsSync(join(real, name)) ? [name, ...readdirSync(join(real, name))] : []);
+  const before = theirs();
   for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, home);
   for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"]) vi.stubEnv(name, undefined);
   // On Windows Codex finds the real profile whatever USERPROFILE says.
@@ -25,9 +27,9 @@ it.runIf(process.env.ZEROS_TEST_AGENT_DOWNLOADS === "1")("installs every agent f
   const row = async (provider: string) => (await inventory.list()).agents.find(agent => agent.provider === provider)!;
   const shown = async (provider: string) => installs.shown(await row(provider));
 
-  const before = await row("codex");
+  const first = await row("codex");
   installs.start("codex", () => true);
-  await vi.waitFor(async () => expect((await installs.shown(before)).installing?.percent ?? 0).toBeGreaterThan(0), { timeout: 60_000, interval: 5 });
+  await vi.waitFor(async () => expect((await installs.shown(first)).installing?.percent ?? 0).toBeGreaterThan(0), { timeout: 60_000, interval: 5 });
   installs.cancel("codex");
   await vi.waitFor(() => expect(installs.activeForUpdate).toBe(false), { timeout: 20_000 });
   expect((await row("codex")).runtime?.source).not.toBe("managed");
@@ -42,6 +44,7 @@ it.runIf(process.env.ZEROS_TEST_AGENT_DOWNLOADS === "1")("installs every agent f
     expect(found).toMatchObject({ outcome: "installed", source: "managed", version: release!.version, unavailable: ["signed-out"] });
     expect(readdirSync(join(home, ".zeros-host", "agent-runtimes", provider, release!.version)).filter(name => name.startsWith("."))).toEqual([]);
   }
+  expect(theirs()).toEqual(before);
   // Claude Code's own installer and updates would put a program there.
   expect([join(".local", "bin"), join(".local", "share", "claude")].filter(name => existsSync(join(home, name)))).toEqual([]);
 }, 30 * 60_000);

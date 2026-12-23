@@ -67,7 +67,8 @@ export function MacRemoteAccess({ view, busy, change }: ReturnType<typeof useMac
   const all = view.selection === "all";
   const chosen = new Set(all ? [] : view.selection);
   return <>
-    <SettingsRow label="Remote access" htmlFor={id} hint="Your other computers can use this Mac's projects.">
+    <SettingsRow label="Remote access" htmlFor={id}
+      hint={`Your other computers can use this Mac's projects.${view.enabled ? " While plugged in, it stays awake, even if you choose Sleep." : ""}`}>
       <Switch id={id} checked={view.enabled} disabled={busy}
         onCheckedChange={on => void change({ action: on ? "enable" : "disable" })} />
     </SettingsRow>

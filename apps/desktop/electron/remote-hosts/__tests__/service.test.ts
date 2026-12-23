@@ -784,7 +784,7 @@ describe("main owns admission", () => {
 
   it("drops host events and sync for an owner whose account changed before main announced it, and then ends the admission", async () => {
     let options: ConnectOptions = {};
-    const session = { close: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
+    const session = { close: () => {}, watch: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     let shutdowns = 0;
     const controller = {
       paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
@@ -911,7 +911,7 @@ describe("gate-off cancels admission in progress", () => {
   it("drops events a session still delivers after the gate went off, even one that never closed", async () => {
     // A session whose close does not stop it: only the service's own check stands between it and the window.
     let options: ConnectOptions = {};
-    const session = { close: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
+    const session = { close: () => {}, watch: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     const controller = {
       paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
       repositoryLabels: () => ({}),
@@ -1084,7 +1084,7 @@ describe("an authorization change being revalidated", () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => (release = resolve));
     let closed = 0;
-    const session = { close: () => void (closed += 1), closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
+    const session = { close: () => void (closed += 1), watch: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     const controller = {
       paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
       repositoryLabels: () => ({}),

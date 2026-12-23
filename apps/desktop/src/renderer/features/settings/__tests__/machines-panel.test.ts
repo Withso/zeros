@@ -400,6 +400,23 @@ it("removes one after a question, without another word, and takes its row away a
   expect(error).not.toHaveBeenCalled();
 });
 
+it("offers to remove one from the account as soon as it was added", async () => {
+  main(known);
+  mount();
+  await settle();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  state.machines = [machine];
+  state.listMachines.mockResolvedValue([listed("studio-linux", 0, { hostId })]);
+  await act(async () => send({ step: "approved", host: {
+    name: machine.name, hostId, connected: false, state: null, hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, repositoryLabels: {}, lastSeen: 1,
+    grant: { repositories: {} }, pairing: machine.pairing,
+  } }));
+  await settle();
+  expect(dialog()).toBeNull();
+  expect(await choose("studio-linux", "Forget")).toEqual(["Connect", "Forget", "Remove from account"]);
+});
+
 it("forgets its own pairing with a computer it removed, and offers that only for the person's own", async () => {
   const office = { ...machine, name: "office", hostId: crypto.randomUUID(), pairing: "b".repeat(32) };
   state.machines = [machine, office];

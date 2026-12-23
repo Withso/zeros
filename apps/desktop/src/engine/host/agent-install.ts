@@ -210,13 +210,16 @@ async function readOnly(folder: string): Promise<void> {
   await chmod(folder, 0o555);
 }
 
-/** Its own version check, with nothing of this host's environment, no login and no update of itself. What it writes on the way goes into a folder that is removed. */
+/**
+ * Its own version check, with nothing of this host's environment, no login and no update of itself. What it writes on the way
+ * goes into a folder that is removed. A virus scanner can read all of it before it starts.
+ */
 async function starts(executable: string, { version }: AgentRelease, parent: string, signal?: AbortSignal): Promise<boolean> {
   const own = await mkdtemp(join(parent, SCRATCH));
   // Codex and Claude Code ask Windows for the real profile unless their own folder is named.
   const folders = Object.fromEntries(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMPDIR", "TEMP", "TMP", "CODEX_HOME", "CLAUDE_CONFIG_DIR"].map(name => [name, own]));
   const env = { ...folders, ...(windows ? { SystemRoot: process.env.SystemRoot ?? "" } : { PATH: "/usr/bin:/bin" }), DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
-  const said = await run(executable, ["--version"], { cwd: dirname(executable), env, signal, timeout: 20_000, killSignal: "SIGKILL", maxBuffer: 32_768, windowsHide: true })
+  const said = await run(executable, ["--version"], { cwd: dirname(executable), env, signal, timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 32_768, windowsHide: true })
     .then(({ stdout }) => stdout, () => "");
   await discard(own).catch(() => undefined);
   return said.split(/\s+/).some(word => word.replace(/^v/, "") === version);

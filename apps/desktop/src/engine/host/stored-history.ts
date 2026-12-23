@@ -10,10 +10,10 @@ import {
   flushStreamingChatMessages, observeStoredMessages, TURN_OPENING_ANY_USER_ORD_SQL, TURN_OPENING_ORD_SQL, type PersistedMessageRow,
 } from "../db/messages";
 import type { HostPathRoots } from "./agent-updates";
-import { projectHistoryRow, type HistoryProtection } from "./stored-history-row";
+import { projectHistoryRow, type HistoryProtection, type RunningTurn } from "./stored-history-row";
 
 type Scope = { workspaceId: string; nativeWorkspaceId: string; bindingGeneration: number };
-type Source = HostPathRoots & { localId: string };
+type Source = HostPathRoots & { localId: string; running?: RunningTurn };
 type Dependencies = {
   resolve(nativeWorkspaceId: string, chatId: string, workspaceId: string): Source | null;
   tripwire: HistoryProtection;

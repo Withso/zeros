@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyRemoteStream, type RemoteHostContent } from "../remote-host-stream";
+import { applyRemoteStream, hostBusy, workspaceActivity, type RemoteHostContent } from "../remote-host-stream";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = id(1), BOOT = id(2), S1 = id(10), S2 = id(11), W = id(20), CHAT = id(21), TURN = id(22), REQ = id(23);
@@ -49,6 +49,13 @@ describe("a host's stream in the window", () => {
     const replacement = { ...resync(), snapshot: { ...snapshot, transcripts: [{ ...snapshot.transcripts[0], entries }] } };
     expect(run([replacement]).content?.transcripts[CHAT].entries).toEqual(entries);
   });
+
+  it.each([["runs", [], "working"], ["was cut by a restart", [{ seq: 2, turnId: TURN, recordedAt: 2, kind: "gap", missing: 1 }], null]] as const)(
+    "knows from a snapshot that a turn %s", (_, after, activity) => {
+      const entries = [{ seq: 1, turnId: TURN, recordedAt: 1, kind: "text", text: "On it" }, ...after];
+      const content = run([{ ...resync(), requests: [], snapshot: { ...snapshot, transcripts: [{ ...snapshot.transcripts[0], entries }] } }]).content!;
+      expect([workspaceActivity(content, W), hostBusy(content)]).toEqual([activity, activity !== null]);
+    });
 
   it("bounds completed turns while keeping an older active turn", () => {
     const { content } = run([

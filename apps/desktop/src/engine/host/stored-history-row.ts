@@ -52,11 +52,20 @@ function matched(value: unknown, wire: HistoryProtection): boolean {
   return !!value && typeof value === "object" && Object.values(value).some(child => matched(child, wire));
 }
 
-export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots, wire: HistoryProtection): RemoteHistoryRow {
+/** `operation` is the message that opened it, `turnId` what its events call it. */
+export interface RunningTurn { operation: string; turnId: string }
+
+/** The prompts of the turn that runs carry its events' id, which is how a device knows they belong together. */
+function ofTurn(message: RemoteHistoryMessage, msgId: string, running: RunningTurn | undefined): RemoteHistoryMessage {
+  if (!running || !(message.kind === "text" && message.role === "user" || message.kind === "omitted" && message.userTurn)) return message;
+  return (message.steeredTurnId ?? msgId) === running.operation ? { ...message, turnId: running.turnId } : message;
+}
+
+export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots & { running?: RunningTurn }, wire: HistoryProtection): RemoteHistoryRow {
   const { msgId, ord, createdAt } = row;
   if (wire.scan(msgId)) throw new Error("Unsafe message id");
   const m = decodeStoredAgentMessage(row, "local");
-  const message = display(m, roots);
+  const message = ofTurn(display(m, roots), msgId, roots.running);
   if (message.kind === "text" || message.kind === "thinking") {
     // The limit counts encoded bytes, including JSON escaping, while clipped counts UTF-16 units.
     const text = message.text;
@@ -74,6 +83,6 @@ export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots
   const user = m.kind === "text" && m.role === "user" ? m : m.kind === "unknown" ? m.userTurn : undefined;
   const omitted = { kind: "omitted" as const, ...(user && { userTurn: true as const }) };
   const fallback = RemoteHistoryRowSchema.safeParse({ msgId, ord, createdAt,
-    message: { ...omitted, turnId: m.turnId, steeredTurnId: user?.steeredTurnId } });
-  return fallback.success && !matched(fallback.data.message, wire) ? fallback.data : { msgId, ord, createdAt, message: omitted };
+    message: ofTurn({ ...omitted, turnId: m.turnId, steeredTurnId: user?.steeredTurnId }, msgId, roots.running) });
+  return fallback.success && !matched(fallback.data.message, wire) ? fallback.data : { msgId, ord, createdAt, message: ofTurn(omitted, msgId, roots.running) };
 }

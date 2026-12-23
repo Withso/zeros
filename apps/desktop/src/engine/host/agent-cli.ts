@@ -123,7 +123,7 @@ async function versionOf(provider: InstallableAgent, executable: string, home: s
     const paths = windows ? windowsProviderEnvironment(home, scratch, process.env.SystemRoot) : { PATH: programPath() };
     if (!paths || !await trustedAgent(provider, executable, paths.PATH)) return null;
     const { stdout } = await promisify(execFile)(executable, ["--version"], { cwd: scratch, encoding: "utf8", timeout: 8000, maxBuffer: 4096, windowsHide: true,
-      env: { ...paths, HOME: home, TMPDIR: scratch, LANG: "C", DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" } });
+      env: { ...paths, HOME: home, TMPDIR: scratch, CODEX_HOME: scratch, CLAUDE_CONFIG_DIR: scratch, LANG: "C", DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" } });
     return parseAgentVersion(stdout);
   } catch { return null; } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 4 }); }
 }

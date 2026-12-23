@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -63,6 +63,12 @@ describe("host agent inventory", () => {
       claude: "2.1.40", codex: findAgent("codex")!.minCliVersion,
       opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
     });
+  });
+
+  it("lets Codex write nothing beside the owner's own when it only asks for its version", async () => {
+    const { home, inventory } = harness({ codex: `case "$1" in --version) mkdir -p "\${CODEX_HOME:-$HOME/.codex}/tmp"; echo "codex-cli 0.176.0";; login) exit 1;; esac` });
+    expect((await inventory.list()).agents.find(row => row.provider === "codex")?.runtime?.version).toBe("0.176.0");
+    expect(existsSync(join(home, ".codex"))).toBe(false);
   });
 
   it("reads versions as the Local probe does, without nulling real ones", () => {

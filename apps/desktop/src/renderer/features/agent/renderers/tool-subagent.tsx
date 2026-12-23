@@ -135,7 +135,7 @@ export const SubagentCard = memo(
             )}
           >
             <span className="inline-flex group-hover/subagent-row:invisible group-focus-visible/subagent-row:invisible group-has-[[data-list-row-disclosure]:focus-visible]/subagent-row:invisible">
-              {running ? (
+              {running && !ctx.offline ? (
                 <ZerosSpinner
                   size={14}
                   variant="glass"

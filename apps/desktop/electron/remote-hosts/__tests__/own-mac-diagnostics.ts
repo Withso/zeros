@@ -33,7 +33,7 @@ const known = new Set([
   "Invitation unavailable", "Missing confirmation", "Pairing refused", "Duplicate message", "Expected a fresh profile",
   "No packaged connector", "Unexpected delivery", "Connector replaced", "Writer changed", "The switch went off",
   "The chat went away", "It was not away", "It still says Offline", "The request stayed until the turn was over",
-  "The other computer gave up", "It said why it wasn't reachable", "Not a login item", "A removed computer said something",
+  "Unexpected power assertion", "Still on: the switch", "Still on: the host", "Still on: the connector", "Still on: the login item", "The login item is gone", "The pairings always ended first", "macOS never asked", "Nobody answered macOS", "It stayed off after the answer", "Something stayed on after the kill", "Served before the account could be read", ...["switch", "engine", "host", "connector", "account-in-the-window", "account-in-main"].map(part => `Not served again: ${part} is missing`), "Nothing to refuse from the window", "Served again, and the switch shows off", "The other computer gave up", "It said why it wasn't reachable", "Not a login item", "A removed computer said something",
   "It came back by itself", "The switch came back on", "The switch stayed on", "It was on for somebody else", "The other account's removal ended it",
   "The list couldn't be read", "More than one row", "The row stayed", "A computer is still in the account",
 ]);

@@ -29,6 +29,8 @@ import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
 import { manageAgents, serveForAgents } from "./agents-proof";
+import { servedAfterRefusedStart } from "./first-read-proof";
+import { holdsPowerOnlyWhileOn, killedWhileSwitchingOff } from "./power-proof";
 import { beRemoved, removeOther, type Account, type Round, type Seat } from "./removal-proof";
 import { serveThisMac, useOtherMac } from "./two-mac-proof";
 import { contentsOf, engineRows, filesHolding, relayJourney, relayWire } from "./relay-journey-desktop";
@@ -82,13 +84,20 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
     events, invoke, hosts,
     get window() { return win!; },
     get application() { return app!; },
-    async launch(assigned = false) {
-      app = await _electron.launch({ executablePath, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
+    async launch(assigned = false, started?: (app: ElectronApplication) => Promise<void>, args: string[] = []) {
+      app = await _electron.launch({ executablePath, args, env: assigned ? assignedLaunch(env) : env, cwd, timeout: 80_000 });
+      await started?.(app);
       if (!assigned) await app.evaluate(({ dialog, shell }) => {
         const real = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<{ response: number; checkboxChecked: boolean }>;
         const asked = (globalThis as { githubQuestions?: unknown[] }).githubQuestions ??= [];
         dialog.showMessageBox = (async (...args: unknown[]) => {
           const { message, detail, buttons } = args.at(-1) as { message: string; detail: string; buttons: string[] };
+          if (message === "Allow remote access to this Mac?") {
+            const questions = (globalThis as { macQuestions?: string[] }).macQuestions ??= [], n = questions.push("asked") - 1;
+            const answer = await real(...args);
+            questions[n] = buttons[answer.response]!;
+            return answer;
+          }
           if (!message.startsWith("Use GitHub on ")) return real(...args);
           // macOS draws this one, and a person answers it.
           asked.push({ message, detail, buttons });
@@ -130,7 +139,8 @@ function desktop(executablePath: string, env: Record<string, string>, cwd: strin
         await app!.evaluate(({ app }, url) => { app.emit("open-url", { preventDefault() {} }, url); }, link);
       } finally { await proxy.close(); }
       // A new account has no workspaces yet, so there is no Home to open.
-      const home = win!.getByText("My workspaces").first();
+      // Signed in again, the app is where it was left, which can be Settings.
+      const home = win!.getByText("My workspaces").or(win!.locator('nav[aria-label="Settings sections"]')).filter({ visible: true }).first();
       // A busy server ends the attempt with a message and the button back. A person presses it again.
       const failed = win!.getByRole("button", { name: "Sign in", exact: true }).first();
       await home.or(failed.and(win!.locator(":enabled"))).first().waitFor({ timeout: 90_000 });
@@ -492,6 +502,7 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
     if (twoMacs === "remover") return removeOther({ ...seat, page: app.window, round });
     await beRemoved({ ...seat, page: app.window, round, data, app: bundle!,
       login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin), appPid: () => app.application!.process().pid!,
+      questions: () => app.application!.evaluate(() => (globalThis as { macQuestions?: string[] }).macQuestions ?? []),
       quit: () => app.quit("Quit Completely"),
       async open() {
         await app.launch();
@@ -512,6 +523,47 @@ it.runIf(twoMacs === "agents" || twoMacs === "agents-mac")("manages the agents o
   });
   stage("complete");
 }, 60 * 60_000);
+
+it.runIf(twoMacs === "power" && process.platform === "darwin")("keeps this Mac awake only while Remote access is on", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, data, open }) => {
+    stage("sign-in");
+    await open();
+    await holdsPowerOnlyWhileOn({ page: app.window, engine: packagedWriter(data, bundle!).pid, stage, quit: () => app.quit() });
+  });
+  stage("complete");
+}, 20 * 60_000);
+
+it.runIf(twoMacs === "killed")("leaves nothing on when it is killed while Remote access goes off", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, data, open }) => {
+    stage("sign-in");
+    await open();
+    await killedWhileSwitchingOff({ page: app.window, data, app: bundle!, stage, appPid: () => app.application!.process().pid!,
+      login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin),
+      async open() {
+        await app.launch();
+        await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
+        return app.window;
+      } });
+  });
+  stage("complete");
+}, 30 * 60_000);
+
+it.runIf(twoMacs === "first-read")("is served again after a start at which the account couldn't be read", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, data, open }) => {
+    stage("sign-in");
+    await open();
+    await servedAfterRefusedStart({ page: app.window, data, app: bundle!, stage, quit: () => app.quit("Quit Completely"),
+      async open(started, args) {
+        await app.launch(false, started, args);
+        await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
+        return app.window;
+      } });
+  });
+  stage("complete");
+}, 30 * 60_000);
 
 it.runIf(!ownMac && !!bundle && !relayHosts.length && !liveShared)("opens a headless host's earlier work in the signed-in installed app", () => installedApp(async ({ app, data, open }) => {
   const host = await installedDirectHost({ localModel: true, terminals: true });
