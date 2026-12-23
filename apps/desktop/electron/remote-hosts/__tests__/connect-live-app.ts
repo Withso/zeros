@@ -78,12 +78,15 @@ export function connectClicks(page: Page) {
   };
 }
 
-/** Opens the workspace from the sidebar, in whichever organization lists it. */
+/** Opens the workspace from Home, in whichever organization lists it. */
 export async function openCloudWorkspace(page: Page, title: string) {
-  const row = page.getByRole("button", { name: new RegExp(`^Open workspace ${title.replace(/[^\w -]/g, ".")}(,|$)`) }).filter({ visible: true }).first();
-  const back = page.getByRole("button", exact("Back"));
+  const card = page.getByRole("button", { name: new RegExp(`^Open (workspace )?${title.replace(/[^\w -]/g, ".")}(,|$)`) }).filter({ visible: true }).first();
+  const back = page.getByRole("button", exact("Back")), home = page.getByRole("button", exact("Home"));
   if (await back.isVisible()) await back.click({ timeout });
-  const appears = () => row.waitFor({ timeout: 5_000 }).then(() => true, () => false);
+  const appears = async () => {
+    if (await home.isVisible()) await home.click({ timeout });
+    return card.waitFor({ timeout: 5_000 }).then(() => true, () => false);
+  };
   for (let index = 0; !await appears(); index++) {
     await page.getByRole("button", exact("Switch organization")).first().click({ timeout });
     const owners = page.locator("[data-organization-rows]").getByRole("menuitem");
@@ -91,7 +94,7 @@ export async function openCloudWorkspace(page: Page, title: string) {
     if (index >= await owners.count()) throw new Error("No organization lists the Cloud workspace");
     await owners.nth(index).click({ timeout });
   }
-  await row.click({ timeout });
+  await card.click({ timeout });
   await page.getByRole("button", { name: /, Cloud workspace(,|$)/ }).filter({ visible: true }).first().waitFor({ timeout: minutes });
 }
 
@@ -143,7 +146,10 @@ async function oneComputer(page: Page, name: string, files: Handover, workspace:
       await picture(`${name} asked, answered ${answer} there`);
       await heard();
       await clicks.card(machine).waitFor({ state: "hidden", timeout: 30_000 });
-      await finished();
+      if (answer === "yes") return finished();
+      // After a refusal a real agent may answer in its own words. What counts is that the row says so and the turn ends.
+      await page.getByText("Denied", { exact: true }).filter({ visible: true }).last().waitFor({ timeout: minutes });
+      await until(async () => !await page.getByRole("button", { name: "Stop agent", exact: true }).filter({ visible: true }).count(), 4 * minutes);
     };
     const inApp = async (answer: "Yes" | "Yes always") => {
       const one = command();
