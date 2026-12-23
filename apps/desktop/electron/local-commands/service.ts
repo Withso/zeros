@@ -47,6 +47,8 @@ export interface LocalCommandServiceDeps {
    * notice; `challenge` the journaled one. Null leaves the prompt up. A Mac has none (its Always allow is `settings`). */
   decides?(held: LocalCommandPendingNotice, approval: LocalCommandApprovalStatement | undefined, challenge: string | undefined):
     Promise<{ decision: "approve" | "deny"; via: LocalCommandDecidedVia } | null>;
+  /** With `challenges`: this device's Always allow covers the request, so nobody is asked unless `decides` finds it ended. */
+  runsItself?(held: LocalCommandPendingNotice): boolean;
 }
 /** Who decided a paired machine's command, as its claim reports (display only). */
 export type LocalCommandDecidedVia = "terminal" | "app" | "always";
@@ -365,8 +367,10 @@ export class LocalCommandService {
       if (!await journal.begin(notice.requestId, this.deps.challenges ? randomBytes(32).toString("base64url") : undefined)) return;
     } else if (known !== "prompted") return;
     const challenge = journal.challenge(notice.requestId);
-    await (challenge === undefined ? this.deps.control.received(device, notice.requestId) : this.deps.control.received(device, notice.requestId, challenge))
-      .catch(() => {});
+    // The challenge is what puts a request before the person in their apps: one that runs by itself goes without it.
+    const asks = challenge !== undefined && (!!notice.approval || !this.deps.runsItself?.(notice));
+    const ask = () => this.deps.control.received(device, notice.requestId, challenge!).catch(() => {});
+    await (asks ? ask() : this.deps.control.received(device, notice.requestId).catch(() => {}));
     this.log(`request received id=${idPrefix(notice.requestId)} default_target=${notice.isDefaultTarget ? "yes" : "no"}`);
     // Past its deadline: never offered or run; the server's terminal notice settles the journal.
     if (this.expired(notice)) return;
@@ -379,6 +383,7 @@ export class LocalCommandService {
       this.log(`request decided id=${idPrefix(notice.requestId)} decision=${outside.decision} via=${outside.via}`);
       await this.execute(notice, outside.decision, outside.via); return;
     }
+    if (challenge !== undefined && !asks) await ask();
     const view = this.view(notice);
     const timer = setTimeout(() => this.withdraw(notice.requestId), Math.max(0, Date.parse(notice.approvalDeadline) - this.now()));
     timer.unref?.();

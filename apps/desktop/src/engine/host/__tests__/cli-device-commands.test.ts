@@ -236,7 +236,7 @@ async function serving(options: { platform?: "linux" | "win32"; useRunner?: bool
       return new ReadableStream<Uint8Array>({ start(controller) {
         push = frame => controller.enqueue(new TextEncoder().encode(frame));
         for (const frame of frames.splice(0)) push(frame);
-        signal.addEventListener("abort", () => { push = undefined; controller.close(); }, { once: true });
+        signal.addEventListener("abort", () => { push = undefined; try { controller.close(); } catch { /* Its reader left first. */ } }, { once: true });
       } });
     }),
   };
@@ -462,7 +462,7 @@ it("keeps Always allow on Windows for the workspace it was said for, and asks ag
   s.relay(first, s.statement(app, first, { decision: "approve_always" }));
   await settle(() => expect(s.run).toHaveBeenCalledOnce());
   expect(s.t.text()).toContain('Always allow is on for "Payments", turned on from the Zeros app');
-  const next = await asked(s, "Get-Location");
+  const next = s.ask("Get-Location", workspaceId);
   await settle(() => expect(s.run).toHaveBeenCalledTimes(2));
   expect([s.requests.get(first)?.via, s.requests.get(next)?.via]).toEqual(["app", "always"]);
   if (!onWindows) {
@@ -514,13 +514,32 @@ it.each(["while it waits", "just before a command"])("asks each time again once 
   s.stop(); await s.served;
 });
 
+it("asks no app about a command that Always allow runs, and asks once that has ended", async () => {
+  windowsStorage();
+  const app = approver(), s = await serving({ approvers: [app] });
+  await serving$(s);
+  const first = await asked(s, "make one");
+  s.relay(first, s.statement(app, first, { decision: "approve_always" }));
+  await settle(() => expect(s.requests.get(first)?.state).toBe("terminal"));
+  // Zeros lists a command in the person's apps from the moment it has this computer's challenge for it.
+  const second = s.ask("make two", workspaceId);
+  await settle(() => expect(s.requests.get(second)?.state).toBe("terminal"));
+  expect(s.requests.get(second)).toMatchObject({ via: "always" });
+  expect(s.requests.get(second)?.challenge).toBeUndefined();
+  s.zeros.askEachTime = true;
+  const third = await asked(s, "make three");
+  s.relay(third, s.statement(app, third));
+  await settle(() => expect(s.requests.get(third)).toMatchObject({ state: "terminal", via: "app" }));
+  s.stop(); await s.served;
+});
+
 it("says nothing more of Always allow to a Zeros that doesn't take it, and works as before", async () => {
   const app = approver(), s = await serving({ approvers: [app], older: true });
   await serving$(s);
   const id = await asked(s);
   s.relay(id, s.statement(app, id, { decision: "approve_always" }));
   await settle(() => expect(s.run).toHaveBeenCalledOnce());
-  await asked(s, "make next");
+  s.ask("make next", workspaceId);
   await settle(() => expect(s.run).toHaveBeenCalledTimes(2));
   expect(s.told).toEqual([false]);
   s.stop(); await s.served;
@@ -565,7 +584,7 @@ it("covers a workspace connected without a code only after an always for a comma
   s.relay(connected, s.statement(app, connected, { decision: "approve_always" }));
   await settle(() => expect(s.run).toHaveBeenCalledTimes(2));
   for (const [index, workspace] of [pressed, workspaceId].entries()) {
-    const covered = await asked(s, `make covered ${index}`, workspace);
+    const covered = s.ask(`make covered ${index}`, workspace);
     await settle(() => expect(s.requests.get(covered)?.via).toBe("always"));
   }
   await settle(() => expect(s.run).toHaveBeenCalledTimes(4));
@@ -684,7 +703,7 @@ it.skipIf(onWindows)("turns on Always allow only after a then the exact word alw
   expect(statSync(alwaysFile(s.home)).mode & 0o777).toBe(0o600);
   expect(s.requests.get(second)?.via).toBe("terminal");
   // Now a request from the paired workspace runs without asking; one from any other workspace is still asked.
-  const third = await asked(s, "make three");
+  const third = s.ask("make three", workspaceId);
   await settle(() => expect(s.run).toHaveBeenCalledTimes(2));
   expect(s.requests.get(third)?.via).toBe("always");
   expect(s.t.text()).toContain('Always allow: running a command from "Payments": make three');

@@ -419,7 +419,7 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
     session: async () => ended ? null : { accountId: login.accountId, sessionId: login.sessionId },
     publish: views => approvals?.update(views),
     notify: () => {},
-    now, reportsMayHaveRun: true, challenges: true, decides,
+    now, reportsMayHaveRun: true, challenges: true, decides, runsItself: held => alwaysAllowCovers(always.read(machineId), identity.record, held),
     ...(deps.sleep ? { sleep: deps.sleep } : {}),
     // Closed codes only; the few a person needs are said in words.
     log: line => {
