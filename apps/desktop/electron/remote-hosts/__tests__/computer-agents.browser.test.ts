@@ -2,7 +2,8 @@
 // agents in and turning one off, by clicks in the app's window and commands at
 // that computer's terminal. The host, its CLI, the local Relay and Zeros'
 // computer routes are real. The two agents are scripts that answer as Claude
-// Code's and Codex's own sign-in do, and nothing reaches their makers.
+// Code's and Codex's own sign-in do, and nothing reaches their makers. OpenCode
+// is really downloaded, which needs no account.
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -55,7 +56,9 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
   await import(PRELOAD);
 
   // ── At the other computer ──
-  const host = await installedDirectHost({ env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url } });
+  const downloads = mkdtempSync(join(realpathSync("/tmp"), "zdownloads-")), goOn = join(downloads, "go-on");
+  onTestFinished(() => rmSync(downloads, { recursive: true, force: true }));
+  const host = await installedDirectHost({ env: { NODE_OPTIONS: `--import=${PRELOAD}`, ZEROS_JOURNEY_PREVIEW: preview.url, ZEROS_JOURNEY_HOLD: goOn } });
   onTestFinished(() => host.cleanup());
   const login = randomBytes(24).toString("hex"), typed = randomBytes(12).toString("hex"), bin = join(host.folder, ".local", "bin"), at = (name: string) => join(host.folder, name);
   mkdirSync(bin, { recursive: true, mode: 0o700 });
@@ -196,6 +199,20 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("signs in the agents
     await page.getByText("Machines", { exact: true }).first().click();
     await page.getByRole("button", { name: /Online$/ }).click();
     await says("Signed in · 0.179.0");
+  });
+  await step("install OpenCode from its maker, once cancelled and once to the end", async () => {
+    await button("Install: OpenCode").click();
+    await group().getByText(/^Installing… \d+%$/).waitFor({ timeout: 30_000 });
+    await button("Cancel: OpenCode").click();
+    await button("Install: OpenCode").waitFor({ timeout: 20_000 });
+    expect(readdirSync(at(".zeros-host/agent-runtimes/opencode/2.4.4"))).toEqual([]);
+    await button("Install: OpenCode").click();
+    await group().getByText(/^Installing… \d+%$/).waitFor({ timeout: 30_000 });
+    await picture("installing");
+    writeFileSync(goOn, "");
+    await page.getByText(/^Installed OpenCode on /).waitFor({ timeout: 90_000 });
+    await says("Not signed in · 2.4.4");
+    await picture("installed");
   });
   await step("keep what it knew while the computer is off, and change nothing", async () => {
     host.cli("host", "stop");

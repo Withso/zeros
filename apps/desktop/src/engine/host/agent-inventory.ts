@@ -19,7 +19,9 @@ import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { hostSessionPath } from "../agents/host-policy";
 import { hostCursorFiles } from "./host-cursor-files";
 import { sanitizeProbedPath } from "../env/launcher-env";
-import { installedManagedOpenCode, managedOpenCode, searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
+import { managedAgent } from "./agent-install";
+import { isInstallableAgent, knowsOpenCode } from "./agent-releases";
+import { searchExecutable, standardExecutableDirs, trustedExecutable } from "./agent-cli";
 import { resolveAgentLaunch, windowsNpmShimTarget, type AgentLaunch } from "./agent-launch";
 import { hostAgentRulesVersion, hostAgentSettingsFile, readForbiddenAgents, readHostAgentSettings, type HostAgentSettings } from "./agent-settings";
 import { cursorSdkLoginStatus, discoverHostCliLogin } from "./host-cli-login";
@@ -32,9 +34,12 @@ import { windowsProviderEnvironment } from "./windows-provider-env";
 type Provider = RemoteAgentProvider;
 type Source = "override" | "packaged" | "managed" | "installed";
 
-/** The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). */
+/**
+ * The oldest CLI each Local adapter accepts (the agent registry's `minCliVersion` and ACP runtime minimums). For Claude
+ * Code the first that knows `auth status --json`: without it a host can't tell whether it is signed in.
+ */
 export const HOST_AGENT_MINIMUM_VERSIONS = Object.freeze({
-  claude: "1.0.0", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
+  claude: "2.1.40", codex: "0.131.0", opencode: OPEN_CODE_MINIMUM_VERSION, antigravity: antigravityRuntime.minimumVersion,
 });
 
 /** The CLI each provider installs in the host account. Cursor's runs only its own sign-in; sessions use its SDK. */
@@ -128,7 +133,8 @@ async function probeVersion(home: string, executable: string, searchPath: string
     if (!paths) return null;
     const { stdout } = await promisify(execFile)(executable, ["--version"], {
       cwd: scratch, encoding: "utf8", timeout: PROBE_TIMEOUT_MS, maxBuffer: 4096, windowsHide: true, killSignal: "SIGKILL",
-      env: { ...paths, HOME: home, TMPDIR: scratch, LANG: "C", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+      // On Windows Codex and Claude Code find the real profile unless their own folder is named, and Codex writes there.
+      env: { ...paths, HOME: home, TMPDIR: scratch, CODEX_HOME: scratch, CLAUDE_CONFIG_DIR: scratch, LANG: "C", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" },
     });
     return parseAgentVersion(stdout);
@@ -170,14 +176,14 @@ const bareName = (filename: string) => basename(filename).replace(/\.exe$/i, "")
 
 /**
  * The agents this host can run for a controller. A CLI the host owner chose
- * with `zeros agents use` comes first and alone. Next comes the account's
- * managed OpenCode installation, then packaged and profile runtimes, then
+ * with `zeros agents use` comes first and alone. Next comes the copy Zeros
+ * installed for this account, then packaged and profile runtimes, then
  * standard folders and the session PATH. The PATH excludes relative entries
  * and folders inside the host profile or a repository.
  * A script is pinned with the interpreter it runs under; an npm Codex wrapper
  * is replaced by its native binary; a Windows npm shim is never run.
  *
- * The account's managed OpenCode must keep its release digest. Other
+ * A copy Zeros installed must keep its release's digest. Other
  * runtimes are pinned by SHA-256 when first seen and hashed again only
  * when their files change. A change at the same path is pinned again only when
  * the file is still the host account's or root's, nothing else can write it
@@ -373,7 +379,7 @@ export class HostAgentInventory {
 
     let runtime: { source: Source; path: string; observed: Observed } | null = null;
     const chosen = settings?.executables[provider];
-    const managed = provider === "opencode" && !chosen ? await installedManagedOpenCode(options.home) : undefined;
+    const managed = isInstallableAgent(provider) && !chosen ? await managedAgent(options.home, provider) : undefined;
     if (provider === "cursor") {
       // The Cursor SDK runs inside the host process: a packaged copy is part of the host package itself.
       const packaged = options.packaged?.cursor;
@@ -408,8 +414,9 @@ export class HostAgentInventory {
     }
 
     const version = usable(observed) ? observed.pin.version : null;
-    const supported = (value: string | null) => provider === "cursor" ||
-      (value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
+    // OpenCode's commands are known for the versions Zeros installs alone, so a newer one can't run here either.
+    const supported = (value: string | null) => provider === "cursor" || (provider === "opencode" ? knowsOpenCode(value)
+      : value !== null && compareVersions(value, HOST_AGENT_MINIMUM_VERSIONS[provider]) >= 0);
     const installedVersion = usable(installed) ? installed.pin.version : null;
     // A packaged Cursor without its sandbox helper can't run a session here.
     const platformRefused = (provider === "antigravity" && platform === "win32") ||
@@ -421,7 +428,7 @@ export class HostAgentInventory {
       provider, source: runtime!.source, executable: observed.launch.executable, sha256: observed.pin.sha256, version,
       ...(observed.launch.interpreter && observed.pin.interpreterSha256
         ? { interpreter: { executable: observed.launch.interpreter, sha256: observed.pin.interpreterSha256 } } : {}),
-      ...(provider === "opencode" && this.windowsStore && observed.launch.executable === managedOpenCode(options.home)?.executable
+      ...(this.windowsStore && isInstallableAgent(provider) && observed.launch.executable === (await managedAgent(options.home, provider))?.executable
         ? { windowsStore: this.windowsStore } : {}),
     });
     else if (cursorSha256) runtimes.set(provider, { provider, source: runtime!.source, executable: runtime!.path, sha256: cursorSha256, version: null });
@@ -492,7 +499,7 @@ export class HostAgentInventory {
     const identities = async () => (await Promise.all(files.map(file => identityOf(file).catch(() => null)))).join("\n");
     const identity = await identities();
     const pinned = this.pins.get(key);
-    const managed = provider === "opencode" ? managedOpenCode(this.options.home) : undefined;
+    const managed = isInstallableAgent(provider) ? await managedAgent(this.options.home, provider) : undefined;
     const fixed = managed?.executable === filename;
     if (fixed && this.windowsStore) {
       try { await (this.options.windowsStorage ?? inspectWindowsManagedFile)(this.windowsStore, filename); }

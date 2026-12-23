@@ -154,22 +154,22 @@ async function serve(options: z.infer<typeof installedRelayStart>, link: RelayCh
         ? devAgentLogin({ ...cloud, source: "cloud", signer, execute: requestCloudText }, emit)
         : agent && installedTurns(agent, emit);
       const agents = hostAgentInventory(hostPrivateRoots(repos));
-      const signIns = new HostSignIns(agents);
+      const signIns = new HostSignIns(agents), current = (port: RealHostEnginePort) => { port.keepAgentsCurrent(); return port; };
       if (!options.terminal) {
         if (options.agent?.commands) throw new Error("Agent commands require a sandbox");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents, sessions, signIns);
+        return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null, undefined, undefined, options.publishing, agents, sessions, signIns));
       }
       if (process.platform === "win32") {
         if (options.agent?.commands) throw new Error("Agent commands unavailable");
-        return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents, sessions, signIns);
+        return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+          new HostTerminals(windowsWorkspaceShell(join(__dirname, "terminal.exe"))), undefined, options.publishing, agents, sessions, signIns));
       }
-      if (process.platform === "darwin") return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
-        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, sessions, signIns);
+      if (process.platform === "darwin") return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+        new HostTerminals(macWorkspaceShell()), macWorkspaceCommand(), options.publishing, agents, sessions, signIns));
       const binary = bubblewrap!.confirm();
-      return new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
+      return current(new RealHostEnginePort(repos, emit, Date.now, provider ?? null,
         new HostTerminals((...args) => linuxWorkspaceShell(binary())(...args)),
-        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns);
+        (...args) => linuxWorkspaceCommand(binary())(...args), options.publishing, agents, sessions, signIns));
     },
     deviceAdmission(_, db) {
       const { store, invitationKey } = protectedHostKeys(db, unlock, mode);

@@ -27,11 +27,19 @@ export class RemoteHostAgents {
     const operations = listed.ok ? OperationCatalogSchema.parse(listed.result).operations : [];
     const listing = operations.find(({ operation }) => operation === "hostAgents.list");
     if (listing?.state !== "available") return listing?.reason === "not-on-this-placement" ? "there" : "update";
-    return this.host.read(hostId, "hostAgents.list", refresh ? { refresh } : {});
+    return this.host.read(hostId, "hostAgents.list", { ...(refresh && { refresh }), ...(listing.revision >= 2 && { installs: true as const }) });
   }
 
   async allow(hostId: string, provider: HostAgentsList["agents"][number]["provider"], allowed: boolean): Promise<void> {
     await this.host.change(hostId, "hostAgents.allow", { provider, allowed });
+  }
+
+  async install(hostId: string, provider: HostAgentsList["agents"][number]["provider"]): Promise<void> {
+    await this.host.change(hostId, "hostAgents.install", { provider });
+  }
+
+  async cancelInstall(hostId: string, provider: HostAgentsList["agents"][number]["provider"]): Promise<void> {
+    await this.host.change(hostId, "hostAgents.cancel", { provider });
   }
 
   async startLink(hostId: string, provider: "codex" | "cursor"): Promise<string> {

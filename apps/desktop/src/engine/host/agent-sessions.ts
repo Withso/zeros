@@ -526,6 +526,11 @@ export class HostAgentSessions {
     return session.commands.run(this.gateway, provider, session.sessionId, controllerId, command, !this.turns.has(chatId), current, this.tripwire);
   }
 
+  /** Whether a turn of this agent runs. */
+  runs(provider: HostSessionProvider): boolean {
+    return [...this.turns.values()].some(turn => turn.provider === provider);
+  }
+
   get activeForUpdate(): boolean {
     return this.turns.size > 0 || [...this.sessions.values()].some(session => session.commands.compacting);
   }
@@ -954,6 +959,8 @@ export class HostAgentSessions {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
+        ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
         ...gitActorEnvironment(input.gitActor),
         ...(input.gitActor !== undefined && withoutOwnGitLogin()),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),

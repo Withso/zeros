@@ -8,7 +8,7 @@ import type {
   RemoteAgentSignIn, RemoteAgentSignInOutcome, RemoteAgentSignInState, RemoteAgentsList,
 } from "@zeros/protocol/remote-agents";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
-import { openCodeRuntime } from "../agents/adapters/opencode/runtime";
+import { knowsOpenCode } from "./agent-releases";
 import { HOST_LOGIN_COMMANDS } from "./agent-cli";
 import type { HostSignInTarget } from "./agent-inventory";
 import { HOST_LINK_SIGN_INS, type LinkCeremony, type LinkDriver } from "./agent-link-sign-in";
@@ -88,7 +88,7 @@ export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "h
     ...target.homes, PATH: target.path,
     ...(ambient.TMPDIR && isAbsolute(ambient.TMPDIR) ? { TMPDIR: ambient.TMPDIR } : {}),
     TERM: "xterm-256color", LANG: "C", BROWSER: browser,
-    DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+    DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
   };
 }
 
@@ -164,7 +164,7 @@ export async function prepareHostSignIn(provider: HostSignInProvider, target: Ho
   Promise<HostSignIn | "unsupported" | null> {
   const { runtime } = target;
   if (runtime.provider !== provider) return null;
-  if (provider === "opencode" && runtime.version !== openCodeRuntime.version) return "unsupported";
+  if (provider === "opencode" && !knowsOpenCode(runtime.version)) return "unsupported";
   if (runtime.windowsStore && !await (options.windowsStorage ?? inspectWindowsManagedFile)(runtime.windowsStore, runtime.executable)
     .then(() => true, () => false)) return null;
   const folder = await signInFolder(target, options.platform ?? process.platform, options.exists);

@@ -57,6 +57,15 @@ it("asks a computer without a repository about its agents, and only about them",
 
 /** As `HostAdapter.operationCatalog` answers on a Mac opened through its own app. */
 const mac = { ok: true, result: { operations: [{ operation: "hostAgents.list", revision: 1, state: "unavailable", reason: "not-on-this-placement" }] } };
+it("asks about installations only a computer that knows them", async () => {
+  operations.mockResolvedValue({ ok: true, result: { operations: [{ operation: "hostAgents.list", revision: 2, state: "available" }] } });
+  await bridge.hostAgents.list(HOST);
+  expect(read).toHaveBeenLastCalledWith(HOST, "hostAgents.list", destination, { installs: true });
+  await bridge.hostAgents.install(HOST, "claude");
+  await bridge.hostAgents.cancelInstall(HOST, "claude");
+  expect(operate.mock.calls).toEqual([[HOST, "hostAgents.install", destination, { provider: "claude" }], [HOST, "hostAgents.cancel", destination, { provider: "claude" }]]);
+});
+
 it.each([["an older computer", catalog("workspace.list"), "update"], ["one from before the catalog", { ok: false, reason: "not-available" }, "update"], ["a Mac opened through its own app", mac, "there"]])("asks %s nothing", async (_, answer, says) => {
   operations.mockResolvedValue(answer);
   expect(await bridge.hostAgents.list(HOST)).toBe(says);

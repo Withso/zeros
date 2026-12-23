@@ -124,6 +124,8 @@ export const HOST_OPERATION_PARAMS = {
   "hostAgents.write": HOST_AGENT_CHANGES["hostAgents.write"].params,
   "hostAgents.resize": HOST_AGENT_CHANGES["hostAgents.resize"].params,
   "hostAgents.allow": HOST_AGENT_CHANGES["hostAgents.allow"].params,
+  "hostAgents.install": HOST_AGENT_CHANGES["hostAgents.install"].params,
+  "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].params,
 } as const;
 
 export const TRANSCRIPT_WINDOW_LIMIT = 200;

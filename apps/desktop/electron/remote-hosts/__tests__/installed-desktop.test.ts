@@ -28,6 +28,7 @@ import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, 
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
+import { manageAgents, serveForAgents } from "./agents-proof";
 import { servedAfterRefusedStart } from "./first-read-proof";
 import { holdsPowerOnlyWhileOn, killedWhileSwitchingOff } from "./power-proof";
 import { beRemoved, removeOther, type Account, type Round, type Seat } from "./removal-proof";
@@ -511,6 +512,17 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
   });
   stage("complete");
 }, 40 * 60_000);
+
+it.runIf(twoMacs === "agents" || twoMacs === "agents-mac")("manages the agents of another computer, or is the Mac that keeps its own", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), files = handover(process.env.ZEROS_TEST_HANDOVER!), waitMs = 40 * 60_000;
+  await installedApp(async ({ app, open }) => {
+    stage("sign-in");
+    await open();
+    if (twoMacs === "agents-mac") return serveForAgents({ page: app.window, app: bundle!, files, stage, waitMs });
+    await manageAgents({ page: app.window, files, stage, name: process.env.ZEROS_TEST_AGENTS_HOST ?? "empty", mac: process.env.ZEROS_TEST_AGENTS_MAC !== "0", waitMs });
+  });
+  stage("complete");
+}, 60 * 60_000);
 
 it.runIf(twoMacs === "power" && process.platform === "darwin")("keeps this Mac awake only while Remote access is on", async () => {
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");

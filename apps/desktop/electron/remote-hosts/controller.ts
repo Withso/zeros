@@ -499,6 +499,8 @@ const OPERATION_RESULTS = {
   "hostAgents.write": HOST_AGENT_CHANGES["hostAgents.write"].result,
   "hostAgents.resize": HOST_AGENT_CHANGES["hostAgents.resize"].result,
   "hostAgents.allow": HOST_AGENT_CHANGES["hostAgents.allow"].result,
+  "hostAgents.install": HOST_AGENT_CHANGES["hostAgents.install"].result,
+  "hostAgents.cancel": HOST_AGENT_CHANGES["hostAgents.cancel"].result,
 } as const;
 type RemoteOperationName = keyof typeof OPERATION_RESULTS;
 const isOperationName = (name: string): name is RemoteOperationName => Object.hasOwn(OPERATION_RESULTS, name);
@@ -1987,6 +1989,8 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "chats.historyChanges":
     case "chats.queue":
       return asked.chatId === (result as { chatId: string }).chatId;
+    case "hostAgents.install":
+      return (result as { provider: string }).provider === (params as { provider: string }).provider;
     case "hostAgents.allow": {
       const asked = params as { provider: string; allowed: boolean }, saved = result as typeof asked;
       return saved.provider === asked.provider && saved.allowed === asked.allowed;
