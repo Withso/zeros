@@ -9,6 +9,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // flag. Rows preserve the workspace's normal open, history and lifecycle actions.
 
 import { useCloudArchiveLine } from "../../state/cloud-retention";
+import { useCloudListPending } from "../../state/cloud-list-pending";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
@@ -194,6 +195,7 @@ export function DashboardPage() {
   const { projects } = useOrganizationProjects();
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
+  const cloudListPending = useCloudListPending();
   const listedWorkspaces = useFolderWorkspaces(liveWorkspaces, projects);
   const {
     organization: activeOrganization,
@@ -260,7 +262,7 @@ export function DashboardPage() {
     personalCloudApplicability,
   );
   const loadingVisibleWorkspaces =
-    (preferences.archive !== "archived" && loading) ||
+    (preferences.archive !== "archived" && (loading || cloudListPending)) ||
     (includesArchives && (archivesLoading || !archiveCompleteForOwner));
   const [search, setSearch] = useState({ owner, query: "" });
   const query = search.owner === owner ? search.query : "";

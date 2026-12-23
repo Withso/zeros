@@ -444,7 +444,7 @@ describe("organization-scoped catalog fallback", () => {
     const global = refreshCloudWorkspaceCatalog();
     expect(api.list).toHaveBeenCalledTimes(1);
     finish([otherDoc()]); await Promise.all([scoped, global]);
-    expect(api.list.mock.calls).toEqual([[other.organizationId], []]);
+    expect(api.list.mock.calls).toEqual([[other.organizationId], [undefined, expect.any(Function)]]);
     expect(cloudWorkspaceDocument(target)?.version).toBe(7);
   });
 
@@ -453,7 +453,7 @@ describe("organization-scoped catalog fallback", () => {
     api.list.mockRejectedValueOnce(new ControlPlaneError(403, "forbidden", "Membership ended"))
       .mockResolvedValueOnce([doc(6)]);
     await refreshCloudWorkspaceCatalog([other.organizationId]);
-    expect(api.list.mock.calls).toEqual([[other.organizationId], []]);
+    expect(api.list.mock.calls).toEqual([[other.organizationId], [undefined, expect.any(Function)]]);
     expect(cloudWorkspaceDocument(target)).toBeDefined(); expect(cloudWorkspaceDocument(other)).toBeUndefined();
   });
 
