@@ -18,6 +18,7 @@ const label = z.string().regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,100}$/u).refine(v
 export const REMOTE_MACHINE_CONTEXTS = Object.freeze({
   host: 'zeros.remote.machine.v1/host',
   device: 'zeros.remote.machine.v1/device',
+  room: 'zeros.remote.machine.v1/room',
 });
 /** A proof older or newer than this, by the control plane's clock, is refused. */
 export const REMOTE_MACHINE_PROOF_MS = 10 * 60_000;
@@ -33,6 +34,21 @@ export const remoteMachineDeviceProof = (value: { accountId: string; machineId: 
 
 export const RemoteMachineEnrollSchema = z.strictObject({
   organizationId: uuid.nullable(), hostId: uuid, profileId: uuid, hostKey: RemoteDeviceKeySchema, name: label, at, signature,
+});
+const relayId = z.string().regex(/^[A-Za-z0-9_-]{21}[AQgw]$/);
+/**
+ * What a personal host says of its Relay room, signed under the `room` context
+ * and sent without a person's sign-in. Null: it has none. A host learns from
+ * the refusal that its owner removed it.
+ */
+export const RemoteMachineRoomSchema = z.strictObject({
+  hostId: uuid, profileId: uuid, room: z.strictObject({ roomId: relayId, slot: relayId }).nullable(), at,
+});
+/** Removes the person's own computer. `freed`: Relay no longer has its room. */
+export const RemoteMachineReleaseSchema = z.strictObject({ freed: z.literal(true).optional() });
+/** For Relay, from whoever removed the computer, within half a minute. Null: it has no room there. */
+export const RemoteMachineReleasedSchema = z.strictObject({
+  removal: z.strictObject({ body: z.string().max(1024), proof: signature }).nullable(),
 });
 /** `trust`: the key this host pins, and follows from there. */
 export const RemoteMachineEnrolledSchema = z.strictObject({

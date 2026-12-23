@@ -13,7 +13,7 @@ import {
 } from "./directory-contract.js";
 import type { DirectorySigner } from "./directory-signer.js";
 import {
-  REMOTE_MACHINE_PROOF_MS, REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof,
+  REMOTE_MACHINE_CONTEXTS, REMOTE_MACHINE_PROOF_MS, REMOTE_PERSONAL_MACHINE_LIMIT, remoteMachineDeviceProof, remoteMachineHostProof, RemoteMachineRoomSchema,
   type RemoteMachine, type RemoteMachineDetail, type RemoteMachineDeviceSchema, type RemoteMachineEnrollSchema,
   type RemoteMachinePersonSchema, type RemoteMachineProjectSchema, type RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
@@ -23,8 +23,9 @@ type Input<T extends z.ZodType> = z.infer<T>;
 type MachineRow = {
   id: string; org_id: string | null; owner_user_id: string | null; host_id: string; profile_id: string; host_key: string; name: string | null;
   trusted_people: boolean; offline_history: "allowed" | "prohibited"; max_age_ms: string | null; revision: string; facts_sha256: Buffer | null;
-  last_answered_at: Date | null; released_at: Date | null;
+  last_answered_at: Date | null; released_at: Date | null; room_id: string | null; room_slot: string | null;
 };
+export type MachineRoom = { roomId: string; slot: string };
 type Facts = Omit<RemoteDirectory, "format" | "audience" | "revision" | "nonce" | "issuedAt">;
 type Capabilities = RemoteDirectory["members"][number]["projects"][number]["capabilities"];
 
@@ -41,6 +42,29 @@ const limited = (what: string) => new HttpError(409, "machine_limit", `This comp
 const tooLarge = () => new HttpError(409, "machine_directory_full",
   "This computer has too many people and projects for one list. Remove some people or projects first.");
 const changed = () => new HttpError(409, "machine_changed", "Who can use this computer changed. Check it, then try again.");
+const released = () => new HttpError(410, "machine_released", "This computer was removed from its owner's account");
+
+/** The latest record of a host. One that was released and enrolled again has two. */
+const OF_HOST = "SELECT * FROM remote_machines WHERE host_id = $1 AND profile_id = $2 ORDER BY released_at DESC NULLS FIRST LIMIT 1";
+/** `room` is this computer's from now on. A record from before it was released can still name it, and must not end it. */
+async function takeRoom(tx: Tx, machine: MachineRow, room: MachineRoom | null): Promise<void> {
+  if (room) await tx.query("UPDATE remote_machines SET room_id = NULL, room_slot = NULL WHERE owner_user_id = $1 AND room_id = $2 AND id <> $3",
+    [machine.owner_user_id, room.roomId, machine.id]);
+  await tx.query("UPDATE remote_machines SET room_id = $2, room_slot = $3 WHERE id = $1", [machine.id, room?.roomId ?? null, room?.slot ?? null]);
+}
+
+/**
+ * Refuses a Relay room for a computer of this person that was released, and
+ * notes the one that is about to be registered. A computer Zeros doesn't know
+ * is as before.
+ */
+export async function admitMachineToRelay(tx: Tx, userId: string, { hostId, profileId }: { hostId: string; profileId: string }, room?: MachineRoom): Promise<void> {
+  const machine = (await tx.query<MachineRow>(`${OF_HOST} FOR UPDATE`, [hostId, profileId])).rows[0];
+  if (machine?.owner_user_id !== userId) return;
+  if (machine.released_at) throw released();
+  if (room) await takeRoom(tx, machine, room);
+}
+
 type PersonTerms = Pick<Input<typeof RemoteMachinePersonSchema>, "trusted" | "fullTerminal" | "projects">;
 const sameTerms = (one: PersonTerms | null, other: PersonTerms | null) => {
   const text = (terms: PersonTerms | null) => JSON.stringify(terms && [terms.trusted, terms.fullTerminal, terms.projects
@@ -127,14 +151,8 @@ export class RemoteMachines {
     const parsed = RemoteDirectoryRequestSchema.safeParse((() => { try { return JSON.parse(question.payload) as unknown; } catch { return null; } })());
     if (!parsed.success) throw new HttpError(400, "invalid_request", "That is not a directory request");
     const request = parsed.data;
-    const scope = await withSystemTx(this.pool, async tx => {
-      const row = (await tx.query<MachineRow>(`SELECT * FROM remote_machines WHERE host_id = $1 AND profile_id = $2
-        ORDER BY released_at DESC NULLS FIRST LIMIT 1`, [request.hostId, request.profileId])).rows[0];
-      return row && { key: row.host_key, machineId: row.id, organizationId: row.org_id, ownerId: row.owner_user_id };
-    });
-    if (!scope || !ed25519Verified(scope.key, Buffer.from(`${REMOTE_DIRECTORY_CONTEXTS.request}\0${question.payload}`, "utf8"), question.signature)) throw proofInvalid();
-    proven(scope.machineId);
-    this.fresh(request.at);
+    const row = await this.ofHost(REMOTE_DIRECTORY_CONTEXTS.request, question, request, proven);
+    const scope = { machineId: row.id, organizationId: row.org_id, ownerId: row.owner_user_id };
     if (request.formats.oldest > REMOTE_DIRECTORY_FORMATS.newest || request.formats.newest < REMOTE_DIRECTORY_FORMATS.oldest)
       throw new HttpError(409, "machine_update_required", "Update Zeros on this computer");
     this.purge();
@@ -152,6 +170,32 @@ export class RemoteMachines {
     } finally {
       waiting.close();
     }
+  }
+
+  /**
+   * A personal host says which Relay room is its own. After a release nothing
+   * it says counts, and the refusal tells it so.
+   */
+  async room(statement: SignedText, proven: (machineId: string) => void = () => undefined): Promise<void> {
+    const parsed = RemoteMachineRoomSchema.safeParse((() => { try { return JSON.parse(statement.payload) as unknown; } catch { return null; } })());
+    if (!parsed.success) throw new HttpError(400, "invalid_request", "That does not name a room");
+    const { id } = await this.ofHost(REMOTE_MACHINE_CONTEXTS.room, statement, parsed.data, proven);
+    await withSystemTx(this.pool, async tx => {
+      const machine = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE id = $1 FOR UPDATE", [id])).rows[0];
+      if (!machine) throw proofInvalid();
+      if (machine.org_id) throw new HttpError(409, "not_personal", "Only a personal computer's room is kept");
+      if (machine.released_at) throw released();
+      await takeRoom(tx, machine, parsed.data.room);
+    });
+  }
+
+  private async ofHost(context: string, { payload, signature }: SignedText, { hostId, profileId, at }: { hostId: string; profileId: string; at: number },
+    proven: (machineId: string) => void): Promise<MachineRow> {
+    const row = await withSystemTx(this.pool, async tx => (await tx.query<MachineRow>(OF_HOST, [hostId, profileId])).rows[0]);
+    if (!row || !ed25519Verified(row.host_key, Buffer.from(`${context}\0${payload}`, "utf8"), signature)) throw proofInvalid();
+    proven(row.id);
+    this.fresh(at);
+    return row;
   }
 
   /** The directory now, or null while the host holds exactly this one and did not ask for a fresh copy. */
@@ -369,10 +413,32 @@ export class RemoteMachines {
   async release(userId: string, machineId: string): Promise<void> {
     await withSystemTx(this.pool, async tx => {
       const machine = await this.administered(tx, userId, machineId, true);
-      await tx.query("DELETE FROM remote_machine_people WHERE machine_id = $1", [machineId]);
-      await tx.query("UPDATE remote_machines SET released_at = clock_timestamp(), name = NULL WHERE id = $1", [machineId]);
+      await this.end(tx, machineId);
       if (machine.org_id) await audit(tx, machine.org_id, userId, "remote_machine.released", { machine_id: machineId });
     });
+  }
+
+  /**
+   * Ends this person's own computer, once, and answers the Relay room it left.
+   * Asked again while its record is kept, it answers the same until the room is `freed`.
+   */
+  releaseOwn(userId: string, machineId: string, freed: boolean): Promise<MachineRoom | null> {
+    return withSystemTx(this.pool, async tx => {
+      const machine = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE id = $1 AND owner_user_id = $2 FOR UPDATE", [machineId, userId])).rows[0];
+      if (!machine) throw notFound();
+      if (freed) {
+        if (!machine.released_at) throw new HttpError(409, "machine_not_released", "Remove this computer first");
+        await takeRoom(tx, machine, null);
+        return null;
+      }
+      if (!machine.released_at) await this.end(tx, machineId);
+      return machine.room_id === null ? null : { roomId: machine.room_id, slot: machine.room_slot! };
+    });
+  }
+
+  private async end(tx: Tx, machineId: string): Promise<void> {
+    await tx.query("DELETE FROM remote_machine_people WHERE machine_id = $1", [machineId]);
+    await tx.query("UPDATE remote_machines SET released_at = clock_timestamp(), name = NULL WHERE id = $1", [machineId]);
   }
 
   private async edit(userId: string, machineId: string, action: string, change: (tx: Tx, machine: MachineRow) => Promise<Record<string, unknown>>): Promise<void> {
