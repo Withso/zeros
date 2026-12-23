@@ -313,6 +313,27 @@ database("pairing a device from a Cloud chat", () => {
     expect(await list()).toEqual([200, { machines: [] }]);
   });
 
+  it("offers no pairing without message delivery, and still ends the ones there are", async () => {
+    const pairing = await issued(), pending = await issued("second chat");
+    await redeem(redeemBody(pairing.code)); await exchange(pairing.pairingId);
+    await deviceConfirm(pairing.pairingId); await appConfirm(pairing.pairingId);
+    const { machineId } = await appView(pairing.pairingId), path = `/v1/cloud-v2/workspaces/${f.workspaceId}/machines`;
+    const without = f.routes(undefined, undefined, false);
+    f.call = (url, method = "GET", body?: unknown, headers: Record<string, string> = {}) => without.request(url, {
+      method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const own = as(f.owner);
+    expect((await issue()).status).toBe(404);
+    expect((await f.call(path, "GET", undefined, own)).status).toBe(404);
+    expect((await f.call(`${path}/${machineId}/connect`, "POST", {}, own)).status).toBe(404);
+
+    expect((await f.call(`${pairings()}/${pending.pairingId}`, "DELETE", undefined, own)).status).toBe(204);
+    expect((await f.call(`${path}/${machineId}`, "DELETE", undefined, own)).status).toBe(204);
+    expect(await links()).toEqual([{ machine_id: machineId, disconnected_at: expect.any(Date) }]);
+    expect(await (await f.call("/v1/cloud-v2/machines", "GET", undefined, own)).json()).toEqual({ machines: [expect.objectContaining({ machineId })] });
+    expect((await f.call(`/v1/cloud-v2/machines/${machineId}`, "DELETE", undefined, own)).status).toBe(204);
+    expect(await (await f.call("/v1/cloud-v2/machines", "GET", undefined, own)).json()).toEqual({ machines: [] });
+  });
+
   it("tells the device whose account and organization it is about to join, and nobody else", async () => {
     const pairing = await issued(), about = (user = cli) => f.call(`/v1/cloud-v2/device-pairings/${pairing.pairingId}/about`, "GET", undefined, as(user));
     expect((await about()).status).toBe(404);
