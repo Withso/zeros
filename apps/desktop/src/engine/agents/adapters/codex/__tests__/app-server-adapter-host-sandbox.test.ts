@@ -6,6 +6,7 @@ const native = vi.hoisted(() => ({
   threads: [] as Array<Record<string, unknown>>,
   runTurn: vi.fn(),
   request: vi.fn(),
+  dispose: vi.fn(async () => {}),
 }));
 
 vi.mock("../app-server", () => ({
@@ -28,7 +29,7 @@ vi.mock("../app-server", () => ({
         listeners.add(handler); native.listeners.set(method, listeners);
         return () => listeners.delete(handler);
       },
-      dispose: vi.fn(async () => {}),
+      dispose: native.dispose,
     };
   }),
 }));
@@ -49,7 +50,7 @@ const notify = (method: string, params: unknown) => native.listeners.get(method)
 const DENIED = ["/host/profile", "/home/person/.netrc"];
 
 beforeEach(() => {
-  native.listeners.clear(); native.boots.length = 0; native.threads.length = 0;
+  native.listeners.clear(); native.dispose.mockClear(); native.boots.length = 0; native.threads.length = 0;
   native.runTurn.mockReset().mockImplementation(async (_params, options) => {
     options.onTurnStarted("turn-1", "inProgress");
     notify("turn/started", { threadId: "thread-host", turn: { id: "turn-1", status: "inProgress" } });
@@ -99,6 +100,39 @@ describe("a remote host's Codex sandbox", () => {
       expect(params).toMatchObject({ sandboxPolicy: modePolicyFor(mode).sandboxPolicy, approvalPolicy: modePolicyFor(mode).approvalPolicy });
       expect(params).not.toHaveProperty("permissions");
     }
+  });
+});
+
+describe("Stop on a remote host", () => {
+  /** A turn that starts `call_2` beside what an earlier turn left running, and then ends as `status`. */
+  async function stopped(host: boolean, status: string, terminate = async () => ({ terminated: true })) {
+    const listed = [{ itemId: "call_1", processId: "1" }, { itemId: "call_2", processId: "2" }];
+    native.request.mockImplementation(async (method: string) => method === "config/read" ? { config: {} }
+      : method === "thread/backgroundTerminals/list" ? { data: listed, nextCursor: null } : method === "thread/backgroundTerminals/terminate" ? terminate() : { data: [] });
+    native.runTurn.mockImplementation(async (_params, options) => {
+      options.onTurnStarted("turn-2", "inProgress");
+      notify("item/started", { threadId: "thread-host", turnId: "turn-1", item: { type: "commandExecution", id: "call_1" } });
+      notify("turn/started", { threadId: "thread-host", turn: { id: "turn-2", status: "inProgress" } });
+      notify("item/started", { threadId: "thread-host", turnId: "turn-2", item: { type: "commandExecution", id: "call_2" } });
+      notify("turn/completed", { threadId: "thread-host", turn: { id: "turn-2", status } });
+      return { turnId: "turn-2", status: status === "interrupted" ? "cancelled" : status, raw: {} };
+    });
+    await turn(host, "ask");
+    await new Promise(resolve => setImmediate(resolve));
+    return native.request.mock.calls.filter(([method]) => method === "thread/backgroundTerminals/terminate").map(([, params]) => params);
+  }
+
+  it("ends the command the stopped turn started, and not one an earlier turn left running", async () => {
+    expect(await stopped(true, "interrupted")).toEqual([{ threadId: "thread-host", processId: "2" }]);
+  });
+
+  it.each([["after a turn that ended by itself", true, "completed"], ["in Local, which shows them", false, "interrupted"]] as const)("leaves commands running %s", async (_when, host, status) => {
+    expect(await stopped(host, status)).toEqual([]);
+  });
+
+  it("ends the session when Codex doesn't say that the command ended", async () => {
+    await stopped(true, "interrupted", async () => { throw new Error("timed out"); });
+    expect(native.dispose).toHaveBeenCalledOnce();
   });
 });
 
