@@ -106,9 +106,12 @@ describe("engine startup readiness", () => {
     const request = { type: "host.macAccess", config: { selection: "all" } };
     controller.accept(JSON.stringify(request));
     expect(remote).toHaveBeenCalledExactlyOnceWith(request, write, ports);
+    const devices = { type: "host.macDevices", account: "somebody" };
+    controller.accept(JSON.stringify(devices));
+    expect(remote).toHaveBeenLastCalledWith(devices, write, ports);
     controller.detach();
     controller.accept(JSON.stringify(request));
-    expect(remote).toHaveBeenCalledOnce();
+    expect(remote).toHaveBeenCalledTimes(2);
   });
 
   it("drops Git secrets on detach while keeping the actor selected against ambient helpers", async () => {

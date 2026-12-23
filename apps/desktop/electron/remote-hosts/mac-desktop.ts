@@ -8,6 +8,7 @@ import type { MachineRequest } from "./device-registration";
 import type { RemoteHostsIdentity } from "./service";
 import { DesktopMacAccess } from "./mac-access";
 import { MacControl } from "./mac-control";
+import { ownMacDevices } from "./mac-devices";
 
 /** The first account to switch it on here has the file an older app knows. Each later one has its own. */
 const SHARED = "personal-remote-access.json", ANSWERS = /^personal-remote-access(-[0-9a-f-]{36})?\.json$/;
@@ -22,6 +23,7 @@ export async function macDesktop(options: {
   owner: RemoteHostsIdentity; current(): boolean; settled(): Promise<void>; request: MachineRequest; origin: string; base: string;
   /** It went off without anybody here switching it. */
   changed(): void;
+  devicesChanged(): void;
 }) {
   const { owner: { account }, base, origin, current, settled } = options;
   await settled();
@@ -47,9 +49,15 @@ export async function macDesktop(options: {
     if (!openAtLogin) changing(false);
   };
   let hostId: string | null | undefined;
-  const send = attachMacControl(message => { void control.accept(message).catch(() => undefined); }, () => { void access.resume(); });
+  const send = attachMacControl(message => { void control.accept(message).catch(() => undefined); }, () => {
+    void access.resume();
+    options.devicesChanged();
+  });
   const control = new MacControl({ account, base, origin, send, request: options.request, current, settled, outcome: refused => access.settled(refused),
-    identified: id => { hostId = id; }, removed: () => { void access.disable().catch(() => undefined).finally(options.changed); } });
+    devicesChanged: options.devicesChanged, identified: id => { hostId = id; }, removed: () => { void access.disable().catch(() => undefined).finally(() => {
+      options.changed();
+      options.devicesChanged();
+    }); } });
   const access = new DesktopMacAccess({
     login,
     apply: (selection, pressed) => control.apply(selection, pressed),
@@ -67,5 +75,5 @@ export async function macDesktop(options: {
   if (existsSync(join(root, CHANGING))) try { login(false); } catch { /* At the next start. */ }
   const { value: prior } = answer();
   void access.restore(prior && account === prior.account && origin === prior.origin && base === prior.base ? prior.selection : null);
-  return { access, hostId: () => hostId };
+  return { access, hostId: () => hostId, devices: ownMacDevices(control, options.request) };
 }

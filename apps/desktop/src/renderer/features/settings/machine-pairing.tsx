@@ -233,6 +233,28 @@ export function ForgetMachine({ machine, onClose }: Close & { machine: RemoteMac
   );
 }
 
+/** One that may open this Mac. */
+export function RemoveDevice({ name: given, remove, onClose }: Close & { name: string; remove(): Promise<boolean> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remove <bdi>{machineName(given)}</bdi>?</DialogTitle>
+          <DialogDescription>It can no longer open this Mac, and agents it started here stop. It deletes its saved chats when it next connects. You can add it again later.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={busy} onClick={() => {
+            setBusy(true);
+            void remove().then(removed => removed ? onClose() : setBusy(false));
+          }}>Remove</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** For all the person's devices. `paired`: this Mac's own pairing with it, which ends too. */
 export function RemoveMachine({ machineId, name: given, paired, onClose }: Close & { machineId: string; name: string; paired?: RemoteMachine }) {
   const { client } = useRemotePairing();

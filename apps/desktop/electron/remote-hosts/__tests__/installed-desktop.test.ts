@@ -26,7 +26,7 @@ import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
-import { chooseModel, localModel, runOwnMacProof, storedWorkspace, type Model } from "./own-mac-proof";
+import { chooseModel, localModel, runOwnMacProof, storedWorkspace, visibleOnce, type Model } from "./own-mac-proof";
 import { installOpenCode } from "./installed-opencode";
 import { manageAgents, serveForAgents } from "./agents-proof";
 import { servedAfterRefusedStart } from "./first-read-proof";
@@ -486,10 +486,20 @@ it.runIf(twoMacs === "open")("opens another Mac's own work", async () => {
 
 it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the person's account, or removes the other one", async () => {
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), round = (process.env.ZEROS_TEST_REMOVAL_RUN ?? "1") as Round;
-  expect(round).toMatch(/^[123]$/);
-  await installedApp(async ({ app, data, open }) => {
+  expect(round).toMatch(/^[1234]$/);
+  const model = twoMacs === "removed" && round === "4" ? await localModel() : undefined;
+  await installedApp(async ({ app, root, data, open }) => {
     stage("sign-in");
     const account = await open(), accounts = [account!];
+    if (model) {
+      await chooseModel(app.window, model.openCode);
+      await createPersonalChat(app.window, root, stage, model.openCode);
+      await app.window.locator('[data-composer-ask] [contenteditable="true"]:visible').click();
+      await app.window.keyboard.insertText(model.local);
+      await app.window.keyboard.press("Enter");
+      await visibleOnce(app.window, model.again);
+      stage("chat-answered");
+    }
     if (round === "3") accounts.push(await handedOver<Account>("account-2.json", 15 * 60_000));
     const seat: Omit<Seat, "page"> = { files: handover(process.env.ZEROS_TEST_HANDOVER!), stage, accounts, async become(next) {
       const page = app.window, profile = page.locator("[data-rail-profile]");
@@ -500,7 +510,7 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
       await app.signIn(next);
     } };
     if (twoMacs === "remover") return removeOther({ ...seat, page: app.window, round });
-    await beRemoved({ ...seat, page: app.window, round, data, app: bundle!,
+    await beRemoved({ ...seat, page: app.window, round, data, app: bundle!, ...(model && { chat: model.again }),
       login: () => app.application!.evaluate(({ app }) => app.getLoginItemSettings().openAtLogin), appPid: () => app.application!.process().pid!,
       questions: () => app.application!.evaluate(() => (globalThis as { macQuestions?: string[] }).macQuestions ?? []),
       quit: () => app.quit("Quit Completely"),
@@ -509,7 +519,7 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
         await app.window.locator("[data-app-rail]").waitFor({ timeout: 60_000 });
         return app.window;
       } });
-  });
+  }, model).finally(() => model?.close());
   stage("complete");
 }, 40 * 60_000);
 

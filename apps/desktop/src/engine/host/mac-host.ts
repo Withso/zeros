@@ -24,6 +24,8 @@ type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   relay(controllers: HostControllers): ControllerListener;
   /** Zeros lets no device in here any more, or doesn't answer this Mac: its owner may have removed it. */
   doubted(): void;
+  /** Every second while it serves. */
+  swept?(): void;
 };
 
 /** Attach to the existing profile writer. Only waiting messages need durable
@@ -125,7 +127,7 @@ export function composeMacHost(options: Options) {
       await transport.start();
       sweep = setInterval(() => {
         if (sweeping) return;
-        try { refresh(); rename(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
+        try { refresh(); rename(); options.swept?.(); } catch { /* Approval expiry must still run when storage is unavailable. */ }
         observe();
         sweeping = adapter.expirePending()
           .catch(() => undefined).finally(() => { sweeping = undefined; });

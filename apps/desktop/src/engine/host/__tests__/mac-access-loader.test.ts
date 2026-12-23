@@ -38,3 +38,10 @@ it("hears of an app that starts with it off on a Mac where it was on once", asyn
   await vi.waitFor(() => expect(access.accept.mock.calls).toEqual([[off, write]]));
   expect(write).not.toHaveBeenCalled();
 });
+
+it("answers who may open a Mac that never had it on, without loading it", () => {
+  const written: unknown[] = [], load = vi.fn();
+  lazyMacAccess(folder(), load).accept({ type: "host.macDevices", id: "1", account: "a" }, line => { written.push(JSON.parse(line)); }, "ports");
+  expect(written).toEqual([{ type: "engine.macDevices", id: "1", devices: { machineId: null, devices: [] } }]);
+  expect(load).not.toHaveBeenCalled();
+});

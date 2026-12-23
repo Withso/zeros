@@ -554,6 +554,28 @@ it("restores the exact Local turn on reconnect and pauses waiting sends when the
   } finally { await close(); }
 });
 
+it("stops the turn of a device that was removed, and drops what it had waiting", async () => {
+  const { close, a, db, host, identity, live, cards, operate, chatId, ports, start, principal, sync } = await activeMac();
+  try {
+    live.activeTurn = null;
+    cards.length = 0;
+    await sync();
+    expect(await operate("AGENT_PROMPT", { chatId, prompt: "first" })).toMatchObject({ result: { state: "started" } });
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    live.activeTurn = { turnId: start.mock.calls[0]![0].turnId, startedAt: 125, cancelled: false };
+    expect(await operate("AGENT_PROMPT", { chatId, prompt: "second" })).toMatchObject({ result: { state: "queued" } });
+    const { macDevices } = await import("../mac-devices");
+    expect(macDevices(db, identity, () => host)(principal.controllerId).devices).toEqual([]);
+    await vi.waitFor(() => expect(ports.cancelTurn).toHaveBeenCalled());
+    expect(new Set(ports.cancelTurn.mock.calls.map(([chat]: unknown[]) => chat))).toEqual(new Set([a.chat.id]));
+    live.activeTurn = null;
+    start.mock.calls[0]![1].settled!("completed");
+    await sync();
+    expect(db.prepare("SELECT COUNT(*) FROM host_prompt_states WHERE state = 'queued'").pluck().get()).toBe(0);
+    expect(start).toHaveBeenCalledOnce();
+  } finally { await close(); }
+});
+
 it("withdraws Local questions on deselection without cancelling Local work", async () => {
   const { close, ports, host, answer, pending, cards, sync } = await activeMac();
   try {

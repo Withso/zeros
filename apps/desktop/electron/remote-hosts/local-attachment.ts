@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { DeviceChange, LocalDevice } from "../../shared/local-devices";
+import type { DeviceChange, HostDevice } from "../../shared/local-devices";
 import { callHostAdmin, HostNotRunningError, type HostAdminResult } from "../../src/engine/host/admin-channel";
 import type { RemoteGrantSummary } from "@zeros/protocol/remote-pairing";
 import { localProfileRoot } from "./local-carrier";
@@ -85,7 +85,7 @@ async function attachAt(root: string, { pairingId, controllerKey, account, expec
 
 export function localDevicesAt(find: (profileId: string) => string | null = localProfileRoot) {
   return async ({ hostId, profileId, controllerId }: { hostId: string; profileId: string; controllerId: string },
-    account: string, current: () => boolean, change?: DeviceChange): Promise<LocalDevice[]> => {
+    account: string, current: () => boolean, change?: DeviceChange): Promise<HostDevice[]> => {
     const root = find(profileId);
     if (!root) return [];
     const desktop = { account, controllerId };

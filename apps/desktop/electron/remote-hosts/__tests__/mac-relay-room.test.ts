@@ -25,6 +25,7 @@ import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage } fr
 import { setRemoteRouter } from "../../../src/renderer/platform/bridge/remote-router";
 import { decodeStoredAgentMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
+import type { AppDevice } from "../../../shared/local-devices";
 import { isMacMessage, MAC_REFUSALS, type MacRefusal, type MacSelection } from "../../../shared/mac-access";
 import { DevControllerRelay } from "../controller-relay";
 import { RemoteHostController } from "../controller";
@@ -32,6 +33,7 @@ import { controllerResources } from "../direct-controller";
 import { DeviceRegistrations, type MachineRequest } from "../device-registration";
 import { DesktopMacAccess } from "../mac-access";
 import { MacControl } from "../mac-control";
+import { ownMacDevices } from "../mac-devices";
 import { RemoteNotices } from "../notices";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
@@ -103,10 +105,11 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   let plane!: Awaited<ReturnType<typeof loopbackDirectory>>, who = owner;
   const directories = new Map<string, typeof plane>();
   const asked: string[] = [], outcomes: Array<MacRefusal | null> = [], workers = new Set<ChildProcess>();
-  const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, full: false, deaf: false, saved: null as MacSelection | null, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
+  const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, offline: false, full: false, deaf: false, saved: null as MacSelection | null, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
   /** What Zeros keeps of this Mac, once for each time it was added. */
   const kept: Array<{ machineId: string; hostId: string; profileId: string; key: string; removed: boolean; room: Room | null; devices: string[] }> = [];
   const latest = (hostId: string) => kept.filter(row => row.hostId === hostId).at(-1);
+  const told = { devices: 0 };
   const zeros = { kept, says: undefined as [number, string] | undefined, named: 0,
     /** As another device's app does: it ends the access and frees the room. */
     /** The app's own requests: which computers the person has, and that this device is theirs. */
@@ -114,6 +117,11 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
       if (method === "GET") return { status: 200, data: { machines: kept.filter(row => !row.removed).map(row => ({ machineId: row.machineId, kind: "personal", organizationId: null, name: "Mac",
         hostId: row.hostId, profileId: row.profileId, hostKey: row.key, lastAnsweredAt: null, administer: true, devices: row.devices })) } };
       const row = kept.find(entry => path.includes(entry.machineId)), { deviceKey } = body as { deviceKey: string };
+      if (state.offline) throw new Error("Zeros doesn't answer");
+      if (row && path.endsWith("/devices/remove")) {
+        row.devices = row.devices.filter(key => key !== deviceKey);
+        return { status: 204, data: null };
+      }
       if (!row || row.removed || !path.endsWith("/devices")) return { status: 404, data: null };
       row.devices.push(deviceKey);
       return { status: 204, data: null };
@@ -179,7 +187,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
       account: next.id, origin: STAGING, base: BASE, current: () => state.signedIn && control === own, settled: async () => {},
       request: async (_method, path, body) => request(path, body as never) as never,
       send: message => { if (state.deaf) return false; void runtime.accept(message, write, null); return true; },
-      identified: () => {}, removed: () => { void access.disable(); },
+      devicesChanged: () => { told.devices += 1; }, identified: () => {}, removed: () => { void access.disable(); },
       outcome: refused => { outcomes.push(refused); access.settled(refused); },
     });
     access = new DesktopMacAccess({ apply: (selection, pressed) => own.apply(selection, pressed), login: () => {}, remember: selection => { state.saved = selection; } });
@@ -187,9 +195,11 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   };
   void signIn(owner, null);
   return {
-    asked, outcomes, workers, state, zeros, enabled: () => access.view().enabled,
+    owner, told, asked, outcomes, workers, state, zeros, enabled: () => access.view().enabled,
     signIn,
     off: () => access.disable(),
+    /** The rows of "This Mac", after the one with this key was removed there. */
+    devices: (remove?: string) => ownMacDevices(control, zeros.deviceRequest)(remove) as Promise<AppDevice[]>,
     /** The switch and the answer to the question it asks, up to what the toast would say. */
     async on() { return await access.enable(async () => true) ?? access.outcome(); },
     async quit() { await runtime.stop(); },
@@ -262,20 +272,20 @@ const connected = (device: { controller: RemoteHostController; service: RemoteHo
 };
 
 /** Pairs as people do: `zeros host invite` on the Mac, its line and code on the other computer. */
-async function pair(m: ReturnType<typeof mac>, device: ReturnType<ReturnType<typeof laptop>["launch"]>) {
+async function pair(m: ReturnType<typeof mac>, device: ReturnType<ReturnType<typeof laptop>["launch"]>, name = "Laptop", ...others: string[]) {
   const said: string[] = [];
   let code!: Promise<string>;
   const answer = async () => {
     await vi.waitFor(() => expect(device.steps.at(-1)?.progress.step).toMatch(/confirm-code|failed/), { timeout: 10_000 });
     const { pairingId, progress } = device.steps.at(-1)!;
     if (progress.step !== "confirm-code") throw new Error(JSON.stringify(progress));
-    m.list(device.created.at(-1)!);
+    m.list(...others, device.created.at(-1)!);
     expect(device.service.answerPairing(caller, pairingId, true)).toEqual({ ok: true });
     return progress.code.code;
   };
   device.steps.length = 0;
   const done = await inviteMachine(["--app"], { err: line => said.push(line), prompt: () => code, out: line => {
-    expect(device.service.startPairing(caller, { carrier: "relay", invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: "Laptop" })).toMatchObject({ ok: true });
+    expect(device.service.startPairing(caller, { carrier: "relay", invitation: JSON.parse(line).invitation, label: "Mac", source: "copied-text", controllerName: name })).toMatchObject({ ok: true });
     code = answer();
   } });
   expect([done, said.at(-1)]).toEqual([0, "Device approved."]);
@@ -681,4 +691,81 @@ it("takes a request away on the other computer, whether it was answered there or
   expect([shown().length, alerts.size]).toEqual([1, 1]);
   cards = [];
   await vi.waitFor(() => expect([shown(), alerts.size]).toEqual([[], 0]), { timeout: 15_000, interval: 200 });
+});
+
+/** A second computer of the same person next to the first. */
+async function twoPaired() {
+  const first = await paired(), { relay, m, device, hostId } = first;
+  await vi.waitFor(async () => expect(await rows(m)).toEqual([["Laptop", true]]), { timeout: 5_000 });
+  const files = laptop(relay, m.owner.id, m.zeros.deviceRequest), second = files.launch();
+  const keys = [device.created.at(-1)!];
+  await new Promise(resolve => setTimeout(resolve, 1_500));
+  const { devices } = m.told;
+  await pair(m, second, "Tower", ...keys);
+  keys.push(second.created.at(-1)!);
+  await vi.waitFor(async () => expect(await second.service.connect(caller, hostId)).toEqual({ ok: true }), { timeout: 10_000, interval: 500 });
+  await vi.waitFor(() => expect(files.recovers()).toBe(true), { timeout: 5_000 });
+  await vi.waitFor(() => expect(m.zeros.kept[0]!.devices).toEqual(keys), { timeout: 5_000 });
+  // The page is told that one was added.
+  await vi.waitFor(() => expect(m.told.devices).toBeGreaterThan(devices), { timeout: 5_000 });
+  return { ...first, second, keys };
+}
+const rows = async (m: ReturnType<typeof mac>) => (await m.devices()).map(({ name, connected }) => [name, connected]);
+
+it("lists who may open this Mac, and cuts the one removed there off at once and for good", { timeout: 90_000 }, async () => {
+  const from = Date.now(), { m, device, second, hostId, keys } = await twoPaired(), [first] = await m.devices();
+  expect(await rows(m)).toEqual([["Laptop", true], ["Tower", true]]);
+  expect(first!.addedAt).toBeGreaterThanOrEqual(from);
+  expect(JSON.stringify(await m.devices())).not.toContain(keys[0]!);
+  expect((await m.devices(first!.key)).map(row => row.name)).toEqual(["Tower"]);
+  await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 1_000 });
+  await vi.waitFor(() => expect(m.zeros.kept[0]!.devices).toEqual([keys[1]]), { timeout: 1_000 });
+  for (let n = 0; n < 2; n += 1) expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
+  expect(connected(second)).toBe(true);
+  // A second press on a row that is already gone changes nothing.
+  expect((await m.devices(first!.key)).map(row => row.name)).toEqual(["Tower"]);
+
+  expect(await pair(m, device, "Laptop", keys[1]!)).toBe(hostId);
+  await vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 10_000 });
+  expect(connected(second)).toBe(true);
+});
+
+it.each(["remote access is off", "Zeros doesn't answer"])("keeps a device out that was removed while %s, and lets the other one back in", { timeout: 90_000 }, async kind => {
+  const { m, device, second, hostId, keys } = await twoPaired(), off = kind === "remote access is off";
+  if (off) {
+    await m.off();
+    expect(await rows(m)).toEqual([["Laptop", false], ["Tower", false]]);
+  } else m.state.offline = true;
+  const [lost] = await m.devices();
+  expect((await m.devices(lost!.key)).map(row => row.name)).toEqual(["Tower"]);
+  if (off) expect(await m.on()).toBeNull();
+  else expect(m.zeros.kept[0]!.devices).toEqual(keys);
+  const only = async () => {
+    await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 1_000 });
+    await vi.waitFor(() => expect(connected(second)).toBe(true), { timeout: 40_000 });
+    expect(await device.service.connect(caller, hostId)).toMatchObject({ ok: false });
+    expect(await rows(m)).toEqual([["Tower", true]]);
+  };
+  await only();
+  await m.quit();
+  await m.start();
+  await only();
+});
+
+it("shows nobody else who signs in here the first person's devices", { timeout: 60_000 }, async () => {
+  const { relay, m } = await paired(), [row] = await m.devices();
+  await m.signIn(person(relay), null);
+  expect([await m.devices(), await m.devices(row!.key)]).toEqual([[], []]);
+  await m.signIn(m.owner, null);
+  expect(await rows(m)).toEqual([["Laptop", false]]);
+});
+
+it("shows no device that Zeros no longer lists, also while remote access is off", { timeout: 60_000 }, async () => {
+  const { m, device, hostId } = await paired();
+  await vi.waitFor(async () => expect(await rows(m)).toEqual([["Laptop", true]]), { timeout: 5_000 });
+  m.list();
+  await vi.waitFor(async () => expect(await rows(m)).toEqual([]), { timeout: 5_000 });
+  expect(await device.service.read(caller, hostId, "workspace.list", undefined, {})).toEqual({ ok: false, reason: "not-a-member" });
+  await m.off();
+  expect(await rows(m)).toEqual([]);
 });

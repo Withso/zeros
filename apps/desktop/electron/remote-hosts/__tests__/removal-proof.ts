@@ -11,14 +11,15 @@ import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
 import { MAC_REFUSALS } from "../../../shared/mac-access";
 import { packagedEngine, packagedWriter, showMachines } from "./installed-own-mac";
-import { connector, exact, pasteInvitation, terminalInvite, until } from "./own-mac-proof";
+import { back, connector, exact, pasteInvitation, terminalInvite, until, visibleOnce } from "./own-mac-proof";
 import type { Handover } from "./relay-journey-handover";
 
 const timeout = 20_000, minutes = 60_000;
 export type Account = { email: string; password: string };
-/** Which steps this window has room for: 1 while connected, 2 while it is gone, 3 with two accounts on it. */
-export type Round = "1" | "2" | "3";
-type Told = { line?: string; computer?: string; now?: "seen" | "started" | "back" | "away" | "remove" | "done" | "failed" };
+/** Which steps this window has room for: 1 while connected, 2 while it is gone, 3 with two accounts on it.
+ * 4: the computer that serves takes the other one off its own list. */
+export type Round = "1" | "2" | "3" | "4";
+type Told = { line?: string; computer?: string; chat?: string; now?: "seen" | "started" | "back" | "away" | "remove" | "done" | "failed" };
 type Answered = { code?: string; ready?: true; done?: true; failed?: true };
 
 export interface Seat {
@@ -34,6 +35,8 @@ export interface RemovedSeat extends Seat {
   quit(): Promise<void>;
   /** Opens it, also after it was killed. */
   open(): Promise<Page>;
+  /** What an agent said in a chat of this computer. */
+  chat?: string;
 }
 
 const settings = (page: Page) => page.locator('nav[aria-label="Settings sections"]');
@@ -51,7 +54,7 @@ async function complains(page: Page) {
 }
 const gaveUp = "The other computer gave up";
 
-export async function beRemoved({ data, app, files, stage, login, appPid, questions, quit, open, become, accounts, round, ...seat }: RemovedSeat & { round: Round }) {
+export async function beRemoved({ data, app, files, stage, login, appPid, questions, quit, open, become, accounts, round, chat, ...seat }: RemovedSeat & { round: Round }) {
   let { page } = seat, owner = packagedWriter(data, app);
   const engine = packagedEngine(app);
   const toggle = () => page.getByRole("switch", exact("Remote access")), on = () => toggle().isChecked();
@@ -100,7 +103,7 @@ export async function beRemoved({ data, app, files, stage, login, appPid, questi
   const invited = async () => {
     const term = terminalInvite(engine);
     try {
-      tell({ line: await term.line(), computer: hostname().slice(0, 64) });
+      tell({ line: await term.line(), computer: hostname().slice(0, 64), ...(chat && { chat }) });
       const { code } = await heard();
       if (!code) throw new Error("Missing confirmation");
       await term.type(code);
@@ -181,6 +184,42 @@ export async function beRemoved({ data, app, files, stage, login, appPid, questi
       await reopened();
       await goesOff();
       tell({ now: "done" });
+    } else if (round === "4") {
+      const rows = () => page.getByRole("button", { name: /^More actions for / });
+      const shows = (text: RegExp) => until(async () => await rows().count() === 1 && await page.getByText(text).isVisible(), 2 * minutes);
+      const takeOff = async () => {
+        await rows().click({ timeout });
+        await page.getByRole("menuitem", exact("Remove")).click({ timeout });
+        const dialog = page.getByRole("dialog");
+        await dialog.getByRole("button", exact("Remove")).click({ timeout });
+        await dialog.waitFor({ state: "hidden", timeout });
+        if (await rows().count() || await page.getByText("Couldn’t remove this device.", { exact: true }).count()) throw new Error("The device stayed");
+      };
+      await invited();
+      await heard();
+      await shows(/^Connected · Added /);
+      stage("device-connected");
+      await takeOff();
+      tell({ now: "remove" });
+      stage("device-removed");
+      if (!await on() || !served()) throw new Error("Removing a device ended remote access");
+      await heard();
+      await invited();
+      await heard();
+      await shows(/^Connected · Added /);
+      stage("device-connected-again");
+      await toggle().click({ timeout });
+      await until(() => isOff(false), minutes);
+      await shows(/^Added /);
+      await takeOff();
+      stage("device-removed-while-off");
+      stage("confirm-again");
+      await press();
+      tell({ now: "back" });
+      await heard();
+      if (await rows().count()) throw new Error("The device came back");
+      tell({ now: "done" });
+      await goesOff();
     } else {
       const [first, second] = accounts as [Account, Account];
       const as = async (account: Account) => {
@@ -322,6 +361,41 @@ export async function removeOther({ page, files, stage, become, accounts, round 
       stage("removed-while-away");
       answer({ done: true });
       await heard();
+    } else if (round === "4") {
+      const refused = async () => {
+        await listed("Offline", minutes);
+        await row().click({ timeout });
+        await page.getByRole("menuitem", exact("Connect")).click({ timeout });
+        await page.getByText("This Mac’s access to that computer has ended. Add it again.", { exact: true }).waitFor({ timeout: 90_000 });
+        await listed("Offline", minutes);
+      };
+      const kept = page.getByText("Saved chats", { exact: true });
+      const told = await heard();
+      await add(told);
+      await back(page);
+      await page.locator(`[aria-label^="Open workspace "][aria-label$=${JSON.stringify(", " + computer)}]`).first().click({ timeout: 40_000 });
+      await visibleOnce(page, told.chat!);
+      await showMachines(page);
+      await until(async () => { await machinesAgain(page); return kept.isVisible(); }, minutes);
+      stage("chat-saved");
+      answer({ done: true });
+      stage("added");
+      await heard();
+      await refused();
+      await until(async () => { await machinesAgain(page); return !await kept.isVisible(); }, minutes);
+      stage("refused-and-chat-gone");
+      await forget();
+      await listed(unadded, 3 * minutes);
+      answer({ done: true });
+      await add(await heard());
+      answer({ done: true });
+      stage("added-again");
+      await heard();
+      await refused();
+      stage("refused-after-off");
+      answer({ done: true });
+      await heard();
+      await remove();
     } else {
       await heard();
       await listed(unadded, 3 * minutes);
