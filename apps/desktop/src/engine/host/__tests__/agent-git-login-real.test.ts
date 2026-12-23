@@ -92,7 +92,8 @@ const LIMIT = 20_000;
 function keychain(home: string) {
   const security = (as: string, ...args: string[]) => execFileSync("/usr/bin/security", args, { env: { HOME: as, PATH }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: LIMIT });
   const real = homedir(), settings = () => ["default-keychain", "list-keychains"].map(what => security(real, what)).join("");
-  const before = settings(), file = join(home, "Library", "Keychains", "login.keychain-db"), password = randomUUID();
+  const before = settings(), file = join(home, "Library", "Keychains", "planted.keychain-db"), password = randomUUID();
+  // Not `login`: macOS doesn't unlock a new Keychain of that name with its own password.
   mkdirSync(join(home, "Library", "Keychains"), { recursive: true });
   mkdirSync(join(home, "Library", "Preferences"), { recursive: true });
   security(home, "create-keychain", "-p", password, file);

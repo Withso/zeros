@@ -50,7 +50,7 @@ export async function loginHome() {
     server.closeAllConnections();
     server.close();
     await ssh?.stop();
-    execFileSync("/bin/chmod", ["-R", "u+w", root]);
+    if (existsSync(root)) execFileSync("/bin/chmod", ["-R", "u+w", root]);
     rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
@@ -93,7 +93,8 @@ async function sshServer(root: string, authorized: string) {
   chmodSync(root, 0o700);
   writeFileSync(config, ["ListenAddress 127.0.0.1", `Port ${port}`, `HostKey ${hostKey}`, `AuthorizedKeysFile ${authorized}`, "StrictModes no", "UsePAM no",
     "PasswordAuthentication no", "KbdInteractiveAuthentication no", `PidFile ${join(root, "sshd-pid")}`, "LogLevel VERBOSE", "ForceCommand echo refused"].join("\n") + "\n");
-  const child = spawn(SSHD, ["-D", "-e", "-f", config], { env: { PATH }, stdio: ["ignore", "ignore", "pipe"] });
+  // Its input ends with this process, also when that is killed: then the server stops and the folder goes.
+  const child = spawn("/bin/sh", ["-c", '"$1" -D -e -f "$2" & cat; kill $!; wait; chmod -R u+w "$3"; rm -rf "$3"', "sh", SSHD, config, root], { env: { PATH }, stdio: ["pipe", "ignore", "pipe"] });
   let log = "";
   child.stderr.setEncoding("utf8").on("data", (text: string) => { log += text; });
   for (const until = Date.now() + 10_000; !log.includes("Server listening"); await new Promise(done => setTimeout(done, 25)))
@@ -103,7 +104,7 @@ async function sshServer(root: string, authorized: string) {
     offered: () => /publickey/.test(log),
     async stop() {
       const gone = once(child, "exit");
-      child.kill();
+      child.stdin.end();
       await gone;
     },
   };
