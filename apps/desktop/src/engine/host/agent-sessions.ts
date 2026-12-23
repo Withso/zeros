@@ -680,7 +680,8 @@ export class HostAgentSessions {
       const code = turn.exit?.code;
       return `${AGENT_PROVIDERS[turn.provider].name} stopped before it ${turn.replied ? "finished" : "answered"}${typeof code === "number" ? ` (code ${code})` : ""}.`;
     }
-    const own = failure?.message ?? (error instanceof JsonRpcRequestError ? error.message : "");
+    // Without the name of the request it answers, which means nothing to a person.
+    const own = failure?.message ?? (error instanceof JsonRpcRequestError ? error.message.slice(error.method.length + 2) : "");
     const said = own.split(STDERR_TAIL)[0]!;
     const shown = bounded(hostPathProjector({ checkout: turn.cwd, home: this.home })(sanitizeProviderDisplayText(said)), FAILURE_TEXT);
     const match = this.matches([said, shown]);

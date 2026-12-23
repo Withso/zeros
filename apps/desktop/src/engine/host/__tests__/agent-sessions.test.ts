@@ -452,7 +452,7 @@ describe("host agent sessions", () => {
 
     it("says the agent's own error, with paths as in its tool calls and no terminal codes", async () => {
       expect((await failed(failure("\u001b[31mUsage limit reached\u001b[0m in /checkout/src and /home/ada/.claude"))).said).toEqual(["Usage limit reached in ./src and ~/.claude"]);
-      expect((await failed(new JsonRpcRequestError("session/new", { code: -32603, message: "No model is set up." }))).said).toEqual(["session/new: No model is set up."]);
+      expect((await failed(new JsonRpcRequestError("session/new", { code: -32603, message: "No model is set up." }))).said).toEqual(["No model is set up."]);
       expect((await failed(failure("  "))).said).toEqual([HOST_FAILED_TURN_TEXT]);
       expect((await failed(failure("x".repeat(9_000)))).said[0]!.length).toBeLessThanOrEqual(2_000);
     });
