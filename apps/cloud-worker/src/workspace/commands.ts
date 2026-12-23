@@ -87,8 +87,9 @@ function commandEnvironment(wiring: NodeJS.ProcessEnv, readOnly?: boolean): Node
   return env;
 }
 
-/** The NUL-separated records of one reading Git command, or null once there are more than `max`: Git is ended there. */
-export function gitRecords(cwd: string, args: string[], max: number, timeoutMs = 30_000): Promise<Buffer[] | null> {
+/** The NUL-separated records of one reading Git command that `counts` keeps, or null once there are more than `max`: Git
+ * is ended there. */
+export function gitRecords(cwd: string, args: string[], max: number, counts: (record: Buffer) => boolean, timeoutMs = 30_000): Promise<Buffer[] | null> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, { cwd, env: commandEnvironment({}, true), stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs });
     const records: Buffer[] = [];
@@ -97,7 +98,8 @@ export function gitRecords(cwd: string, args: string[], max: number, timeoutMs =
       if (over) return;
       rest = Buffer.concat([rest, chunk]);
       for (let end = rest.indexOf(0); end >= 0; end = rest.indexOf(0)) {
-        records.push(Buffer.from(rest.subarray(0, end))); rest = rest.subarray(end + 1);
+        const record = Buffer.from(rest.subarray(0, end)); rest = rest.subarray(end + 1);
+        if (counts(record)) records.push(record);
         if (records.length > max) { over = true; child.kill("SIGKILL"); return; }
       }
     });

@@ -10,7 +10,7 @@ CREATE TABLE cloud_v2_file_link_folders (
   destination_key smallint NOT NULL,
   writing boolean NOT NULL DEFAULT true,
   -- Why nothing of it is copied, at the last pass that listed it.
-  skipped text CHECK (skipped IN ('missing','unsupported_file','too_many_files')),
+  skipped text CHECK (skipped IN ('missing','symbolic_link','unsupported_file','too_many_files')),
   -- Names in it that a link doesn't copy, as they can be shown.
   refused text[] NOT NULL DEFAULT '{}' CHECK (cardinality(refused) <= 500),
   PRIMARY KEY (link_id, folder),
@@ -24,7 +24,7 @@ CREATE POLICY system_only ON cloud_v2_file_link_folders USING (app_is_system()) 
 GRANT SELECT, INSERT, UPDATE, DELETE ON cloud_v2_file_link_folders TO zeros_app;
 
 ALTER TABLE cloud_v2_file_link_paths
-  ADD COLUMN skipped text CHECK (skipped IN ('missing','not_text','too_large','unsupported_file','conflict')),
+  ADD COLUMN skipped text CHECK (skipped IN ('missing','not_text','too_large','symbolic_link','unsupported_file','conflict')),
   -- The linked folder it came with; null for a file linked by its own name.
   ADD COLUMN folder text,
   -- False once its folder no longer lists it: its digest stays, so it goes on where it was when it is back.
@@ -36,6 +36,9 @@ ALTER TABLE cloud_v2_file_link_paths
 ALTER TABLE cloud_v2_file_link_paths
   DROP CONSTRAINT cloud_v2_file_link_paths_path_check,
   ADD CONSTRAINT cloud_v2_file_link_paths_path_check CHECK (char_length(path) BETWEEN 1 AND 512 AND path !~ '(^|/)([.]|/|$)' AND path !~ '[ .](/|$)' AND path !~ '[[:cntrl:]\\]');
+
+-- Which workspace a link stopped for.
+ALTER TABLE cloud_v2_file_links ADD COLUMN stop_end text CHECK (stop_end IN ('source','destination'));
 
 -- zeros-expand-exception: widen-check A link waits for a workspace that refuses instead of stopping
 ALTER TABLE cloud_v2_file_links

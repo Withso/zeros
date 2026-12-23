@@ -7,7 +7,7 @@ import { localUserAuthority } from "../local-commands/devices.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import {
   compareFileLinkPaths, FILE_LINK_LIMITS, FileLinkPathSchema, FileLinkStatusSchema, FileLinkViewSchema,
-  type FileLinkRepository, type FileLinkSkip, type FileLinkStatus, type FileLinkStatusWaiting, type FileLinkStopCode, type FileLinkView,
+  type FileLinkRepository, type FileLinkRole, type FileLinkSkip, type FileLinkStatus, type FileLinkStatusWaiting, type FileLinkStopCode, type FileLinkView,
 } from "./contract.js";
 
 /** Links a person keeps in all, stopped ones included. */
@@ -38,14 +38,14 @@ type PathRow = { path: string; confirmed: string | null; sending: string | null;
 type FolderRow = { folder: string; skipped: FileLinkSkip | null; refused: string[] };
 /** A link as stored; fileLinkView and fileLinkStatus are what a client reads of it. */
 export type FileLinkRow = {
-  id: string; org_id: string; creator_user_id: string; state: "active" | "paused" | "stopped"; stop_code: FileLinkStopCode | null; stop_path: string | null;
+  id: string; org_id: string; creator_user_id: string; state: "active" | "paused" | "stopped"; stop_code: FileLinkStopCode | null; stop_path: string | null; stop_end: FileLinkRole | null;
   waiting: StoredWaiting | null; failures: number; last_pass_at: Date | null; created_at: Date;
   source_workspace_id: string; source_position: number | null; source_repository_id: string | null; source_folder: string | null;
   destination_workspace_id: string; destination_position: number | null; destination_repository_id: string | null; destination_folder: string | null;
   source_running: boolean; destination_running: boolean;
   paths: PathRow[]; folders: FolderRow[];
 };
-const COLUMNS = `l.id,l.org_id,l.creator_user_id,l.state,l.stop_code,l.stop_path,l.waiting,l.failures,l.last_pass_at,l.created_at,
+const COLUMNS = `l.id,l.org_id,l.creator_user_id,l.state,l.stop_code,l.stop_path,l.stop_end,l.waiting,l.failures,l.last_pass_at,l.created_at,
   l.source_workspace_id,l.source_position,l.source_repository_id::text,l.source_folder,
   l.destination_workspace_id,l.destination_position,l.destination_repository_id::text,l.destination_folder,
   ${runs("l", "source")} AS source_running,${runs("l", "destination")} AS destination_running,
@@ -79,7 +79,7 @@ export function fileLinkView(row: FileLinkRow): FileLinkView {
 
 export function fileLinkStatus(row: FileLinkRow): FileLinkStatus {
   const { waiting, rest } = common(row), listed = row.paths.filter(path => path.listed);
-  return FileLinkStatusSchema.parse({ ...rest, waiting, stop: row.stop_code ? { code: row.stop_code, path: row.stop_path } : null,
+  return FileLinkStatusSchema.parse({ ...rest, waiting, stop: row.stop_code ? { code: row.stop_code, path: row.stop_path, end: row.stop_end } : null,
     files: listed.filter(path => path.folder === null).map(path => ({ path: path.path, status: path.skipped ? "skipped" : progress(path), reason: path.skipped })),
     folders: row.folders.map(folder => {
       const copied = listed.filter(path => path.folder === folder.folder && !path.skipped);
@@ -272,7 +272,7 @@ export class CloudFileLinks {
         await writes(tx, id, true);
         await this.sole(tx, id);
       }
-      await tx.query(`UPDATE cloud_v2_file_links SET state='active',stop_code=NULL,stop_path=NULL,waiting=NULL,failures=0,pass_id=NULL,lease_until=NULL,
+      await tx.query(`UPDATE cloud_v2_file_links SET state='active',stop_code=NULL,stop_path=NULL,stop_end=NULL,waiting=NULL,failures=0,pass_id=NULL,lease_until=NULL,
         next_pass_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`, [id]);
       return this.read(tx, user.id, id);
     });
@@ -408,10 +408,10 @@ export class CloudFileLinks {
   }
 
   /** Stops the link with a closed code and releases its destination files. */
-  async stop(id: string, passId: string, code: FileLinkStopCode, path: string | null = null): Promise<void> {
+  async stop(id: string, passId: string, code: FileLinkStopCode, end: FileLinkRole): Promise<void> {
     await withSystemTx(this.pool, async tx => {
-      const stopped = await tx.query(`UPDATE cloud_v2_file_links SET state='stopped',stop_code=$3,stop_path=$4,waiting=NULL,pass_id=NULL,lease_until=NULL,
-        updated_at=clock_timestamp() WHERE id=$1 AND pass_id=$2 AND state='active'`, [id, passId, code, path]);
+      const stopped = await tx.query(`UPDATE cloud_v2_file_links SET state='stopped',stop_code=$3,stop_end=$4,waiting=NULL,pass_id=NULL,lease_until=NULL,
+        updated_at=clock_timestamp() WHERE id=$1 AND pass_id=$2 AND state='active'`, [id, passId, code, end]);
       if (stopped.rowCount) await writes(tx, id, false);
     });
   }

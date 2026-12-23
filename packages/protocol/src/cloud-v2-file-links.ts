@@ -46,6 +46,8 @@ export const FILE_LINK_LIMITS = {
 
 const encoder = new TextEncoder();
 const kept = (part: string) => /^(?:node_modules|credentials|secrets?|id_rsa|id_ed25519)(?:[.]|$)/i.test(part) || /\.(?:pem|key|p12|pfx|env)$/i.test(part);
+/** What a link never copies and doesn't name either: hidden files, dependencies and names like secrets. */
+export const fileLinkLeftOut = (path: string): boolean => path.split("/").some(part => part.startsWith(".") || kept(part));
 /** The CLI copy's path rules: relative, no hidden or dependency folders, no credential-like names. */
 export const FileLinkPathSchema = z.string().min(1).max(512).refine(value => value.split("/").every(part =>
   /^[a-zA-Z0-9_][a-zA-Z0-9 _.-]{0,119}$/.test(part) && !/[ .]$/.test(part) && !kept(part)), "Invalid file path");
@@ -104,12 +106,13 @@ export const FileLinkListParamsSchema = z.strictObject({ folder: FileLinkNameSch
 /** A path as it can be shown: control characters are escaped, so it names no file. */
 const shown = z.string().min(1).max(512).refine(value => !/[\u0000-\u001f\u007f-\u009f]/.test(value));
 /** What Git tracks in the folder and what it neither tracks nor ignores, as paths of the checkout. A repository inside it
- * is one entry and is not entered. `refused`: names a link doesn't copy. `too-many`: more than FILE_LINK_LIMITS.files. */
+ * is one entry and is not entered. fileLinkLeftOut's names aren't counted. `refused`: other names a link can't carry.
+ * `too-many`: more than FILE_LINK_LIMITS.files. `link`: a symbolic link. */
 export const FileLinkListResultSchema = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("ready"), files: z.array(FileLinkNameSchema).max(FILE_LINK_LIMITS.files), refused: z.array(shown).max(FILE_LINK_LIMITS.files) }),
   z.strictObject({ state: z.literal("too-many") }),
   z.strictObject({ state: z.literal("missing") }),
-  z.strictObject({ state: z.literal("unsupported") }),
+  z.strictObject({ state: z.literal("unsupported"), link: z.literal(true).optional() }),
   z.strictObject({ state: z.literal("git-busy") }),
 ]);
 export type FileLinkListResult = z.infer<typeof FileLinkListResultSchema>;
@@ -129,7 +132,9 @@ export const FileLinkReadEntrySchema = z.discriminatedUnion("kind", [
   z.strictObject({ path: FileLinkNameSchema, kind: z.literal("text"), bytes: bytes.max(FILE_LINK_LIMITS.fileBytes), sha256: digest,
     content: z.string().optional() }),
   z.strictObject({ path: FileLinkNameSchema, kind: z.literal("missing") }),
-  z.strictObject({ path: FileLinkNameSchema, kind: z.literal("unsupported") }),
+  z.strictObject({ path: FileLinkNameSchema, kind: z.literal("unsupported"),
+    /** To a client opened with `v: 2` only: it, or a folder of it, is a symbolic link. */
+    link: z.literal(true).optional() }),
   z.strictObject({ path: FileLinkNameSchema, kind: z.literal("binary"), bytes }),
   z.strictObject({ path: FileLinkNameSchema, kind: z.literal("too-large"), bytes }),
   z.strictObject({ path: FileLinkNameSchema, kind: z.literal("deferred") }),
@@ -201,7 +206,7 @@ export type FileLinkView = z.infer<typeof FileLinkViewSchema>;
 export const FileLinkListSchema = z.strictObject({ links: z.array(FileLinkViewSchema).max(50) });
 
 /** Why a file or a folder isn't copied. The link goes on with the others and looks again at each pass. */
-export const FileLinkSkipSchema = z.enum(["missing", "not_text", "too_large", "unsupported_file", "conflict", "name", "too_many_files"]);
+export const FileLinkSkipSchema = z.enum(["missing", "not_text", "too_large", "symbolic_link", "unsupported_file", "conflict", "name", "too_many_files"]);
 export type FileLinkSkip = z.infer<typeof FileLinkSkipSchema>;
 /** `worker_error`: a workspace kept refusing; asked again every few minutes. */
 export const FileLinkStatusWaitingSchema = z.enum([...FileLinkWaitingSchema.options, "worker_error"]);
@@ -212,14 +217,15 @@ export const FileLinkStatusSchema = z.strictObject({
   id: z.uuid(),
   state: FileLinkStateSchema,
   waiting: FileLinkStatusWaitingSchema.nullable(),
-  stop: z.strictObject({ code: FileLinkStopCodeSchema, path: FileLinkNameSchema.nullable() }).nullable(),
+  /** `end`: which workspace it stopped for; null for a link stopped before that was kept. */
+  stop: z.strictObject({ code: FileLinkStopCodeSchema, path: FileLinkNameSchema.nullable(), end: FileLinkRoleSchema.nullable() }).nullable(),
   source: end,
   destination: end,
   /** Linked by their own name. */
   files: z.array(z.strictObject({ path: FileLinkNameSchema, status: z.enum(["pending", "sending", "confirmed", "skipped"]), reason: FileLinkSkipSchema.nullable() })).max(FILE_LINK_LIMITS.files),
   /** `files`: how many of its files the link copies; `pending`: how many of them are still to be confirmed. */
   folders: z.array(z.strictObject({ path: FileLinkNameSchema, files: count, pending: count, reason: FileLinkSkipSchema.nullable() })).max(FILE_LINK_LIMITS.folders),
-  /** The files of folders that aren't copied. */
+  /** The files of folders that aren't copied, without fileLinkLeftOut's. */
   skipped: z.array(z.strictObject({ path: shown, reason: FileLinkSkipSchema })).max(FILE_LINK_LIMITS.files),
   lastPassAt: z.iso.datetime().nullable(),
   createdAt: z.iso.datetime(),

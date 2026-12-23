@@ -21,9 +21,9 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 
 /** One workspace's worker as a link client sees it: text files (null for binary), paths that are links or special
- * files, names a link refuses, git state, and hooks a test uses to act between a read and a write. `contentReads` counts reads that carried
+ * files, names a link cannot carry, git state, and hooks a test uses to act between a read and a write. `contentReads` counts reads that carried
  * content; digest reads carry none. */
-type FakeWorker = { files: Map<string, string | null>; unsupported: Set<string>; supported: boolean; folders: boolean; refused: string[]; listed: Array<{ claims: Record<string, unknown>; folders: string[] }>; gitBusy: boolean; changing: boolean;
+type FakeWorker = { files: Map<string, string | null>; unsupported: Set<string>; symbolic: Set<string>; supported: boolean; folders: boolean; refused: string[]; listed: Array<{ claims: Record<string, unknown>; folders: string[] }>; gitBusy: boolean; changing: boolean;
   opened: Array<{ role: string; claims: Record<string, unknown>; paths: string[] }>; reads: number; contentReads: number; writes: FileLinkWriteParams[];
   beforeContent?: () => void; beforeWrite?: (params: FileLinkWriteParams) => Promise<void> | void;
   /** This one file changes while it is read (file-link-v2). */
@@ -52,7 +52,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const workers = new Map<string, FakeWorker>();
     const fake = (id: string): FakeWorker => {
       let worker = workers.get(id);
-      if (!worker) workers.set(id, worker = { files: new Map(), unsupported: new Set(), supported: true, folders: true, refused: [], listed: [], gitBusy: false, changing: false, opened: [], reads: 0,
+      if (!worker) workers.set(id, worker = { files: new Map(), unsupported: new Set(), symbolic: new Set(), supported: true, folders: true, refused: [], listed: [], gitBusy: false, changing: false, opened: [], reads: 0,
         contentReads: 0, writes: [] });
       return worker;
     };
@@ -74,6 +74,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
         if (worker.error) throw new FileLinkWorkerError(worker.error);
         return folders.map((folder): FileLinkListResult => {
           if (worker.gitBusy) return { state: "git-busy" };
+          if (worker.symbolic.has(folder)) return { state: "unsupported", link: true };
           if (worker.unsupported.has(folder)) return { state: "unsupported" };
           const held = [...worker.files.keys()].filter(path => path.startsWith(`${folder}/`)), refused = worker.refused.filter(path => path.startsWith(`${folder}/`));
           if (held.length + refused.length > FILE_LINK_LIMITS.files) return { state: "too-many" };
@@ -90,6 +91,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
           if (worker.changing) return { state: "changing" };
           let used = 0;
           const files = requested.map((path, index): FileLinkReadEntry => {
+            if (worker.symbolic.has(path)) return { path, kind: "unsupported", link: true };
             if (worker.unsupported.has(path)) return { path, kind: "unsupported" };
             if (worker.unsettled === path) return { path, kind: "changing" };
             const text = worker.files.get(path);
@@ -248,6 +250,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     ["not_text", (worker: FakeWorker) => { worker.files.set("b.md", null); }],
     ["too_large", (worker: FakeWorker) => { worker.files.set("b.md", "x".repeat(FILE_LINK_LIMITS.fileBytes + 1)); }],
     ["unsupported_file", (worker: FakeWorker) => { worker.unsupported.add("b.md"); }],
+    ["symbolic_link", (worker: FakeWorker) => { worker.symbolic.add("b.md"); }],
   ] as const)("leaves out a source that is %s, copies the others, and never propagates a deletion", async (reason, spoil) => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
@@ -261,7 +264,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(await t.status(body.id)).toMatchObject({ state: "active", stop: null, files: [{ status: "confirmed" }, { path: "b.md", status: "skipped", reason }, { status: "confirmed" }] });
     // A released reader has no word for it, and still reads the link.
     expect((await t.call(`/${body.id}`)).body.paths[1]).toEqual({ path: "b.md", status: "pending" });
-    t.fake(t.source).unsupported.clear(); t.fake(t.source).files.set("b.md", "b.md back");
+    t.fake(t.source).unsupported.clear(); t.fake(t.source).symbolic.clear(); t.fake(t.source).files.set("b.md", "b.md back");
     await t.again(body.id);
     expect(t.fake(t.destination).files.get("b.md")).toBe("b.md back");
     expect((await t.status(body.id)).files[1]).toEqual({ path: "b.md", status: "confirmed", reason: null });
@@ -526,7 +529,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await t.run(t.source); await t.run(t.destination);
     const from = t.fake(t.source), to = t.fake(t.destination);
     for (const name of ["docs/a.md", "docs/deep/b.md", "docs/[id].tsx", "docs-other/c.md", "docs/image.png"]) from.files.set(name, name.endsWith("png") ? null : name);
-    from.refused = ["docs/.env"];
+    from.refused = ["docs/end."];
     const { body } = await t.create([], {}, ["docs"]);
     expect(body.paths).toEqual([]);
     await t.tick();
@@ -536,7 +539,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(from.opened[0]!.claims.pathsSha256).toBe(sha(fileLinkPathsDigestInput(["docs/a.md", "docs/deep/b.md", "docs/[id].tsx", "docs/image.png"])));
     expect(to.listed).toEqual([]);
     expect(await t.status(body.id)).toMatchObject({ files: [], folders: [{ path: "docs", files: 3, pending: 0, reason: null }],
-      skipped: [{ path: "docs/image.png", reason: "not_text" }, { path: "docs/.env", reason: "name" }] });
+      skipped: [{ path: "docs/image.png", reason: "not_text" }, { path: "docs/end.", reason: "name" }] });
 
     from.files.set("docs/new.md", "new"); from.files.delete("docs/a.md");
     await t.again(body.id);
@@ -562,24 +565,24 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
     const from = t.fake(t.source), to = t.fake(t.destination), fill = (folder: string, files: number) => { for (let i = 0; i < files; i++) from.files.set(`${folder}/${i}.md`, "x"); };
-    from.files.set("named.md", "n"); from.files.set("linked/a.md", "a"); from.unsupported.add("linked");
-    fill("large", 499); fill("small", 2); from.refused = ["small/.hidden"];
+    from.files.set("named.md", "n"); from.files.set("linked/a.md", "a"); from.symbolic.add("linked");
+    fill("large", 499); fill("small", 2); from.refused = ["small/end."];
     const { body } = await t.create(["named.md"], {}, ["gone", "large", "linked", "small"]);
     await t.tick();
     // 1 named file and 499 of the first folder are the link's 500: "small" waits, whole, for room.
     expect(to.files.size).toBe(500);
     expect((await t.status(body.id)).folders).toEqual([{ path: "gone", files: 0, pending: 0, reason: "missing" }, { path: "large", files: 499, pending: 0, reason: null },
-      { path: "linked", files: 0, pending: 0, reason: "unsupported_file" }, { path: "small", files: 0, pending: 0, reason: "too_many_files" }]);
+      { path: "linked", files: 0, pending: 0, reason: "symbolic_link" }, { path: "small", files: 0, pending: 0, reason: "too_many_files" }]);
     fill("large", 501); from.files.set("large/0.md", "changed");
     await t.again(body.id);
     expect(to.files.get("large/0.md")).toBe("x");
     expect((await t.status(body.id)).folders).toMatchObject([{ reason: "missing" }, { path: "large", files: 0, reason: "too_many_files" }, {}, { path: "small", files: 2, reason: null }]);
     for (let i = 100; i < 501; i++) from.files.delete(`large/${i}.md`);
-    from.unsupported.clear(); from.files.set("gone/b.md", "b");
+    from.symbolic.clear(); from.files.set("gone/b.md", "b");
     await t.again(body.id);
     expect(to.files.get("large/0.md")).toBe("changed");
     expect(await t.status(body.id)).toMatchObject({ folders: [{ files: 1, reason: null }, { files: 100, reason: null }, { files: 1, reason: null }, { files: 2, reason: null }],
-      skipped: [{ path: "small/.hidden", reason: "name" }] });
+      skipped: [{ path: "small/end.", reason: "name" }] });
     // Rows of files long gone don't add up.
     expect((await t.paths(body.id)).length).toBeLessThanOrEqual(1000);
   });
@@ -602,7 +605,8 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(claim).toBe(0);
     await pool.query("UPDATE cloud_v2_file_links SET pass_id=gen_random_uuid(),lease_until=clock_timestamp()+interval '1 minute' WHERE id=$1", [other.body.id]);
     const passId = (await pool.query("SELECT pass_id FROM cloud_v2_file_links WHERE id=$1", [other.body.id])).rows[0].pass_id;
-    await t.links.stop(other.body.id, passId, "access_changed");
+    await t.links.stop(other.body.id, passId, "access_changed", "source");
+    expect((await t.status(other.body.id)).stop).toEqual({ code: "access_changed", path: null, end: "source" });
     expect((await add(body.id, { addFolders: ["src/app2/deep"] })).status).toBe(200);
     expect(await t.call(`/${other.body.id}/resume`, "POST")).toMatchObject(refused);
   });
@@ -789,12 +793,14 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await pool.query("UPDATE cloud_v2_workspace_repositories SET folder='api-renamed' WHERE workspace_id=$1 AND position=1", [t.source]);
     await t.tick();
     expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "repository_changed", path: null });
+    expect((await t.status(body.id)).stop.end).toBe("source");
     await pool.query("UPDATE cloud_v2_workspace_repositories SET folder='api' WHERE workspace_id=$1 AND position=1", [t.source]);
     expect((await t.call(`/${body.id}/resume`, "POST")).status).toBe(200);
     await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [t.destination]);
     // One pass per person per tick: the link between the source's own repositories goes first.
     await t.tick(); await t.tick();
     expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "access_changed", path: null });
+    expect((await t.status(body.id)).stop.end).toBe("destination");
   });
 
   it("leaves no rows behind when a workspace, the person or the organization is deleted", async () => {

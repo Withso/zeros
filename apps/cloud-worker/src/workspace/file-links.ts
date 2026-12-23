@@ -4,7 +4,7 @@ import { access, link, lstat, mkdir, open, rename, unlink, type FileHandle } fro
 import { join } from "node:path";
 import { CLOUD_V2_MAX_FRAME_BYTES } from "@zeros/protocol/cloud-v2-relay";
 import type { z } from "zod";
-import { FILE_LINK_LIMITS, FileLinkNameSchema, type FileLinkListResult, type FileLinkReadEntry, type FileLinkReadParamsSchema, type FileLinkReadResult, type FileLinkWriteParams,
+import { FILE_LINK_LIMITS, fileLinkLeftOut, FileLinkNameSchema, type FileLinkListResult, type FileLinkReadEntry, type FileLinkReadParamsSchema, type FileLinkReadResult, type FileLinkWriteParams,
   type FileLinkWriteResult } from "@zeros/protocol/cloud-v2-file-links";
 import { gitRecords, type CommandRunner } from "./commands";
 
@@ -30,7 +30,7 @@ function text(data: Buffer): string | null {
 
 class Changing extends Error {}
 
-/** A name a link doesn't copy, with what can't be shown escaped. */
+/** A name a link can't carry, with what can't be shown escaped. */
 const shown = (name: string) => name.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, char => `\\u{${char.charCodeAt(0).toString(16)}}`).slice(0, 512);
 
 /**
@@ -48,9 +48,10 @@ export class FileLinkFiles {
   async list(folder: string): Promise<FileLinkListResult> {
     if (await this.gitBusy([folder])) return { state: "git-busy" };
     const held = await this.parent(`${folder}/-`, false);
-    if (typeof held === "string") return { state: held };
+    if (typeof held === "string") return held === "link" ? { state: "unsupported", link: true } : { state: held };
     await held.dir.close();
-    const records = await gitRecords(this.root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", `${folder}/`], FILE_LINK_LIMITS.files);
+    const records = await gitRecords(this.root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", `${folder}/`],
+      FILE_LINK_LIMITS.files, record => !fileLinkLeftOut(record.toString("utf8")));
     if (!records) return { state: "too-many" };
     // The folder is a repository of its own.
     if (records.some(record => record.toString("latin1").replace(/\/$/, "") === Buffer.from(folder).toString("latin1"))) return { state: "unsupported" };
@@ -67,7 +68,7 @@ export class FileLinkFiles {
   }
 
   /** One consistent read: digests only, or content within maxBytes and the frame limit (the first file never deferred).
-   * `each`: a file that changes meanwhile is only that file's answer (file-link-v2). */
+   * `each` (file-link-v2): a file that changes meanwhile is only that file's answer, and a symbolic link is named one. */
   async read(params: FileLinkReadParams, each = false): Promise<FileLinkReadResult> {
     if (await this.gitBusy(params.paths)) return { state: "git-busy" };
     const contents = "maxBytes" in params, maxBytes = contents ? params.maxBytes : Infinity;
@@ -77,6 +78,7 @@ export class FileLinkFiles {
     try {
       for (const [index, path] of params.paths.entries()) {
         const entry = await this.readOne(path, contents, size => index > 0 && used + size > maxBytes)
+          .then((entry): FileLinkReadEntry => !each && entry.kind === "unsupported" ? { path, kind: "unsupported" } : entry)
           .catch((error): FileLinkReadEntry => { if (each && error instanceof Changing) return { path, kind: "changing" }; throw error; });
         if (entry.kind === "text" && entry.content !== undefined) {
           const escaped = Buffer.byteLength(JSON.stringify(entry.content));
@@ -102,7 +104,7 @@ export class FileLinkFiles {
     const creating = "expectedMissing" in params;
     const parent = await this.parent(path, creating);
     if (parent === "missing") return { kind: "changed", path };
-    if (parent === "unsupported") return { kind: "unsupported", path };
+    if (typeof parent === "string") return { kind: "unsupported", path };
     const { dir, name } = parent;
     try {
       const target = at(dir, name);
@@ -137,12 +139,12 @@ export class FileLinkFiles {
   private async readOne(path: string, contents: boolean, defer: (size: number) => boolean): Promise<FileLinkReadEntry> {
     const parent = await this.parent(path, false);
     if (parent === "missing") return { path, kind: "missing" };
-    if (parent === "unsupported") return { path, kind: "unsupported" };
+    if (typeof parent === "string") return { path, kind: "unsupported", ...(parent === "link" ? { link: true } : {}) };
     const { dir, name } = parent;
     try {
       const info = await stat(at(dir, name));
       if (!info) return { path, kind: "missing" };
-      if (!plain(info)) return { path, kind: "unsupported" };
+      if (!plain(info)) return { path, kind: "unsupported", ...(info.isSymbolicLink() ? { link: true } : {}) };
       if (info.size > BigInt(this.limits.fileBytes)) return { path, kind: "too-large", bytes: Number(info.size) };
       if (contents && defer(Number(info.size))) return { path, kind: "deferred" };
       const data = await this.content(dir, name, info);
@@ -174,8 +176,8 @@ export class FileLinkFiles {
   }
 
   /** The open folder holding `path`'s last component. Every folder is opened with O_DIRECTORY | O_NOFOLLOW from the one
-   * before it, so a link or a non-folder anywhere is `unsupported`; `create` makes missing folders, else `missing`. */
-  private async parent(path: string, create: boolean): Promise<{ dir: FileHandle; name: string } | "missing" | "unsupported"> {
+   * before it, so a link (`link`) or a non-folder (`unsupported`) anywhere ends it; `create` makes missing folders, else `missing`. */
+  private async parent(path: string, create: boolean): Promise<{ dir: FileHandle; name: string } | "missing" | "unsupported" | "link"> {
     const parts = path.split("/"), name = parts.pop()!;
     let dir = await open(this.root, constants.O_RDONLY | constants.O_DIRECTORY);
     try {
@@ -188,12 +190,12 @@ export class FileLinkFiles {
     } catch (error) { await dir.close(); throw error; }
   }
 
-  private async folder(dir: FileHandle, part: string, create: boolean): Promise<FileHandle | "missing" | "unsupported"> {
+  private async folder(dir: FileHandle, part: string, create: boolean): Promise<FileHandle | "missing" | "unsupported" | "link"> {
     const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
     for (let attempt = 0; ; attempt++) {
       try { return await open(at(dir, part), flags); }
       catch (error) {
-        if (code(error) === "ELOOP" || code(error) === "ENOTDIR") return "unsupported";
+        if (code(error) === "ELOOP" || code(error) === "ENOTDIR") return (await stat(at(dir, part)))?.isSymbolicLink() ? "link" : "unsupported";
         if (code(error) !== "ENOENT") throw error;
         if (!create || attempt > 0) return "missing";
         await mkdir(at(dir, part)).catch(error => { if (code(error) !== "EEXIST") throw error; });

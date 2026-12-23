@@ -99,13 +99,13 @@ it("pauses, resumes, changes paths, removes and lists, through exactly the link'
 it("links folders and shows what isn't copied, with the reason", async () => {
   const status = { ...view(), paths: undefined, files: [{ path: "[id].tsx", status: "confirmed", reason: null }, { path: "notes.md", status: "skipped", reason: "conflict" }],
     folders: [{ path: "docs", files: 12, pending: 0, reason: null }, { path: "large", files: 0, pending: 0, reason: "too_many_files" }, { path: "new", files: 1, pending: 1, reason: null }],
-    skipped: [{ path: "docs/image.png", reason: "not_text" }, { path: "docs/.env", reason: "name" }] };
+    skipped: [{ path: "docs/image.png", reason: "not_text" }, { path: "docs/away", reason: "symbolic_link" }] };
   delete (status as { paths?: unknown }).paths;
   const { login, calls } = account([{ status: 201, data: status }, { status: 200, data: { links: [status] } }, { status: 200, data: status }]), printed = lines();
   expect(await runFileLinkCommand(login, { verb: "create", from: { workspaceId: A }, to: { workspaceId: B }, paths: [], folders: ["docs"] }, printed.write)).toBe(0);
   expect(calls[0]!.body).toEqual({ source: { workspaceId: A }, destination: { workspaceId: B }, folders: ["docs"] });
   const shown = [`${LINK} copying`, `  from ${A}`, `  to   ${B} (api)`, "  copied  [id].tsx", "  skipped notes.md (changed at the destination)", "  copied  docs/ (12 files)",
-    "  skipped large/ (more than 500 files)", "  pending new/ (0 of 1 file)", "  skipped docs/image.png (not a text file)", "  skipped docs/.env (name not allowed)",
+    "  skipped large/ (more than 500 files)", "  pending new/ (0 of 1 file)", "  skipped docs/image.png (not a text file)", "  skipped docs/away (a symbolic link)",
     "  last copied 2026-12-20T10:00:00.000Z"];
   expect(printed.out).toEqual(shown);
   await runFileLinkCommand(login, { verb: "list" }, printed.write);

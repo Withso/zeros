@@ -17,8 +17,11 @@ type Text = Extract<FileLinkReadEntry, { kind: "text" }>;
 /** A source file that has no text to copy. */
 const UNREADABLE = { missing: "missing", binary: "not_text", "too-large": "too_large", unsupported: "unsupported_file" } as const satisfies Record<string, FileLinkSkip>;
 
+const unreadable = (entry: Extract<FileLinkReadEntry, { kind: keyof typeof UNREADABLE }>): FileLinkSkip =>
+  entry.kind === "unsupported" && entry.link ? "symbolic_link" : UNREADABLE[entry.kind];
+
 /** The link itself may not go on; anything about one file only skips that file. */
-class Stop extends Error { constructor(readonly code: FileLinkStopCode) { super(code); } }
+class Stop extends Error { constructor(readonly code: FileLinkStopCode, readonly end: FileLinkRole) { super(code); } }
 class Wait extends Error { constructor() { super("git_busy"); } }
 /** The pass no longer holds the link (lease ran out, paused, deleted): it writes nothing more. */
 class Lost extends Error {}
@@ -86,7 +89,7 @@ export class CloudFileLinkPasses {
     const keep = (nextMs = this.settings.intervalMs, failures = link.failures): FileLinkOutcome =>
       ({ waiting: link.waiting, failures, nextMs, passed: false });
     const refused = refusal(link);
-    if (refused) return store.stop(id, passId, refused);
+    if (refused) return store.stop(id, passId, refused.code, refused.end);
     // Claimed while both ran; stopped since. Waiting is read from the workspaces themselves.
     if (!link.source.running || !link.destination.running) return store.finish(id, passId, keep());
     const connections: FileLinkConnection[] = [];
@@ -130,7 +133,7 @@ export class CloudFileLinkPasses {
       }
       await store.finish(id, passId, { waiting: null, failures: 0, nextMs: cursor ? 0 : this.settings.intervalMs, passed: true, cursor });
     } catch (error) {
-      if (error instanceof Stop) return store.stop(id, passId, error.code);
+      if (error instanceof Stop) return store.stop(id, passId, error.code, error.end);
       if (error instanceof Wait) return store.finish(id, passId, { waiting: "git_busy", failures: link.failures, nextMs: this.settings.intervalMs, passed: false });
       if (error instanceof Lost) return;
       if (error instanceof FileLinkWorkerError) {
@@ -158,7 +161,7 @@ export class CloudFileLinkPasses {
     const now = await this.deps.store.load(link.id, link.passId);
     if (!now) return new Lost();
     const refused = refusal(now);
-    return refused ? new Stop(refused) : new FileLinkTransient();
+    return refused ?? new FileLinkTransient();
   }
 
   /** Reads digests of every path on both sides, decides the whole pass from them, then fetches source content only for
@@ -176,8 +179,8 @@ export class CloudFileLinkPasses {
       };
       // Changed while it was read, or gone since its folder was listed: the next pass sees it afresh.
       if (text.kind === "changing" || current.kind === "changing" || text.kind === "missing" && row.folder !== null) return;
-      if (text.kind !== "text") return settle({ skipped: UNREADABLE[text.kind] });
-      if (current.kind === "unsupported") return settle({ skipped: "unsupported_file" });
+      if (text.kind !== "text") return settle({ skipped: unreadable(text) });
+      if (current.kind === "unsupported") return settle({ skipped: unreadable(current) });
       if (current.kind === "text" && current.sha256 === text.sha256) return settle({ confirmed: text.sha256 });
       // Unchanged since this link last confirmed it, or holding a write whose reply was lost: the link's to replace.
       if (current.kind === "missing") writes.push({ text, expected: null });
@@ -214,9 +217,9 @@ export class CloudFileLinkPasses {
   }
 }
 
-function refusal(link: FileLinkSnapshot): FileLinkStopCode | undefined {
-  if (!link.source.access || !link.destination.access) return "access_changed";
-  if (!link.source.repositoryHeld || !link.destination.repositoryHeld) return "repository_changed";
+function refusal(link: FileLinkSnapshot): Stop | undefined {
+  for (const end of ["source", "destination"] as const) if (!link[end].access) return new Stop("access_changed", end);
+  for (const end of ["source", "destination"] as const) if (!link[end].repositoryHeld) return new Stop("repository_changed", end);
   return undefined;
 }
 
@@ -227,7 +230,7 @@ function listed(folders: readonly string[], lists: readonly FileLinkListResult[]
     const list = lists[index]!, none = (skipped: FileLinkSkip) => ({ folder, files: [], refused: [], skipped });
     if (list.state === "git-busy") throw new Wait();
     if (list.state === "missing") return none("missing");
-    if (list.state === "unsupported") return none("unsupported_file");
+    if (list.state === "unsupported") return none(list.link ? "symbolic_link" : "unsupported_file");
     if (list.state === "too-many" || list.files.length + list.refused.length > room) return none("too_many_files");
     if (list.files.some(file => !file.startsWith(`${folder}/`)) || new Set(list.files).size !== list.files.length) throw new FileLinkWorkerError("invalid_reply");
     room -= list.files.length + list.refused.length;

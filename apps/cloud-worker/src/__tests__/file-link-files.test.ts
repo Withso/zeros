@@ -129,7 +129,7 @@ function once(child: ReturnType<typeof execFile>): Promise<void> {
   return new Promise((resolve, reject) => { child.on("exit", code => code === 0 ? resolve() : reject(new Error(`exit ${code}`))); });
 }
 
-it("lists a folder as Git sees it, entering no link and no repository inside, and names what a link doesn't copy", async () => {
+it("lists a folder as Git sees it, entering no link and no repository inside, and names what a link can't carry", async () => {
   const f = await fixture(), put = async (path: string | Buffer, text = "x") => {
     const full = Buffer.concat([Buffer.from(`${f.root}/`), Buffer.from(path)]);
     await mkdir(full.subarray(0, full.lastIndexOf(47)), { recursive: true }); await writeFile(full, text);
@@ -146,13 +146,15 @@ it("lists a folder as Git sees it, entering no link and no repository inside, an
   const listed = await f.files.list("src");
   if (listed.state !== "ready") throw new Error(listed.state);
   expect([...listed.files].sort()).toEqual(["src/away", "src/deep/(shop)/@app/page.tsx", "src/deep/[id].tsx", "src/inner", "src/kept.ts", "src/new ü.ts", "src/s1/also.ts"].sort());
-  expect([...listed.refused].sort()).toEqual(["src/.env", "src/.gitignore", "src/back\\slash.ts", "src/bad-\ufffd", "src/end.", "src/line\\u{a}break.ts", "src/prod.key"].sort());
+  expect([...listed.refused].sort()).toEqual(["src/back\\slash.ts", "src/bad-\ufffd", "src/end.", "src/line\\u{a}break.ts"].sort());
   // The link and the repository are answered for when they are read.
-  expect(await f.files.read({ paths: ["src/away", "src/inner"], contents: false }, true)).toEqual({ state: "ready", files: [{ path: "src/away", kind: "unsupported" }, { path: "src/inner", kind: "unsupported" }] });
+  expect(await f.files.read({ paths: ["src/away", "src/inner"], contents: false }, true)).toEqual({ state: "ready", files: [{ path: "src/away", kind: "unsupported", link: true }, { path: "src/inner", kind: "unsupported" }] });
+  expect(await f.files.read({ paths: ["src/away", "src/away/x"], contents: false })).toEqual({ state: "ready", files: [{ path: "src/away", kind: "unsupported" }, { path: "src/away/x", kind: "unsupported" }] });
   // Never a pattern: each folder is that folder.
   await put("src/[s]/one.ts");
   expect(await f.files.list("src/[s]")).toEqual({ state: "ready", files: ["src/[s]/one.ts"], refused: [] });
-  for (const folder of ["src/away", "src/away/deeper", "src/kept.ts", "src/inner"]) expect(await f.files.list(folder), folder).toEqual({ state: "unsupported" });
+  for (const folder of ["src/away", "src/away/deeper"]) expect(await f.files.list(folder), folder).toEqual({ state: "unsupported", link: true });
+  for (const folder of ["src/kept.ts", "src/inner"]) expect(await f.files.list(folder), folder).toEqual({ state: "unsupported" });
   expect(await f.files.list("src/nowhere")).toEqual({ state: "missing" });
 });
 
@@ -174,6 +176,10 @@ it("ends the listing at one file too many, however large the folder is", async (
   const add = (from: number, to: number) => Promise.all(Array.from({ length: to - from }, (_, i) => writeFile(join(f.root, "src", `f${from + i}.ts`), "")));
   await add(0, 500);
   expect(await f.files.list("src")).toMatchObject({ state: "ready", files: { length: 500 } });
+  // What a link leaves out on purpose doesn't count.
+  await mkdir(join(f.root, "src/.cache")); await mkdir(join(f.root, "src/node_modules"));
+  for (const path of [".env", "prod.key", ".cache/a", "node_modules/b.js"]) await writeFile(join(f.root, "src", path), "");
+  expect(await f.files.list("src")).toMatchObject({ state: "ready", files: { length: 500 }, refused: [] });
   await add(500, 501);
   expect(await f.files.list("src")).toEqual({ state: "too-many" });
   await rm(join(f.root, "src", "f7.ts"));
