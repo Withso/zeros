@@ -10,7 +10,7 @@ vi.mock("../../../platform/local-commands", async original => {
     decideLocalCommand: async (id: string, decision: string) => { state.decided.push([id, decision]); if (state.fails) throw new Error("offline"); } };
 });
 vi.mock("../../../state/cloud-workspace-catalog", () => ({
-  cloudWorkspaceDocumentById: (id: string) => id === "11111111-1111-4111-8111-111111111111" ? { id, name: "w-7", organizationId: "22222222-2222-4222-8222-222222222222" } : undefined,
+  cloudWorkspaceDocumentById: (id: string) => id === "11111111-1111-4111-8111-111111111111" ? { id, name: "example-repository", number: 7, title: "Fix login", organizationId: "22222222-2222-4222-8222-222222222222" } : undefined,
 }));
 import { acceptLocalCommandApprovalsForTests, resetLocalCommandApprovalsForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
 import { LocalCommandApprovalHost, LocalCommandChatApprovals, approvalChatId } from "../local-command-approvals";
@@ -61,13 +61,13 @@ describe("local command approval surfaces", () => {
 
   it("asks for a paired computer with nothing hidden in what it would run, and says when the answer couldn't be sent", async () => {
     const error = vi.spyOn(toast, "error").mockReturnValue("");
-    const machine = { ...approval("r1", "chat-a"), macName: "build-box\u202e", machine: { platform: "linux" as const, shell: "posix" as const }, workspaceName: "another name",
+    const machine = { ...approval("r1", "chat-a"), macName: "build-box\u202e", machine: { platform: "linux" as const, shell: "posix" as const }, workspaceName: "another name", workspaceTitle: "another title",
       command: "ls\n\trm\u001b[2K \u202etxt", cwd: "/srv\u200f", description: "List\u0000", reason: "Why\u2066" };
     acceptLocalCommandApprovalsForTests([machine]);
     const host = mount(createElement(LocalCommandApprovalHost));
     expect(host.querySelector("pre")!.textContent).toBe("ls\n\trm\\u001b[2K \\u202etxt");
-    for (const shown of ["Run this command on build-box?", "/srv\\u200f", "List\\u0000", "Why\\u2066", "Linux (POSIX shell)", "w-7"]) expect(host.textContent).toContain(shown);
-    for (const hidden of ["another name", "\u0000", "\u001b", "\u200f", "\u202e", "\u2066"]) expect(host.textContent).not.toContain(hidden);
+    for (const shown of ["Run this command on build-box?", "/srv\\u200f", "List\\u0000", "Why\\u2066", "Linux (POSIX shell)", "w-7 · Fix login"]) expect(host.textContent).toContain(shown);
+    for (const hidden of ["another name", "another title", "example-repository", "\u0000", "\u001b", "\u200f", "\u202e", "\u2066"]) expect(host.textContent).not.toContain(hidden);
     state.fails = true;
     await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Yes")!.click());
     expect(error).toHaveBeenCalledExactlyOnceWith("Couldn’t send your decision to build-box.");

@@ -5,6 +5,7 @@ import {
   decideLocalCommand, isDecidingLocalCommand, notifyLocalCommand, startLocalCommandApprovals, useLocalCommandApprovals, useOpenedLocalCommand,
   type LocalCommandApprovalView, type LocalCommandDecision,
 } from "../../platform/local-commands";
+import { workspaceNumberName } from "../../shared/lib/workspace-name";
 import { cloudWorkspaceDocumentById } from "../../state/cloud-workspace-catalog";
 import { toast } from "../../shared/ui/primitives/elements";
 import { machineName } from "../settings/machine-text";
@@ -40,9 +41,10 @@ function shownRequest(approval: LocalCommandApprovalView): LocalCommandApprovalV
   if (!approval.machine) return approval;
   const text = (value: string | undefined, key: string) => value === undefined ? {} : { [key]: shownText(value) };
   // Named by this app's own list where it knows the workspace.
-  const own = cloudWorkspaceDocumentById(approval.workspaceId)?.name, renamed = own !== undefined && own !== approval.workspaceName;
+  const known = cloudWorkspaceDocumentById(approval.workspaceId), own = known && (workspaceNumberName(known) ?? known.name);
+  const title = known?.title ?? (own === undefined || own === approval.workspaceName ? approval.workspaceTitle : null);
   return { ...approval, macName: machineName(approval.macName), command: shownText(approval.command, true), workspaceName: shownText(own ?? approval.workspaceName),
-    workspaceTitle: renamed ? null : approval.workspaceTitle && shownText(approval.workspaceTitle), chatTitle: shownText(approval.chatTitle), ...text(approval.cwd, "cwd"),
+    workspaceTitle: title && shownText(title), chatTitle: shownText(approval.chatTitle), ...text(approval.cwd, "cwd"),
     ...text(approval.description, "description"), ...text(approval.reason, "reason"), ...text(approval.extendedTimeoutReason, "extendedTimeoutReason") };
 }
 

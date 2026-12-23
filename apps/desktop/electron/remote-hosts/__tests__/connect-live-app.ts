@@ -146,7 +146,10 @@ async function oneComputer(page: Page, name: string, files: Handover, workspace:
       await picture(`${name} asked, answered ${answer} there`);
       await heard();
       await clicks.card(machine).waitFor({ state: "hidden", timeout: 30_000 });
-      await finished();
+      if (answer === "yes") return finished();
+      // After a refusal a real agent may answer in its own words. What counts is that the row says so and the turn ends.
+      await page.getByText("Denied", { exact: true }).filter({ visible: true }).last().waitFor({ timeout: minutes });
+      await until(async () => !await page.getByRole("button", { name: "Stop agent", exact: true }).filter({ visible: true }).count(), 4 * minutes);
     };
     const inApp = async (answer: "Yes" | "Yes always") => {
       const one = command();
