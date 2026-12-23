@@ -22,6 +22,8 @@ export interface LaunchFacts {
   /** The host's own administrator accepted a full terminal for this device (`host_device_consents`). */
   fullTerminalAccepted: boolean;
   isolatedTerminal: TerminalIsolation;
+  /** The workspace is this person's own. */
+  owns: boolean;
   /** {@link untrustedCanEdit}, read with the rest: sharing a workspace can end what runs in it. */
   untrustedCanEdit: boolean;
 }
@@ -52,6 +54,10 @@ const refuse = (reason: Extract<LaunchDecision, { ok: false }>["reason"]): Launc
  * it runs a command, so a trusted person keeps theirs. A full shell, a script
  * and an MCP server ask nothing, so nobody gets those where someone who is not
  * trusted can edit.
+ *
+ * Someone isolated is not trusted and has Terminal. They get a space only in a
+ * workspace of their own: in another's it would show them what the app keeps
+ * from them there, such as an ignored file with its owner's keys.
  */
 export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDecision {
   const needed: readonly RemoteCapability[] = facts.machine === null && (launch === "agent" || launch === "mcp")
@@ -67,7 +73,7 @@ export function decideLaunch(launch: HostLaunch, facts: LaunchFacts): LaunchDeci
 
   const accepted = facts.fullTerminalAccepted && (!organization || facts.person?.fullTerminal === true);
   if (trusted && !planted && accepted) return { ok: true, shell: "full" };
-  if (launch === "terminal") return facts.isolatedTerminal === "anyone" || (trusted && facts.isolatedTerminal === "trusted") ? { ok: true, shell: "isolated" } : refuse("isolation-unavailable");
+  if (launch === "terminal") return (facts.isolatedTerminal === "anyone" && (trusted || facts.owns)) || (trusted && facts.isolatedTerminal === "trusted") ? { ok: true, shell: "isolated" } : refuse("isolation-unavailable");
   return refuse(trusted && !planted ? "full-terminal-required" : "isolation-unavailable");
 }
 

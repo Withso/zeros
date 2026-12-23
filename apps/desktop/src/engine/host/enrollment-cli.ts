@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { isAbsolute } from "node:path";
 import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
-import type { RemoteMachineDetail } from "@zeros/protocol/remote-machines";
+import { remotePersonLevel, type RemoteMachineDetail } from "@zeros/protocol/remote-machines";
 import { runCliAccount, type CliAccountDependencies } from "../../cli-account";
 import { callHostAdmin, HostNotRunningError, type HostAdminOp, type HostAdminResult } from "./admin-channel";
 import { hostDeviceSigner } from "./device-key-store";
@@ -21,7 +21,7 @@ export const ENROLLMENT_USAGE = `Usage:
   zeros host release (--preview <slot>/<lease> | --this-computer-only) --profile <dir>
   zeros host enrollment --profile <dir> [--json]
   zeros host people list --preview <slot>/<lease> --profile <dir> [--json]
-  zeros host people set <account-id> [--project <id>=<capability,...>]... [--limit <number>] [--own-workspaces] [--trusted] [--full-terminal] --preview <slot>/<lease> --profile <dir>
+  zeros host people set <account-id> [--project <id>=<capability,...>]... [--limit <number>] [--own-workspaces] [--isolated | --trusted] [--full-terminal] --preview <slot>/<lease> --profile <dir>
   zeros host people remove <account-id> --preview <slot>/<lease> --profile <dir>
   zeros host people trust (on | off) --preview <slot>/<lease> --profile <dir>
   zeros host projects create <name> --preview <slot>/<lease> --profile <dir>
@@ -32,7 +32,7 @@ export const ENROLLMENT_USAGE = `Usage:
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LEASE = /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
 const VALUED = new Set(["--profile", "--preview", "--organization", "--name", "--project", "--limit", "--to"]);
-const PLAIN = new Set(["--personal", "--this-computer-only", "--json", "--own-workspaces", "--trusted", "--full-terminal", "--none"]);
+const PLAIN = new Set(["--personal", "--this-computer-only", "--json", "--own-workspaces", "--isolated", "--trusted", "--full-terminal", "--none"]);
 
 type Command = { root: string } & (
   | { kind: "enroll"; lease: string; organizationId: string | null; name: string }
@@ -90,11 +90,11 @@ export function parseEnrollment(args: readonly string[]): Command | null {
   if (sub === "trust" && (target === "on" || target === "off") && only("--preview")) return { kind: "people-trust", root, lease, on: target === "on" };
   if (!target || !UUID.test(target)) return null;
   if (sub === "remove" && only("--preview")) return { kind: "people-remove", root, lease, accountId: target };
-  if (sub !== "set" || !only("--preview", "--project", "--limit", "--own-workspaces", "--trusted", "--full-terminal")) return null;
+  if (sub !== "set" || !only("--preview", "--project", "--limit", "--own-workspaces", "--isolated", "--trusted", "--full-terminal")) return null;
   const limit = given.get("--limit")?.[0];
   if (limit !== undefined && !/^(?:0|[1-9][0-9]{0,2}|1000)$/.test(limit)) return null;
-  const trusted = given.has("--trusted"), fullTerminal = given.has("--full-terminal");
-  if (fullTerminal && !trusted) return null;
+  const trusted = given.has("--trusted"), fullTerminal = given.has("--full-terminal"), isolated = given.has("--isolated");
+  if ((fullTerminal && !trusted) || (isolated && trusted)) return null;
   const projects = (given.get("--project") ?? []).map(value => {
     const [projectId = "", names = "", ...rest] = value.split("=");
     const capabilities = names.split(",").map(name => RemoteCapabilitySchema.safeParse(name));
@@ -103,8 +103,17 @@ export function parseEnrollment(args: readonly string[]): Command | null {
   });
   if (projects.some(row => !row || (row.capabilities.includes("run-agent") && !row.capabilities.includes("read"))) ||
       new Set(projects.map(row => row!.projectId)).size !== projects.length) return null;
-  return { kind: "people-set", root, lease, accountId: target, person: { trusted, fullTerminal, projects: projects.map(row => row!) } };
+  const terms = projects.map(row => row!);
+  if (isolated) {
+    // A space is for work, so for the projects they may change.
+    for (const { capabilities } of terms) if (capabilities.includes("read") && capabilities.includes("edit") && !capabilities.includes("terminal")) capabilities.push("terminal");
+    if (remotePersonLevel({ trusted, fullTerminal, projects: terms }).level !== "isolated" || terms.some(row => row.capabilities.includes("run-agent"))) return null;
+  }
+  return { kind: "people-set", root, lease, accountId: target, person: { trusted, fullTerminal, projects: terms } };
 }
+
+const LEVELS = { limited: "", isolated: "isolated", trusted: "trusted", full: "trusted" } as const;
+const levelWord = (person: MachinePerson) => { const { level, partly } = remotePersonLevel(person); return LEVELS[level] + (partly ? " in some projects" : ""); };
 
 export type EnrollmentDeps = Pick<RelayHostDeps, "secret" | "unlockStore" | "out" | "err"> & {
   account?: CliAccountDependencies;
@@ -162,7 +171,7 @@ function describePeople(detail: RemoteMachineDetail, out: (line: string) => void
   out(`${machine.name} (${machine.kind}). ${settings.trustedPeople ? "Trusted people are allowed." : "Nobody can be trusted here until you allow it."}`);
   if (!people.length) out("Nobody may use this computer yet.");
   for (const person of people) {
-    out(`${person.accountId}  ${person.name}${person.trusted ? "  trusted" : ""}${person.fullTerminal ? "  full terminal" : ""}  ${plural(person.devices, "device")}`);
+    out(`${person.accountId}  ${person.name}${levelWord(person) && `  ${levelWord(person)}`}${person.fullTerminal ? "  full terminal" : ""}  ${plural(person.devices, "device")}`);
     for (const row of person.projects) out(`    ${project.get(row.projectId) ?? row.projectId}: ${row.capabilities.join(", ")}` +
       `${row.otherWorkspaces ? "" : ", only their own workspaces"}${row.workspaceLimit === null ? "" : `, at most ${plural(row.workspaceLimit, "workspace")}`}`);
   }
@@ -281,7 +290,7 @@ export async function runEnrollment(args: readonly string[], deps: EnrollmentDep
             } else {
               await machine.setPerson(command.accountId, command.person);
               const now = (await machine.detail()).people.find(person => person.accountId === command.accountId), name = now?.name ?? before?.name ?? "They";
-              out(`${name} may now use ${plural(command.person.projects.length, "project")} here${command.person.trusted ? ", trusted" : ""}${command.person.fullTerminal ? ", with a full terminal on devices this host allows it for" : ""}.`);
+              out(`${name} may now use ${plural(command.person.projects.length, "project")} here${levelWord(command.person) && `, ${levelWord(command.person)}`}${command.person.fullTerminal ? ", with a full terminal on devices this host allows it for" : ""}.`);
               if (now?.devices === 0) out("A device removed here before must be paired again.");
             }
             if (before && !before.trusted && (command.kind === "people-remove" || command.person.trusted)) warnOf(before.name, could, out);

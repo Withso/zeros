@@ -1,26 +1,28 @@
 import type { RemoteCapability } from "@zeros/protocol/remote-host";
-import type { RemoteMachineDetail } from "@zeros/protocol/remote-machines";
+import { remotePersonLevel, type RemoteMachineDetail, type RemotePersonLevel } from "@zeros/protocol/remote-machines";
 import { ControlPlaneError } from "../team/control-plane";
 
 export type MachinePerson = RemoteMachineDetail["people"][number];
 type Terms = Pick<MachinePerson, "trusted" | "fullTerminal" | "projects">;
 type Project = Terms["projects"][number];
 
-export const LEVELS = { limited: "Limited", trusted: "Trusted", full: "Trusted with full terminal" } as const;
-export type Level = keyof typeof LEVELS;
-export const levelOf = ({ trusted, fullTerminal }: Pick<Terms, "trusted" | "fullTerminal">): Level => !trusted ? "limited" : fullTerminal ? "full" : "trusted";
+export const LEVELS: Record<RemotePersonLevel, string> = { limited: "Limited", isolated: "Isolated", trusted: "Trusted", full: "Trusted with full terminal" };
+export type Level = RemotePersonLevel;
+export const levelOf = (person: Terms): Level => remotePersonLevel(person).level;
+export const levelLabel = (person: Terms): string => LEVELS[levelOf(person)] + (remotePersonLevel(person).partly ? " in some projects" : "");
 
 const FILES_AND_GIT: readonly RemoteCapability[] = ["read", "edit", "create-workspace", "commit-local", "push-publish"];
 const AGENTS_AND_TERMINALS: readonly RemoteCapability[] = ["run-agent", "terminal"];
+const MORE: Record<Level, readonly RemoteCapability[]> = { limited: [], isolated: ["terminal"], trusted: AGENTS_AND_TERMINALS, full: AGENTS_AND_TERMINALS };
 
 /** An agent needs Edit too, so whoever may only read a project keeps exactly that. */
 const atLevel = (project: Project, level: Level): Project => {
   const kept = project.capabilities.filter(name => !AGENTS_AND_TERMINALS.includes(name));
-  return { ...project, capabilities: level !== "limited" && kept.includes("read") && kept.includes("edit") ? [...kept, ...AGENTS_AND_TERMINALS] : kept };
+  return { ...project, capabilities: kept.includes("read") && kept.includes("edit") ? [...kept, ...MORE[level]] : kept };
 };
 export const termsOf = ({ trusted, fullTerminal, projects }: Terms): Terms => ({ trusted, fullTerminal, projects });
 export const withLevel = (person: Terms, level: Level): Terms => ({
-  trusted: level !== "limited", fullTerminal: level === "full",
+  trusted: level === "trusted" || level === "full", fullTerminal: level === "full",
   // Terminal and Run agent alone leave nothing a limited person could use.
   projects: person.projects.map(project => atLevel(project, level)).filter(project => project.capabilities.length > 0),
 });

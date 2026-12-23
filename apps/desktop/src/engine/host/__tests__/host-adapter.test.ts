@@ -2362,7 +2362,7 @@ describe("account-bound host access", () => {
       member: (id, repo) => repo !== "web" ? undefined : id === ME ? { ...member, accountId: "Arun", trustedMachine: true, projectId: "p", capabilities: COMMAND } : member,
       sharing: () => access(),
       launchFacts: id => ({ machine: "organization", person: { trusted: directory.member(id, "web")!.trustedMachine, fullTerminal: false },
-        fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+        fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
     };
     return { ...setup(grants, undefined, undefined, directory), member, directory, refusals, access };
   }
@@ -2541,7 +2541,7 @@ describe("shared host turns", () => {
           trustedMachine: true, capabilities: COMMAND };
       },
       refusal: () => null,
-      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false }),
+      launchFacts: () => ({ machine: "organization", person: { trusted: true, fullTerminal: false }, fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false }),
       sharing: () => ({ projectId: uuid(11), owner: ownerId, visibility: "project", sharedWith: [], creator: { accountId: senderId, device: ME } }),
     };
     const host = setup(grants, undefined, script, enrolled ? directory : undefined, undefined, true, github);
@@ -3301,7 +3301,7 @@ describe("shared host turns", () => {
     host.directory.member = controllerId => ({ accountId: controllerId === ME ? senderId : ownerId, projectId: null,
       trustedMachine: true, otherWorkspaces: true, capabilities });
     host.directory.launchFacts = () => ({ machine: "personal", person: { trusted: true, fullTerminal: false },
-      fullTerminalAccepted: false, isolatedTerminal: "none", untrustedCanEdit: false });
+      fullTerminalAccepted: false, isolatedTerminal: "none", owns: true, untrustedCanEdit: false });
     host.directory.sharing = () => ({ projectId: null, owner: senderId, creator: { accountId: senderId, device: null }, visibility: "private", sharedWith: [] });
     host.grants[ME] = grantFor(ME, { web: capabilities });
     for (const operation of ["PTY_CREATE", "checkout.write", "git.push", "git.commit", "workspace.share", "AGENT_SIGN_IN",

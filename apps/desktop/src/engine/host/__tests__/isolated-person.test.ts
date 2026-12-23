@@ -47,3 +47,22 @@ itDirectHost("may do nothing more than a limited person where there is no closed
   // Whatever they can edit counts as edited by somebody who isn't trusted: nobody's scripts run there.
   expect((await w.operate("owner", "workspace.rerunSetup", shared, {})).ok).toBe(false);
 }, 120_000);
+
+itDirectHost("loses what ran outside a space as soon as trust is taken away", async () => {
+  const ended: string[] = [];
+  const terminals = new HostTerminals(root => {
+    let exit = () => {};
+    return { write() {}, resize() {}, kill: () => { ended.push(root); exit(); }, onData() {}, onExit: done => { exit = done; } };
+  });
+  const w = await peopleOnOneHost(["owner", "priya"], clean => cleanups.push(clean), false,
+    { createPort: (repositories, emit) => new RealHostEnginePort(repositories, emit, Date.now, null, terminals) });
+  const hers = await w.workspace("priya"), his = await w.workspace("owner"), size = { cols: 80, rows: 24 };
+  const open = await w.must<{ terminalId: string }>(w.operate("priya", "PTY_CREATE", hers, size));
+  await w.must(w.operate("owner", "PTY_CREATE", his, size));
+  w.plane.publish({ members: [w.member("owner"), w.member("priya", { trusted: false,
+    projects: [{ projectId: w.projectId, revision: 1, otherWorkspaces: true, workspaceLimit: null, capabilities: [...FILES_AND_GIT, "terminal"] }] })] });
+  await w.heard();
+  expect(ended).toEqual([w.checkout(hers)]);
+  for (const [name, params] of [["PTY_WRITE", { ...open, data: "x" }], ["PTY_CREATE", size]] as const) expect((await w.operate("priya", name, hers, params)).ok).toBe(false);
+  expect(ended).toHaveLength(1);
+}, 60_000);

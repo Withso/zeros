@@ -123,6 +123,9 @@ it("takes exactly the commands it documents", () => {
     kind: "people-set", root: "/p", lease: LEASE, accountId: PRIYA,
     person: { trusted: true, fullTerminal: true, projects: [{ projectId: WEB, capabilities: ["read", "edit"], otherWorkspaces: false, workspaceLimit: 3 }] },
   });
+  expect(parseEnrollment(["people", "set", PRIYA, "--project", `${WEB}=read,edit`, "--project", `${ORG}=read`, "--isolated", ...signed])).toMatchObject({
+    person: { trusted: false, fullTerminal: false, projects: [{ projectId: WEB, capabilities: ["read", "edit", "terminal"] }, { projectId: ORG, capabilities: ["read"] }] },
+  });
   expect(parseEnrollment(["repositories", "place", "web", "--none", ...at])).toEqual({ kind: "place", root: "/p", repositoryId: "web", projectId: null });
   for (const args of [
     ["enroll", ...signed], ["enroll", "--personal", "--organization", ORG, ...signed], ["enroll", "--organization", "acme", ...signed], ["enroll", "--personal", ...at],
@@ -130,6 +133,8 @@ it("takes exactly the commands it documents", () => {
     ["release", ...at], ["release", "--this-computer-only", ...signed], ["release", "now", ...signed],
     ["people", "set", PRIYA, "--full-terminal", ...signed], ["people", "set", PRIYA, "--project", `${WEB}=run-agent`, ...signed], ["people", "set", PRIYA, "--project", `${WEB}=everything`, ...signed],
     ["people", "set", PRIYA, "--project", `${WEB}=read`, "--project", `${WEB}=edit`, ...signed], ["people", "set", PRIYA, "--limit", "-1", ...signed], ["people", "set", "priya", ...signed],
+    ["people", "set", PRIYA, "--project", `${WEB}=read,edit`, "--isolated", "--trusted", ...signed], ["people", "set", PRIYA, "--project", `${WEB}=read`, "--isolated", ...signed],
+    ["people", "set", PRIYA, "--project", `${WEB}=read,edit,run-agent`, "--isolated", ...signed], ["people", "set", PRIYA, "--isolated", ...signed],
     ["people", "remove", PRIYA, "--trusted", ...signed], ["people", "trust", "maybe", ...signed], ["people", ...signed], ["projects", "create", " ", ...signed],
     ["workspaces", "assign", WEB, ...at], ["workspaces", "assign", "web", "--to", PRIYA, ...at], ["workspaces", "assign", WEB, "--to", "priya", ...at], ["workspaces", "owners", WEB, ...at],
     ["repositories", "place", "web", ...at], ["repositories", "place", "web", "--none", "--project", WEB, ...at], ["repositories", "place", "web", "--project", "web", ...at],
