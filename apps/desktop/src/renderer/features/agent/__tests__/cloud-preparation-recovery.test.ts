@@ -38,7 +38,8 @@ afterAll(async () => {
 
 async function openChat(page: Page, reason: string) {
   await page.route("https://**", route => route.abort());
-  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-composer-send-failures.html`);
+  // The first page compiles the whole composer, which takes over half a minute on a busy runner.
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-composer-send-failures.html`, { timeout: 90_000 });
   await browserExpect(page.getByRole("button", { name: "Cloud", exact: true })).toBeVisible({ timeout: 60_000 });
   await page.evaluate(async reason => {
     const base = "/apps/desktop/src/renderer/";
@@ -65,7 +66,7 @@ it("opens the real model menu from a cloud preparation failure", async () => {
     expect(await page.evaluate(() => (window as unknown as { composerSendFailureFixture: RecoveryFixture })
       .composerSendFailureFixture.modelRefreshes)).toBe(1);
   } finally { await page.close(); }
-}, 90_000);
+}, 180_000);
 
 it("offers a fresh conversation when native session recovery fails before a new turn", async () => {
   const page = await browser.newPage();
