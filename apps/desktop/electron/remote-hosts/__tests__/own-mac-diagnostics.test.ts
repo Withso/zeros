@@ -14,6 +14,8 @@ it("keeps the failed control, deadline and source line without echoing Playwrigh
     source: "installed-own-mac.ts:59", control: "Active Local chat", buttons: ["Create", "Choose project"], dialogs: ["Create project"] });
   expect(JSON.stringify(result)).not.toMatch(/private|example|Users/);
   expect(describeFailure(new Error("No Local chat selected"), [], []).message).toBe("No Local chat selected");
+  expect(describeFailure(new Error("Duplicate message: While away"), [], []).message).toBe("Duplicate message: While away");
+  expect(describeFailure(new Error("Duplicate message: While away 5f0c private"), [], []).message).toBe("Action failed");
   expect(JSON.stringify(describeFailure(new Error("unrecognized private text"), [], []))).not.toContain("private");
 });
 

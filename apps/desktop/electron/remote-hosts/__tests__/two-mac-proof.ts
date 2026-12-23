@@ -11,7 +11,7 @@ import { pause, type Handover } from "./relay-journey-handover";
 
 const timeout = 20_000, minutes = 60_000;
 /** Written by the Mac that serves: its line, and what its scripted model answers to. */
-export interface Shared { line: string; computer: string; asks: Pick<Model, "prompt" | "reply" | "sent" | "typed" | "away" | "returned" | "rounds"> }
+export interface Shared { line: string; computer: string; asks: Pick<Model, "prompt" | "reply" | "sent" | "typed" | "both" | "away" | "returned" | "rounds"> }
 
 export async function serveThisMac({ data, app, localWorkspace, chatId, model, files, login, reopen, stage, ...start }: {
   page: Page; data: string; app: string; owner: ReturnType<typeof packagedWriter>; localWorkspace: string; chatId: string;
@@ -64,8 +64,8 @@ export async function serveThisMac({ data, app, localWorkspace, chatId, model, f
     stage("invite");
     const term = terminalInvite(engine);
     try {
-      const { prompt, reply, sent, typed, away, returned, rounds } = model;
-      files.write("shared.json", { line: await term.line(), computer: hostname().slice(0, 64), asks: { prompt, reply, sent, typed, away, returned, rounds } } satisfies Shared);
+      const { prompt, reply, sent, typed, both, away, returned, rounds } = model;
+      files.write("shared.json", { line: await term.line(), computer: hostname().slice(0, 64), asks: { prompt, reply, sent, typed, both, away, returned, rounds } } satisfies Shared);
       const { code } = await files.take<{ code: string }>("code.json", AbortSignal.timeout(4 * minutes));
       await term.type(code);
       await term.ended();
@@ -84,6 +84,11 @@ export async function serveThisMac({ data, app, localWorkspace, chatId, model, f
     await type(model.typed.ask);
     await page.getByText(model.typed.done, { exact: true }).filter({ visible: true }).first().waitFor({ timeout: 2 * minutes });
     stage("answered");
+    await type(model.both.ask);
+    await files.take("both.json", AbortSignal.timeout(2 * minutes));
+    await page.locator("[data-permission-card]:visible").getByRole("button", { name: /Approve once/ }).click({ timeout });
+    await visibleOnce(page, model.both.done);
+    stage("answered-here");
     // Time for the other Mac to see the answer before this one goes, here and below.
     await pause(10_000, AbortSignal.timeout(minutes));
     // The other Mac has the chat open, and loses this one while the chat goes on here.
@@ -140,6 +145,7 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
   await row.click({ timeout: 40_000 });
   const dock = page.locator("[data-remote-chat-dock]:visible"), card = page.locator("[data-permission-card]:visible");
   await dock.waitFor({ timeout });
+  const shown = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const send = async (text: string) => {
     await dock.getByRole("textbox", exact("Message")).fill(text, { timeout });
     await dock.getByRole("button", exact("Send message")).click({ timeout });
@@ -163,8 +169,14 @@ export async function useOtherMac({ page, files, stage }: { page: Page; files: H
   await page.getByRole("button", exact("Stop agent")).first().click({ timeout });
   stage("answer");
   await approve(asks.typed.done, 90_000);
+  stage("answered-there");
+  await card.waitFor({ timeout: 90_000 });
+  files.write("both.json", {});
+  await card.waitFor({ state: "hidden", timeout: 40_000 });
+  // The other Mac answered it, and its agent works on.
+  if (!await page.getByRole("button", exact("Stop agent")).first().isVisible() || await shown(asks.both.done).isVisible()) throw new Error("The request stayed until the turn was over");
+  await visibleOnce(page, asks.both.done);
   const offline = page.getByText(/Offline$/).filter({ visible: true }).first();
-  const shown = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   stage("away");
   await offline.waitFor({ timeout: 90_000 });
   // What was read stays, all the while.

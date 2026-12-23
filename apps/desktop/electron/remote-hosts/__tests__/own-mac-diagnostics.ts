@@ -29,7 +29,8 @@ const known = new Set([
   "OpenCode is unavailable in Create", "GitHub publishing is not off", "Local project not selected", "No Local chat selected", "Different Local chat selected",
   "Missing Local service owner", "The packaged engine is not the sole Local writer", "Step unavailable",
   "Invitation unavailable", "Missing confirmation", "Pairing refused", "Duplicate message", "Expected a fresh profile",
-  "No packaged connector", "Unexpected delivery", "Connector replaced", "Writer changed",
+  "No packaged connector", "Unexpected delivery", "Connector replaced", "Writer changed", "The switch went off",
+  "The chat went away", "It was not away", "It still says Offline", "The request stayed until the turn was over",
 ]);
 
 // Playwright's message can include the filled value, DOM fragments and a whole
@@ -43,8 +44,8 @@ export function describeFailure(error: unknown, buttons: string[], dialogs: stri
   const fixed = (values: string[]) => [...new Set(values.filter(value => labels.has(value)))];
   return {
     type: /^(?:Error|TypeError|RangeError|TimeoutError|AssertionError|SqliteError|SyntaxError|TargetClosedError)$/.test(raw.name) ? raw.name : "Error",
-    source: raw.stack?.match(/(?:^|[\\/])((?:installed-own-mac|installed-desktop\.test|own-mac-proof)\.ts:\d+):\d+/m)?.[1] ?? "unknown",
-    message: known.has(first) ? first : timeout ?? (first.includes("strict mode violation") ? "More than one control matched" :
+    source: raw.stack?.match(/(?:^|[\\/])((?:installed-own-mac|installed-desktop\.test|own-mac-proof|two-mac-proof)\.ts:\d+):\d+/m)?.[1] ?? "unknown",
+    message: known.has(first) || /^Duplicate message: [A-Z][a-z]+(?: [a-z]+){0,2}$/.test(first) ? first : timeout ?? (first.includes("strict mode violation") ? "More than one control matched" :
       raw.name === "AssertionError" ? "Assertion failed" : "Action failed"),
     control: target && labels.has(target) ? target : controls.find(([key]) => waiting.includes(key))?.[1] ??
       (waiting.includes("getByRole('switch')") ? "Create a private GitHub repo" : "unknown"),

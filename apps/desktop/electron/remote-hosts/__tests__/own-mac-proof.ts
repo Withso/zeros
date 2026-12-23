@@ -64,8 +64,8 @@ export async function localModel() {
   const prompt = "Remote check " + randomUUID(), reply = "Reply " + randomUUID();
   const local = "Local check " + randomUUID(), again = "Still here " + randomUUID();
   const step = (name: string) => ({ ask: `${name} ` + randomUUID(), done: "Done " + randomUUID(), write: randomUUID() });
-  /** Each asks for a command: one is sent from the other computer, one from this Mac. `slow` answers until it is stopped. */
-  const sent = step("Change remotely"), typed = step("Change locally"), slow = "Talk slowly " + randomUUID();
+  /** Each asks for a command: one is sent from the other computer, one from this Mac. The agent works on for a while after `both`. `slow` answers until it is stopped. */
+  const sent = step("Change remotely"), typed = step("Change locally"), both = step("Change on either"), slow = "Talk slowly " + randomUUID();
   /** Asked from this Mac while the other one can't reach it, and from the other one once it can again. */
   const away = { ask: "While away " + randomUUID(), reply: "Written meanwhile " + randomUUID() }, returned = { ask: "Once back " + randomUUID(), reply: "Together again " + randomUUID() };
   /** Asked from this Mac once it can be reached again after a restart, and then from the other one. */
@@ -97,10 +97,14 @@ export async function localModel() {
         for (let n = 0; n < 300 && !talk.ended; n++) { say({ role: "assistant", content: `word${n} ` }); await sleep(200); }
         return void res.end();
       }
-      const change = tools?.length ? [sent, typed].find(({ ask }) => last.includes(ask)) : undefined;
+      const change = tools?.length ? [sent, typed, both].find(({ ask }) => last.includes(ask)) : undefined;
       if (change) {
         res.writeHead(200, { "content-type": "text/event-stream" });
-        if (messages.at(-1)?.role === "tool") { say({ role: "assistant", content: change.done }); say({}, "stop"); }
+        if (messages.at(-1)?.role === "tool") {
+          if (change === both) await sleep(15_000);
+          say({ role: "assistant", content: change.done });
+          say({}, "stop");
+        }
         else {
           say({ role: "assistant", tool_calls: [{ index: 0, id: "call_" + change.write, type: "function",
             function: { name: "shell", arguments: JSON.stringify({ command: `printf %s ${change.write} > README.md`, description: "Write local proof" }) } }] });
@@ -126,7 +130,7 @@ export async function localModel() {
     provider: { localtest: { npm: "@ai-sdk/openai-compatible", name: "Local Test",
       options: { baseURL: "http://127.0.0.1:" + address.port + "/v1" }, models: { qwenlocal: { name: "Local Qwen" } } } },
   };
-  return { prompt, reply, local, again, sent, typed, away, returned, rounds, slow, talk, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
+  return { prompt, reply, local, again, sent, typed, both, away, returned, rounds, slow, talk, openCode: openCodeState(), storedChat: {} as Record<string, boolean>, count: () => seen,
     env: { ...offlineOpenCode, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
     close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }
@@ -268,9 +272,10 @@ export const sameWriter = (data: string, app: string, expected: ReturnType<typeo
 };
 
 export async function visibleOnce(page: Page, text: string) {
-  const match = page.getByText(text, { exact: true }).filter({ visible: true });
+  // A chat without a name of its own is called after its first words: elsewhere on the page that can be a whole message.
+  const match = page.locator("[data-checkpoint-id]").getByText(text, { exact: true }).filter({ visible: true });
   await match.first().waitFor({ timeout: 40_000 });
-  if (await match.count() !== 1) throw new Error("Duplicate message");
+  if (await match.count() !== 1) throw new Error("Duplicate message: " + text.slice(0, text.lastIndexOf(" ")));
 }
 
 export async function runOwnMacProof(input: {
