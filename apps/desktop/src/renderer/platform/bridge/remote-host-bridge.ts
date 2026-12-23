@@ -463,9 +463,9 @@ export class RemoteHostBridge implements RemoteRouter {
     return content && this.connectedHost(target.hostId) ? workspaceActivity(content, target.workspaceId) : null;
   }
 
-  /** The connected computers where an agent works or waits for this person. */
+  /** The computers where an agent works or waits for this person, or did when the connection ended. */
   busyHosts(): string[] {
-    return [...this.streams].filter(([hostId, content]) => this.connectedHost(hostId) && hostBusy(content)).map(([hostId]) => hostId);
+    return [...this.streams].filter(([hostId, content]) => this.live() && this.hosts.get(hostId)?.expired !== true && hostBusy(content)).map(([hostId]) => hostId);
   }
 
   private connectedHost(hostId: string): boolean {

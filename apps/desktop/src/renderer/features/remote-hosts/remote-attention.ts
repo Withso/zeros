@@ -14,7 +14,7 @@ const subscribeVisibility = (changed: () => void) => {
 const documentVisible = () => document.visibilityState !== "hidden";
 const watchHosts = async (hostIds: string[]) => { if (isElectron()) await nativeInvoke("remote_hosts_watch", { hostIds }); };
 
-/** Tells main whose silence matters now: a visible window's, with a workspace open there or an agent at work. */
+/** Tells main which computers matter now, connected or not: a visible window's, with a workspace open there or an agent at work. */
 export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: string[]) => Promise<unknown> }) {
   const active = useInternalFeatureActive("remoteWorkspaces"), machines = useRemoteMachines(), { tabs } = useShellTabs();
   const visible = useSyncExternalStore(subscribeVisibility, documentVisible);
@@ -24,9 +24,11 @@ export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: stri
     const project = remoteProjectForFolder(destination.folder);
     if (project) open.add(parseRemoteWorkspaceKey(project.id)!.hostId);
   }
-  const watched = visible ? machines.filter(({ hostId, connected }) => connected && open.has(hostId)).map(({ hostId }) => hostId).join(" ") : "";
+  const shown = visible ? machines.filter(({ hostId }) => open.has(hostId)) : [];
+  const watched = shown.map(({ hostId }) => hostId).join(" "), online = shown.map(({ connected }) => connected).join(" ");
   useEffect(() => {
     if (active) void watch(watched ? watched.split(" ") : []).catch(() => {});
-  }, [active, watch, watched]);
+    // Said again with each connection: main may have started afresh.
+  }, [active, watch, watched, online]);
   return null;
 }

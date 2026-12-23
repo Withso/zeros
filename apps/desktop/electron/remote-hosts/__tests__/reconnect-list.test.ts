@@ -180,21 +180,76 @@ describe("several computers", () => {
       return tries.length === before ? null : (tries.at(-1)!.at - from) / 1_000;
     };
 
-    it("comes back at once after a drop, then waits longer each time and stops after about ten minutes", async () => {
+    it("comes back at once after a drop, then waits longer each time and never gives up", async () => {
       const world = await left(), { service, tries } = world, waits: (number | null)[] = [];
       world.drop();
-      for (;;) {
-        const waited = await next(world);
-        waits.push(waited);
-        if (waited === null) break;
+      for (let n = 0; n < 12; n++) {
+        waits.push(await next(world));
         tries.at(-1)!.fail();
       }
-      expect(waits).toEqual([0, 2, 10, 30, 120, 120, 120, 120, 120, null]);
+      expect(waits).toEqual([0, 2, 10, 30, 120, 120, 120, 120, 120, 600, 600, 600]);
+      await turn();
       const before = tries.length;
       // This Mac woke, was unlocked or has its network back.
       service.reconnect();
       await turn();
       expect(tries).toHaveLength(before + 1);
+    });
+
+    /** Every wait of the first ten minutes, each try unanswered. */
+    async function long(world: Awaited<ReturnType<typeof left>>, tries = 9) {
+      world.drop();
+      for (let n = 0; n < tries; n++) { await next(world); world.tries.at(-1)!.fail(); }
+      await turn();
+    }
+
+    it("is tried every minute while its work is on screen, and every ten once nobody looks", async () => {
+      const world = await left(), { service, tries } = world, waits: (number | null)[] = [];
+      service.watch(OWNER, [id(1)]);
+      world.drop();
+      for (let n = 0; n < 40; n++) { waits.push(await next(world)); tries.at(-1)!.fail(); }
+      expect(waits.slice(0, 5)).toEqual([0, 2, 10, 30, 60]);
+      expect(new Set(waits.slice(5))).toEqual(new Set([60]));
+      await turn();
+      service.watch(OWNER, []);
+      expect([await next(world), tries.at(-1)!.fail(), await next(world)]).toEqual([60, undefined, 600]);
+    });
+
+    it("is tried at once when somebody comes back to its work, but not twice in a row", async () => {
+      const world = await left(), { service, tries } = world;
+      await long(world);
+      await after(MINUTE);
+      expect(tries).toHaveLength(10);
+      service.watch(OWNER, [id(1)]);
+      await turn();
+      expect(tries).toHaveLength(11);
+      // Under way: another look at the window changes nothing.
+      service.watch(OWNER, []);
+      service.watch(OWNER, [id(1)]);
+      await turn();
+      expect(tries).toHaveLength(11);
+      tries.at(-1)!.fail();
+      expect([await next(world), tries.at(-1)!.fail(), await next(world), tries.at(-1)!.fail(), await next(world), tries.at(-1)!.fail()]).toEqual([2, undefined, 10, undefined, 30, undefined]);
+      await after(3_000);
+      for (let n = 0; n < 5; n++) { service.watch(OWNER, []); service.watch(OWNER, [id(1)]); await turn(); }
+      expect(await next(world)).toBe(10);
+      tries.at(-1)!.fail();
+      expect(await next(world)).toBe(30);
+      const drop = tries.at(-1)!.succeed();
+      await turn();
+      service.watch(OWNER, []);
+      service.watch(OWNER, [id(1)]);
+      expect(await next(world)).toBeNull();
+      drop();
+      expect(await next(world)).toBe(0);
+    });
+
+    it("is not tried because its work is on screen once the person disconnected it", async () => {
+      const world = await left(), { service } = world;
+      await long(world);
+      service.disconnect(OWNER, id(1));
+      service.watch(OWNER, [id(1)]);
+      expect(await next(world)).toBeNull();
     });
 
     it("isn't dialled in a loop when its connections don't hold", async () => {

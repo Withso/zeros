@@ -130,9 +130,17 @@ it("has a silent computer looked after only while this window shows its work", a
   visibility.mockReturnValue("visible");
   await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
   expect(now()).toEqual([HOST]);
-  // Main starts afresh for a connection made again.
+  // Main may start afresh with a connection, so it hears it again.
+  for (const connected of [false, true]) {
+    const { length } = t.watch.mock.calls;
+    await t.connection(connected);
+    expect(t.watch.mock.calls.slice(length)).toEqual([[[HOST]]]);
+  }
+});
+
+it("goes on looking after a computer that went away while an agent worked there", async () => {
+  const t = await open({ tab: false });
+  await t.event({ kind: "text", text: "On it" });
   await t.connection(false);
-  expect(now()).toEqual([]);
-  await t.connection(true);
-  expect(now()).toEqual([HOST]);
+  expect(t.watch.mock.lastCall![0]).toEqual([HOST]);
 });
