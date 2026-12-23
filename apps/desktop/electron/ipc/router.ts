@@ -72,6 +72,7 @@ const commandTable: Record<string, CommandHandler> = {
   keep_awake_set: notImpl("keep_awake_set", 1),
   keep_awake_activity: notImpl("keep_awake_activity", 1),
   local_commands_approvals: notImpl("local_commands_approvals", 1),
+  local_commands_elsewhere: notImpl("local_commands_elsewhere", 1),
   local_commands_decide: notImpl("local_commands_decide", 1),
   local_commands_notify: notImpl("local_commands_notify", 1),
   local_commands_always_get: notImpl("local_commands_always_get", 1),

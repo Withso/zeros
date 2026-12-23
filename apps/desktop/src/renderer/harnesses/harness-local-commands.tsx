@@ -19,7 +19,7 @@ async function main() {
   const { EventRowRenderer } = await import("../features/agent/renderers/event-row-renderer");
   const { toolPresentationReady } = await import("../features/agent/renderers/tool-readiness");
   const { LocalCommandChatApprovals } = await import("../features/agent/local-command-approvals");
-  const { acceptLocalCommandApprovalsForTests } = await import("../platform/local-commands");
+  const { acceptLocalCommandApprovalsForTests, acceptLocalCommandsElsewhereForTests } = await import("../platform/local-commands");
   const { cloudScopedId } = await import("../platform/bridge/cloud-workspace-key");
   const { restoreCloudWorkspaceCatalog } = await import("../state/cloud-workspace-catalog");
   const { cloudV2Document, CloudV2WorkspaceSchema } = await import("../platform/cloud-v2");
@@ -48,7 +48,10 @@ async function main() {
         tool("denied", "MCP RunLocalCommand", { providerIdentifier: "zeros_workspace", toolName: "RunLocalCommand", args }, "failed", "outcome: denied\nmac: Studio\n"),
         tool("exit", "mcp__zeros_workspace__RunLocalCommand", args, "completed", "outcome: completed\nmac: Studio\nexit code: 3\n"),
       ];
-      const held = params.get("approval") !== "none";
+      // approval=elsewhere: a paired computer where this app may not answer.
+      const elsewhere = params.get("approval") === "elsewhere", held = !elsewhere && params.get("approval") !== "none";
+      if (elsewhere) rows.splice(0, rows.length, tool("elsewhere", "mcp__zeros_workspace__RunLocalCommand", { command: "make test", description: "Run the tests", device: "build-box" }, "in_progress"));
+      acceptLocalCommandsElsewhereForTests(elsewhere ? [{ requestId: "req-b", workspaceId: target.workspaceId, chatId: "chat-a", macName: "build-box" }] : []);
       restoreCloudWorkspaceCatalog([cloudV2Document(CloudV2WorkspaceSchema.parse({ id: target.workspaceId, organizationId: target.organizationId,
         creatorUserId: "33333333-3333-4333-8333-333333333333", name: "w-7", repository: "example/repo", branch: "zeros/w-7", baseBranch: "main", state: "running",
         errorCode: null, archivedAt: null, createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z", version: 2,
@@ -103,7 +106,8 @@ async function main() {
     </main>;
     return <main className="bg-bg1 min-h-screen p-8"><div className="mx-auto max-w-[640px]">
       <LocalCommandApprovalCard onDecide={decision => calls.push(decision)} request={{ requestId: "fixture", macName: "Alex's MacBook Pro",
-        workspaceName: "w-7 · Fix login", chatTitle: "Simulator check", command: "xcrun simctl list devices | grep Booted", cwd: "~/src/app",
+        workspaceName: "w-7 · Fix login", chatTitle: "Simulator check", cwd: "~/src/app",
+        command: params.has("lines") ? Array.from({ length: Number(params.get("lines")) }, (_, line) => `echo step ${line + 1}`).join("\n") : "xcrun simctl list devices | grep Booted",
         description: "List booted simulators", reason: "Verify the iOS build", timeoutMs: params.has("extended") ? 1_800_000 : 60_000,
         ...(params.has("extended") ? { extendedTimeoutReason: "Full archive build" } : {}), ...(params.has("explicit") ? { explicitFrom: "Alex's Mac mini" } : {}) }} />
     </div></main>;

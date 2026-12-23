@@ -1,4 +1,4 @@
-import { BellRing, FileDiff, Laptop, SquareTerminal, Terminal, Wrench } from "lucide-react";
+import { BellRing, FileDiff, Laptop, Server, SquareTerminal, Terminal, Wrench } from "lucide-react";
 import type { AgentToolMessage } from "../use-agent-session";
 import { toolRecord } from "./native-tool-presentation";
 import type { EventMeta } from "./event-meta";
@@ -8,6 +8,8 @@ const SERVER = "zeros_workspace";
 /** A command on the person's Mac: a laptop, then a terminal prompt, as two
  * glyphs side by side (as Conductor shows it) wherever a local command appears. */
 export const LOCAL_COMMAND_ICONS = [Laptop, Terminal] as const;
+/** The same on a computer paired with a code. */
+export const MACHINE_COMMAND_ICONS = [Server, Terminal] as const;
 
 /** A zeros_workspace tool by native MCP identity: Codex server/tool, Claude's
  * qualified name, Cursor's providerIdentifier/toolName. Never an unqualified
@@ -67,9 +69,10 @@ export interface LocalCommandRowState { waitingOn?: string }
  * for approval only while main really holds one; a success adds no words; every
  * other ending is plain words on a neutral row. */
 function localCommandMeta(tool: AgentToolMessage, args: Record<string, unknown>, state: LocalCommandRowState = {}): EventMeta {
-  const description = typeof args.description === "string" && args.description.trim() ? args.description.replace(/\s+/g, " ").trim().slice(0, 120) : "Run a command on your Mac";
+  const device = typeof args.device === "string" ? args.device.trim().slice(0, 128) : "";
+  const description = typeof args.description === "string" && args.description.trim() ? args.description.replace(/\s+/g, " ").trim().slice(0, 120) : device ? `Run a command on ${device}` : "Run a command on your Mac";
   const command = localCommandText(args);
-  const [Icon, SecondIcon] = LOCAL_COMMAND_ICONS;
+  const [Icon, SecondIcon] = device ? MACHINE_COMMAND_ICONS : LOCAL_COMMAND_ICONS;
   const base = { Icon, SecondIcon, label: description, ...(command ? { target: command } : {}), expandable: true };
   if (tool.status === "pending" || tool.status === "in_progress")
     return state.waitingOn ? { ...base, trailing: `Waiting for approval on ${state.waitingOn.slice(0, 128)}` } : base;
@@ -86,9 +89,9 @@ const localCommandText = (args: Record<string, unknown>) =>
   typeof args.command === "string" && args.command.trim() ? args.command.replace(/\s+/g, " ").trim().slice(0, 160) : undefined;
 
 /** A RunLocalCommand call's command as the approval shows it, for matching main's pending approvals. */
-export function localCommandCall(tool: AgentToolMessage): { command: string | undefined } | null {
-  const call = workspaceToolCall(tool);
-  return call?.name === "RunLocalCommand" ? { command: typeof call.args.command === "string" ? call.args.command : undefined } : null;
+export function localCommandCall(tool: AgentToolMessage): { command: string | undefined; device: string | undefined } | null {
+  const call = workspaceToolCall(tool), text = (value: unknown) => typeof value === "string" ? value : undefined;
+  return call?.name === "RunLocalCommand" ? { command: text(call.args.command), device: text(call.args.device)?.trim() } : null;
 }
 
 const humanize = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").replace(/^./, first => first.toUpperCase());

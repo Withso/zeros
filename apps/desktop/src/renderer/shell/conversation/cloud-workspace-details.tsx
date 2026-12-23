@@ -249,7 +249,7 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
             resources={running ? resources : null} changing={changing} onChange={change} />
         ) : <p className="text-fg2 text-xs">Loading workspace details…</p>}
         {workspace && !reader && macs.macs && <ConnectedMacs macs={macs.macs} now={Date.now()} busyDeviceId={macs.busyDeviceId} onConnect={macs.connect} onDisconnect={macs.disconnect} sync={macs.sync} onSetWanted={macs.setWanted}
-          {...(macs.machines ? { paired: { machines: macs.machines, onAdd: addMachine, onDisconnect: macs.disconnectMachine } } : {})}
+          {...(macs.machines ? { paired: { machines: macs.machines, onAdd: addMachine, onConnect: macs.connectMachine, onDisconnect: macs.disconnectMachine } } : {})}
           {...(workspaceSyncUnavailable(workspace) ? { syncUnavailable: workspaceSyncUnavailable(workspace) } : {})} />}
       </PopoverContent>
     </Popover>
