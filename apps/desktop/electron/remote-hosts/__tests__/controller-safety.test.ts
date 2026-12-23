@@ -9,7 +9,7 @@ import { remoteLocalRefusal, type ConnectOptions, type RemoteHostSession } from 
 import { readPrivateFile } from "../controller-identity";
 import { recordSshHostPin } from "../ssh-carrier";
 import {
-  fixtureSealing, pairWithHarness, profileText, socketCarrier, SSH, SSH_PIN, testController,
+  fixtureSealing, pairWithHarness, profileText, socketCarrier, SSH, SSH_PIN, testController, waitingOnly,
   type CarrierScript, type DropGate, type TestController,
 } from "./controller-fixtures";
 import { testHostKey } from "./ssh-keys";
@@ -395,7 +395,7 @@ describe("uncertain sends", () => {
   it("resends exactly the original payload under the original id, whatever the caller changed afterwards", async () => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
-    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate));
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     const created = await session.operate("workspace.create", repoDestination("web"), {});
@@ -403,7 +403,7 @@ describe("uncertain sends", () => {
     const chatId = randomUUID();
     const params = { chat: { chatId, title: "original" } };
     gate.dropNext = true;
-    const lost = await session.operate("chats.upsert", workspaceDestination(workspaceId), params);
+    const lost = await waitingOnly(session, 400, () => session.operate("chats.upsert", workspaceDestination(workspaceId), params));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     params.chat.title = "changed afterwards";
     params.chat.chatId = randomUUID();
@@ -424,7 +424,7 @@ describe("uncertain sends", () => {
       outbound: frame => {
         if (frame.type === "operate") atSend.set((frame.request as { operationId: string }).operationId, fs.readdirSync(uncertainDir));
       },
-    }), { timeoutMs: 400, sealing });
+    }), { sealing });
     uncertainDir = c.profile.uncertain;
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
@@ -434,7 +434,7 @@ describe("uncertain sends", () => {
     const workspaceId = (created.result as { workspaceId: string }).workspaceId;
     const chatId = randomUUID();
     gate.dropNext = true;
-    const lost = await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, title: "secret title" } });
+    const lost = await waitingOnly(session, 400, () => session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, title: "secret title" } }));
     expect(atSend.get(lost.operationId!)).toEqual([`${lost.operationId}.json`]);
     expect(fs.readdirSync(c.profile.uncertain)).toEqual([`${lost.operationId}.json`]);
     session.close();
@@ -639,7 +639,7 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     let dropVerdicts = true;
     const c = await testController(socketCarrier(() => h.socketPath, undefined, {
       inbound: frame => (dropVerdicts && frame.type === "pair-verdict" ? [] : "pass"),
-    }), { timeoutMs: 300 });
+    }));
     const pairing = c.controller.pair({
       ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac",
       confirmCode: async () => true,
@@ -667,7 +667,7 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     let dropVerdicts = true;
     const c = await testController(socketCarrier(() => h.socketPath, undefined, {
       inbound: frame => (dropVerdicts && frame.type === "pair-verdict" ? [] : "pass"),
-    }), { timeoutMs: 300 });
+    }));
     const lost = await pairLost(h, c);
     expect(lost).toMatchObject({ ok: false, reason: "approval-unknown", pending: expect.stringMatching(/^zeros-/) });
     const alias = (lost as { pending: string }).pending;
@@ -690,7 +690,7 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     dropVerdicts = true;
     const c2 = await testController(socketCarrier(() => h2.socketPath, undefined, {
       inbound: frame => (dropVerdicts && frame.type === "pair-verdict" ? [] : "pass"),
-    }), { timeoutMs: 300 });
+    }));
     const second = await pairLost(h2, c2);
     const secondAlias = (second as { pending: string }).pending;
     expect(c2.controller.abandonPairing(secondAlias)).toBe(true);
