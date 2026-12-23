@@ -100,7 +100,7 @@ export class FileLinkFiles {
   /** Digests of what these files held where the checkout's branch began, whatever they hold now. */
   async started(paths: readonly string[]): Promise<FileLinkReadResult> {
     if (await this.gitBusy(paths)) return { state: "git-busy" };
-    const { stdout } = await this.run("git", ["ls-tree", "-z", "-l", "--full-tree", await this.began(), "--", ...paths], { readOnly: true });
+    const { stdout } = await this.run("git", ["--literal-pathspecs", "ls-tree", "-z", "-l", "--full-tree", await this.began(), "--", ...paths], { readOnly: true });
     const files = new Map<string, FileLinkReadEntry>(), texts: Array<{ path: string; oid: string; bytes: number }> = [];
     for (const record of stdout.split("\0")) {
       const [, mode, oid, size, path] = /^(\d+) \w+ ([a-f0-9]+) +(\d+|-)\t([^]*)$/.exec(record) ?? [];

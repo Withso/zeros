@@ -209,7 +209,8 @@ it("says what a branch began with, so only a file still like that at the other s
   await mkdir(origin); const main = at(origin);
   await main("init", "--initial-branch=main"); await main("config", "user.name", "F"); await main("config", "user.email", "f@example.invalid");
   const put = async (root: string, files: Record<string, string | Buffer>) => { for (const [path, value] of Object.entries(files)) { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), value); } };
-  const names = ["committed", "uncommitted", "both", "both-committed", "[id]", "main-moved"].map(name => `src/${name}.ts`);
+  const names = ["committed", "uncommitted", "both", "both-committed", "[id]", "main-moved"].map(name => `src/${name}.ts`), colon = ":x.txt";
+  await put(origin, { [colon]: "colon\n" });
   await put(origin, Object.fromEntries(names.map(name => [name, `${name} at first\n`])));
   await put(origin, { "src/picture.bin": Buffer.from([1, 0, 2]), "src/large.txt": "x".repeat(2_000_001), "src/deleted.ts": "gone here\n" });
   await symlink("committed.ts", join(origin, "src/away.ts"));
@@ -240,6 +241,7 @@ it("says what a branch began with, so only a file still like that at the other s
   expect(await source.files.started(["src/new.ts", "src/deleted.ts", "src/picture.bin", "src/large.txt", "src/away.ts"])).toEqual({ state: "ready", files: [
     { path: "src/new.ts", kind: "missing" }, { path: "src/deleted.ts", kind: "text", bytes: 10, sha256: sha("gone here\n") }, { path: "src/picture.bin", kind: "binary", bytes: 3 },
     { path: "src/large.txt", kind: "too-large", bytes: 2_000_001 }, { path: "src/away.ts", kind: "unsupported" }] });
+  expect(await source.files.started([colon])).toMatchObject({ files: [{ path: colon, kind: "text", sha256: sha("colon\n") }] });
   // main merged into the branch: what it brought is the start now.
   await source.git("stash"); await source.git("fetch", "origin"); await source.git("merge", "-X", "ours", "-m", "main", "origin/main");
   expect(await digests(source.files.started(["src/main-moved.ts"]))).toMatchObject([{ sha256: sha("newer on main\n") }]);

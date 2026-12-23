@@ -3,7 +3,7 @@
 // real checkouts, and real shells. Imitated: the sign-in and the machines.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -71,7 +71,7 @@ async function preview(faulty = false) {
 
   /** What must not happen: a copy that is lost, one written again, and a workspace that a link wakes. */
   const faults = faulty ? [
-    async () => { const file = join(root, "b/night-files/shared/deep/er/new-a-1.txt"); if (!existsSync(file)) return false; rmSync(file); return true; },
+    async () => { const file = join(root, "b/night-files/shared/deep/er/new-a-1.txt"); if ((await read(ids.b)).state !== "stopped") return false; rmSync(file); return true; },
     async () => { const file = join(root, "b/night-files/shared/new-b-0.txt"); if ((await read(ids.b)).state !== "stopped") return false; copyFileSync(file, `${file}.new`); renameSync(`${file}.new`, file); return true; },
     async () => { if (machines.get(ids.b)!.starts !== 1 || (await read(ids.b)).state !== "stopped" || (await read(ids.a)).state !== "running") return false; await set(ids.b, "starting"); return true; },
   ] : [];
@@ -163,6 +163,7 @@ it.runIf(process.platform === "linux" && !!DATABASE && process.env.ZEROS_TEST_FI
   const report = await fileLinkNight(t.zeros, { ...plan, asleepHours: 3, ids: t.ids, say: line => console.error(line) });
   console.error(JSON.stringify(report));
   expect(report).toMatchObject({ ok: false, endedBecause: "done", writtenAgain: 1, wokenByLink: 1, removed: { links: true, workspaces: true } });
-  expect(report.failures.join("\n")).toMatch(/deep\/er\/new-a-1\.txt isn't right in the second workspace[^]*the sleeping workspace was[^]*new-b-0\.txt was written again in the second workspace/);
+  for (const said of [/deep\/er\/new-a-1\.txt isn't right in the second workspace/, /the sleeping workspace was/, /new-b-0\.txt was written again in the second workspace/])
+    expect(report.failures.filter(line => said.test(line))).toHaveLength(1);
   expect(await t.left()).toEqual({ links: 0, states: ["deleted", "deleted"] });
 }, 4 * 60_000);
