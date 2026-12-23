@@ -1093,8 +1093,11 @@ export class RemoteHostController {
     }
   }
 
-  /** Zeros said so where the host itself no longer can. */
-  accessRevoked(hostId: string): void { this.setReading(hostId, { state: "access-revoked" }); }
+  /** Zeros said so where the host itself no longer can. A try under way would write "unreachable" over it. */
+  accessRevoked(hostId: string): void {
+    this.disconnect(hostId);
+    this.setReading(hostId, { state: "access-revoked" });
+  }
 
   /** Every way a host reports lost access ends here, so none leaves its saved history behind. */
   private setReading(hostId: string, reading: RemoteHostStateReading): void {
