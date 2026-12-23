@@ -216,6 +216,9 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       if (await card().isVisible()) await card().getByRole("button", { name: /^Approve once/ }).first().click();
       await page.waitForTimeout(2_500);
       expect(ends()).toHaveLength(from);
+      // Linux only, where both agents' sandboxes are bubblewrap: without it a run says nothing about the sandbox.
+      const contained = process.platform !== "linux" || agent === "opencode" ? null : computer.processes().includes("bwrap");
+      if (contained !== null) results.sandbox = contained;
       await box().fill("Reply with one other short word. Use no tool.");
       await box().press("Enter");
       const waiting = page.locator("[data-queued-messages]").filter({ has: page.locator("[data-queued-id]") }).first();
@@ -229,7 +232,7 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       expect(placeholders()).toEqual([]);
       await waiting.getByRole("button", { name: "Resume" }).click();
       await finish(from + 1, null);
-      return `after Stop the command ${still ? "still ran" : "was not seen running"}`;
+      return `${contained === null ? "" : `its sandbox was ${contained ? "on" : "OFF"}, `}after Stop the command ${still ? "still ran" : "was not seen running"}`;
     });
     const sessions = () => agent === "opencode" ? 1 : [...filesIn(agent === "claude" ? computer.at(".claude", "projects") : computer.at(".codex", "sessions"))].filter(file => file.endsWith(".jsonl") && !/subagents|agent-/.test(file)).length;
     await step("5 it still knows the first message", async () => { await turn("Which file did you change first in this chat? Reply with its name only. Use no tool.", null); return `${sessions()} session files`; });
