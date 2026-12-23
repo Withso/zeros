@@ -1141,7 +1141,7 @@ export interface RestoreResult {
 /** Default the legacy stashUncommitted wire flag on so older engines preserve uncommitted files. */
 export async function workspaceArchive(args: {
   workspaceId: string;
-  keepBranch?: boolean; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
+  keepBranch?: boolean; confirmedUnpushedHead?: string; confirmedSubmodules?: string[]; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
 }): Promise<ArchiveResult> {
   return bridgeWorkspaceArchive(requireBridge("archive the workspace"), {
     stashUncommitted: true,

@@ -37,6 +37,7 @@ import {
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace, deleteWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
+import { submodulesWithOwnCommits } from "../git/submodule-commits";
 import { unseenSubmodules } from "../git/submodules";
 import { pruneStaleHeavyDirTrash, settleBackgroundRemovals } from "../git/cleanup";
 import {
@@ -520,7 +521,8 @@ export class RealHostEnginePort implements HostEnginePort {
         proof = this.shapeUnder(nativeWorkspaceId, repositoryId, root);
         if (!proof || !(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return unproven;
         const status = await runGitRead(ws.path, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { timeoutMs: 30_000 });
-        if (!options.discardChanges && (status.stdout || (await unseenSubmodules(ws.path)).length)) return { state: "dirty" };
+        if (!options.discardChanges && (status.stdout || (await unseenSubmodules(ws.path)).length ||
+          (await submodulesWithOwnCommits(ws.path, () => allChangesFloor(ws))).length)) return { state: "dirty" };
       }
       const branchRef = () => runGitRead(root, ["for-each-ref", "--format=%(refname)", "refs/heads/" + ws.branch], { timeoutMs: 15_000 })
         .then(found => found.stdout.trim() === "refs/heads/" + ws.branch);

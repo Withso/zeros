@@ -5704,6 +5704,8 @@ export class WorkspaceService {
             archiveInUse: this.workspaceArchiveInUse,
             keepBranch: optBool(params, "keepBranch"),
             confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
+            confirmedSubmodules: Array.isArray(params.confirmedSubmodules)
+              ? params.confirmedSubmodules.filter((name): name is string => typeof name === "string") : undefined,
             ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
               ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },

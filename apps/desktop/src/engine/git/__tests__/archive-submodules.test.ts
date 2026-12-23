@@ -31,16 +31,20 @@ beforeEach(() => {
 afterEach(() => { closeState(); setStateRootForTesting(null); rmSync(root, { recursive: true, force: true }); });
 
 // Local workspaces, and so archiving, exist only on macOS and Linux.
-it.skipIf(process.platform === "win32").each(["fetched", "not fetched", "with Git data of its own"])("shows a submodule's changes, and after a merge archives none that may hold unsaved work: %s", async kind => {
+const local = it.skipIf(process.platform === "win32");
+
+function withOwnData(folder: string, sub: string) {
+  const data = git(sub, "rev-parse", "--absolute-git-dir");
+  rmSync(path.join(sub, ".git"));
+  cpSync(data, path.join(sub, ".git"), { recursive: true });
+  git(folder, "config", "--file", path.join(sub, ".git", "config"), "--unset", "core.worktree");
+}
+
+local.each(["fetched", "not fetched", "with Git data of its own"])("shows a submodule's changes, and after a merge archives none that may hold unsaved work: %s", async kind => {
   const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
   const sub = path.join(folder, "sub"), fetched = kind !== "not fetched", own = kind === "with Git data of its own";
   if (fetched) git(folder, "submodule", "--quiet", "update", "--init");
-  if (own) {
-    const data = git(sub, "rev-parse", "--absolute-git-dir");
-    rmSync(path.join(sub, ".git"));
-    cpSync(data, path.join(sub, ".git"), { recursive: true });
-    git(folder, "config", "--file", path.join(sub, ".git", "config"), "--unset", "core.worktree");
-  }
+  if (own) withOwnData(folder, sub);
   updateWorkspace(workspaceId, { prNumber: 41, prState: "merged" });
   const archive = () => archiveWorkspace({ workspaceId, stashUncommitted: true, archiveInUse: () => false,
     mergedPullRequest: { number: 41, head: git(folder, "rev-parse", "HEAD") } });
@@ -60,4 +64,73 @@ it.skipIf(process.platform === "win32").each(["fetched", "not fetched", "with Gi
     await archive();
     expect(existsSync(folder)).toBe(false);
   }
+});
+
+local.each(["fetched", "with Git data of its own"])("asks before an archive by hand loses unsaved work: %s", async kind => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot }), sub = path.join(folder, "sub");
+  git(folder, "submodule", "--quiet", "update", "--init");
+  if (kind !== "fetched") withOwnData(folder, sub);
+  const archive = (confirmedSubmodules?: string[]) => archiveWorkspace({ workspaceId, stashUncommitted: true, confirmedSubmodules });
+  writeFileSync(path.join(sub, "unsaved"), "work\n");
+  await expect(archive()).rejects.toMatchObject({ context: { unsavedSubmodules: ["sub"] } });
+  await expect(archive(["other"])).rejects.toMatchObject({ context: { unsavedSubmodules: ["sub"] } });
+  expect(readFileSync(path.join(sub, "unsaved"), "utf8")).toBe("work\n");
+  await archive(["sub"]);
+  expect(existsSync(folder)).toBe(false);
+});
+
+local("asks before anything in the workspace is stopped", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot }), did: string[] = [];
+  git(folder, "submodule", "--quiet", "update", "--init");
+  writeFileSync(path.join(folder, "sub", "file"), "unsaved work\n");
+  const archive = (confirmedSubmodules?: string[]) => archiveWorkspace({ workspaceId, stashUncommitted: true, confirmedSubmodules }, async mode => { did.push(mode); });
+  await expect(archive()).rejects.toMatchObject({ context: { unsavedSubmodules: ["sub"] } });
+  expect(did).toEqual([]);
+  await archive(["sub"]);
+  expect(did[0]).toBe("stop-processes");
+});
+
+local.each(["moved", "in a conflict"])("asks for the files of a submodule that is %s", async how => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot }), sub = path.join(folder, "sub"), start = git(folder, "rev-parse", "HEAD");
+  git(folder, "submodule", "--quiet", "update", "--init");
+  if (how === "moved") git(folder, "mv", "sub", "lib");
+  else {
+    // Two commits that are on the submodule's remote, each named by one side of a merge.
+    for (const side of ["one", "two"]) {
+      git(sub, "commit", "-q", "--allow-empty", "-m", side);
+      git(sub, "push", "-q", "origin", `HEAD:refs/heads/${side}`);
+      git(folder, "update-index", "--cacheinfo", `160000,${git(sub, "rev-parse", "HEAD")},sub`);
+      if (side === "one") { git(folder, "tag", "side", git(folder, "commit-tree", git(folder, "write-tree"), "-p", start, "-m", side)); git(sub, "checkout", "-q", "HEAD~1"); }
+      else git(folder, "commit", "-q", "-m", side);
+    }
+    expect(() => git(folder, "merge", "-q", "side")).toThrow();
+  }
+  const name = how === "moved" ? "lib" : "sub";
+  writeFileSync(path.join(folder, name, "file"), "unsaved work\n");
+  await expect(archiveWorkspace({ workspaceId, stashUncommitted: true })).rejects.toMatchObject({ context: { unsavedSubmodules: [name] } });
+  expect(readFileSync(path.join(folder, name, "file"), "utf8")).toBe("unsaved work\n");
+});
+
+local("archives by hand without a question when a submodule holds nothing unsaved", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  git(folder, "submodule", "--quiet", "update", "--init");
+  writeFileSync(path.join(folder, "own"), "kept in the archive\n");
+  await archiveWorkspace({ workspaceId, stashUncommitted: true });
+  expect(existsSync(folder)).toBe(false);
+});
+
+local("asks by hand, and refuses after a merge, when a commit exists only in the submodule", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot }), sub = path.join(folder, "sub");
+  git(folder, "submodule", "--quiet", "update", "--init");
+  git(sub, "commit", "-q", "--allow-empty", "-m", "only here");
+  git(folder, "add", "sub");
+  git(folder, "commit", "-q", "-m", "names it");
+  expect((await status(workspaceId)).unstaged).toEqual([]);
+  updateWorkspace(workspaceId, { prNumber: 41, prState: "merged" });
+  await expect(archiveWorkspace({ workspaceId, stashUncommitted: true, archiveInUse: () => false,
+    mergedPullRequest: { number: 41, head: git(folder, "rev-parse", "HEAD") } })).rejects.toThrow("unpublished or uncommitted changes");
+  await expect(archiveWorkspace({ workspaceId, stashUncommitted: true })).rejects.toMatchObject({ context: { unsavedSubmodules: ["sub"] } });
+  expect(existsSync(folder)).toBe(true);
+  await archiveWorkspace({ workspaceId, stashUncommitted: true, confirmedSubmodules: ["sub"] });
+  expect(existsSync(folder)).toBe(false);
 });
