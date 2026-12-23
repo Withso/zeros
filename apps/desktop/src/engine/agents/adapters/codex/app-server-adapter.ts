@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { manageCodexProviders } from "./custom-providers";
 import { legacyCodexConnections } from "@zeros/protocol/codex-mcp-inventory";
 import { designSkillPackage } from "../../../design/design-skill";
@@ -26,7 +27,13 @@ import {
   type CodexMcpNames,
 } from "./session-tools";
 import { codexMcpServers } from "./mcp-overrides";
+import { fixedGitLogin } from "../../git-login";
 import { codexHostProfile, codexHostSandboxArgs } from "./host-sandbox";
+
+const fixedFor = (env: Record<string, string> | undefined) => {
+  const values = fixedGitLogin(env);
+  return values && { values, home: env?.CODEX_HOME || process.env.CODEX_HOME || path.join(homedir(), ".codex") };
+};
 // ──────────────────────────────────────────────────────────
 // Codex app-server adapter — AgentAdapter implementation.
 // ──────────────────────────────────────────────────────────
@@ -2646,7 +2653,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           mcpServers,
           logTag: `codex-app-server:${zerosSessionId.slice(0, 8)}`,
           ...(this.ctx.hostSandboxDenied
-            ? { configArgs: codexHostSandboxArgs(this.ctx.hostSandboxDenied(), opts.cwd) }
+            ? { configArgs: codexHostSandboxArgs(this.ctx.hostSandboxDenied(), opts.cwd, process.platform, fixedFor(opts.env)) }
             : {}),
           onApprovalRequest: (request) =>
             this.handleApprovalRequest(session, request),

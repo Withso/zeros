@@ -24,6 +24,7 @@ import { SettingsAddRow, SettingsEmpty, SettingsGroup, SettingsRow } from "./set
 
 type Members = ReturnType<typeof useOrganizationMembers>;
 type Organization = NonNullable<RemoteMachineDetail["organization"]>;
+const PEOPLE = "Limited: files and Git. Trusted: agents and terminals too, which can reach everything this computer’s account can.";
 const NO_ACCESS = "Your account no longer has access to this computer. Ask its administrator.";
 
 /** Who may use one of the organization's computers, for its administrators. */
@@ -63,7 +64,7 @@ export function MachinePeoplePage({ machine, surfaceActive = true }: { machine: 
 
   return (
     <>
-      <SettingsGroup title="People" description="Limited: files and Git. Trusted: agents and terminals too.">
+      <SettingsGroup title="People" description={PEOPLE}>
         {people.map(person => {
           const name = personName(person.name), member = members?.get(person.accountId), level = levelOf(person), owner = member?.role === "owner";
           const projects = person.projects.map(project => projectNames.get(project.projectId)).filter(Boolean).join(", ");
@@ -139,7 +140,7 @@ function Loading() {
   ));
   return (
     <div aria-busy="true" aria-label="People and rules" className="flex flex-col gap-8">
-      <SettingsGroup title="People" description="Limited: files and Git. Trusted: agents and terminals too.">{rows(3, "person")}</SettingsGroup>
+      <SettingsGroup title="People" description={PEOPLE}>{rows(3, "person")}</SettingsGroup>
       <SettingsGroup title="Rules">{rows(2, "rule")}</SettingsGroup>
     </div>
   );

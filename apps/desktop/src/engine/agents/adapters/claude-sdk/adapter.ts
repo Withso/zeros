@@ -1,3 +1,4 @@
+import { fixedGitLogin } from "../../git-login";
 import { designSkillPackage } from "../../../design/design-skill";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -4641,7 +4642,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       ...parseToolList(env?.CLAUDE_DISALLOWED_TOOLS),
       ...(this.ctx.hostSandboxDenied ? claudeHostDenyRules(this.ctx.hostSandboxDenied(), state.cwd) : []),
     ];
+    const fixed = this.ctx.hostSandboxDenied ? fixedGitLogin(env) : null;
     return {
+      // This account's own settings can name variables too, and these come after them.
+      ...(fixed ? { env: fixed } : {}),
       // effortLevel is omitted for the "max"/invalid/absent tier. updateConfig
       // turns an absent effort into explicit null before live apply so the SDK
       // clears, rather than shallow-merges, a previous model's effort.
