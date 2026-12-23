@@ -69,7 +69,10 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
     if (said) throw new Error("It said why it wasn't reachable");
     if (!await login()) throw new Error("Not a login item");
   };
-  const isOff = async (stays: boolean) => !await on() && !served() && connector(owner.pid, engine) === null && await login() === stays;
+  /** The first thing that is not as it should be on a computer that is off. */
+  const left = async (stays: boolean) => await on() ? "Still on: the switch" : served() ? "Still on: the host" : connector(owner.pid, engine) !== null ? "Still on: the connector"
+    : await login() !== stays ? stays ? "The login item is gone" : "Still on: the login item" : undefined;
+  const isOff = async (stays: boolean) => !await left(stays);
   /** Nobody here touches anything meanwhile. */
   const goesOff = async (stays = false) => {
     let said = false;
@@ -146,7 +149,7 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
         stage(killedFirst ? `killed-before-the-pairings-ended-${n}` : `the-pairings-ended-first-${n}`);
         await heard();
         await reopened();
-        await until(() => isOff(false), minutes);
+        await until(() => isOff(false), minutes).catch(async error => { throw new Error(await left(false) ?? String(error)); });
         stage(`off-after-the-kill-${n}`);
         await press();
         stage(`on-with-one-press-${n}`);
