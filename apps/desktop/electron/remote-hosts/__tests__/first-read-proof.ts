@@ -9,6 +9,7 @@ import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { packagedEngine, packagedWriter, showMachines } from "./installed-own-mac";
 import { connector, exact, until } from "./own-mac-proof";
 
+/** At the end of the path: a preview has its own in front. */
 const timeout = 20_000, minute = 60_000, ACCOUNT = "/v1/me";
 const REFUSAL = { status: 503, body: JSON.stringify({ error: { code: "unavailable", message: "Unavailable" } }) };
 
@@ -47,7 +48,7 @@ export async function refuseAccount(app: ElectronApplication) {
   await app.evaluate((_electron, { path, refusal }) => {
     const reads = (globalThis as { accountReads?: Reads }).accountReads = { refusing: true, refused: 0, read: 0 }, { fetch } = globalThis;
     globalThis.fetch = async (input, init) => {
-      if (new URL(input instanceof Request ? input.url : input).pathname !== path) return fetch(input, init);
+      if (!new URL(input instanceof Request ? input.url : input).pathname.endsWith(path)) return fetch(input, init);
       if (reads.refusing) {
         reads.refused += 1;
         return new Response(refusal.body, { status: refusal.status, headers: { "content-type": "application/json" } });
@@ -57,7 +58,7 @@ export async function refuseAccount(app: ElectronApplication) {
       return response;
     };
   }, { path: ACCOUNT, refusal: REFUSAL });
-  app.context().on("response", response => { if (new URL(response.url()).pathname === ACCOUNT && response.ok()) inWindow.read += 1; });
+  app.context().on("response", response => { if (new URL(response.url()).pathname.endsWith(ACCOUNT) && response.ok()) inWindow.read += 1; });
   return {
     async allow() {
       await app.evaluate(() => { (globalThis as { accountReads?: Reads }).accountReads!.refusing = false; });
