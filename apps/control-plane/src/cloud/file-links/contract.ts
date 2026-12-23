@@ -123,6 +123,8 @@ export type FileLinkListResult = z.infer<typeof FileLinkListResultSchema>;
 export const FileLinkReadParamsSchema = z.union([
   z.strictObject({ paths: FileLinkNameListSchema, maxBytes: z.number().int().min(1).max(FILE_LINK_LIMITS.readBytes) }),
   z.strictObject({ paths: FileLinkNameListSchema, contents: z.literal(false) }),
+  /** file-link-v2, source only: digests of the texts its branch began with, where All Changes starts. */
+  z.strictObject({ paths: FileLinkNameListSchema, start: z.literal(true) }),
 ]);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const bytes = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);

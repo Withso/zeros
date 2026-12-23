@@ -1780,13 +1780,14 @@ export class CloudWorker {
     const read = frame.op === FILE_LINK_READ_OP ? FileLinkReadParamsSchema.safeParse(frame.params ?? {}) : undefined;
     const write = frame.op === FILE_LINK_WRITE_OP && link.role === "destination" ? FileLinkWriteParamsSchema.safeParse(frame.params ?? {}) : undefined;
     const list = frame.op === FILE_LINK_LIST_OP && link.role === "source" ? FileLinkListParamsSchema.safeParse(frame.params ?? {}) : undefined;
-    const paths = read?.success ? read.data.paths : write?.success ? [write.data.path] : undefined;
+    const start = read?.success && "start" in read.data;
+    const paths = read?.success ? start && (link.role !== "source" || !link.each) ? undefined : read.data.paths : write?.success ? [write.data.path] : undefined;
     if (list?.success ? !link.folders.has(list.data.folder) : !paths || paths.some(path => !link.paths.has(path))) return void await fail(FILE_LINK_REFUSED, "This file link may not do that.");
     try {
       const { files, refresh } = this.linkCheckout(link);
       let result: unknown;
       if (list?.success) { result = await files.list(list.data.folder); link.reads++; }
-      else if (read?.success) { result = await files.read(read.data, link.each); link.reads++; }
+      else if (read?.success) { result = "start" in read.data ? await files.started(read.data.paths) : await files.read(read.data, link.each); link.reads++; }
       else {
         // As every checkout write: no automatic fast-forward moves the checkout from under it. Not activity.
         await refresh?.touch(); this.assertCheckoutActive();
@@ -1805,8 +1806,12 @@ export class CloudWorker {
     this.syncOf(link.repository);
     const scope = this.scope!, position = link.repository?.position ?? 0, entry = scope.repositories[position]!;
     const root = resolve(entry.checkoutPath);
-    const refresh = position === 0 ? this.checkoutRefresh : this.repositories.get(entry.repository.toLowerCase())?.refresh;
-    return { files: new FileLinkFiles(root, commandRunner(root, {})), ...(refresh ? { refresh } : {}) };
+    const runtime = position === 0 ? { service: this.workspace, refresh: this.checkoutRefresh } : this.repositories.get(entry.repository.toLowerCase()), refresh = runtime?.refresh;
+    const began = async () => {
+      if (!runtime?.service) throw new WorkspaceError("SYNC_REPOSITORY_UNAVAILABLE", "This repository is not available in the workspace right now.");
+      return runtime.service.git.start();
+    };
+    return { files: new FileLinkFiles(root, commandRunner(root, {}), began), ...(refresh ? { refresh } : {}) };
   }
 
   /** R1 push-not-poll: one pushed sample stream per watching client (bounded), stopped by watch:false, close or dispose. */

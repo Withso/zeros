@@ -466,7 +466,7 @@ zeros link paths <link-id> --add <path> --remove <path> --add-folder <path> --re
 
 A link copies up to 500 text files of up to 2 MB each, one way, about once a minute while both workspaces run. It never wakes either one. For a workspace of several repositories, name the repository by its folder with `--from-repository` or `--to-repository`. A linked folder brings the files Git tracks or would add, follows new ones, and leaves out everything Git ignores, hidden files, `node_modules` and files named like secrets. A folder that would take the link past 500 files is left out whole until it fits.
 
-The first copy only creates missing files. A destination file that differs, or that you change later, is never overwritten: `zeros link status` lists it with any other file that can't be copied and the reason, and the rest go on. Make both files equal, or delete the one at the destination, and it is copied again. Deleting a source file is never copied, and removing a link keeps the files already copied.
+The first copy creates missing files, and replaces a file that is still exactly what the source's branch began with. Any other destination file that differs, or that you change later, is never overwritten: `zeros link status` lists it with any other file that can't be copied and the reason, and the rest go on. Make both files equal, or delete the one at the destination, and it is copied again. Deleting a source file is never copied, and with links both ways a deleted file stays deleted until the other one changes. Removing a link keeps the files already copied.
 
 ## Installed-host integration checks
 

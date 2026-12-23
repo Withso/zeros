@@ -22,6 +22,8 @@ export interface FileLinkWorker {
   /** Sizes and digests only (`contents: false`): no text crosses the connection. */
   digests(paths: readonly string[]): Promise<FileLinkReadResult>;
   read(paths: readonly string[], maxBytes: number): Promise<FileLinkReadResult>;
+  /** Digests of what the source's branch began with; only a worker with file-link-v2 can say. */
+  started?(paths: readonly string[]): Promise<FileLinkReadResult>;
   write(params: FileLinkWriteParams): Promise<FileLinkWriteResult>;
 }
 /** A dialed worker, before its link clients open. `supported`: it advertised file-link-v1; `folders`: file-link-v2 too. */
@@ -122,6 +124,7 @@ export function fileLinkDialer(mintControl: (workspaceId: string, bootId: string
         return {
           digests: async requested => parse(FileLinkReadResultSchema, await call(FILE_LINK_READ_OP, { paths: [...requested], contents: false })),
           read: async (requested, maxBytes) => parse(FileLinkReadResultSchema, await call(FILE_LINK_READ_OP, { paths: [...requested], maxBytes })),
+          ...(folders ? { started: async (requested: readonly string[]) => parse(FileLinkReadResultSchema, await call(FILE_LINK_READ_OP, { paths: [...requested], start: true })) } : {}),
           write: async params => parse(FileLinkWriteResultSchema, await call(FILE_LINK_WRITE_OP, params)),
         };
       },

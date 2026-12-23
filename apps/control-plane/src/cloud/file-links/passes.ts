@@ -171,6 +171,12 @@ export class CloudFileLinkPasses {
   private async copy(link: FileLinkSnapshot, ordered: string[], from: FileLinkWorker, to: FileLinkWorker, guard: FileLinkGuard): Promise<string | null> {
     const { store } = this.deps, rows = new Map(link.paths.map(path => [path.path, path]));
     const source = ready(await from.digests(ordered), ordered, false), target = ready(await to.digests(ordered), ordered, false);
+    // Never copied, and not named as changed there: a file changed before it was linked, if the other side still has the text it began with.
+    const first = source.filter((text, index) => {
+      const row = rows.get(text.path)!, current = target[index]!;
+      return text.kind === "text" && current.kind === "text" && current.sha256 !== text.sha256 && row.confirmed === null && row.skipped !== "conflict";
+    }).map(entry => entry.path);
+    const began = new Map(first.length && from.started ? ready(await from.started(first), first, false).map(entry => [entry.path, entry.kind === "text" ? entry.sha256 : null]) : []);
     const found: FileLinkResult[] = [], writes: Array<{ text: Text; expected: string | null }> = [];
     source.forEach((text, index) => {
       const { path } = text, row = rows.get(path)!, current = target[index]!;
@@ -184,9 +190,9 @@ export class CloudFileLinkPasses {
       if (current.kind === "text" && current.sha256 === text.sha256) return settle({ confirmed: text.sha256 });
       // Linked both ways and unchanged since: the person deleted or renamed it there. Copied back, it could never be deleted.
       if (current.kind === "missing" && row.confirmed === text.sha256 && link.mutual.has(path)) return settle({});
-      // Unchanged since this link last confirmed it, or holding a write whose reply was lost: the link's to replace.
+      // Unchanged since this link last confirmed it or since the source's branch began, or holding a write whose reply was lost: the link's to replace.
       if (current.kind === "missing") writes.push({ text, expected: null });
-      else if (current.kind === "text" && (current.sha256 === row.confirmed || current.sha256 === row.sending)) writes.push({ text, expected: current.sha256 });
+      else if (current.kind === "text" && [row.confirmed, row.sending, began.get(path)].includes(current.sha256)) writes.push({ text, expected: current.sha256 });
       else return settle({ skipped: "conflict" });
       settle({});
     });

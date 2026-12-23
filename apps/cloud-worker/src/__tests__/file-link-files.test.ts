@@ -9,6 +9,9 @@ import { promisify } from "node:util";
 import { afterEach, expect, it } from "vitest";
 import { FileLinkFiles } from "../workspace/file-links";
 import { commandRunner } from "../workspace/commands";
+import { GitService } from "../workspace/git";
+import { WorkspaceScope } from "../workspace/scope";
+import { config } from "./worker-fixtures";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 
 const exec = promisify(execFile);
@@ -27,7 +30,7 @@ async function fixture(limits?: { fileBytes: number; frameBytes: number }) {
   await git("init", "--initial-branch=main");
   await git("config", "user.name", "Fixture"); await git("config", "user.email", "fixture@example.invalid");
   await writeFile(join(root, "a.md"), "alpha\n"); await git("add", "."); await git("commit", "-m", "initial");
-  return { root, outside, git, files: new FileLinkFiles(root, commandRunner(root, {}), limits) };
+  return { root, outside, git, files: new FileLinkFiles(root, commandRunner(root, {}), async () => "HEAD", limits) };
 }
 
 it("reads digests without content and content within maxBytes, never deferring the first file", async () => {
@@ -196,4 +199,56 @@ it("answers a file that changes while it is read for that file only, to a client
   expect(await f.files.read({ paths: ["a.md", "b.md"], contents: false }, true)).toMatchObject({ state: "ready", files: [{ path: "a.md", kind: "changing" }, { path: "b.md", kind: "text" }] });
   changes = false;
   expect(await f.files.read({ paths: ["a.md", "b.md"], contents: false }, true)).toMatchObject({ state: "ready", files: [{ kind: "text" }, { kind: "text" }] });
+});
+
+it("says what a branch began with, so only a file still like that at the other side is the link's to replace", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "file-link-start-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const at = (cwd: string) => (...args: string[]) => exec("git", args, { cwd, env: workerChildEnvironment(), timeout: 10_000 });
+  const origin = join(directory, "origin");
+  await mkdir(origin); const main = at(origin);
+  await main("init", "--initial-branch=main"); await main("config", "user.name", "F"); await main("config", "user.email", "f@example.invalid");
+  const put = async (root: string, files: Record<string, string | Buffer>) => { for (const [path, value] of Object.entries(files)) { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), value); } };
+  const names = ["committed", "uncommitted", "both", "both-committed", "[id]", "main-moved"].map(name => `src/${name}.ts`);
+  await put(origin, Object.fromEntries(names.map(name => [name, `${name} at first\n`])));
+  await put(origin, { "src/picture.bin": Buffer.from([1, 0, 2]), "src/large.txt": "x".repeat(2_000_001), "src/deleted.ts": "gone here\n" });
+  await symlink("committed.ts", join(origin, "src/away.ts"));
+  await main("add", "."); await main("commit", "-m", "first");
+  const workspace = async (name: string) => {
+    const root = join(directory, name);
+    await exec("git", ["clone", origin, root], { env: workerChildEnvironment() });
+    const git = at(root); await git("config", "user.name", "F"); await git("config", "user.email", "f@example.invalid"); await git("checkout", "-b", `zeros/${name}`, "origin/main");
+    const service = new GitService(new WorkspaceScope({ ...config.workspace, checkoutPath: root, branch: `zeros/${name}`, baseBranch: "main" }));
+    return { root, git, files: new FileLinkFiles(root, commandRunner(root, {}), () => service.start()) };
+  };
+  const source = await workspace("w-7"), destination = await workspace("w-9");
+  await put(origin, { "src/main-moved.ts": "newer on main\n" }); await main("commit", "-am", "main goes on");
+  const later = await workspace("w-10");
+  await put(source.root, { "src/committed.ts": "1\n", "src/both-committed.ts": "1\n", "src/main-moved.ts": "1\n" });
+  await source.git("commit", "-am", "work");
+  await put(source.root, { "src/uncommitted.ts": "2\n", "src/both.ts": "2\n", "src/[id].ts": "2\n", "src/new.ts": "2\n" }); await rm(join(source.root, "src/deleted.ts"));
+  await put(destination.root, { "src/both-committed.ts": "mine\n" }); await destination.git("commit", "-am", "mine"); await put(destination.root, { "src/both.ts": "mine\n" });
+
+  const digests = async (read: Promise<unknown>) => ((await read) as { files: Array<{ path: string; sha256?: string }> }).files;
+  const began = await digests(source.files.started(names)), same = async (other: typeof source) => {
+    const now = await digests(other.files.read({ paths: names, contents: false }));
+    return names.filter((_name, index) => now[index]!.sha256 === began[index]!.sha256);
+  };
+  expect(await same(destination)).toEqual(["committed", "uncommitted", "[id]", "main-moved"].map(name => `src/${name}.ts`));
+  // It began at a newer main, which changed this file.
+  expect(await same(later)).toEqual(names.filter(name => name !== "src/main-moved.ts"));
+  expect(await source.files.started(["src/new.ts", "src/deleted.ts", "src/picture.bin", "src/large.txt", "src/away.ts"])).toEqual({ state: "ready", files: [
+    { path: "src/new.ts", kind: "missing" }, { path: "src/deleted.ts", kind: "text", bytes: 10, sha256: sha("gone here\n") }, { path: "src/picture.bin", kind: "binary", bytes: 3 },
+    { path: "src/large.txt", kind: "too-large", bytes: 2_000_001 }, { path: "src/away.ts", kind: "unsupported" }] });
+  // main merged into the branch: what it brought is the start now.
+  await source.git("stash"); await source.git("fetch", "origin"); await source.git("merge", "-X", "ours", "-m", "main", "origin/main");
+  expect(await digests(source.files.started(["src/main-moved.ts"]))).toMatchObject([{ sha256: sha("newer on main\n") }]);
+});
+
+it("reads more text of a branch's start than one Git answer holds, in the order asked", async () => {
+  const f = await fixture(), paths = Array.from({ length: 12 }, (_, index) => `many/${11 - index}.txt`);
+  await mkdir(join(f.root, "many"));
+  for (const path of paths) await writeFile(join(f.root, path), path.padEnd(1_900_000, "."));
+  await f.git("add", "."); await f.git("commit", "-m", "many");
+  expect(await f.files.started(paths)).toEqual({ state: "ready", files: paths.map(path => ({ path, kind: "text", bytes: 1_900_000, sha256: sha(path.padEnd(1_900_000, ".")) })) });
 });

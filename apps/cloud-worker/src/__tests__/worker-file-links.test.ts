@@ -107,6 +107,16 @@ it("lists a folder for a source whose grant names it, and nothing else", async (
   const open = (clientId: string, role: "source" | "destination") => f.relay.receive({ t: "open", clientId, link: { id: LINK, role, userId: USER, epoch: "1", v: 2, folders: ["src"] } });
   await open(CLIENT_A, "source"); await open(CLIENT_B, "destination");
   expect(await f.request(CLIENT_A, "sync.listFolder", { folder: "src" })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { state: "ready", files: ["src/[id].tsx"], refused: [] } });
+  // What its branch began with is the source's to say, for a grant of file-link-v2 that names the file.
+  const files = (clientId: string, role: "source" | "destination", v?: 2) => f.relay.receive({ t: "open", clientId, link: { id: LINK, role, userId: USER, epoch: "1", ...(v ? { v } : {}), paths: ["notes.md"] } });
+  await writeFile(join(f.root, "api", "notes.md"), "changed\n"); await files(CLIENT_C, "source", 2);
+  expect(await f.request(CLIENT_C, "sync.readPaths", { paths: ["notes.md"], start: true })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { files: [{ path: "notes.md", kind: "text", sha256: sha("api notes\n") }] } });
+  const refused = { type: "WORKSPACE_ERROR", code: "FILE_LINK_REFUSED" };
+  expect(await f.request(CLIENT_C, "sync.readPaths", { paths: ["other.md"], start: true })).toMatchObject(refused);
+  for (const [role, v] of [["destination", 2], ["source", undefined]] as const) {
+    await f.relay.receive({ t: "close", clientId: CLIENT_C }); await files(CLIENT_C, role, v);
+    expect(await f.request(CLIENT_C, "sync.readPaths", { paths: ["notes.md"], start: true }), role).toMatchObject(refused);
+  }
   for (const [client, op, params] of [[CLIENT_A, "sync.listFolder", { folder: "docs" }], [CLIENT_A, "sync.listFolder", { folder: "src/deep" }], [CLIENT_B, "sync.listFolder", { folder: "src" }],
     [CLIENT_A, "sync.readPaths", { paths: ["src/[id].tsx"], contents: false }], [CLIENT_B, "file.write", { path: "src/new.ts", mirrorText: "x", expectedMissing: true }]] as const)
     expect(await f.request(client, op, params), `${op}`).toMatchObject({ type: "WORKSPACE_ERROR", code: "FILE_LINK_REFUSED" });

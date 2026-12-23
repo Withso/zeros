@@ -8,7 +8,9 @@ import { FILE_LINK_LIMITS, fileLinkLeftOut, FileLinkNameSchema, type FileLinkLis
   type FileLinkWriteResult } from "@zeros/protocol/cloud-v2-file-links";
 import { gitRecords, type CommandRunner } from "./commands";
 
-type FileLinkReadParams = z.infer<typeof FileLinkReadParamsSchema>;
+type FileLinkReadParams = Exclude<z.infer<typeof FileLinkReadParamsSchema>, { start: true }>;
+/** Text of the branch's start read in one Git command. */
+const START_BATCH_BYTES = 8_000_000;
 
 /** Room a read reply leaves for its envelope and its entries besides content. */
 const FRAME_RESERVE = 256 * 1024;
@@ -41,7 +43,8 @@ const shown = (name: string) => name.replace(/[\u0000-\u001f\u007f-\u009f\u061c\
  * link's own. Nothing here logs, and no error carries a path or content.
  */
 export class FileLinkFiles {
-  constructor(private readonly root: string, private readonly run: CommandRunner,
+  /** `began`: the commit the checkout's branch began at. */
+  constructor(private readonly root: string, private readonly run: CommandRunner, private readonly began: () => Promise<string>,
     private readonly limits: { fileBytes: number; frameBytes: number } = { fileBytes: FILE_LINK_LIMITS.fileBytes, frameBytes: CLOUD_V2_MAX_FRAME_BYTES }) {}
 
   /** The files of one folder, by Git: tracked ones that still exist, and new ones it doesn't ignore. */
@@ -92,6 +95,36 @@ export class FileLinkFiles {
       throw error;
     }
     return { state: "ready", files };
+  }
+
+  /** Digests of what these files held where the checkout's branch began, whatever they hold now. */
+  async started(paths: readonly string[]): Promise<FileLinkReadResult> {
+    if (await this.gitBusy(paths)) return { state: "git-busy" };
+    const { stdout } = await this.run("git", ["ls-tree", "-z", "-l", "--full-tree", await this.began(), "--", ...paths], { readOnly: true });
+    const files = new Map<string, FileLinkReadEntry>(), texts: Array<{ path: string; oid: string; bytes: number }> = [];
+    for (const record of stdout.split("\0")) {
+      const [, mode, oid, size, path] = /^(\d+) \w+ ([a-f0-9]+) +(\d+|-)\t([^]*)$/.exec(record) ?? [];
+      if (!path) continue;
+      if (!mode!.startsWith("100")) files.set(path, { path, kind: "unsupported" });
+      else if (Number(size) > this.limits.fileBytes) files.set(path, { path, kind: "too-large", bytes: Number(size) });
+      else texts.push({ path, oid: oid!, bytes: Number(size) });
+    }
+    while (texts.length) {
+      const batch = [texts.shift()!];
+      for (let bytes = batch[0]!.bytes; texts.length && bytes + texts[0]!.bytes <= START_BATCH_BYTES; bytes += batch.at(-1)!.bytes) batch.push(texts.shift()!);
+      const output = (await this.run("git", ["cat-file", "--batch=%(objectsize)"], { readOnly: true, binary: true, maxBuffer: 2 * START_BATCH_BYTES,
+        input: batch.map(({ oid }) => `${oid}\n`).join("") })).bytes!;
+      let at = 0;
+      for (const { path, bytes } of batch) {
+        const from = output.indexOf(10, at) + 1;
+        // Git doesn't have this object here.
+        if (output.toString("latin1", at, from - 1) !== String(bytes)) { files.set(path, { path, kind: "unsupported" }); at = from; continue; }
+        const data = output.subarray(from, from + bytes);
+        files.set(path, text(data) === null ? { path, kind: "binary", bytes } : { path, kind: "text", bytes, sha256: sha256(data) });
+        at = from + bytes + 1;
+      }
+    }
+    return { state: "ready", files: paths.map(path => files.get(path) ?? { path, kind: "missing" }) };
   }
 
   /** The destination's guarded write: replaces the file whose SHA-256 the pass read, or creates a missing one (and its

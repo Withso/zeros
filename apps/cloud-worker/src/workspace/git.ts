@@ -250,6 +250,8 @@ export class GitService {
     return { resolved, head, floor };
   }
 
+  /** The commit All Changes compares this branch with. */
+  start(): Promise<string> { return this.changesBase(); }
   private async changesBase(base?: string): Promise<string> {
     const { resolved, head, floor } = await this.forkPoint(base);
     if (floor) return floor;

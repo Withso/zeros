@@ -26,6 +26,8 @@ const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 type FakeWorker = { files: Map<string, string | null>; unsupported: Set<string>; symbolic: Set<string>; supported: boolean; folders: boolean; refused: string[]; listed: Array<{ claims: Record<string, unknown>; folders: string[] }>; gitBusy: boolean; changing: boolean;
   opened: Array<{ role: string; claims: Record<string, unknown>; paths: string[] }>; reads: number; contentReads: number; writes: FileLinkWriteParams[];
   beforeContent?: () => void; beforeWrite?: (params: FileLinkWriteParams) => Promise<void> | void;
+  /** The texts its branch began with, and which files a pass asked that for. */
+  began: Map<string, string>; startReads: string[][];
   /** This one file changes while it is read (file-link-v2). */
   unsettled?: string;
   /** The write lands, then its reply is lost. */
@@ -53,7 +55,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const fake = (id: string): FakeWorker => {
       let worker = workers.get(id);
       if (!worker) workers.set(id, worker = { files: new Map(), unsupported: new Set(), symbolic: new Set(), supported: true, folders: true, refused: [], listed: [], gitBusy: false, changing: false, opened: [], reads: 0,
-        contentReads: 0, writes: [] });
+        contentReads: 0, writes: [], began: new Map(), startReads: [] });
       return worker;
     };
     const routeCalls: string[] = [];
@@ -108,6 +110,13 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
         };
         return {
           digests: requested => read(requested, null),
+          ...(worker.folders ? { started: async (requested: readonly string[]): Promise<FileLinkReadResult> => {
+            worker.startReads.push([...requested]);
+            return { state: "ready", files: requested.map((path): FileLinkReadEntry => {
+              const text = worker.began.get(path);
+              return text === undefined ? { path, kind: "missing" } : { path, kind: "text", bytes: Buffer.byteLength(text), sha256: sha(text) };
+            }) };
+          } } : {}),
           read,
           async write(params): Promise<FileLinkWriteResult> {
             await worker.beforeWrite?.(params);
@@ -647,6 +656,54 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await both();
     expect([t.fake(t.source).files.get("docs/a.md"), t.fake(t.destination).files.get("docs/a.md")]).toEqual(["mine", "yours"]);
     for (const id of [there, back.body.id]) expect((await t.status(id)).skipped).toEqual([{ path: "docs/a.md", reason: "conflict" }]);
+  });
+
+  it("brings a file changed before it was linked, only where the other workspace still has what the source's branch began with", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const here = t.fake(t.source), there = t.fake(t.destination);
+    for (const [name, now, began, other] of [["changed", "new", "begin", "begin"], ["both", "new", "begin", "mine"], ["newer-main", "new", "begin", "begin, then main"],
+      ["added-in-both", "new", undefined, "mine"], ["equal", "same", "begin", "same"], ["added", "new", undefined, undefined]] as const) {
+      here.files.set(`src/${name}.ts`, now);
+      if (began !== undefined) here.began.set(`src/${name}.ts`, began);
+      if (other !== undefined) there.files.set(`src/${name}.ts`, other);
+    }
+    const id = (await t.create([], {}, ["src"])).body.id;
+    await t.tick();
+    expect(there.writes).toEqual([{ path: "src/added.ts", mirrorText: "new", expectedMissing: true }, { path: "src/changed.ts", mirrorText: "new", expectedSha256: sha("begin") }]);
+    const kept = ["src/added-in-both.ts", "src/both.ts", "src/newer-main.ts"];
+    expect((await t.status(id)).skipped).toEqual(kept.map(path => ({ path, reason: "conflict" })));
+    // Asked once for each file that differs, of the source only.
+    expect(here.startReads).toEqual([["src/added-in-both.ts", "src/both.ts", "src/changed.ts", "src/newer-main.ts"]]);
+    here.files.set("src/changed.ts", "newer"); here.files.set("src/both.ts", "newer");
+    await t.again(id);
+    expect(there.files.get("src/changed.ts")).toBe("newer"); expect(there.files.get("src/both.ts")).toBe("mine");
+    // Once copied it is the link's no longer than nobody changes it there, the text it began with included.
+    there.files.set("src/changed.ts", "begin");
+    await t.again(id);
+    expect(there.files.get("src/changed.ts")).toBe("begin");
+    expect((await t.status(id)).skipped.map((file: { path: string }) => file.path)).toEqual(["src/added-in-both.ts", "src/both.ts", "src/changed.ts", "src/newer-main.ts"]);
+    expect(here.startReads).toHaveLength(1); expect(there.startReads).toEqual([]);
+  });
+
+  it("brings such a file after a first write that never arrived, and leaves it with a source that can't say what it began with", async () => {
+    const t = await setup();
+    await t.run(t.source); await t.run(t.destination);
+    const here = t.fake(t.source), there = t.fake(t.destination);
+    here.files.set("a.md", "new"); here.began.set("a.md", "begin"); there.files.set("a.md", "begin");
+    const id = (await t.create(["a.md"])).body.id;
+    there.beforeWrite = () => { throw new FileLinkTransient(); };
+    await t.tick();
+    expect(there.files.get("a.md")).toBe("begin");
+    there.beforeWrite = undefined;
+    await t.again(id);
+    expect(there.files.get("a.md")).toBe("new");
+    expect(await t.paths(id)).toEqual([{ path: "a.md", confirmed: sha("new"), sending: null, writing: true }]);
+
+    here.folders = false; here.files.set("b.md", "new"); here.began.set("b.md", "begin"); there.files.set("b.md", "begin");
+    await t.call(`/${id}/paths`, "POST", { add: ["b.md"] });
+    await t.again(id);
+    expect((await t.status(id)).files).toEqual([{ path: "a.md", status: "confirmed", reason: null }, { path: "b.md", status: "skipped", reason: "conflict" }]);
   });
 
   it("leaves a file deleted or renamed in one of two folders linked in both directions where the person put it", async () => {
