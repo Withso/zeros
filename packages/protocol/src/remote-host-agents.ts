@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import {
   RemoteAgentLinkProviderSchema, RemoteAgentProviderSchema, REMOTE_AGENT_PROVIDERS, RemoteAgentRowSchema, RemoteAgentSignInLinkResultSchema,
-  RemoteAgentSignInStateSchema,
+  RemoteAgentSignInStateSchema, RemoteAgentVersionSchema,
 } from './remote-agents';
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
@@ -16,6 +16,10 @@ const terminal = z.strictObject({ terminalId: uuid });
 const link = z.strictObject({ signInId: uuid });
 /** Providers whose own login runs in a terminal. */
 export const HostAgentTerminalProviderSchema = z.enum(['claude', 'codex', 'opencode']);
+
+/** How the last installation or update of an agent there ended. One that was cancelled leaves none. */
+export const HostAgentInstallOutcomeSchema = z.enum(['installed', 'updated', 'no-space', 'download-failed', 'not-started', 'failed']);
+export type HostAgentInstallOutcome = z.infer<typeof HostAgentInstallOutcomeSchema>;
 
 export const HostAgentRowSchema = RemoteAgentRowSchema.safeExtend({
   /** False: Zeros doesn't run this agent on such a computer yet. `allowed` false beside true: its owner turned it off. */
@@ -27,6 +31,14 @@ export const HostAgentRowSchema = RemoteAgentRowSchema.safeExtend({
     z.strictObject({ by: z.literal('this-device-terminal'), terminalId: uuid }),
     z.strictObject({ by: z.literal('another-device') }),
   ]).optional(),
+  // The next four only when `installs` asked for them (revision 2 of the list).
+  /** Zeros has a copy of its own for this computer, and would use it. */
+  installable: z.boolean().optional(),
+  /** Everyone who may manage the agents sees it and may cancel it. Null: nothing to count now. */
+  installing: z.strictObject({ percent: z.int().min(0).max(100).nullable() }).optional(),
+  /** The version that would replace the copy of Zeros' own that runs here. */
+  newer: RemoteAgentVersionSchema.optional(),
+  lastInstall: z.strictObject({ outcome: HostAgentInstallOutcomeSchema, at: z.int().nonnegative() }).optional(),
 });
 export type HostAgentRow = z.infer<typeof HostAgentRowSchema>;
 export const HostAgentsListSchema = z.strictObject({
@@ -44,13 +56,16 @@ export const HOST_AGENT_CHANGES = {
     params: terminal.extend({ data: z.string().min(1).max(8192).refine(text => !/[\uD800-\uDFFF]/u.test(text)) }), result: terminal,
   },
   'hostAgents.resize': { params: terminal.extend(size), result: terminal },
+  /** Installs the version this computer's Zeros comes with, or updates to it. It answers at once: the list says how far it is and how it ended. */
+  'hostAgents.install': { params: z.strictObject({ provider: RemoteAgentProviderSchema }), result: z.strictObject({ provider: RemoteAgentProviderSchema }) },
+  'hostAgents.cancel': { params: z.strictObject({ provider: RemoteAgentProviderSchema }), result: z.strictObject({ cancelled: z.boolean() }) },
   /** The owner's choice for every device. A turn already running finishes. */
   'hostAgents.allow': { params: z.strictObject({ provider: RemoteAgentProviderSchema, allowed: z.boolean() }), result: z.strictObject({ provider: RemoteAgentProviderSchema, allowed: z.boolean() }) },
 } as const;
 export type HostAgentChange = keyof typeof HOST_AGENT_CHANGES;
 
 export const HOST_AGENT_READS = {
-  'hostAgents.list': { params: z.strictObject({ refresh: z.boolean().optional() }), result: HostAgentsListSchema },
+  'hostAgents.list': { params: z.strictObject({ refresh: z.boolean().optional(), installs: z.literal(true).optional() }), result: HostAgentsListSchema },
   'hostAgents.signInState': { params: link, result: RemoteAgentSignInStateSchema },
   'hostAgents.terminal': {
     params: terminal.extend({ after: z.int().nonnegative().optional() }),

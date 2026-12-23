@@ -53,6 +53,7 @@ import { coerceProviderBinding } from "@zeros/protocol/identities";
 import type { HostRepositories } from "./repositories";
 import type { PrepareRepositoryRequest } from "./repository-preparation";
 import { HostAgents } from "./host-agents";
+import { HostInstalls } from "./host-installs";
 import { hostProfileLayout } from "./profile";
 
 /** What removing a retired workspace's checkout did. `incomplete` started the engine's delete and could not confirm it. */
@@ -180,6 +181,7 @@ export class RealHostEnginePort implements HostEnginePort {
    * backend; workspace shells stay in `terminals`.
    */
   private readonly signIns: HostSignIns | null;
+  private readonly installs: HostInstalls | null;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -198,7 +200,8 @@ export class RealHostEnginePort implements HostEnginePort {
   ) {
     if (agents) this.listAgents = params => this.agentRows(agents, params);
     this.signIns = signIns ?? null;
-    if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns);
+    this.installs = agents ? new HostInstalls(agents) : null;
+    if (agents && signIns) this.hostAgents = new HostAgents(agents, signIns, this.installs!);
     this.scriptDetector = sessions?.tripwire;
     const profile = repositories.profileRoot;
     this.sessions = agents && sessions && !textTurns
@@ -824,12 +827,12 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   busyForUpdate(): boolean {
-    return !!this.terminals.activeForUpdate || !!this.signIns?.activeForUpdate ||
+    return !!this.terminals.activeForUpdate || !!this.signIns?.activeForUpdate || !!this.installs?.activeForUpdate ||
       !!this.sessions?.activeForUpdate || !!this.textTurns?.activeForUpdate;
   }
 
   async stopTurns(): Promise<void> {
-    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop()]);
+    await Promise.all([this.textTurns?.stop(), this.sessions?.stop(), this.terminals.stop(), this.signIns?.stop(), this.installs?.stop()]);
   }
 
   /**

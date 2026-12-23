@@ -421,6 +421,7 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     // remote-host-agents.ts
     'hostAgents.signIn': 'manage-agents', 'hostAgents.signInLink': 'manage-agents', 'hostAgents.signInCancel': 'manage-agents',
     'hostAgents.write': 'manage-agents', 'hostAgents.resize': 'manage-agents', 'hostAgents.allow': 'manage-agents',
+    'hostAgents.install': 'manage-agents', 'hostAgents.cancel': 'manage-agents',
     'hostAgents.list': 'manage-agents', 'hostAgents.signInState': 'manage-agents', 'hostAgents.terminal': 'manage-agents',
   } satisfies Record<string, RemoteHostPermission>,
 ));

@@ -88,7 +88,7 @@ export function hostSignInEnvironment(target: Pick<HostSignInTarget, "path" | "h
     ...target.homes, PATH: target.path,
     ...(ambient.TMPDIR && isAbsolute(ambient.TMPDIR) ? { TMPDIR: ambient.TMPDIR } : {}),
     TERM: "xterm-256color", LANG: "C", BROWSER: browser,
-    DISABLE_AUTOUPDATER: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
+    DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1",
   };
 }
 

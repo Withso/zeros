@@ -954,6 +954,8 @@ export class HostAgentSessions {
       cwd: input.cwd, workspaceId: input.nativeWorkspaceId, cliBinary: runtime.executable,
       env: {
         ...PROVIDER_SESSIONS[turn.provider].env,
+        // Zeros' own Claude Code would otherwise put a newer one into the owner's home.
+        ...(turn.provider === "claude" && runtime.source === "managed" && { DISABLE_UPDATES: "1" }),
         ...gitActorEnvironment(input.gitActor),
         ...(input.gitActor !== undefined && withoutOwnGitLogin()),
         ...(choice.modeId ? { ZEROS_PERMISSION_MODE: choice.modeId } : {}),

@@ -2610,7 +2610,7 @@ export class HostAdapter {
     if (!agents) throw new HostFailure("sign-in-unavailable");
     let result: unknown;
     try { result = await agents.change(session, { operation, params } as HostAgentCommand, allowed); }
-    catch { throw new HostFailure(operation === "hostAgents.allow" ? "host-operation-failed" : "sign-in-unavailable"); }
+    catch { throw new HostFailure(["hostAgents.allow", "hostAgents.install"].includes(operation) ? "host-operation-failed" : "sign-in-unavailable"); }
     if (typeof result === "string") throw new HostFailure(result as HostAgentRefusal);
     if (result === null) throw new AccessChanged("capability-not-granted");
     const verified = HOST_AGENT_CHANGES[operation].result.safeParse(result);

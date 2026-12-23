@@ -18,6 +18,9 @@ import { HostAgentInventory } from "../agent-inventory";
 import { hostAgentRulesFile, readForbiddenAgents } from "../agent-settings";
 import { HostSignIns, type SignInPty } from "../agent-sign-in";
 import { HostAgents } from "../host-agents";
+import type { installHostAgent } from "../agent-cli";
+import { AgentInstallError, type InstallFailure } from "../agent-install";
+import { HostInstalls } from "../host-installs";
 import { askDirectoryAt, DirectoryNotAnswered, DirectoryRequests, type DirectoryProblem } from "../directory-requests";
 import { openHostStateDb } from "../host-db";
 import { HostDirectory } from "../host-directory";
@@ -1106,7 +1109,7 @@ it("refuses a clone permission without turning off a device's organization proje
 describe("agents on the computer itself", () => {
   const here = { kind: "host" as const, hostId: HOST };
   /** The real list, sign-ins and rules over one made-up Codex and a home of its own. */
-  function withAgents(host: Host, home = tempDir("zeros-agents-")) {
+  function withAgents(host: Host, home = tempDir("zeros-agents-"), install?: typeof installHostAgent) {
     const file = path.join(home, ".local", "bin", "codex"), ptys: { typed: string[]; exit(): void }[] = [];
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
     fs.writeFileSync(file, "#!/bin/sh\necho codex-cli 0.179.0\n", { mode: 0o755 });
@@ -1129,8 +1132,9 @@ describe("agents on the computer itself", () => {
         return { link: Promise.resolve({ provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-EFGH" }), ended: over.then(() => ({ failure: null })), stop };
       } },
     });
-    cleanups.push(() => signIns.stop());
-    Object.assign(host.port, { hostAgents: new HostAgents(inventory, signIns), signInEnded: (id: string) => signIns.ended(id) });
+    const installs = new HostInstalls(inventory, { install, log: () => {}, now: () => 7 });
+    cleanups.push(() => signIns.stop(), () => installs.stop());
+    Object.assign(host.port, { hostAgents: new HostAgents(inventory, signIns, installs), signInEnded: (id: string) => signIns.ended(id) });
     const as = (principal: RemotePrincipal) => ({
       read: (name: string, params: object = {}) => host.services.adapter.read(principal, { principal, destination: here, operation: name, params }) as Promise<any>,
       change: (name: string, params: object) => run(host, principal, name, here as never, params) as Promise<any>,
@@ -1160,6 +1164,45 @@ describe("agents on the computer itself", () => {
     for (const [name, params] of [["hostAgents.signIn", { provider: "claude", ...size }], ["hostAgents.signInCancel", { signInId }], ["hostAgents.allow", { provider: "codex", allowed: false }]] as const)
       expect(await priya.change(name, params)).toMatchObject({ ok: false, reason: "capability-not-granted" });
     expect(await arun.change("hostAgents.signInCancel", { signInId })).toMatchObject({ result: { cancelled: true } });
+  });
+
+  it("installs an agent once for whoever asks, shows both administrators how far it is, and tells an app that doesn't ask nothing of it", async () => {
+    const host = await administered();
+    host.plane.publish({ members: [{ ...host.arun, role: "admin" }, { ...host.priya, role: "admin" }] });
+    await answered(host);
+    let finish!: (failure?: InstallFailure) => void, count!: (percent: number | null) => void;
+    const signals: AbortSignal[] = [], install = vi.fn(async (_provider: string, { signal, progress }: Parameters<typeof installHostAgent>[1]) => {
+      signals.push(signal!);
+      count = progress!;
+      await new Promise<void>((done, fail) => {
+        finish = failure => failure ? fail(new AgentInstallError(failure)) : done();
+        signal!.addEventListener("abort", () => fail(new AgentInstallError("cancelled")));
+      });
+      return { release: { version: "2.1.353" }, replaced: null } as never;
+    });
+    const { as } = withAgents(host, undefined, install as never), arun = as(host.people.arun), priya = as(host.people.priya);
+    const row = async (who: typeof arun, provider = "claude") => (await who.read("hostAgents.list", { installs: true })).result.agents.find((agent: { provider: string }) => agent.provider === provider);
+    expect(await row(arun)).toMatchObject({ installable: true });
+    expect(await row(arun, "cursor")).toMatchObject({ installable: false });
+    expect(await arun.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true, result: { provider: "claude" } });
+    expect(await priya.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: true });
+    expect(install).toHaveBeenCalledTimes(1);
+    count(42);
+    for (const who of [arun, priya]) expect((await row(who)).installing).toEqual({ percent: 42 });
+    expect(Object.keys((await arun.read("hostAgents.list")).result.agents[0]).filter(name => name.startsWith("install") && name !== "installed")).toEqual([]);
+    expect(await priya.change("hostAgents.cancel", { provider: "claude" })).toMatchObject({ result: { cancelled: true } });
+    await vi.waitFor(async () => { const now = await row(arun); expect([now.installing, now.lastInstall]).toEqual([undefined, undefined]); });
+    await arun.change("hostAgents.install", { provider: "claude" });
+    finish("no-space");
+    await vi.waitFor(async () => expect((await row(priya)).lastInstall).toEqual({ outcome: "no-space", at: 7 }));
+    expect(await arun.change("hostAgents.cancel", { provider: "claude" })).toMatchObject({ result: { cancelled: false } });
+    expect(await arun.change("hostAgents.install", { provider: "cursor" })).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+    // It ends with the access of whoever started it.
+    await arun.change("hostAgents.install", { provider: "claude" });
+    host.plane.publish({ members: [host.arun, { ...host.priya, role: "admin" }] });
+    await vi.waitFor(() => expect(signals.at(-1)!.aborted).toBe(true), { timeout: 5_000 });
+    expect(await arun.change("hostAgents.install", { provider: "claude" })).toMatchObject({ ok: false, reason: "capability-not-granted" });
+    expect(install).toHaveBeenCalledTimes(3);
   });
 
   it("shows another administrator that one runs, and nothing else of it", async () => {

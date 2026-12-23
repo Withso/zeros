@@ -230,6 +230,16 @@ describe("host agent sessions", () => {
     expect(h.created).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the Claude Zeros installed at its version, and leaves the owner's own to itself", async () => {
+    const updates = async (source: "managed" | "installed") => {
+      const h = harness({ runtime: { ...RUNTIME, source } });
+      h.start();
+      await h.session();
+      return (h.gateway.sessions[0]!.opts as { env: Record<string, string> }).env.DISABLE_UPDATES;
+    };
+    expect([await updates("managed"), await updates("installed")]).toEqual(["1", undefined]);
+  });
+
   it("starts Codex in Ask and OpenCode in its own asking defaults, without the checkout's OpenCode configuration", async () => {
     const h = harness();
     h.start({ provider: "codex" });
