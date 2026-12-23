@@ -30,6 +30,10 @@ async function main() {
   }
   function Harness() {
     const view = params.get("view") ?? "card";
+    if (view === "workspace") return <main className="bg-bg1 min-h-screen p-8"><div className="mx-auto max-w-2xl">
+      <LocalCommandApprovalCard onDecide={decision => calls.push(decision)} request={{ requestId: "r3", macName: "w-9 · Fix export", target: { asleep: true },
+        workspaceName: "w-7 · Fix login", chatTitle: "Release notes", command: "pnpm test --filter export", description: "Run the export tests", timeoutMs: 60_000 }} />
+    </div></main>;
     if (view === "transcript") {
       // RunLocalCommand as each provider records it: waiting on a held approval (chat A, whose approval card is in its
       // dock), running with Always allow (chat B, nothing held), and ended; plus ToolSearch rows that stay hidden

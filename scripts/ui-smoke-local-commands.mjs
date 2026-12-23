@@ -71,6 +71,16 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     await expect.poll(fades).toBe(true);
     check(`A command over ten lines fades at its lower edge until its end is reached in ${theme}`, true);
 
+    await open("view=workspace", theme);
+    const other = page.getByRole("group", { name: "Run a command in w-9 · Fix export" });
+    await expect(other.getByText("Run this command in w-9 · Fix export?")).toBeVisible();
+    for (const said of ["Project folder", "Asleep. It wakes for this."]) await expect(other.getByText(said, { exact: true })).toBeVisible();
+    await expect(other.getByRole("button")).toHaveText(["Deny", "Yes"]);
+    await shoot(other, `local-command-card-workspace-${theme}`);
+    await other.getByRole("button", { name: "Yes" }).focus(); await page.keyboard.press("Enter");
+    expect(await calls()).toEqual(["yes"]);
+    check(`A command for another workspace says that it wakes, and is allowed once only in ${theme}`, true);
+
     await open("view=macs", theme);
     const popup = page.getByRole("dialog", { name: "Cloud workspace details" });
     await expect(popup.getByText("This Mac", { exact: true })).toBeVisible();
