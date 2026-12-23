@@ -27,6 +27,13 @@ beforeEach(() => { state.generation = 0; state.session.mockReset(); state.source
 afterEach(() => vi.unstubAllGlobals());
 
 describe("cloud request account boundaries", () => {
+  it("takes a reply without content as done", async () => {
+    state.session.mockResolvedValue(session);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+    await expect(cloudAccountRequest("/v1/test", z.unknown(), { body: {}, idempotencyKey: "removal", method: "DELETE" })).resolves.toBeNull();
+    await expect(cloudAccountRequest("/v1/test", z.object({ ok: z.boolean() }))).rejects.toThrow();
+  });
+
   it("retains retry classification when a successful Cloud response disconnects during the body", async () => {
     state.session.mockResolvedValue(session);
     const interrupted = new TypeError("terminated");

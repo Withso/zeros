@@ -47,9 +47,10 @@ export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["app
   approvedVia: z.enum(DEVICE_APPROVAL_VIAS).optional() }).strict();
 export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
+export const MACHINE_PRESENCE_FEATURE = "machine-presence-v1";
 export type DeviceMachine = { machineId: string; name: string; platform: typeof DEVICE_MACHINE_PLATFORMS[number];
   shell: typeof DEVICE_MACHINE_SHELLS[number]; hardwareHash: string | null; current: boolean; sessionExpiresAt: string | null;
-  createdAt: string; lastSeenAt: string | null };
+  createdAt: string; lastSeenAt: string | null; online?: boolean };
 
 export type DeviceMachineProof =
   /** `challenge`: the control plane's current one for this machine (DeviceMachineChallengeReplySchema). */

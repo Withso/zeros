@@ -1767,9 +1767,12 @@ export class Agents {
               route.context === context && !route.active && !route.pumping && !route.closed && this.hasBackgroundOrPending(route) &&
               this.store.hasQueued(route.chatId, entry => !!entry.outbox && !entry.cancelRequested && !this.canReuseTurnContext(route, entry)));
           }
+          const ended = receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" || receipt.state === "interrupted" ? "failed" : "completed";
+          // The driver calls the turn it had to end cancelled; nobody stopped it.
+          const stopReason = receipt.state === "interrupted" ? null : receipt.response?.stopReason ?? null;
           const recordedPrompt = this.config.botParent ? undefined : await this.turns.finish(route.chatId, entry.userMessageId, {
-            status: receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed",
-            stopReason: receipt.response?.stopReason ?? null,
+            status: ended,
+            stopReason,
             // Rides turnSummary on the mirrored prompt row; the control plane totals it per workspace.
             ...(receipt.response?.usage ? { usage: receipt.response.usage } : failedUsage ? { usage: failedUsage } : {}),
             ...(() => {
@@ -1781,7 +1784,7 @@ export class Agents {
           await this.publishRecordedTurn(route, recordedPrompt);
           if (notice && receipt.state === "failed") await this.update(route, notice);
           route.turnTiming?.mark("turn_done"); route.turnTiming = undefined;
-          await this.turnState(route, entry, receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed", receipt.response?.stopReason);
+          await this.turnState(route, entry, ended, stopReason ?? undefined);
           for (const waiter of route.waiters.get(entry.requestId) ?? []) await this.receipt(route, receipt, waiter);
           route.waiters.delete(entry.requestId); route.active = undefined; this.activity();
         })();

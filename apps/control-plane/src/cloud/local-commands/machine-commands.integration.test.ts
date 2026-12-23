@@ -110,6 +110,22 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
     expect((await pool.query("SELECT last_used_at>connected_at AS used FROM cloud_v2_machine_links WHERE machine_id=$1", [m.machineId])).rows).toEqual([{ used: true }]);
   });
 
+  it("says which paired machines are online, and when each last was, only to a client that asks", async () => {
+    await setup();
+    const m = await machine();
+    const list = async (features = "") => (await (await f.call("/v1/cloud-v2/machines", "GET", undefined,
+      { "x-test-actor": f.owner.id, ...(features && { "x-zeros-client-features": features }) })).json() as { machines: Array<Record<string, unknown>> }).machines[0]!;
+    expect(await list()).not.toHaveProperty("online");
+    expect(await list("machine-presence-v1")).toMatchObject({ machineId: m.machineId, online: false });
+    const stream = await localDeviceStream(f, { device: m.device, headers: headers(f.owner, m.device) } as never); streams.push(stream);
+    await stream.event("ready");
+    expect(await list("other, machine-presence-v1")).toMatchObject({ online: true });
+    await pool.query("UPDATE local_command_devices SET online_until=NULL,reachable_until=NULL,presence_process_id=NULL,presence_stream_id=NULL,updated_at=now()+interval '1 hour' WHERE device_id=$1", [m.device.deviceId]);
+    const gone = await list("machine-presence-v1");
+    expect(gone).toMatchObject({ online: false });
+    expect(Date.parse(gone.lastSeenAt as string)).toBeGreaterThan(Date.now() + 3_000_000);
+  });
+
   it("never names a Mac by `device` or a machine by `mac`, and refuses both at once", async () => {
     const { mac, worker } = await setup(), m = await machine(f.owner, "Fixture Mac");
     await link(m.machineId); await beat(f.owner, m.device);

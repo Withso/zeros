@@ -97,6 +97,15 @@ it("probes the absolute override and rejects an older version without downloadin
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("checks the version with this process's own home and nothing else of its environment", async () => {
+  const exe = join(root, "override"), seen = join(root, "seen");
+  await writeFile(exe, `#!/bin/sh\necho "$HOME|$FIXTURE_SECRET" > '${seen}'\necho provider-2.12.1\n`, { mode: 0o700 });
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("FIXTURE_SECRET", "secret");
+  await resolveAcpRuntime(descriptor("unused"), exe);
+  expect(await readFile(seen, "utf8")).toBe(`${root}|\n`);
+});
+
 it("shares an in-flight verified installation, makes it read-only, and reuses it offline", async () => {
   const { bytes, integrity } = await archive("2.12.1");
   const provider = descriptor(integrity);

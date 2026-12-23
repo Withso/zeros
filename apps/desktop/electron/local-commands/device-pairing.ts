@@ -11,9 +11,10 @@
 // Confirming names the code the person saw. Main checks it against the recorded values, then signs them.
 import { createHash, randomBytes } from "node:crypto";
 import {
-  deviceApproverProofMessage, devicePairingCommitmentMessage, devicePairingComparisonCode, type DevicePairingStates,
+  deviceApproverProofMessage, devicePairingCommitmentMessage, devicePairingComparisonCode,
 } from "@zeros/protocol/device-commands";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
+import type { DevicePairingAnswer, DevicePairingView } from "../../shared/device-pairing";
 import type { ApproverKeys } from "./approver-key";
 import { DeviceControlError, type DeviceControl } from "./control";
 
@@ -21,14 +22,6 @@ const sha256 = (data: Uint8Array) => new Uint8Array(createHash("sha256").update(
 /** Pairings this app holds a nonce for at once; a pairing lives at most 10 minutes. */
 const HELD = 16;
 
-export type DevicePairingView = {
-  pairingId: string; state: (typeof DevicePairingStates)[number]; chatId: string; expiresAt: string;
-  /** The device that entered the code, once one has. */
-  machine: { name: string; platform: "darwin" | "linux" | "win32"; shell: "posix" | "powershell" } | null;
-  /** Computed here; null until the device's nonce is in and this app revealed its own. */
-  comparisonCode: string | null;
-  deviceConfirmed: boolean; appConfirmed: boolean; machineId: string | null;
-};
 
 /** A refusal main explains; `code` is closed. */
 export class DevicePairingError extends Error {
@@ -36,7 +29,20 @@ export class DevicePairingError extends Error {
 }
 
 type Control = Pick<DeviceControl, "pairingIssue" | "pairingRead" | "pairingReveal" | "pairingConfirm" | "pairingCancel">;
-type Held = { nonce: string; approverKey: string; revealed: { machineKey: string; machineNonce: string } | null };
+type Held = { nonce: string; approverKey: string; revealed: { machineKey: string; machineNonce: string } | null; chat: string; replaced?: true };
+
+/** After these the next read says what ended the pairing. */
+const ENDED = new Set(["pairing_expired", "pairing_cancelled"]);
+/** For the window. `retry`: this answer settles nothing, so it asks again. */
+export async function pairingAnswer<T>(run: Promise<T>): Promise<DevicePairingAnswer<T>> {
+  try { return { ok: true, value: await run }; } catch (error) {
+    const retry = error instanceof DevicePairingError ? error.code === "not_ready"
+      : error instanceof DeviceControlError ? error.status >= 500 || error.status === 429 || ENDED.has(error.code)
+      // No answer at all.
+      : error instanceof TypeError || error instanceof DOMException;
+    return { ok: false, retry };
+  }
+}
 
 const changed = () => new DevicePairingError("changed", "The pairing changed after the code was shown. Cancel it and ask for a new code.");
 
@@ -69,7 +75,9 @@ export class AppDevicePairing {
     const signature = signer.sign(deviceApproverProofMessage({ action: "issue", userId: session.accountId, sessionId: session.sessionId,
       deviceId: device.deviceId, workspaceId, chatId, approverKey: signer.publicKey, approverCommitment }));
     const reply = await this.deps.control.pairingIssue(device, workspaceId, { chatId, approverKey: signer.publicKey, approverCommitment, signature });
-    this.held.set(`${session.accountId}:${reply.pairingId}`, { nonce, approverKey: signer.publicKey, revealed: null });
+    const chat = `${session.accountId}:${workspaceId}:${chatId}`;
+    for (const held of this.held.values()) if (held.chat === chat) held.replaced = true;
+    this.held.set(`${session.accountId}:${reply.pairingId}`, { nonce, approverKey: signer.publicKey, revealed: null, chat });
     while (this.held.size > HELD) this.held.delete(this.held.keys().next().value!);
     return reply;
   }
@@ -105,8 +113,9 @@ export class AppDevicePairing {
   }
 
   async read(workspaceId: string, pairingId: string): Promise<DevicePairingView> {
-    const { view, comparisonCode } = await this.current(workspaceId, pairingId);
-    return { pairingId: view.pairingId, state: view.state, chatId: view.chatId, expiresAt: view.expiresAt,
+    const { view, held, comparisonCode } = await this.current(workspaceId, pairingId);
+    // Zeros cancels a code when its chat gets a newer one; nobody said no.
+    return { pairingId: view.pairingId, state: held?.replaced && view.state === "cancelled" ? "expired" : view.state, chatId: view.chatId, expiresAt: view.expiresAt,
       machine: view.machine && { name: view.machine.name, platform: view.machine.platform, shell: view.machine.shell },
       comparisonCode, deviceConfirmed: view.deviceConfirmed, appConfirmed: view.appConfirmed, machineId: view.machineId };
   }
