@@ -59,6 +59,8 @@ export const checkoutReads = {
   "git.show": z.union([revisionFile, stageFile]),
   "git.blame": revisionFile.extend({ start: positive.optional(), limit: z.int().min(1).max(MAX_ENTRIES).optional() }),
   "git.remoteBranches": empty,
+  /** The branch this workspace merges into, by its name on the remote. */
+  "git.target": empty,
   "git.listAllBranches": empty,
   "checkout.list": page,
   // With an offset, a binary read returns one chunk of a file up to MAX_RESUMABLE_BYTES and the whole file's digest.
@@ -128,6 +130,8 @@ export const checkoutWrites = {
   "git.push": z.strictObject({ expectedHead: oid, expectedRemote: oid.nullable(), project: publishProject, intent: RemoteSignedIntentSchema.optional() }),
   "git.checkoutBranch": createRef.extend({ expectedTarget: oid }),
   "git.createBranch": createRef,
+  // Only the workspace's own record: no branch, commit or pull request changes.
+  "git.setTarget": z.strictObject({ base: newRef, expectedBase: ref }),
   "git.tagCreate": createRef,
   "checkout.create": z.union([
     z.strictObject({ path: checkoutPath, text: utf8 }), z.strictObject({ path: checkoutPath, encoding, base64 }),
@@ -168,6 +172,7 @@ export const checkoutReadResults = {
     lines: z.array(z.strictObject({ sha: oid, line: positive })).max(MAX_ENTRIES), truncated: z.boolean(),
   }),
   "git.remoteBranches": names,
+  "git.target": z.strictObject({ base: ref }),
   "git.listAllBranches": z.strictObject({ local: names, remote: names }),
   "checkout.list": z.strictObject({ paths: z.array(checkoutPath).max(MAX_ENTRIES), truncated: z.boolean() }),
   "checkout.read": z.union([
@@ -254,6 +259,7 @@ export const checkoutWriteResults = {
   ]),
   "git.checkoutBranch": createdRef,
   "git.createBranch": createdRef,
+  "git.setTarget": z.strictObject({ base: ref }),
   "git.tagCreate": createdRef,
   "checkout.create": file,
   "checkout.rename": file,
@@ -282,6 +288,7 @@ export class CheckoutUncertain extends Error {}
 
 /** Why the host refused a write before changing anything, when the person can fix it on the host. Recorded as its failure. */
 export const CHECKOUT_REFUSALS = {
+  "branch-missing": "That branch isn't here.",
   "private-files-staged": "Unstage private files on the host before saving a stash.",
   "untracked-files-not-granted": "This device doesn't have access to new files on the host.",
   "git-identity-missing": "Git has no name and email on that computer. Set them there, then try again.",

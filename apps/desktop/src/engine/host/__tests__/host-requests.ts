@@ -19,7 +19,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
     "messages.search": { query: "plan", limit: 5 }, "agents.signIn": { signInId: randomUUID() }, PTY_LIST: {},
     "git.status": {}, "git.hasChanges": {}, "git.changeCounts": {}, "git.changeLineCounts": {}, "git.diff": {}, "git.log": {},
     "git.show": { path: "README.md", sha: head }, "git.blame": { path: "README.md", sha: head },
-    "git.branches": {}, "git.remoteBranches": {}, "git.listAllBranches": {}, "git.tagList": {}, "git.stashList": {},
+    "git.branches": {}, "git.remoteBranches": {}, "git.target": {}, "git.listAllBranches": {}, "git.tagList": {}, "git.stashList": {},
   };
   const name = { name: "topic", expectedHead: head }, size = { cols: 80, rows: 24 };
   const index = { expectedIndexFingerprint: digest };
@@ -43,7 +43,7 @@ export function requests(at: { head: string; chatId: string; terminalId: string 
     "git.cherryPick": history, "git.revert": history, "git.rebase": history, "git.reset": { ...history, mode: "mixed" },
     "git.stashSave": index, "git.stashApply": stash, "git.stashPop": stash, "git.stashDrop": { expectedStash: head },
     "git.deleteBranch": ref, "git.renameBranch": { ...ref, to: "renamed" }, "git.tagDelete": ref,
-    "git.merge": { mode: "ff-only", expectedHead: head, expectedTarget: head },
+    "git.setTarget": { base: "main", expectedBase: "main" }, "git.merge": { mode: "ff-only", expectedHead: head, expectedTarget: head },
     "git.continue": { kind: "merge", expectedTarget: head, expectedIndexFingerprint: digest },
     "git.abort": { kind: "merge", expectedTarget: head, expectedIndexFingerprint: digest },
     "git.fetch": {}, "git.push": { expectedHead: head, expectedRemote: null, project: "zeros/web" },

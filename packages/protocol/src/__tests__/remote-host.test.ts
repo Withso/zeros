@@ -309,12 +309,12 @@ describe('remote operation registry', () => {
         'checkout.list', 'checkout.read', 'workspace.get', 'workspace.list', 'workspace.access', 'workspace.share', 'workspace.reassign', 'chats.list', 'chats.queue', 'chats.history', 'chats.historyChanges', 'chats.titleSeeds', 'chats.summariesForFolder',
         'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
         'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
-        'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList',
+        'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList', 'git.target',
       ],
       edit: ['checkout.write', 'checkout.create', 'checkout.rename', 'checkout.delete', 'checkout.upload', 'git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean'],
       'create-workspace': ['workspace.create', 'workspace.createFromBranch', 'workspace.prepareCreate'],
       'commit-local': [
-        'git.commit', 'git.createBranch', 'git.checkoutBranch', 'git.deleteBranch', 'git.renameBranch', 'git.stashSave',
+        'git.commit', 'git.createBranch', 'git.checkoutBranch', 'git.deleteBranch', 'git.renameBranch', 'git.setTarget', 'git.stashSave',
         'git.stashPop', 'git.stashApply', 'git.stashDrop', 'git.revert', 'git.cherryPick', 'git.reset', 'git.merge',
         'git.rebase', 'git.abort', 'git.continue', 'git.tagCreate', 'git.tagDelete',
       ],
@@ -329,7 +329,7 @@ describe('remote operation registry', () => {
     };
     const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
     expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
-    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(99);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(101);
     for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
     for (const name of [
       'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',
