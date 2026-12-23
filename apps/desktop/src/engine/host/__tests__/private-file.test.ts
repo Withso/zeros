@@ -1,8 +1,8 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, type PathOrFileDescriptor } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, type PathOrFileDescriptor } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { readPrivateFile, writePrivateFile } from "../private-file";
+import { PrivateFileError, readPrivateFile, writePrivateFile } from "../private-file";
 
 const disk = vi.hoisted(() => ({ full: false }));
 vi.mock("node:fs", async original => {
@@ -35,4 +35,24 @@ it.each([true, false])("leaves the old file and nothing else when the disk fills
   expect(readdirSync(root)).toEqual(["record"]);
   expect(readPrivateFile(root, "record", 64, deps)).toBe("new");
   expect(readFileSync(join(root, "record"), "utf8")).toBe("new");
+});
+
+it("lets the file be replaced or removed while Windows checks who may read it, and then says what is there", () => {
+  const root = mkdtempSync(join(tmpdir(), "private-file-"));
+  dirs.push(root);
+  writePrivateFile(root, "record", "old", { exclusive: true }, deps);
+  const next = join(root, "next"), during = (change: () => void) => {
+    let checks = 0;
+    return readPrivateFile(root, "record", 64, { platform: "win32", pause() {}, windowsStorage: () => { if (!checks++) change(); } });
+  };
+  // On Windows both fail while anybody has the file open.
+  expect(during(() => { writeFileSync(next, "new", { mode: 0o600 }); renameSync(next, join(root, "record")); })).toBe("new");
+  expect(during(() => unlinkSync(join(root, "record")))).toBeNull();
+});
+
+it("still refuses a file that Windows finds others may read", () => {
+  const root = mkdtempSync(join(tmpdir(), "private-file-"));
+  dirs.push(root);
+  writePrivateFile(root, "record", "old", { exclusive: true }, deps);
+  expect(() => readPrivateFile(root, "record", 64, { platform: "win32", windowsStorage: () => { throw new Error("others may read it"); } })).toThrow(PrivateFileError);
 });

@@ -1,7 +1,7 @@
 [
   "build", "bootstrap", "unlock prompt", "unlock confirmation", "storage consent", "stored unlock",
   "checkout", "foreground", "terminal", "enable", "service ready", "restored host",
-  "external power assertion", "host terminal", "service update", "updated host", "updated relay", "rollback", "restored version", "rollback relay",
+  "external power assertion", "host terminal", "service update", "updated host", "updated relay", "rollback", "restored version", "rollback relay", "killed rollback", "resumed rollback", "resumed relay",
   "relay runtime", "account vault", "controller", "relay invitation", "relay pairing", "relay shutdown",
   "peer storage", "controller confirmed", "host prompt", "approval submitted", "host approved", "host refused",
   "logon task", "relay service", "connect", "workspace", "terminal open", "terminal write",

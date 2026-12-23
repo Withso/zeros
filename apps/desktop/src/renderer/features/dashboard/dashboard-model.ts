@@ -45,17 +45,8 @@ export function dashboardPendingRepository(
   };
 }
 
-/** One aggregate join shared by the board and list; no per-row reads. */
-export function dashboardRowBuilder(
-  projects: readonly Project[],
-  chats: readonly Pick<ChatThread, "folder" | "title" | "updatedAt">[],
-  activity: ReadonlyMap<string, number>,
-  /** unified-workspaces: a repository's sides read as its default folder. */
-  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
-): (workspace: Workspace) => DashboardRow {
-  const projectBySlug = new Map(
-    projects.map((project) => [project.repoSlug, project]),
-  );
+/** What a list calls a workspace: its newest titled chat's title, else its own, else its branch. */
+export function workspaceTitles(chats: readonly Pick<ChatThread, "folder" | "title" | "updatedAt">[]): (workspace: Workspace) => string {
   const titleByFolder = new Map<string, { title: string; updatedAt: number }>();
   for (const chat of chats) {
     const title = (chat.title ?? "").trim();
@@ -67,6 +58,22 @@ export function dashboardRowBuilder(
         updatedAt: timestamp(chat.updatedAt),
       });
   }
+  return (workspace) => (isLocalMainWorkspace(workspace) ? "" : titleByFolder.get(workspace.path)?.title || workspace.title?.trim())
+    || branchDisplayName(workspace.branch);
+}
+
+/** One aggregate join shared by the board and list; no per-row reads. */
+export function dashboardRowBuilder(
+  projects: readonly Project[],
+  chats: readonly Pick<ChatThread, "folder" | "title" | "updatedAt">[],
+  activity: ReadonlyMap<string, number>,
+  /** unified-workspaces: a repository's sides read as its default folder. */
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+): (workspace: Workspace) => DashboardRow {
+  const projectBySlug = new Map(
+    projects.map((project) => [project.repoSlug, project]),
+  );
+  const titleOf = workspaceTitles(chats);
   return (workspace) => {
     const branch = branchDisplayName(workspace.branch);
     const own = projectBySlug.get(workspace.repoSlug) ?? null;
@@ -75,9 +82,7 @@ export function dashboardRowBuilder(
       workspace,
       project,
       repoName: project ? projectDisplayName(project, projectGroupOf) : workspace.repoSlug,
-      title: isLocalMainWorkspace(workspace)
-        ? branch
-        : titleByFolder.get(workspace.path)?.title || branch,
+      title: titleOf(workspace),
       branch,
       lastActiveAt: Math.max(
         timestamp(workspace.createdAt),

@@ -14,7 +14,7 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { startHarness, settle, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { HostReceiptLedger } from "../../../src/engine/host/receipt-ledger";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../../src/engine/transport/remote-frames";
-import { RemoteHostController, type OpenCarrier } from "../controller";
+import { RemoteHostController, type OpenCarrier, type RemoteHostSession } from "../controller";
 import { accountControllerProfile, controllerProfile, sealedPairingKeys, type ControllerProfile, type DeviceKeySealing, type PairingKeys } from "../controller-identity";
 import { PairedHostStore } from "../paired-hosts";
 import { UncertainSendStore } from "../uncertain-sends";
@@ -238,6 +238,13 @@ export async function testController(
   });
   await controller.restoreUncertain();
   return { dir, profile, store, sealing, keys, notices, controller };
+}
+
+/** For the one answer a test loses. Connecting and every other step keep the normal limit, however slow the machine is. */
+export async function waitingOnly<T>(session: RemoteHostSession, timeoutMs: number, work: () => Promise<T>): Promise<T> {
+  const { options } = session as unknown as { options: { timeoutMs: number } }, normal = options.timeoutMs;
+  options.timeoutMs = timeoutMs;
+  try { return await work(); } finally { options.timeoutMs = normal; }
 }
 
 /** Pairs, with the owner approving these repositories on the host once the controller confirmed the code. */
