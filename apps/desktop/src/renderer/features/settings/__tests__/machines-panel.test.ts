@@ -324,6 +324,15 @@ it("shows a paired device’s two independent permissions, allowing through main
   expect(document.body.textContent).toContain("Hide untracked files");
 });
 
+it("offers nothing about untracked files on one's own computer, where they are always shown", async () => {
+  state.devices.mockResolvedValue([{ key: "a".repeat(64), name: "Tablet", fullTerminal: false, untrackedFiles: "always", canAllowFullTerminal: true }]);
+  mount();
+  await act(async () => {});
+  expect(document.body.textContent).toContain("Restricted terminal · All files");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="More actions for Tablet"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  expect([...document.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(["Allow full terminal…"]);
+});
+
 it("shows who may open this Mac's app, and removes one after a question", async () => {
   const error = vi.spyOn(toast, "error").mockImplementation(() => ""), addedAt = new Date(2026, 11, 22).getTime();
   const air = { key: "b".repeat(64), name: "MacBook Air", addedAt, connected: true }, tower = { key: "c".repeat(64), name: "tower", addedAt, connected: false };

@@ -194,9 +194,9 @@ function DeviceRow({ device, busy, change }: { device: HostDevice; busy: boolean
             onSelect={() => void change({ key, consent: "full-terminal", allowed: !fullTerminal })}>
             {fullTerminal ? "Take away full terminal" : "Allow full terminal…"}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void change({ key, consent: "untracked-files", allowed: !untrackedFiles })}>
+          {untrackedFiles !== "always" && <DropdownMenuItem onSelect={() => void change({ key, consent: "untracked-files", allowed: !untrackedFiles })}>
             {untrackedFiles ? "Hide untracked files" : "Show untracked files…"}
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
     </SettingsRow>

@@ -130,7 +130,11 @@ async function revokeSessions(
     revocable.delete(caller);
     const targets =
       target === undefined ? [...revocable] : local.filter((id) => revocable.has(id));
-    const fence = (ids: string[]) => fenceRevokedSessions(pool, user, ids);
+    const fence = async (ids: string[]) => {
+      await fenceRevokedSessions(pool, user, ids);
+      // Signed out from elsewhere, as a lost device is: it no longer opens the person's computers either.
+      await withSystemTx(pool, tx => tx.query("DELETE FROM remote_machine_devices WHERE user_id=$1 AND provider_session_id=ANY($2::text[])", [user.id, ids]));
+    };
     // The local snapshot predates the provider listing. A retry can finish local teardown
     // after a lost response without sweeping sign-ins created during pagination.
     const alreadyEnded = local.filter((id) => !revocable.has(id));
@@ -148,9 +152,9 @@ async function revokeSessions(
   }
 }
 
-async function fenceRevokedSessions(
+export async function fenceRevokedSessions(
   pool: pg.Pool,
-  user: AuthedUser,
+  user: { id: string; identity: { subject: string } },
   ids: string[],
 ) {
   await withSystemTx(pool, async (tx) => {

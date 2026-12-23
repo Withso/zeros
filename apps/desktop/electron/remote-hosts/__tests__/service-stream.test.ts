@@ -229,7 +229,7 @@ describe("chats kept on this device", () => {
     return { restarted, events };
   };
   const registrations = (organizationId?: string) => ({
-    start: async () => "listed" as const, forget: () => {}, stop: () => {}, organizationOf: async () => organizationId,
+    start: async () => "later" as const, forget: () => {}, stop: () => {}, organizationOf: async () => organizationId,
   });
   const files = ({ c }: World) => readdirSync(c.profile.root).filter(name => name.startsWith("workspace-saved-history-"));
   const disconnect = async ({ service }: World) => {

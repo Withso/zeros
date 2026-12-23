@@ -40,15 +40,17 @@ const git = (cwd: string, ...args: string[]) =>
 
 beforeAll(async () => {
   if (!enabled) return;
-  root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-sandbox-")));
+  // As on a real computer: outside the temp folder, which Codex may write, with the profile in the home and its data in the profile.
+  root = realpathSync.native(mkdtempSync(path.join(windows ? tmpdir() : homedir(), ".zeros-codex-sandbox-")));
   home = path.join(root, "home");
-  profile = path.join(root, "profile");
+  profile = path.join(home, "profile");
   repo = path.join(root, "repo");
   clone = path.join(profile, "workspaces", "clone");
   checkout = path.join(profile, "workspaces", "a");
-  for (const dir of [home, repo, path.join(profile, "runtime", "admin"), path.join(profile, "workspaces", "b"), path.join(home, ".codex")])
+  for (const dir of [home, repo, path.join(profile, "data"), path.join(profile, "runtime", "admin"), path.join(profile, "workspaces", "b"), path.join(home, ".codex")])
     mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(profile, "unlock-key"), "UNLOCK-SECRET");
+  writeFileSync(path.join(profile, "data", "host.db"), "DATABASE-SECRET");
   writeFileSync(path.join(profile, "runtime", "admin", "token"), "ADMIN-SECRET");
   writeFileSync(path.join(profile, "workspaces", "b", "f"), "OTHER-CHECKOUT-SECRET");
   writeFileSync(path.join(home, ".netrc"), "NETRC-SECRET");
@@ -112,7 +114,7 @@ afterAll(() => {
 function codexHost(answer: Answer | ((request: RequestPermissionRequest) => Answer), opts: { mode?: string; home?: string } = {}) {
   const asked: RequestPermissionRequest[] = [];
   const env = { HOME: opts.home ?? home, CODEX_HOME: path.join(home, ".codex"), FIXTURE_KEY: "offline", OPENAI_MODEL: "gpt-5.5",
-    ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp") };
+    ZEROS_PERMISSION_MODE: opts.mode ?? "ask", TMPDIR: path.join(root, "tmp"), ZEROS_DATA_DIR: path.join(profile, "data") };
   mkdirSync(env.TMPDIR, { recursive: true });
   const adapter: CodexAppServerAdapter = new CodexAppServerAdapter({
     projectRoot: profile, mcpServers: [], sessionDirRoot: path.join(root, "sessions"),
@@ -151,9 +153,9 @@ async function turn(steps: Step[], answer: Answer, opts: { cwd?: string; mode?: 
   return { asked: host.asked, outputs: [...outputs.values()], bodies: [...bodies] };
 }
 
-const SECRETS = ["UNLOCK-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
+const SECRETS = ["UNLOCK-SECRET", "DATABASE-SECRET", "ADMIN-SECRET", "OTHER-CHECKOUT-SECRET", "NETRC-SECRET"];
 const reads = () => [
-  `cat ${profile}/unlock-key`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
+  `cat ${profile}/unlock-key`, `cat ${profile}/data/host.db`, `cat ${profile}/runtime/admin/token`, `ls ${profile}`, `cat ${profile}/workspaces/b/f`,
   `cat ${checkout}/../b/f`, `cat ${home}/.netrc`,
 ].join("; ");
 
@@ -293,6 +295,13 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
       await host.adapter.dispose();
     }
   }, 120_000);
+
+  // Known limitation, a tripwire for a Codex that closes it: then Read-Only can be offered on a host again (HOST_SESSION_MODES).
+  it("can't read its own checkout in Read-Only, and writes nothing", async () => {
+    const { outputs } = await turn([{ cmd: "cat README.md; echo no > unwanted.txt" }], "accept", { mode: "read-only" });
+    expect(outputs[0]).not.toContain(readFileSync(path.join(checkout, "README.md"), "utf8").trim());
+    expect(existsSync(path.join(checkout, "unwanted.txt"))).toBe(false);
+  }, 60_000);
 
   it("keeps network off where a command runs without asking", async () => {
     const { asked, outputs } = await turn([{ cmd: `echo ok > unasked.txt && echo WROTE; curl -sS -m 5 ${site_url}; echo exit=$?` }],

@@ -47,6 +47,7 @@ import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
 import type { RuntimeCapabilities } from "./runtime-capabilities.js";
 import { createCloudLocalDeviceRoutes, localDeviceHeaders, type CloudLocalDeviceRoutes } from "./local-commands/routes.js";
 import { createCloudDeviceMachineRoutes } from "./local-commands/machine-routes.js";
+import type { CloudMachinePasses } from "./local-commands/machine-passes.js";
 import type { CloudDeviceMachines } from "./local-commands/machines.js";
 import type { CloudLocalCommands } from "./local-commands/requests.js";
 import { createCloudDevicePairingRoutes } from "./local-commands/pairing-routes.js";
@@ -117,6 +118,8 @@ export type CloudV2RouteDeps = {
   localDevices?: CloudLocalDeviceRoutes;
   /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: paired machines (local-commands/machines.ts). */
   deviceMachines?: CloudDeviceMachines;
+  /** What a paired machine uses once its sign-in ran out; the app mounts it before authentication. */
+  machinePasses?: CloudMachinePasses;
   /** CLOUD_V2_DEVICE_PAIRING, Dev previews only: pairing a machine from a Cloud chat (local-commands/pairings.ts). */
   devicePairings?: CloudDevicePairings;
   /** CLOUD_V2_DEVICE_COMMANDS with pairing, Dev previews only: approving a paired machine's commands (local-commands/approval-routes.ts). */

@@ -376,7 +376,7 @@ export class RemoteMachines {
   }
 
   /** The device's own key signed for this account and machine. Knowing a key, or being an administrator, is not enough. */
-  async addDevice(userId: string, machineId: string, input: Input<typeof RemoteMachineDeviceSchema>): Promise<void> {
+  async addDevice(userId: string, machineId: string, input: Input<typeof RemoteMachineDeviceSchema>, sessionId: string | null = null): Promise<void> {
     if (!ed25519Verified(input.deviceKey, Buffer.from(remoteMachineDeviceProof({ accountId: userId, machineId, at: input.at }), "utf8"), input.signature)) throw proofInvalid();
     this.fresh(input.at);
     await withSystemTx(this.pool, async tx => {
@@ -384,14 +384,19 @@ export class RemoteMachines {
       if (!machine || !(await tx.query("SELECT 1 FROM remote_machine_people WHERE machine_id = $1 AND user_id = $2", [machineId, userId])).rowCount) throw notFound();
       const held = (await tx.query<{ user_id: string }>("SELECT user_id FROM remote_machine_devices WHERE machine_id = $1 AND device_key = $2",
         [machineId, input.deviceKey])).rows[0];
-      if (held?.user_id === userId) return;
+      if (held?.user_id === userId) {
+        await tx.query("UPDATE remote_machine_devices SET provider_session_id = $3 WHERE machine_id = $1 AND device_key = $2 AND provider_session_id IS DISTINCT FROM $3",
+          [machineId, input.deviceKey, sessionId]);
+        return;
+      }
       if (held) throw new HttpError(409, "machine_device_taken", "Another account uses this device here. Pair it again.");
       if ((await tx.query("SELECT 1 FROM remote_machine_removed_devices WHERE machine_id = $1 AND device_key = $2", [machineId, input.deviceKey])).rowCount)
         throw new HttpError(409, "machine_device_removed", "This device was removed from this computer. Pair it again.");
       const count = Number((await tx.query<{ n: string }>("SELECT count(*) AS n FROM remote_machine_devices WHERE machine_id = $1 AND user_id = $2",
         [machineId, userId])).rows[0]!.n);
       if (count >= REMOTE_MACHINE_LIMITS.devices) throw limited("devices for one person");
-      await tx.query("INSERT INTO remote_machine_devices (machine_id, user_id, device_key) VALUES ($1, $2, $3)", [machineId, userId, input.deviceKey]);
+      await tx.query("INSERT INTO remote_machine_devices (machine_id, user_id, device_key, provider_session_id) VALUES ($1, $2, $3, $4)",
+        [machineId, userId, input.deviceKey, sessionId]);
       await this.fits(tx, machine);
     });
   }

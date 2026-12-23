@@ -626,6 +626,7 @@ export class RemoteHostsService {
         if (this.generation !== generation || this.sessions.has(hostId) || !controller.paired().some(host => host.pairingAlias === pairingAlias)) continue;
         if (standing.confirmed.includes(hostId)) {
           this.setListed(controller, pairingAlias);
+          this.registerSignIn(hostId);
           void this.names.confirmed(hostId, at).catch(() => {});
         } else if (listed.has(hostId)) {
           this.endAccess(controller, hostId);
@@ -1326,7 +1327,7 @@ export class RemoteHostsService {
     let reply = await this.dial(caller, hostId);
     // Zeros may be listing this device right now: the owner's Connect goes on then, instead of having to be made again.
     for (const ms of LISTED_WAITS_MS) {
-      if (reply.ok || reply.reason !== "device-not-listed" || await this.registerDevice(hostId) !== "listed") return reply;
+      if (reply.ok || reply.reason !== "device-not-listed" || !["listed", "held"].includes(await this.registerDevice(hostId) ?? "")) return reply;
       await new Promise(resolve => setTimeout(resolve, ms));
       if (this.generation !== generation || this.suspensions !== suspensions) return this.refusal(caller) ?? refuse("revalidating");
       if (this.disconnects.get(hostId) !== ended) return refuse("not-connected");
@@ -1341,8 +1342,17 @@ export class RemoteHostsService {
     const host = controller?.paired().find(entry => entry.hostId === hostId);
     if (!registrations || !owner || !controller || !host) return;
     const outcome = await registrations.start(host, { account: owner.account, session: owner.session }, input => controller.machineProof(hostId, input));
-    if (outcome === "listed") this.setListed(controller, host.pairingAlias);
+    if (outcome === "listed" || outcome === "held") this.setListed(controller, host.pairingAlias);
+    if (outcome === "listed") {
+      try { controller.listed.register(owner.session, host.pairingAlias, controller.paired().map(entry => entry.pairingAlias)); } catch { /* Registered again at the next start. */ }
+    }
     return outcome;
+  }
+
+  /** Once for each sign-in: Zeros removes this device from its computers when that sign-in is signed out from elsewhere. */
+  private registerSignIn(hostId: string): void {
+    const { owner } = this, controller = this.current(), alias = controller?.paired().find(entry => entry.hostId === hostId)?.pairingAlias;
+    if (this.deps.registrations && owner && controller && alias !== undefined && !controller.listed.registered(owner.session, alias)) void this.registerDevice(hostId);
   }
 
   private setListed(controller: RemoteHostController, alias: string): void {
@@ -1484,7 +1494,8 @@ export class RemoteHostsService {
     }
     if (!outcome.ok) {
       this.publish();
-      const { state, cause } = outcome.reading;
+      // Zeros may have ended this access meanwhile, which cut the try short.
+      const now = controller.status(hostId).reading, { state, cause } = now?.state === "access-revoked" ? now : outcome.reading;
       // An enrolled host's own word on this device's person, which only it can give.
       return refuse(remoteHostStateBlocksExecution(state) ? state : cause !== undefined && Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, cause) ? cause : "not-connected");
     }
@@ -1499,7 +1510,7 @@ export class RemoteHostsService {
         this.organizations.set(hostId, null);
         this.history.unenrolled(hostId);
         void this.names.answered(hostId, this.now(), null).catch(() => {});
-      }
+      } else this.registerSignIn(hostId);
       this.draftStreams.set(hostId, stream);
       const since = this.now();
       void session.ended.then(reading => {

@@ -23,7 +23,7 @@ import { LocalCommandJournal } from "../electron/local-commands/journal";
 import { runLocalCommand } from "../electron/local-commands/runner";
 import { runWindowsCommand } from "../electron/local-commands/windows-runner";
 import { LocalCommandService, type LocalCommandApprovalView, type LocalCommandServiceDeps } from "../electron/local-commands/service";
-import { CliRequestRefused, type VerifiedCliAccount } from "./cli-account";
+import { CliLoginEnded, CliRequestRefused, type VerifiedCliAccount } from "./cli-account";
 import { alwaysAllowCovers, alwaysAllowFile, verifiedApproval, withoutRevoked, type AlwaysAllowFile } from "./cli-device-approvals";
 import type { MachineRecord, MachineSigner } from "./cli-machine-store";
 import { assertWindowsStorage } from "./engine/host/windows-profile";
@@ -300,6 +300,16 @@ const fingerprintOf = (keyId: string) => keyId.slice(0, 16).replace(/(.{4})(?!$)
 /** Serves this paired machine's commands until `stopped`. The caller holds the machine store's lock throughout. */
 export async function serveMachineCommands(login: CommandAccount, identity: { record: MachineRecord; signer: MachineSigner }, deps: ServeDeps): Promise<number> {
   const { out } = deps;
+  /** Set once Zeros said that nobody is signed in here any more: serving stops by itself. */
+  let ended: CliLoginEnded | undefined, over!: () => void;
+  const signedOut = new Promise<void>(resolve => { over = resolve; });
+  const ending = <T>(call: Promise<T>): Promise<T> => call.catch((error: unknown) => {
+    if (!(error instanceof CliLoginEnded)) throw error;
+    ended = error;
+    throw new DeviceControlError(401, "session_revoked");
+  });
+  const account: CommandAccount = { accountId: login.accountId, get sessionId() { return login.sessionId; }, serverNow: () => login.serverNow?.() ?? Date.now(),
+    deviceRequest: (...args) => ending(login.deviceRequest(...args)), deviceEvents: (...args) => ending(login.deviceEvents(...args)) };
   const { shell, label } = machineRuntime[deps.platform];
   const machine = deps.name ?? (hostname().trim().slice(0, DEVICE_MACHINE_LIMITS.nameChars) || label);
   const machineId = identity.record.machineId!;
@@ -365,10 +375,10 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
 
   let ready = false, failing: string | undefined;
   const service: LocalCommandService = new LocalCommandService({
-    control: machineControl(login, identity, deps.platform),
+    control: machineControl(account, identity, deps.platform),
     events: async function* (device, signal) {
       let stream: ReadableStream<Uint8Array>;
-      try { stream = await login.deviceEvents(device, signal); } catch (error) {
+      try { stream = await account.deviceEvents(device, signal); } catch (error) {
         throw error instanceof CliRequestRefused ? new DeviceControlError(error.status, error.code ?? "unavailable") : error;
       }
       yield* parseEventStream(stream);
@@ -380,7 +390,7 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
     identity: { deviceId: () => identity.record.machineId!, name: async () => machine },
     // This computer's Always allow is its own file, read for each request (decides); the Mac's setting never applies.
     settings: { alwaysAllow: () => false, setAlwaysAllow: () => {} },
-    session: async () => ({ accountId: login.accountId, sessionId: login.sessionId }),
+    session: async () => ended ? null : { accountId: login.accountId, sessionId: login.sessionId },
     publish: views => approvals?.update(views),
     notify: () => {},
     now, reportsMayHaveRun: true, challenges: true, decides,
@@ -400,17 +410,17 @@ export async function serveMachineCommands(login: CommandAccount, identity: { re
       if (failed && failed !== failing) { failing = failed; out(`Zeros didn't accept this computer's registration (${failed}). Retrying.`); }
       const ran = /^request ran id=\S+ outcome=(\S+)(?: exit=(-?\d+))?/.exec(line);
       if (ran) say(`Finished: ${ran[1]}${ran[2] !== undefined ? `, exit code ${ran[2]}` : ""}.`);
-      if (line === "channel stopped reason=signed_out") out("This CLI login ended. Run zeros login, then zeros connect again.");
+      if (line === "channel stopped reason=signed_out") { out(ended?.message || "This CLI login ended. Run zeros login, then zeros connect again."); over(); }
     },
   });
   await revocations();
   try {
     await service.start();
-    await deps.stopped;
+    await Promise.race([deps.stopped, signedOut]);
   } finally {
     await service.stop();
     approvals?.close();
   }
   out("Stopped serving commands.");
-  return 0;
+  return ended ? 1 : 0;
 }

@@ -106,7 +106,7 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
     return c.body(null, 204);
   });
   app.post(`${ROOT}/:machine/devices`, change, async c => {
-    await machines.addDevice(me(c), id(c, "machine"), await body(c, RemoteMachineDeviceSchema, 4096));
+    await machines.addDevice(me(c), id(c, "machine"), await body(c, RemoteMachineDeviceSchema, 4096), c.get("user").authentication?.sessionId ?? null);
     return c.body(null, 204);
   });
   // In the body: request logs keep paths.

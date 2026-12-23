@@ -146,7 +146,7 @@ describe("Git", () => {
       indexFingerprint: digest,
       staged: [{ path: "both.ts", status: "modified" }, { path: "new.ts", status: "added" }],
       unstaged: [{ path: "both.ts", status: "modified" }, { path: "gone.ts", status: "deleted" }],
-      untracked: [], conflicted: [{ path: "clash.ts", status: "conflicted" }, { path: "added-twice.ts", status: "conflicted" }], conflictState: "merge",
+      untracked: [], trackedOnly: true, conflicted: [{ path: "clash.ts", status: "conflicted" }, { path: "added-twice.ts", status: "conflicted" }], conflictState: "merge",
     });
     expect(reads.mock.calls[0]![3]).toEqual({ includeOperation: true });
   });
@@ -247,6 +247,7 @@ describe("Git", () => {
           const status = await bridgeGitStatus(runtime, key);
           expect(status.unstaged.map(file => file.path)).toEqual(many(tracked).map(file => file.path));
           expect(status.untracked).toEqual(names(untracked));
+          expect(status).not.toHaveProperty("trackedOnly");
           expect(status).toMatchObject({ indexFingerprint: digest });
           expect(reads.mock.calls.every(call => (call[3] as { includeUntracked?: boolean }).includeUntracked === true)).toBe(true);
           runtime.dispose();
@@ -283,7 +284,7 @@ describe("Git", () => {
         runtime.dispose();
         setRemoteRouter(null);
         setup(listed(() => many(2), () => names(3), false), undefined, { ...REVISIONS, "git.status": 3 });
-        expect(await bridgeGitStatus(runtime, key)).toMatchObject({ untracked: [], unstaged: [{}, {}] });
+        expect(await bridgeGitStatus(runtime, key)).toMatchObject({ untracked: [], trackedOnly: true, unstaged: [{}, {}] });
       });
 
       it("never asks an older host for them", async () => {

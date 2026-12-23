@@ -246,6 +246,27 @@ describe.skipIf(!url)("Account sessions", () => {
     }
   });
 
+  it("takes a device signed out from elsewhere off the person's computers, and one that signs out itself off none", async () => {
+    const user = f.owner, caller = user.authentication.sessionId!, machineId = randomUUID(), key = (c: string) => c.repeat(43);
+    const lost = await addSession(user, "desktop"), ranOut = await addSession(user, "desktop"), left = await addSession(user, "desktop");
+    await pool.query(`INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history) VALUES($1,$2,$3,$4,$5,'Studio','allowed')`,
+      [machineId, user.id, randomUUID(), randomUUID(), key("h")]);
+    await pool.query("INSERT INTO remote_machine_people(machine_id,user_id) VALUES($1,$2)", [machineId, user.id]);
+    for (const [name, session] of [["a", caller], ["b", lost.providerId], ["c", ranOut.providerId], ["d", left.providerId], ["e", null]] as const)
+      await pool.query("INSERT INTO remote_machine_devices(machine_id,user_id,device_key,provider_session_id) VALUES($1,$2,$3,$4)", [machineId, user.id, key(name), session]);
+    const listed = async () => (await pool.query<{ device_key: string }>("SELECT device_key FROM remote_machine_devices ORDER BY 1")).rows.map(row => row.device_key[0]);
+    await pool.query("UPDATE auth_sessions SET provider_session_expires_at=now()-interval '1 day' WHERE id=$1", [ranOut.id]);
+    // The person signed out on that device.
+    await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE id=$1", [left.id]);
+
+    const { call } = routes(user, new Set([caller, lost.providerId]));
+    expect((await call(`/${lost.id}`, "DELETE")).status).toBe(200);
+    expect(await listed()).toEqual(["a", "c", "d", "e"]);
+    expect((await pool.query("SELECT device_key FROM remote_machine_removed_devices")).rows).toEqual([{ device_key: key("b") }]);
+    expect((await call("/revoke-others", "POST")).status).toBe(200);
+    expect(await listed()).toEqual(["a", "d", "e"]);
+  });
+
   it("requires local and provider authority, rejects self-revocation and hides foreign targets", async () => {
     const caller = f.owner.authentication.sessionId!;
     const peer = await addSession(f.owner, "web");

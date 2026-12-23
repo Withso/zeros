@@ -6,6 +6,7 @@ const native = vi.hoisted(() => ({
   threads: [] as Array<Record<string, unknown>>,
   runTurn: vi.fn(),
   request: vi.fn(),
+  dispose: vi.fn(async () => {}),
 }));
 
 vi.mock("../app-server", () => ({
@@ -28,7 +29,7 @@ vi.mock("../app-server", () => ({
         listeners.add(handler); native.listeners.set(method, listeners);
         return () => listeners.delete(handler);
       },
-      dispose: vi.fn(async () => {}),
+      dispose: native.dispose,
     };
   }),
 }));
@@ -49,7 +50,7 @@ const notify = (method: string, params: unknown) => native.listeners.get(method)
 const DENIED = ["/host/profile", "/home/person/.netrc"];
 
 beforeEach(() => {
-  native.listeners.clear(); native.boots.length = 0; native.threads.length = 0;
+  native.listeners.clear(); native.dispose.mockClear(); native.boots.length = 0; native.threads.length = 0;
   native.runTurn.mockReset().mockImplementation(async (_params, options) => {
     options.onTurnStarted("turn-1", "inProgress");
     notify("turn/started", { threadId: "thread-host", turn: { id: "turn-1", status: "inProgress" } });
@@ -102,7 +103,57 @@ describe("a remote host's Codex sandbox", () => {
   });
 });
 
+describe("Stop on a remote host", () => {
+  /** A turn that starts `call_2` beside what an earlier turn left running, and then ends as `status`. */
+  async function stopped(host: boolean, status: string, terminate = async () => ({ terminated: true })) {
+    const listed = [{ itemId: "call_1", processId: "1" }, { itemId: "call_2", processId: "2" }];
+    native.request.mockImplementation(async (method: string) => method === "config/read" ? { config: {} }
+      : method === "thread/backgroundTerminals/list" ? { data: listed, nextCursor: null } : method === "thread/backgroundTerminals/terminate" ? terminate() : { data: [] });
+    native.runTurn.mockImplementation(async (_params, options) => {
+      options.onTurnStarted("turn-2", "inProgress");
+      notify("item/started", { threadId: "thread-host", turnId: "turn-1", item: { type: "commandExecution", id: "call_1" } });
+      notify("turn/started", { threadId: "thread-host", turn: { id: "turn-2", status: "inProgress" } });
+      notify("item/started", { threadId: "thread-host", turnId: "turn-2", item: { type: "commandExecution", id: "call_2" } });
+      notify("turn/completed", { threadId: "thread-host", turn: { id: "turn-2", status } });
+      return { turnId: "turn-2", status: status === "interrupted" ? "cancelled" : status, raw: {} };
+    });
+    await turn(host, "ask");
+    await new Promise(resolve => setImmediate(resolve));
+    return native.request.mock.calls.filter(([method]) => method === "thread/backgroundTerminals/terminate").map(([, params]) => params);
+  }
+
+  it("ends the command the stopped turn started, and not one an earlier turn left running", async () => {
+    expect(await stopped(true, "interrupted")).toEqual([{ threadId: "thread-host", processId: "2" }]);
+  });
+
+  it.each([["after a turn that ended by itself", true, "completed"], ["in Local, which shows them", false, "interrupted"]] as const)("leaves commands running %s", async (_when, host, status) => {
+    expect(await stopped(host, status)).toEqual([]);
+  });
+
+  it("ends the session when Codex doesn't say that the command ended", async () => {
+    await stopped(true, "interrupted", async () => { throw new Error("timed out"); });
+    expect(native.dispose).toHaveBeenCalledOnce();
+  });
+});
+
 describe("codexHostSandboxArgs", () => {
+  /** What each profile hides, for a checkout at `/home/a/.zeros/workspaces/w`. */
+  const hides = (...denied: string[]) => Object.fromEntries(codexHostSandboxArgs(denied, "/home/a/.zeros/workspaces/w", "linux").flatMap(arg => {
+    const [, id, table] = /^permissions\.([\w-]+)\.filesystem=(.*)$/.exec(arg) ?? [];
+    return id ? [[id, [...table!.matchAll(/"([^"]+)"="none"/g)].map(match => match[1])]] : [];
+  }));
+
+  it("names a folder hidden inside another one only once, and one that only begins the same", () => {
+    const both = ["/home/a/.zeros", "/home/a/.zeros-cli-dev"];
+    expect(hides("/home/a/.zeros/data", ...both, "/home/a/.zeros/data/host.db")).toEqual({ "zeros-host-ask": both, "zeros-host": both, "zeros-host-read": both });
+  });
+
+  it("still names what is hidden in the checkout, wherever that is opened again inside a hidden folder", () => {
+    const login = "/home/a/.zeros/workspaces/w/login", open = ["/home/a/.zeros", login];
+    expect(hides("/home/a/.zeros", login)).toEqual({ "zeros-host-ask": open, "zeros-host": open, "zeros-host-read": ["/home/a/.zeros"] });
+    expect(hides("/home/a/.zeros", login, login + "/key")["zeros-host-ask"]).toEqual(open);
+  });
+
   it("hides each denied path in every profile, opens network only in Ask, and untrusts the checkout and its repository", () => {
     const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "zeros-codex-args-")));
     try {

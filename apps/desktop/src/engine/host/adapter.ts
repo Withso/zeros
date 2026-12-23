@@ -129,7 +129,7 @@ export interface HostEnginePort {
   terminal?(native: string, repository: string, scope: HostTerminalScope, command: TerminalChange |
     { operation: "PTY_LIST"; params: TerminalQuery }, authorized: () => boolean): Promise<unknown>;
   /** `seen`: leaves out names that work in any other workspace gave the shared repository. */
-  readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string): Promise<unknown>;
+  readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string, seesNewFiles?: () => boolean): Promise<unknown>;
   readonly publishingEnabled?: boolean;
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
@@ -137,7 +137,7 @@ export interface HostEnginePort {
   recheckTerminals?(): void;
   readonly signInEnabled?: boolean;
   changeCheckout?(native: string, repository: string, request: CheckoutWrite, authorize: () => boolean,
-    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces }): Promise<unknown>;
+    scope?: RemotePrincipal & { workspaceId: string; bindingGeneration: number; gitActor?: HostGitActor; publishing?: PublishBinding; enrolled?: boolean; seen?: SeenWorkspaces; seesNewFiles?: () => boolean }): Promise<unknown>;
   createFromBranch?(reservation: HostCreationReservation, input: { branch: string; expectedTarget: string }, authorize: () => boolean, seen?: () => SeenWorkspaces): Promise<{ nativeWorkspaceId: string }>;
   createChild?(native: string, input: { chatId: string; parentChatId: string; title?: string }, authorize: () => boolean): Promise<string | null>;
   /** A fresh native workspace id, chosen before anything exists so a reservation can name it. */
@@ -673,6 +673,9 @@ export class HostAdapter {
    * grant, binding or repository approval changed meanwhile.
    */
   async operate(session: RemotePrincipal, input: unknown, params: unknown, expectedBindingGeneration?: number, authority = true): Promise<HostResult> {
+    const sent = input as { operation?: unknown; operationId?: unknown } | null, { chatId } = (params ?? {}) as { chatId?: unknown };
+    const message = authority && sent?.operation === "AGENT_PROMPT" && typeof sent.operationId === "string" && typeof chatId === "string" ? sent.operationId : null;
+    if (message !== null) this.prompts?.arrives(chatId as string, message, session.controllerId);
     try {
       const result = await this.operateOnce(session, input, params, expectedBindingGeneration, authority);
       if (!result.ok) {
@@ -687,6 +690,7 @@ export class HostAdapter {
       const receipt = await this.deps.ledger.get(parsed.data.operationId);
       return receipt?.controllerId === session.controllerId ? result : { ...result, started: false };
     } finally {
+      if (message !== null) this.prompts?.arrived(message);
       this.recordSignInWrite(input, params);
     }
   }
@@ -787,6 +791,12 @@ export class HostAdapter {
   private seenIn(session: RemotePrincipal, repositoryId: string): SeenWorkspaces | undefined {
     return this.deps.access?.machine?.kind !== "organization" ? undefined
       : this.deps.bindings.list(this.deps.hostId, this.deps.profileId).filter(row => row.repositoryId === repositoryId && this.visibleBinding(session, row.workspaceId));
+  }
+
+  /** Asked again at each step, since the workspace can change hands meanwhile. Undefined on a host nobody enrolled. */
+  private seesNewFiles(session: RemotePrincipal, binding: RemoteWorkspaceBinding | undefined): (() => boolean) | undefined {
+    const { access } = this.deps;
+    return binding && access?.seesNewFiles && (() => access.seesNewFiles!(session.controllerId, binding));
   }
 
   /** What a device's saved copy of this workspace is kept under. Null once this session may not read it. */
@@ -1812,7 +1822,7 @@ export class HostAdapter {
     if (Object.hasOwn(checkoutReads, operation)) {
       if (!this.deps.port.readCheckout) return refuse("not-available");
       const request = { operation, params } as CheckoutRead;
-      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId), session.controllerId);
+      const value = await this.deps.port.readCheckout(binding.nativeWorkspaceId, binding.repositoryId, request, this.seenIn(session, binding.repositoryId), session.controllerId, this.seesNewFiles(session, binding));
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       const result = checkoutReadResults[request.operation].safeParse(value);
@@ -2321,7 +2331,7 @@ export class HostAdapter {
       const scope = { ...session, workspaceId, bindingGeneration: target.bindingGeneration };
       const change = async (current: () => boolean, publishing?: PublishBinding) =>
         this.deps.port.changeCheckout?.(native, target.repositoryId, request, current, {
-          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
+          ...scope, ...(this.deps.access && { enrolled: true }), seen: this.seenIn(session, target.repositoryId), seesNewFiles: this.seesNewFiles(session, this.visibleBinding(session, workspaceId)), ...(actor && { gitActor: actor }), ...(publishing && { publishing }),
         });
       let result;
       if (this.deps.access && (request.operation === "git.push" || request.operation === "git.fetch")) {
@@ -2570,9 +2580,11 @@ export class HostAdapter {
       this.prompts?.announce({ workspaceId, chatId, target });
       return result;
     }
-    const { chatId, turnId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
+    const { chatId, turnId, before } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
     await this.requireChatIn(chatId, native);
     this.assertAccess(session, capability, target, workspaceId);
+    // Also when the turn ended by itself meanwhile: they were sent before Stop was pressed.
+    if (before) this.prompts?.expect(chatId, before, this.sender(session, target.repositoryId, operationId));
     const turn = this.turns.get(turnId);
     const active = this.prompts?.active({ workspaceId, chatId, target });
     if (this.prompts?.stopped(turnId)) return { cancelled: false };

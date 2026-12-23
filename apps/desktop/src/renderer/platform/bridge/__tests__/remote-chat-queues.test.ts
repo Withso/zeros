@@ -92,7 +92,7 @@ it("knows the running turn from its first event to its last, and stops that one"
   w.queues.event(CHAT, { kind: "done", turnId: "turn-0" });
   expect(w.queues.view(CHAT)!.turnId).toBe("turn-1");
   await w.queues.stop(CHAT);
-  expect(w.stop).toHaveBeenCalledExactlyOnceWith(CHAT, "turn-1");
+  expect(w.stop).toHaveBeenCalledExactlyOnceWith(CHAT, "turn-1", []);
   expect(w.queues.view(CHAT)!.turnId).toBeNull();
   await vi.waitFor(() => expect(w.queues.view(CHAT)).toMatchObject({ paused: { reason: "stopped" }, pausedHere: true }));
   await w.queues.stop(CHAT);
@@ -108,6 +108,21 @@ it("knows the running turn from its first event to its last, and stops that one"
     w.queues.changed(HOST);
     expect(w.queues.view(CHAT)!.turnId).toBe(turn);
   }
+});
+
+it("names with Stop what this device had sent that may still be on its way", async () => {
+  const w = setup({ turn: "turn-1", prompts: [own(1, "waiting"), own(2, "unsent"), own(3, "uncertain"), { ...own(4, "unsent"), held: "pairing-changed" } as never] });
+  await w.settled();
+  let saved!: () => void;
+  w.prompts.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve({ prompts: [own(5, "waiting")], failed: [], deviceId: DEVICE }); }));
+  const saving = w.queues.act(CHAT, { do: "save", operationId: id(5), text: "sent a moment ago" });
+  await w.queues.stop(CHAT);
+  expect(w.stop).toHaveBeenLastCalledWith(CHAT, "turn-1", [id(5), id(2)]);
+  saved();
+  await saving;
+  w.queues.event(CHAT, { kind: "message", state: "running", turnId: "turn-2" });
+  await w.queues.stop(CHAT);
+  expect(w.stop).toHaveBeenLastCalledWith(CHAT, "turn-2", []);
 });
 
 const DEFAULTS: RemoteChatChoice = { modeId: null, modelId: null };

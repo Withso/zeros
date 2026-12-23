@@ -447,6 +447,8 @@ export class SessionStore {
   private readonly stubs = new Map<string, { payload: string; at: number }>();
   private stubChars = 0;
   private readonly sessions = new Map<string, SessionData>();
+  /** Chats whose number the control plane gave this process. */
+  private readonly numberedChats = new Set<string>();
   private readonly unreadableFiles = new Set<string>();
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly listeners = new Set<(change: SessionChange) => void>();
@@ -1233,7 +1235,7 @@ export class SessionStore {
             existing.reviewerUserId !== input.reviewerUserId ||
             existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
-        if (!input.planReview && input.outbox) advanceDeliveryEpoch(draft, input.outbox.epoch);
+        if (!input.planReview && input.outbox) this.numbered(draft, input.outbox.epoch);
         if (input.outbox) existing.outbox = { ...input.outbox, ...existing.outbox, deliveryId: input.outbox.deliveryId,
           acknowledged: false, reported: undefined };
         if (input.senderUserId) existing.senderUserId ??= input.senderUserId;
@@ -1246,7 +1248,7 @@ export class SessionStore {
           throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
         if (draft.inbox.some(entry => entry.planReview?.id === waiting.id && (entry.state === "queued" || entry.state === "running")))
           throw new WorkspaceError("session-expired", "A decision for this plan is already awaiting confirmation.");
-      } else if (input.outbox) advanceDeliveryEpoch(draft, input.outbox.epoch);
+      } else if (input.outbox) this.numbered(draft, input.outbox.epoch);
       const entry: InboxEntry = { ...input, state: "queued" };
       draft.continuation = (draft.continuation ?? 0) + 1;
       // A new explicit Send resumes Stop's pause and takes precedence over
@@ -1360,15 +1362,25 @@ export class SessionStore {
     });
   }
 
-  async stopOutbox(chatId: string, epoch: string): Promise<void> {
+  /** Null ends everything saved and leaves the chat's number alone. Only the control plane gives one: a higher number
+   * of its own would make this machine drop every later message. */
+  async stopOutbox(chatId: string, epoch: string | null): Promise<void> {
     if (!this.metadata(chatId)?.chat) return;
     await this.update(chatId, draft => {
-      advanceDeliveryEpoch(draft, epoch);
-      for (const entry of draft.inbox) if (entry.outbox && BigInt(entry.outbox.epoch) < BigInt(epoch)) {
+      if (epoch !== null) this.numbered(draft, epoch);
+      for (const entry of draft.inbox) if (entry.outbox && (epoch === null || BigInt(entry.outbox.epoch) < BigInt(epoch))) {
         if (entry.state === "queued") entry.state = "cancelled";
         if (entry.state === "running" || entry.state === "cancelled") entry.cancelRequested = true;
       }
     });
+  }
+
+  /** The control plane's own number for this chat. It never falls, so a higher one saved before this process started was
+   * raised here by an earlier version. The control plane's counts. */
+  private numbered(draft: SessionData, epoch: string): void {
+    if (!this.numberedChats.has(draft.chatId) && BigInt(epoch) < BigInt(draft.deliveryEpoch ?? "0")) draft.deliveryEpoch = epoch;
+    advanceDeliveryEpoch(draft, epoch);
+    this.numberedChats.add(draft.chatId);
   }
 
   deliveryEpoch(chatId: string): string { return this.sessions.get(chatId)?.deliveryEpoch ?? "0"; }
