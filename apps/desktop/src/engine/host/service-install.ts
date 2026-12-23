@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
-import { launchdPlist, systemdUnit, windowsTaskXml, type ServiceSpec } from "./service-definition";
+import { launchdPlist, systemdTimer, systemdUnit, windowsTaskXml, type ServiceSpec } from "./service-definition";
 
 export type ServiceRunner = (file: string, args: readonly string[]) => { status: number | null; stdout: string; stderr?: string };
 
@@ -106,6 +106,8 @@ export function lingering(deps: ServiceInstallDeps = {}): boolean {
   return result.status === 0 && result.stdout.trim() === "yes";
 }
 
+const timerFile = (label: string, deps: ServiceInstallDeps) => serviceDefinitionFile(label, deps)!.replace(/\.service$/, ".timer");
+
 export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {}): void {
   const c = context(deps);
   const must = (file: string, args: readonly string[], what: string) => {
@@ -122,9 +124,10 @@ export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {})
     const problem = systemdUserProblem(deps);
     if (problem) throw new ServiceInstallError(problem);
     c.writeFile(serviceDefinitionFile(spec.label, deps)!, systemdUnit(spec));
+    if (spec.nightly) c.writeFile(timerFile(spec.label, deps), systemdTimer(spec));
     must(SYSTEMCTL, ["--user", "daemon-reload"], "systemd did not read the service.");
     c.run(SYSTEMCTL, ["--user", "reset-failed", spec.label + ".service"]);
-    must(SYSTEMCTL, ["--user", "enable", "--now", spec.label + ".service"], "systemd did not start the service.");
+    must(SYSTEMCTL, ["--user", "enable", "--now", spec.label + (spec.nightly ? ".timer" : ".service")], "systemd did not start the service.");
     return;
   }
   if (c.platform === "win32") {
@@ -134,6 +137,7 @@ export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {})
     try {
       must(c.schtasks, ["/Create", "/TN", spec.label, "/XML", file, "/F"], "Task Scheduler did not accept the service.");
     } finally { c.removeFile(file); }
+    if (spec.nightly) return;
     must(c.schtasks, ["/Run", "/TN", spec.label], "Task Scheduler did not start the service.");
     return;
   }
@@ -197,15 +201,25 @@ export function startService(label: string, deps: ServiceInstallDeps = {}): void
   if (status !== 0) throw new ServiceInstallError("The service could not be started. Check host service status.");
 }
 
+/** Runs a nightly one now. One that already runs goes on: ending it could end an update half way. */
+export function runNightly(label: string, deps: ServiceInstallDeps = {}): boolean {
+  const c = context(deps);
+  if (c.platform === "darwin") return c.run(LAUNCHCTL, ["kickstart", `gui/${c.uid}/${label}`]).status === 0;
+  if (c.platform === "linux") return c.run(SYSTEMCTL, ["--user", "start", "--no-block", label + ".service"]).status === 0;
+  return c.platform === "win32" && c.run(c.schtasks, ["/Run", "/TN", label]).status === 0;
+}
+
 /** Unloads and removes it; `false` when it was not installed. */
-export function uninstallService(label: string, deps: ServiceInstallDeps = {}): boolean {
+export function uninstallService(label: string, deps: ServiceInstallDeps = {}, nightly = false): boolean {
   const c = context(deps);
   const installed = serviceState(label, deps).installed;
   if (c.platform === "darwin") {
     c.run(LAUNCHCTL, ["bootout", `gui/${c.uid}/${label}`]);
     c.removeFile(serviceDefinitionFile(label, deps)!);
   } else if (c.platform === "linux") {
+    if (nightly) c.run(SYSTEMCTL, ["--user", "disable", "--now", label + ".timer"]);
     c.run(SYSTEMCTL, ["--user", "disable", "--now", label + ".service"]);
+    if (nightly) c.removeFile(timerFile(label, deps));
     c.removeFile(serviceDefinitionFile(label, deps)!);
     c.run(SYSTEMCTL, ["--user", "daemon-reload"]);
   } else if (c.platform === "win32") {

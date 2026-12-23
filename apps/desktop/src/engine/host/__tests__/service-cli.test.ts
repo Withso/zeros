@@ -230,3 +230,20 @@ it("hands over from the Windows logon task to a detached supervisor without a wi
   expect(spawned[0]!.args.slice(-5)).toEqual(["service", "run", "--profile", "C:\\Users\\u\\host", "--detached"]);
   expect(spawned[0]!.options).toMatchObject({ detached: true, stdio: "ignore", windowsHide: true });
 });
+
+it.skipIf(process.platform === "win32")("sets the updater up with a host service of a managed installation, and says how to retry when it can't", async () => {
+  const p = await profile(), s = systemd(), install = join(p.root, "..", "install");
+  mkdirSync(join(install, "build-1"), { recursive: true });
+  writeFileSync(join(install, "zeros.cjs"), "");
+  expect(await p.storeKey()).toBe(0);
+  const deps: ServiceCliDeps = { io: p.io, install: s.install, store, node: process.execPath, launcher: join(install, "zeros.cjs"), tempRoots: [], stopHost: async () => false, inventory: { platform: "linux", home: "/nowhere" } };
+  expect(await manageHostService(["enable", "--profile", p.root], deps)).toBe(0);
+  expect(p.lines).toContain("The updater is set up too. It runs when you sign in and once at night, and ends by itself.");
+  expect([...s.files.keys()].filter(file => file.includes("build.zeros.update.")).map(file => file.split(".").pop())).toEqual(["service", "timer"]);
+  expect(await manageHostService(["disable", "--profile", p.root], deps)).toBe(0);
+  expect(s.files.size).toBe(0);
+  const failing = { ...s.install, run: (file: string, args: readonly string[]) => args.some(arg => arg.endsWith(".timer")) ? { status: 1, stdout: "" } : s.install.run!(file, args) };
+  expect(await p.storeKey()).toBe(0);
+  expect(await manageHostService(["enable", "--profile", p.root], { ...deps, install: failing })).toBe(0);
+  expect(p.lines.some(line => line.startsWith("Automatic updates could not be set up."))).toBe(true);
+});

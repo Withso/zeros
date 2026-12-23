@@ -2,6 +2,7 @@ import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { get, type IncomingMessage } from "node:http";
+import { get as getSecure } from "node:https";
 import { setTimeout as pause } from "node:timers/promises";
 import { homedir } from "node:os";
 import { createRequire } from "node:module";
@@ -15,6 +16,7 @@ import { hostProfileLayout } from "../../src/engine/host/profile";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
+import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile, type UpdateOutcome } from "../../src/engine/host/update-files";
 import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
 import {
   checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
@@ -192,7 +194,7 @@ const incidental = (root: string, name: string) =>
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
-  const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, POLICY, READY, ...bootstrapNames];
+  const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, POLICY, READY, ...UPDATE_FILES, ...bootstrapNames];
   const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
     z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && passing(join(root, name));
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
@@ -372,27 +374,31 @@ function releases(root: string, source: string) {
 const POLICY = "update-policy.json";
 const READY = ".update-ready";
 const policy = z.discriminatedUnion("enabled", [
-  z.strictObject({ enabled: z.literal(false), port: z.int().optional() }),
+  z.strictObject({ enabled: z.literal(false), port: z.int().optional(), feed: z.string().optional() }),
   z.strictObject({
-    enabled: z.literal(true), port: z.int().min(1).max(65535), hourUTC: z.int().min(0).max(23).optional(),
+    enabled: z.literal(true), port: z.int().min(1).max(65535).optional(), feed: z.url({ protocol: /^https$/ }).max(2048).optional(), hourUTC: z.int().min(0).max(23).optional(),
     deferUntil: z.iso.datetime().optional(),
-  }),
+  }).refine(({ port, feed }) => (port === undefined) !== (feed === undefined)),
 ]);
+/** Where releases come from: an HTTPS folder, or a loopback port for tests. */
+type Feed = URL | number;
 
-function readPolicy(root: string) {
+/** `pressed`: somebody asked for it, so no time or date holds it back. */
+function readPolicy(root: string, pressed = false) {
   const text = readPrivateFile(root, POLICY, 4096);
   if (text === null) return null;
   const configured = policy.parse(JSON.parse(text));
   if (!configured.enabled) return null;
-  if ((configured.deferUntil && Date.parse(configured.deferUntil) > Date.now()) ||
-      (configured.hourUTC !== undefined && configured.hourUTC !== new Date().getUTCHours())) return "deferred";
-  return { text, port: configured.port };
+  if (!pressed && ((configured.deferUntil && Date.parse(configured.deferUntil) > Date.now()) ||
+      (configured.hourUTC !== undefined && configured.hourUTC !== new Date().getUTCHours()))) return "deferred";
+  return { text, feed: configured.feed ? new URL(configured.feed.replace(/\/?$/, "/")) : configured.port! };
 }
 
-async function download(port: number, name: string, limit: number, signal: AbortSignal) {
-  // Internal distribution accepts only a local feed, with fixed asset names and no redirects.
+/** A release's maker is known by its signature, so its address needs none of its own. Names are fixed, and no redirect is followed. */
+async function download(feed: Feed, name: string, limit: number, signal: AbortSignal) {
   const response = await new Promise<IncomingMessage>((done, fail) => {
-    get({ host: "127.0.0.1", port, path: "/" + name, agent: false, signal }, done).on("error", fail);
+    (typeof feed === "number" ? get({ host: "127.0.0.1", port: feed, path: "/" + name, agent: false, signal }, done)
+      : getSecure(new URL(name, feed), { agent: false, signal }, done)).on("error", fail);
   });
   if (response.statusCode !== 200 || response.headers["content-encoding"]) {
     response.destroy();
@@ -414,24 +420,32 @@ function compatible(active: Compatibility, next: Compatibility) {
     active.remote.every(version => next.remote.includes(version));
 }
 
-async function stageUpdate(root: string, port: number, owned: () => void) {
+/** The feed's release when it is newer and this installation can take it. */
+async function newest(root: string, feed: Feed, signal: AbortSignal) {
   const current = installedVersions(root);
   const active = current.update?.compatibility;
   if (!active) throw new UpdateRefused("This build lacks signed compatibility information. Use a manual update.");
-  const signal = AbortSignal.timeout(120_000);
-  const release = await download(port, "release.json", 16384, signal);
+  const release = await download(feed, "release.json", 16384, signal);
   const { version, files } = parseRelease(release);
   if (version < current.latest || (version === current.latest && digest(release) !== current.digest)) throw unavailable();
   if (version === current.latest) return null;
-  if (readRejected(root)?.version === version) throw new UpdateRefused(`Version ${version} was rejected. Use a manual update to retry.`);
-  const metadata = await download(port, "update.json", 16384, signal);
-  const next = parseUpdate(metadata, release);
-  if (!compatible(active, next.compatibility)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
+  const metadata = await download(feed, "update.json", 16384, signal);
+  if (!compatible(active, parseUpdate(metadata, release).compatibility)) throw new UpdateRefused("The update is incompatible with installed clients or storage.");
+  return { version, files, release, metadata };
+}
+
+async function stageUpdate(root: string, feed: Feed, owned: () => void, retry: boolean) {
+  const signal = AbortSignal.timeout(30 * 60_000);
+  const next = await newest(root, feed, signal);
+  writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now() });
+  if (!next) return null;
+  const { version, files, release, metadata } = next;
+  if (!retry && readRejected(root)?.version === version) throw new UpdateRefused(`Version ${version} was rejected. Use a manual update to retry.`);
   const ready = join(root, READY);
   owned();
   if (lstatSync(ready, { throwIfNoEntry: false })) {
     const cached = inspect(ready, true);
-    if (cached.record.equals(release) && cached.update?.record.equals(metadata)) return ready;
+    if (cached.record.equals(release) && cached.update?.record.equals(metadata)) return { source: ready, version };
     const retired = join(root, ".stage-" + randomUUID());
     owned();
     renameSync(ready, retired);
@@ -449,7 +463,7 @@ async function stageUpdate(root: string, port: number, owned: () => void) {
   const created: string[] = [];
   try {
     for (const item of files) {
-      const data = await download(port, item.name, item.bytes, signal);
+      const data = await download(feed, item.name, item.bytes, signal);
       if (data.length !== item.bytes || digest(data) !== item.digest) throw unavailable();
       check();
       save(join(staging, item.name), data, executableAsset(item.name), created);
@@ -467,50 +481,76 @@ async function stageUpdate(root: string, port: number, owned: () => void) {
     throw error;
   }
   if (!windows) syncDirectory(root);
-  return ready;
+  return { source: ready, version };
 }
 
+/** The system starts this at sign-in and at night. After one that came to an end, the next by itself is due a day later. */
+const DAY_MS = 20 * 60 * 60_000;
+
+/** One run, as the system starts it: ends an interrupted update, then installs a newer release if somebody pressed Update or it is time to look. */
 async function automaticUpdate(root: string) {
   const unlock = updateLock(root);
   try {
-    const configured = readPolicy(root);
-    if (!configured) return console.log("Automatic updates disabled.");
     if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) {
       const version = serviceAwareUpdate(root, () => { throw unavailable(); },
         { releases: releases(root, join(root, READY)), recoverOnly: true });
       return console.log("Recovered internal host version", version);
     }
-    if (configured === "deferred") return console.log("Automatic update deferred.");
+    const configured = readPolicy(root), pressed = readUpdateFile(root, UPDATE_REQUEST);
+    if (!configured) return console.log("Automatic updates disabled.");
+    if (!pressed) {
+      if (configured === "deferred") return console.log("Automatic update deferred.");
+      const ended = readUpdateFile(root, UPDATE_ENDED), age = ended && Date.now() - ended.at;
+      if (age !== null && age >= 0 && age < DAY_MS) return console.log("No update is due.");
+    }
+    const policyNow = () => readPolicy(root, !!pressed);
+    const chosen = policyNow();
+    if (!chosen || chosen === "deferred") return;
+    const end = (outcome: UpdateOutcome, version: number) => {
+      writeUpdateFile(root, UPDATE_ENDED, { at: Date.now() });
+      if (!pressed) return;
+      writeUpdateFile(root, UPDATE_RESULT, { outcome, at: Date.now(), version });
+      removeUpdateFile(root, UPDATE_REQUEST);
+    };
     const { lock, owned } = lockHostInstallation(root, false);
     lock.release();
-    const source = await stageUpdate(root, configured.port, owned);
-    if (!source) return console.log("No newer compatible version.");
+    let staged: Awaited<ReturnType<typeof stageUpdate>>;
+    try { staged = await stageUpdate(root, chosen.feed, owned, !!pressed); } catch (error) {
+      if (pressed) end(diskRefused(error) ? "no-space" : error instanceof UpdateRefused ? "failed" : "download-failed", pressed.version);
+      throw error;
+    }
+    if (!staged) {
+      writeUpdateFile(root, UPDATE_ENDED, { at: Date.now() });
+      if (pressed) removeUpdateFile(root, UPDATE_REQUEST);
+      return console.log("No newer compatible version.");
+    }
+    const { source, version } = staged;
     const confirm = () => {
-      const now = readPolicy(root);
-      if (!now || now === "deferred" || now.text !== configured.text) throw new UpdateRefused("Automatic update deferred.", 0);
+      const now = policyNow();
+      if (!now || now === "deferred" || now.text !== chosen.text || (pressed && !readUpdateFile(root, UPDATE_REQUEST))) throw new UpdateRefused("Automatic update deferred.", 0);
       owned();
     };
     confirm();
-    const version = serviceAwareUpdate(root, expected => publishNext(root, source, false, expected, confirm),
-      { releases: releases(root, source), beforeStop: confirm });
+    try {
+      serviceAwareUpdate(root, expected => publishNext(root, source, !!pressed, expected, confirm),
+        { releases: releases(root, source), beforeStop: confirm });
+    } catch (error) {
+      // A host that got busy meanwhile leaves everything as it was, and the press waits on.
+      if (readRejected(root)?.version === version) end("not-started", version);
+      else if (diskRefused(error)) end("no-space", version);
+      throw error;
+    }
+    end("updated", version);
     console.log("Installed internal host version", version);
   } finally { unlock(); }
 }
 
-async function watchUpdates(root: string) {
-  const { lock, owned } = lockHostInstallation(root, false);
-  lock.release();
-  while (true) {
-    owned();
-    if (!readPolicy(root)) break;
-    try { await automaticUpdate(root); }
-    catch (error) {
-      if (error instanceof UpdateRefused && error.exit === 8) throw error;
-      console.error(error instanceof UpdateRefused ? error.message : "Automatic check failed. Will retry.");
-    }
-    await pause(15 * 60_000);
-  }
-  console.log("Automatic updates disabled.");
+/** Asks the feed what is new, for a host that shows it. Installs nothing. */
+async function checkFeed(root: string) {
+  const configured = readPolicy(root, true);
+  if (!configured || configured === "deferred") return;
+  const next = await newest(root, configured.feed, AbortSignal.timeout(30_000));
+  writeUpdateFile(root, UPDATE_FEED, { version: next?.version ?? null, at: Date.now() });
 }
 
 function installFiles(root: string, source: string) {
@@ -605,9 +645,9 @@ function main(args: string[]) {
     const root = dirname(__filename);
     if (dest === "--automatic") {
       if (args.length === 2) return automaticUpdate(root);
-      if (args.length === 3 && source === "--watch") return watchUpdates(root);
       throw unavailable();
     }
+    if (args.length === 2 && dest === "--check") return checkFeed(root);
     if (args.length === 2 && dest === "--roll-back") {
       const release = updateLock(root);
       try {
