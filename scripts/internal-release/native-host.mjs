@@ -275,6 +275,34 @@ async function press(controller, before) {
   return serving(before);
 }
 
+/**
+ * On Windows a task's program gets a console window. Both of Zeros' tasks hand over to a copy without one, so theirs may
+ * flash and never stay: closing one would end the host or an update. Null elsewhere.
+ */
+function watchWindows() {
+  if (!windows) return null;
+  const name = "build.zeros.windows." + id, schtasks = join(process.env.SystemRoot, "System32/schtasks.exe");
+  const report = join(work, "windows.json"), stop = join(work, "windows.stop"), command = join(work, "watch.cmd");
+  writeFileSync(command, `@"${ps}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${resolve("scripts/internal-release/native-windows-watch.ps1")}" -Install "${install}" -Report "${report}" -Stop "${stop}"\r\n`);
+  // Interactive: it runs where the person's windows are, not where this test does.
+  run(schtasks, ["/Create", "/TN", name, "/TR", `"${command}"`, "/SC", "ONCE", "/ST", "23:59", "/IT", "/F"]);
+  const remove = () => spawnSync(schtasks, ["/Delete", "/TN", name, "/F"], { windowsHide: true });
+  try { run(schtasks, ["/Run", "/TN", name]); } catch (error) { remove(); throw error; }
+  return async () => {
+    try {
+      writeFileSync(stop, "");
+      await wait(() => existsSync(report));
+      const { found, windows: seen } = json(report), stayed = seen.filter(({ seconds }) => seconds >= 5);
+      summary.windows = { found, flashes: seen.length - stayed.length, longest: Math.max(0, ...seen.map(({ seconds }) => seconds)), stayed: stayed.length };
+      if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_WINDOWS=" + JSON.stringify(summary.windows) + "\n");
+      if (!found || stayed.length) {
+        detail(found ? "open windows: " + stayed.map(({ seconds, command }) => seconds + " s " + command).join(" | ") : "the watch could not see its own window");
+        throw Error("console windows");
+      }
+    } finally { remove(); }
+  };
+}
+
 function checkOwner(record) {
   assert.equal(record.id, id);
   if (!record.base) return;
@@ -348,6 +376,7 @@ export async function verify(record = json(state), reconnect) {
   checkOwner(record);
   mark("restored host");
   const before = phase === "same-session" ? record.before : await serving(record.before);
+  const windowsClosed = watchWindows();
   let controller = reconnect?.controller;
   if (windows) {
     mark("relay reentry");
@@ -422,6 +451,7 @@ export async function verify(record = json(state), reconnect) {
   summary.resumed = true;
   restored = await press(controller ?? await pairLocally(restored), restored);
   if (windows) { mark("pressed relay"); await reconnect(restored); }
+  if (windowsClosed) { mark("console windows"); await windowsClosed(); }
   summary.pressed = true;
 }
 

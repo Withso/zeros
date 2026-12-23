@@ -42,6 +42,8 @@ function Get-TestFailure {
         if ($report.lastStep -eq 'killed rollback') { $report.rolledBack = $true }
         if ($report.lastStep -eq 'update feed') { $report.resumed = $true }
         if ($report.lastStep -eq 'cleanup') { $report.pressed = $true }
+      } elseif ($line -cmatch '^ZEROS_NATIVE_WINDOWS=(\{[\x20-\x7e]{1,200}\})$') {
+        $report.windows = $Matches[1] | ConvertFrom-Json
       } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,600})$') {
         # The host's own words, already without the account's name, folders or ids.
         $report.detail = $Matches[1]
@@ -133,6 +135,8 @@ try {
   [IO.File]::WriteAllText("$signal.returned", 'yes')
   if (!$child.WaitForExit(1800000) -or $child.ExitCode -ne 0) { throw 'relay' }
   $report.relay = $report.updated = $report.rolledBack = $report.resumed = $report.pressed = $true
+  $said = [regex]::Match($err.Result, '(?m)^ZEROS_NATIVE_WINDOWS=(\{[\x20-\x7e]{1,200}\})\r?$')
+  if ($said.Success) { $report.windows = $said.Groups[1].Value | ConvertFrom-Json }
   $report.step = 'complete'
   $report.ok = $true
 } catch { $report.ok = $false }
@@ -144,6 +148,7 @@ finally {
         if ($signal) { [IO.File]::WriteAllText("$signal.returned", 'cleanup') }
         if (!$child.WaitForExit(120000)) { $child.Kill(); $clean = $false }
       }
+      Get-ScheduledTask -TaskName "build.zeros.windows.$id" -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
       foreach ($task in @(Owned-Task)) {
         $task | Stop-ScheduledTask
         $task | Unregister-ScheduledTask -Confirm:$false
