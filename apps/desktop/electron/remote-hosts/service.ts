@@ -148,6 +148,8 @@ export type RemoteHostsEvent =
   /** `listed`: named again under the access it had. Only what a list says of it may differ. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
+  /** A request no longer waits: answered here, on another device or on that computer. */
+  | { kind: "answered"; hostId: string; stream: string; requestId: string }
   | {
     kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
     /** Present only for a resync: a replay continues what the window was last given on an earlier stream. */
@@ -1384,6 +1386,11 @@ export class RemoteHostsService {
           })) this.deps.notices?.sync(hostId, this.reader(hostId), sync.snapshot, sync.requests);
         },
         onAccess: access => { if (this.generation === generation) void this.accessMoved(hostId, access); },
+        onAnswered: requestId => {
+          if (this.generation !== generation) return;
+          this.deps.notices?.answered(hostId, requestId);
+          this.emitFrom(generation, { kind: "answered", hostId, stream, requestId });
+        },
         onWorkspaces: (rows, known) => this.generation === generation && this.wasAway(hostId, rows, known),
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
         // and before each step of the admission itself: the challenge's answer and the catch-up requests.

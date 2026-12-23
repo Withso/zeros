@@ -82,6 +82,8 @@ export type RemoteHostsMessage =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
   | { kind: "event"; hostId: string; stream: string; seq: number; order: unknown; event: unknown }
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
+  /** A request no longer waits: answered here, on another device or on that computer. */
+  | { kind: "answered"; hostId: string; stream: string; requestId: string }
   /** What is held of these workspaces is no longer valid. The removed ones can't be seen any more. */
   | { kind: "access"; hostId: string; changed: readonly string[]; removed: readonly string[]; listed?: readonly string[] }
   /** What this device keeps for one chat, for {@link RemoteChatQueues}. */
@@ -526,6 +528,13 @@ export class RemoteHostBridge implements RemoteRouter {
     }
   }
 
+  private answered({ hostId, stream, requestId }: Extract<RemoteHostsMessage, { kind: "answered" }>): void {
+    const content = this.streams.get(hostId);
+    if (content?.stream !== stream || !content.prompts[requestId]) return;
+    this.streams.set(hostId, { ...content, prompts: Object.fromEntries(Object.entries(content.prompts).filter(([id]) => id !== requestId)) });
+    promptsMoved();
+  }
+
   private recover(hostId: string): void {
     if (this.recovering.has(hostId)) return;
     // Main may still be publishing Connect. It waits for that attempt and never dials a disconnected host.
@@ -651,6 +660,7 @@ export class RemoteHostBridge implements RemoteRouter {
       return;
     }
     if (message.kind === "access") return this.accessMoved(message);
+    if (message.kind === "answered") return this.answered(message);
     if (message.kind !== "hosts") return this.receive(message);
     this.reports += 1;
     if (!message.enabled) this.epoch += 1;

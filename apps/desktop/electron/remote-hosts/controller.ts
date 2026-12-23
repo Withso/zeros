@@ -270,6 +270,8 @@ export interface ConnectOptions {
   onGrant?: () => void;
   /** What the host says of this person's access: at the start, then whenever something in it changes. */
   onAccess?: (access: RemoteAccessFrame) => void;
+  /** A request no longer waits: answered here, on another device or on that computer, or its turn is over. */
+  onAnswered?: (requestId: string) => void;
 }
 
 /**
@@ -571,6 +573,8 @@ const NOT_STARTED = new Set(["invalid-request", "unknown-operation", "not-availa
 const RECEIPT_HELD = new Set<UncertainStatus>(["accepted", "unknown", "outcome-unknown"]);
 /** Prompts kept per session for answers; the oldest goes first past this many. */
 const PROMPT_LIMIT = 1024;
+/** How long an open request goes unchecked: at rest, and once its chat goes on. */
+const PROMPT_RECHECK_MS = 10_000, PROMPT_ACTIVE_RECHECK_MS = 1_000;
 
 /** One carrier run, framed. Events and access-ended are claimed by the session; everything else waits in order. */
 class FrameLink {
@@ -1586,6 +1590,7 @@ export class RemoteHostController {
         ...(options.pendingRevalidation ? { pendingRevalidation: options.pendingRevalidation } : {}),
         ...(options.onGrant ? { onGrant: options.onGrant } : {}),
         ...(options.onAccess ? { onAccess: options.onAccess } : {}),
+        ...(options.onAnswered ? { onAnswered: options.onAnswered } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
         },
@@ -1864,6 +1869,7 @@ export interface RemoteHostSessionOptions {
   pendingRevalidation?: ConnectOptions["pendingRevalidation"];
   onGrant?: ConnectOptions["onGrant"];
   onAccess?: ConnectOptions["onAccess"];
+  onAnswered?: ConnectOptions["onAnswered"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
 
@@ -2156,6 +2162,7 @@ export class RemoteHostSession {
    * it must not bring them back.
    */
   private readonly refreshes = new Set<Set<string>>();
+  private recheck?: { timer: NodeJS.Timeout; at: number };
   private ids = 0;
   private open = 0;
   private readonly waiting: (() => void)[] = [];
@@ -2350,6 +2357,21 @@ export class RemoteHostSession {
   private retirePrompt(requestId: string): void {
     for (const refresh of this.refreshes) refresh.add(requestId);
     this.forgetPrompt(requestId);
+    this.options.onAnswered?.(requestId);
+  }
+
+  /** An answer on another device, or on that computer, comes without a word to this one: while a request is open, the host is asked. */
+  private recheckPrompts(delay: number): void {
+    const at = performance.now() + delay;
+    if (!this.prompts.size || this.recheck && this.recheck.at <= at) return;
+    clearTimeout(this.recheck?.timer);
+    const timer = setTimeout(() => {
+      this.recheck = undefined;
+      if (this.closed || !this.options.alive()) return;
+      void this.pending().catch(() => undefined).finally(() => this.recheckPrompts(PROMPT_RECHECK_MS));
+    }, delay);
+    timer.unref();
+    this.recheck = { timer, at };
   }
 
   /**
@@ -2359,8 +2381,12 @@ export class RemoteHostSession {
    */
   private reconcilePrompts(requests: readonly RemotePrompt[], at: number): void {
     const listed = new Set(requests.map(request => request.requestId));
-    for (const [requestId, learned] of this.promptAt) if (learned <= at && !listed.has(requestId)) this.forgetPrompt(requestId);
+    for (const [requestId, learned] of this.promptAt) if (learned <= at && !listed.has(requestId)) {
+      this.forgetPrompt(requestId);
+      this.options.onAnswered?.(requestId);
+    }
     for (const request of requests) this.notePrompt(request, at);
+    this.recheckPrompts(PROMPT_RECHECK_MS);
   }
 
   /** Moves the cursor past an event the consumer is not shown. False when nothing more may be delivered on this connection. */
@@ -2397,6 +2423,8 @@ export class RemoteHostSession {
     if (event.kind === "done")
       for (const [requestId, prompt] of this.prompts) if (prompt.turnId === event.turnId) this.retirePrompt(requestId);
     this.options.onCursor(entry.cursor);
+    const waits = [...this.prompts.values()].some(prompt => prompt.chatId === event.chatId);
+    if (waits) this.recheckPrompts(prompted ? PROMPT_RECHECK_MS : PROMPT_ACTIVE_RECHECK_MS);
     return true;
   }
 

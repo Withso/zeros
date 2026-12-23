@@ -69,7 +69,7 @@ export class RemoteNotices {
     else if (event.kind === "done") this.done(hostId, host, event.turnId, event, event.stopReason);
   }
 
-  /** This person answered it here. */
+  /** It no longer waits for this person, wherever it was answered. */
   answered(hostId: string, requestId: string): void {
     const host = this.hosts.get(hostId);
     if (host) this.settle(hostId, host, requestId);

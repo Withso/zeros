@@ -30,6 +30,7 @@ import { RemoteHostController } from "../controller";
 import { controllerResources } from "../direct-controller";
 import { DesktopMacAccess } from "../mac-access";
 import { MacControl } from "../mac-control";
+import { RemoteNotices } from "../notices";
 import { RemoteHostsService } from "../service";
 import { fixtureSealing } from "./controller-fixtures";
 import { localRelay } from "./recovery-fixture";
@@ -95,7 +96,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
   onTestFinished(() => writer.release());
   let plane!: Awaited<ReturnType<typeof loopbackDirectory>>;
   const asked: string[] = [], outcomes: Array<MacRefusal | null> = [], workers = new Set<ChildProcess>();
-  const state = { signedIn: true, directory: true, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
+  const state = { ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as Record<string, unknown>, signedIn: true, directory: true, publishing: async () => {}, answer: async (path: string, body: Record<string, never>): Promise<object | null> => owner.sign(path, body) };
   const request = async (path: string, body: Record<string, never>) => {
     asked.push(path.split("/").at(-1)!);
     if (path !== "/v1/remote-hosts/machines") return { status: 200, data: await state.answer(path, body) };
@@ -108,7 +109,7 @@ function mac(relay: Relay, owner: ReturnType<typeof person>) {
     onTestFinished(() => plane.close());
     return { status: 200, data: { machineId, trust: plane.trust } };
   };
-  const engine = () => new MacAccess({ data, profileKey, ports: { activeChatIds: () => [], pendingCards: () => [], liveChat: () => ({ activeTurn: null }) } as never },
+  const engine = () => new MacAccess({ data, profileKey, ports: state.ports as never },
     options => startMacServing({ ...options, origin: relay.origin }, connector => openMacConnector(
       { ...connector,
         start: room => connector.start({ ...room, askDirectory: async (...args) => {
@@ -167,7 +168,8 @@ function laptop(relay: Relay, account: string) {
     } };
     const controller = new RemoteHostController({ ...resources, keys, localOwner: undefined, timeoutMs: 15_000,
       relay: new DevControllerRelay({ account: { origin: relay.origin }, enabled: true, keys, store: resources.store, sealing }) });
-    const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }),
+    const alerts = new Set<string>(), notices = new RemoteNotices({ show: notice => { alerts.add(notice.about); }, close: () => { alerts.clear(); } });
+    const service = new RemoteHostsService({ controller: () => controller, identity: () => ({ account, session: "session" }), notices,
       authorizer: { entitled: () => true }, emit: (_, event) => setImmediate(() => window.apply(structuredClone(event) as RemoteHostsMessage)) });
     const window = new RemoteHostBridge({ active: () => true, commands: {
       list: async () => service.hosts(caller), connect: id => service.connect(caller, id), resync: id => service.resync(caller, id),
@@ -177,7 +179,7 @@ function laptop(relay: Relay, account: string) {
     expect(service.setEnabled(caller, true)).toEqual({ enabled: true });
     const quit = () => { window.close(); controller.shutdown(); };
     onTestFinished(quit);
-    return { controller, service, window, created, quit };
+    return { controller, service, window, created, alerts, quit };
   };
   /** Whether it holds the pass that outlives the Relay's room. */
   const recovers = () => readdirSync(files, { recursive: true }).some(name => /recovery-[^/]*\.sealed$/.test(String(name)));
@@ -445,4 +447,43 @@ it.each(["the network", "remote access"])("keeps this Mac's open chat on the oth
   if (what === "the network") await relay.start();
   else expect(await m.on()).toBeNull();
   await vi.waitFor(async () => expect(await read()).toEqual(["Looking", "Done"]), { timeout: 60_000, interval: 500 });
+});
+
+it("takes a request away on the other computer, whether it was answered there or on this Mac", { timeout: 60_000 }, async () => {
+  const notes = ownChat();
+  notes.say("a1", "Look");
+  const { m, device: { service, window, alerts }, hostId } = await paired();
+  const request = (id: string, command: string) => ({ id, turnId: "t1", type: "permission", chatId: "chat-notes", executionId: "e1", agentId: "opencode",
+    expiresAt: Date.now() + 600_000, permission: { sessionId: "e1", toolCall: { toolCallId: id, title: "Run command", kind: "execute", rawInput: { command } },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } });
+  let cards = [request("c1", "pnpm test")];
+  Object.assign(m.state.ports, { activeChatIds: () => ["chat-notes"], pendingCards: () => cards,
+    liveChat: () => ({ executionId: "e1", activeTurn: { turnId: "t1", startedAt: 5, cancelled: false } }),
+    answerPermission: () => { cards = []; return true; } });
+  const shown = () => Object.values(window.content(hostId)?.prompts ?? {}) as { title: string; requestId: string; resolverEpoch: number; turnId: string; workspaceId: string; kind: string }[];
+  await vi.waitFor(() => expect(shown()).toHaveLength(1), { timeout: 10_000, interval: 200 });
+  const [{ requestId, resolverEpoch, turnId, workspaceId, kind }] = shown() as [ReturnType<typeof shown>[number]];
+  expect(await service.answer(caller, hostId, { destination: { hostId, workspaceId }, requestId, resolverEpoch, turnId, kind } as never, { decision: "allow" })).toMatchObject({ ok: true });
+  await vi.waitFor(() => expect(shown()).toEqual([]), { timeout: 1_000 });
+
+  // Its chat is open, so what is written in it is heard of.
+  const { result } = await service.read(caller, hostId, "chats.list", { kind: "workspace", hostId, workspaceId } as never, {}) as { result: { chats: { chatId: string }[] } };
+  expect(await service.read(caller, hostId, "chats.history", { kind: "workspace", hostId, workspaceId } as never, { chatId: result.chats[0]!.chatId, limit: 50 })).toMatchObject({ ok: true });
+  cards = [request("c2", "pnpm build")];
+  await vi.waitFor(() => expect(shown().map(prompt => prompt.title)).toEqual([expect.stringContaining("pnpm build")]), { timeout: 10_000, interval: 200 });
+  // Its agent writes on while it still waits.
+  notes.say("a2", "Building");
+  await new Promise(resolve => setTimeout(resolve, 2_000));
+  expect(shown()).toHaveLength(1);
+  cards = [];
+  notes.say("a2", "Built");
+  await vi.waitFor(() => expect([shown(), alerts.size]).toEqual([[], 0]), { timeout: 5_000 });
+
+  // This one is known from a new connection, and nothing is written after it is refused on the Mac.
+  cards = [request("c3", "pnpm publish")];
+  await vi.waitFor(() => expect(shown()).toHaveLength(1), { timeout: 10_000, interval: 200 });
+  expect(await service.resync(caller, hostId)).toMatchObject({ ok: true });
+  expect([shown().length, alerts.size]).toEqual([1, 1]);
+  cards = [];
+  await vi.waitFor(() => expect([shown(), alerts.size]).toEqual([[], 0]), { timeout: 15_000, interval: 200 });
 });
