@@ -1,5 +1,5 @@
 import { remoteGithubSigned } from "@zeros/protocol/remote-github";
-import { HostGithubAccess } from "../github-access";
+import { HostGithubAccess, pullRequestDigest } from "../github-access";
 import { generateDeviceKey } from "../device-keys";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -3070,6 +3070,127 @@ describe("shared host turns", () => {
     const saved = host.db.serialize();
     const shown = JSON.stringify([first, status, retry, host.events, host.diagnostics]);
     expect([secret, signature, payload].some(value => shown.includes(value) || saved.includes(value))).toBe(false);
+  });
+
+  describe("an agent's pull request", () => {
+    const project = "test/web", CAPABILITIES: RemoteGrant["repositories"][string] = [...COMMAND, "commit-local", "push-publish"];
+    const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 4, base: "main" };
+    async function asked(change: { capabilities?: typeof CAPABILITIES; project?: string | null } = {}) {
+      const device = generateDeviceKey().signer, ended: unknown[] = [], pushes: (string | null)[] = [];
+      const state = { waits: true, github: "pull-request" as string, commit: { state: "committed", head: "b".repeat(40) } as object | null, remote: null as string | null };
+      const ask = vi.fn(async ({ payload }: { payload: string }) => {
+        const { intent, pullRequest } = JSON.parse(payload), { use } = JSON.parse(intent.payload);
+        return Buffer.from(JSON.stringify(use === "push" ? { state: "token", token: randomUUID(), expiresInMs: 60_000 }
+          : state.github === "pull-request" ? { state: "pull-request", number: 12, url: "https://github.com/test/web/pull/12", existing: !pullRequest } : { state: "refused", reason: state.github }));
+      });
+      const github = new HostGithubAccess({ signer: generateDeviceKey().signer, deviceKey: () => device.publicKey, project: () => change.project === undefined ? project : change.project, ask });
+      const host = await sharedChat(undefined, true, github), original = host.directory.member, capabilities = change.capabilities ?? CAPABILITIES;
+      for (const id of [ME, OTHER]) host.grants[id] = grantFor(id, { web: capabilities }, { epoch: host.grants[id]!.epoch });
+      host.directory.member = (id, repository) => { const member = original(id, repository); return member && { ...member, capabilities, git: { name: "Sender", githubUserId: "42", email: "sender@example.invalid" } }; };
+      const commit = vi.fn(async (_native: string, _repository: string, _message: string, _seen: object, authorize: () => boolean) => authorize() ? state.commit : null);
+      Object.assign(host.port, { publishFacts: async () => facts, publishWaits: () => state.waits, commitEverything: commit,
+        endPublish: (_id: string, outcome: unknown) => { ended.push(outcome); return true; },
+        changeCheckout: async (_: string, __: string, { params }: { params: { expectedHead: string; expectedRemote: string | null } }, current: () => boolean) => {
+          if (!current()) return null;
+          pushes.push(params.expectedRemote);
+          const same = params.expectedRemote === state.remote;
+          return { project, branch: "zeros/" + host.workspaceId, sha: same ? params.expectedHead : state.remote, state: same ? "published" : "conflict" };
+        } });
+      host.adapter.onAgentEvent({ kind: "publish", turnId: host.turnId, providerRequestId: "call-1", ask: { title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false } });
+      await flush();
+      const card = host.events.map(({ event }) => event).find(event => event.kind === "permission" && event.publish) as Extract<RemoteHostEvent, { kind: "permission" }> | undefined;
+      const sign = (use: "push" | "pull-request", signed = card!.publish!.pullRequest, signer = device) => {
+        const payload = JSON.stringify({ format: 1, hostId: HOST, profileId: PROFILE, operationId: randomUUID(), use, project, at: NOW, ...(use === "pull-request" && { pullRequest: pullRequestDigest(signed) }) });
+        return { payload, deviceKey: signer.publicKey, signature: signer.sign(remoteGithubSigned("intent", payload)) };
+      };
+      const respond = async (response: object, principal = me) => {
+        const result = await host.adapter.answer(principal, { principal, response, answer: { destination: { hostId: HOST, workspaceId: host.workspaceId }, turnId: host.turnId, kind: "permission", requestId: card!.requestId, resolverEpoch: 1 } });
+        await flush();
+        return result;
+      };
+      return { ...host, state, ended, pushes, commit, ask, card, sign, respond, allow: () => respond({ decision: "allow", publish: { push: sign("push"), pullRequest: sign("pull-request") } }) };
+    }
+
+    it("shows its person what would be on GitHub, then commits, pushes and opens it with their word", async () => {
+      const f = await asked(), pull = { head: "zeros/" + f.workspaceId, base: "main", title: "Fix the login", body: "Closes #7.\n\nWith tests.", draft: false };
+      expect(f.card).toMatchObject({ publish: { project, pullRequest: pull }, title: `Open pull request: Fix the login\nCommit 4 files, push ${pull.head} to test/web, for main\nCloses #7.\nWith tests.` });
+      expect([f.commit.mock.calls.length, f.ask.mock.calls.length]).toEqual([0, 0]);
+      expect(await f.allow()).toEqual({ ok: true, result: { answered: true } });
+      await vi.waitFor(() => expect(f.ended).toEqual([{ state: "opened", number: 12, url: "https://github.com/test/web/pull/12", existing: false }]));
+      expect(f.commit.mock.calls[0]!.slice(2, 4)).toEqual(["Fix the login", facts]);
+      expect(f.pushes).toEqual([null]);
+      expect(JSON.parse(f.ask.mock.calls[1]![0].payload).pullRequest).toEqual(pull);
+      expect(JSON.stringify([f.events, f.diagnostics])).not.toContain("signature");
+    });
+
+    it("pushes again onto a branch that was published before", async () => {
+      const f = await asked();
+      f.state.remote = "d".repeat(40);
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toMatchObject([{ state: "opened" }]));
+      expect(f.pushes).toEqual([null, "d".repeat(40)]);
+    });
+
+    it("keeps the request, and does nothing, without the word for exactly these words", async () => {
+      const f = await asked(), pull = f.card!.publish!.pullRequest, push = f.sign("push"), pullRequest = f.sign("pull-request");
+      const other = generateDeviceKey().signer;
+      for (const publish of [undefined, { push, pullRequest: f.sign("pull-request", { ...pull, title: "Fix the log-in" }) }, { push, pullRequest: push }, { push: pullRequest, pullRequest },
+        { push: f.sign("push", pull, other), pullRequest }]) expect(await f.respond({ decision: "allow", ...(publish && { publish }) })).toEqual({ ok: false, reason: "publish-refused" });
+      expect([f.commit.mock.calls.length, f.ask.mock.calls.length, f.ended]).toEqual([0, 0, []]);
+      expect(await f.allow()).toMatchObject({ ok: true });
+    });
+
+    it("lets only the turn's person press, and a no reaches the agent", async () => {
+      const f = await asked();
+      expect(await f.respond({ decision: "deny" }, other)).toMatchObject({ ok: false, reason: "not-turn-owner" });
+      expect(f.ended).toEqual([]);
+      expect(await f.respond({ decision: "deny" })).toMatchObject({ ok: true });
+      expect([f.ended, f.commit.mock.calls.length]).toEqual([[{ state: "declined" }], 0]);
+    });
+
+    it.each([
+      ["the workspace changed since", { commit: { state: "changed" } }, { state: "stopped", reason: "changed" }, 0],
+      ["GitHub has nothing to open", { github: "pull-request-empty" }, { state: "stopped", reason: "pull-request-empty", pushed: true }, 2],
+      ["the person isn't connected any more", { github: "github-app-required" }, { state: "stopped", reason: "github-app-required", pushed: true }, 2],
+    ])("says why it stopped when %s", async (_, change, outcome, asks) => {
+      const f = await asked();
+      Object.assign(f.state, change);
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toEqual([outcome]));
+      expect(f.ask).toHaveBeenCalledTimes(asks);
+    });
+
+    it("goes no further once the person lost the right to push", async () => {
+      const f = await asked();
+      f.commit.mockImplementationOnce(async () => { f.grants[ME] = grantFor(ME, { web: ALL }, { epoch: f.grants[ME]!.epoch }); return f.state.commit; });
+      await f.allow();
+      await vi.waitFor(() => expect(f.ended).toHaveLength(1));
+      expect([f.pushes, f.ask.mock.calls.length]).toEqual([[], 0]);
+    });
+
+    it.each([["may not push", { capabilities: ALL }, "capability-not-granted"], ["has no GitHub project here", { project: null }, "github-not-set"]] as const)(
+      "asks nobody when the person %s", async (_, change, reason) => {
+        const f = await asked(change);
+        expect([f.card, f.ended]).toEqual([undefined, [{ state: "stopped", reason }]]);
+      });
+
+    it("tells the agent that nobody answered, and lets its turn go on", async () => {
+      const f = await asked(), stopped = vi.spyOn(f.port, "cancelTurn");
+      // The fixture's own request would end the turn when it runs out.
+      f.events.filter(({ event }) => event.kind === "permission" && !event.publish).forEach(({ event }) => Reflect.get(f.adapter, "pending").delete((event as { requestId: string }).requestId));
+      clock.now += 30 * 60_000;
+      await f.adapter.expirePending();
+      expect(f.ended).toEqual([{ state: "no-answer" }]);
+      expect((await f.allow()).ok).toBe(false);
+      expect([f.commit.mock.calls.length, stopped.mock.calls.length]).toEqual([0, 0]);
+    });
+
+    it("does nothing for an agent that gave up its call", async () => {
+      const f = await asked();
+      f.state.waits = false;
+      expect(await f.allow()).toEqual({ ok: false, reason: "wrong-request" });
+      expect(f.commit).not.toHaveBeenCalled();
+    });
   });
 
   it("never uses a host launch credential for an unsigned push on an enrolled host", async () => {

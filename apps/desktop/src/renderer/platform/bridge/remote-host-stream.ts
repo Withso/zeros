@@ -1,3 +1,4 @@
+import { RemotePublishRequestSchema } from "@zeros/protocol/remote-github";
 import { z } from "zod";
 import {
   RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteSenderSchema, RemoteWorkspaceAccessSummarySchema,
@@ -44,7 +45,7 @@ const OrderSchema = z.object({ bootId: uuid, sequence: count }).strict();
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
-  z.object({ ...prompt, kind: z.literal("permission"), title: z.string() }).strict(),
+  z.object({ ...prompt, kind: z.literal("permission"), title: z.string(), publish: RemotePublishRequestSchema.optional() }).strict(),
   z.object({ ...prompt, kind: z.literal("question"), prompt: z.string() }).strict(),
 ]);
 const HostEventSchema = z.discriminatedUnion("kind", [

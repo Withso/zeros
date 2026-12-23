@@ -221,7 +221,7 @@ const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | nu
 const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
 /** What the app speaks on every connection. A host takes a list of at most eight. */
 export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
-  "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery",
+  "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery", "publish-requests",
 ]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
@@ -1830,9 +1830,9 @@ export class RemoteHostsService {
     return result;
   }
 
-  async answer(caller: RemoteHostsCaller, hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<RemoteCallResult> {
+  async answer(caller: RemoteHostsCaller, hostId: string, answer: { destination: { hostId: string } }, response: unknown, ask?: GithubDialog): Promise<RemoteCallResult> {
     if (answer.destination.hostId !== hostId) return this.refusal(caller) ?? refuse("wrong-host");
-    const result = await this.on(caller, hostId, undefined, "change", session => session.answer(answer, response));
+    const result = await this.on(caller, hostId, undefined, "change", session => session.answer(answer, response, ask));
     const { requestId } = answer as { requestId?: unknown };
     if (result.ok && typeof requestId === "string") this.deps.notices?.answered(hostId, requestId);
     return result;

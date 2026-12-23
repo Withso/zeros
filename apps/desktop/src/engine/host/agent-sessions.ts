@@ -1,7 +1,8 @@
 import { gitActorEnvironment } from "../git/host-git-environment";
 import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { PUBLISH_SERVER, PUBLISH_TOOL, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import type {
@@ -145,6 +146,9 @@ export interface HostSessionEvents {
   onSessionUpdate(agentId: string, notification: SessionNotification): void;
   onPermissionRequest(agentId: string, permissionId: string, request: RequestPermissionRequest): void;
   onQuestionRequest(agentId: string, questionId: string, request: QuestionRequest): void;
+  /** Whether an agent here may ask for a pull request, and its call, which waits until that ended. */
+  publishing(): boolean;
+  onPublishRequest(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome>;
 }
 
 /** Turns running at once on the host, and for one controller. A chat runs one. */
@@ -218,6 +222,11 @@ export interface HostSessionTripwire {
   /** The host profile's private runtime folder: scratch for reading login files, and where the admin token is. */
   useRuntime?(folder: string): void;
 }
+
+/** Whether a provider asks for the host's own tool. A host's sessions have no other server that could use the name. */
+const isPublishTool = ({ mcpTool, toolCall }: RequestPermissionRequest) => mcpTool
+  ? mcpTool.server === PUBLISH_SERVER && mcpTool.tool === PUBLISH_TOOL
+  : [`mcp__${PUBLISH_SERVER}__${PUBLISH_TOOL}`, `${PUBLISH_SERVER}_${PUBLISH_TOOL}`].includes(toolCall.title ?? "");
 
 type TextKind = "agent_message_chunk" | "agent_thought_chunk";
 /** Reply or thinking text not yet published, kept with the message it belongs to. */
@@ -356,7 +365,12 @@ export class HostAgentSessions {
     onSessionUpdate: (agentId, notification) => this.onUpdate(agentId, notification),
     onPermissionRequest: (_agentId, permissionId, request) => this.onPermission(permissionId, request),
     onQuestionRequest: (_agentId, questionId, request) => this.onQuestion(questionId, request),
+    publishing: () => this.publishing(),
+    onPublishRequest: (sessionId, ask, signal) => this.onPublish(sessionId, ask, signal),
   };
+  /** Set by the host that serves this port, once it can publish for a person. */
+  publishing: () => boolean = () => false;
+  private readonly publishes = new Map<string, { turnId: string; end(outcome: PublishOutcome): void }>();
 
   /** The gateway is created with the first turn, so a host whose controllers never run an agent starts none. */
   constructor(
@@ -400,6 +414,7 @@ export class HostAgentSessions {
       if (this.turns.get(chatId) === turn) this.turns.delete(chatId);
       if (turn.sessionId && this.bySession.get(turn.sessionId) === turn) this.bySession.delete(turn.sessionId);
       for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
+      for (const [id, asked] of this.publishes) if (asked.turnId === turnId) this.endPublish(id, { state: "cancelled" });
     });
     return true;
   }
@@ -1331,10 +1346,46 @@ export class HostAgentSessions {
     }
   }
 
+  /** One request at a time in a turn. It ends with the turn, or when the agent gives up its call. */
+  private onPublish(sessionId: string, ask: PublishAsk, signal: AbortSignal): Promise<PublishOutcome> {
+    const turn = this.activeTurn(sessionId);
+    if (!turn || signal.aborted || [...this.publishes.values()].some(({ turnId }) => turnId === turn.turnId)) return Promise.resolve({ state: "cancelled" });
+    const match = this.matches([ask.title, ask.body]);
+    if (match) {
+      this.trip(turn, match);
+      return Promise.resolve({ state: "cancelled" });
+    }
+    this.releaseHeld(turn);
+    this.flushAll(turn);
+    const id = randomUUID();
+    return new Promise(resolve => {
+      const give = () => this.endPublish(id, { state: "cancelled" });
+      signal.addEventListener("abort", give, { once: true });
+      this.publishes.set(id, { turnId: turn.turnId, end: outcome => { signal.removeEventListener("abort", give); resolve(outcome); } });
+      this.publish(turn, { kind: "publish", turnId: turn.turnId, providerRequestId: id, ask });
+    });
+  }
+
+  /** False: nobody waits for it any more. */
+  endPublish(id: string, outcome: PublishOutcome): boolean {
+    const asked = this.publishes.get(id);
+    this.publishes.delete(id);
+    asked?.end(outcome);
+    return !!asked;
+  }
+
+  publishWaits(id: string): boolean { return this.publishes.has(id); }
+
   private onPermission(permissionId: string, request: RequestPermissionRequest): void {
     // Already decided by the provider's own rules: nothing to ask.
     if (request.autoResolution) return;
     const turn = this.activeTurn(request.sessionId);
+    if (turn && isPublishTool(request)) {
+      // The tool itself asks the person, with the words that will be on GitHub.
+      const optionId = remoteDecisionOption(request.options, "allow");
+      this.gateway?.answerPermission(permissionId, optionId ? { outcome: { outcome: "selected", optionId } } : { outcome: { outcome: "cancelled" } });
+      return;
+    }
     if (!turn) {
       this.gateway?.answerPermission(permissionId, { outcome: { outcome: "cancelled" } });
       return;

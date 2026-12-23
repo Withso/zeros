@@ -68,7 +68,7 @@ describe('asking for GitHub access', () => {
   it('takes a pull request from the workspace’s own branch, with one line as its title', () => {
     const pull = { head: `zeros/${uuid(4)}`, base: 'release/1.2', title: 'Fix the login', body: '', draft: true };
     expect(RemotePullRequestSchema.safeParse(pull).success).toBe(true);
-    for (const change of [{ head: 'main' }, { base: '../main' }, { base: '-x' }, { base: 'a b' }, { title: '' }, { title: 'a\nb' }, { title: ' a' }, { body: 'b'.repeat(8_001) }, { labels: [] }])
+    for (const change of [{ head: 'main' }, { base: '../main' }, { base: '-x' }, { base: 'a b' }, { title: '' }, { title: 'a\nb' }, { title: ' a' }, { body: 'b'.repeat(8_001) }, { title: 'a\u202eb' }, { body: 'a\u2066b' }, { labels: [] }])
       expect(RemotePullRequestSchema.safeParse({ ...pull, ...change }).success).toBe(false);
     // Whatever order its fields came in.
     expect(remotePullRequestText(Object.fromEntries(Object.entries(pull).reverse()) as never)).toBe(remotePullRequestText(pull));

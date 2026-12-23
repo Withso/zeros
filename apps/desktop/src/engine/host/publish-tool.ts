@@ -1,0 +1,113 @@
+// The one tool a host gives its agents: commit, push and open a pull request, all done by the host once the turn's
+// person pressed for exactly these words. The agent never gets GitHub access.
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { RemotePullRequestSchema } from "@zeros/protocol/remote-github";
+import { DesignAgentMcpServer, type DesignMcpToolHandler } from "../design/design-agent-mcp";
+import type { AgentSessionToolFactory } from "../agents/session-tools";
+
+export const PUBLISH_SERVER = "zeros";
+export const PUBLISH_TOOL = "open_pull_request";
+const CAPABILITY_ENV = "ZEROS_HOST_PUBLISH_CAPABILITY";
+/** The person has 30 minutes. The provider waits a little longer, so that it hears how that ended. */
+const TOOL_TIMEOUT_SEC = 35 * 60;
+
+const words = RemotePullRequestSchema.shape;
+export const PublishAskSchema = z.strictObject({
+  title: words.title, body: words.body.default(""), draft: z.boolean().default(false), base: words.base.optional(),
+});
+export type PublishAsk = z.infer<typeof PublishAskSchema>;
+
+/** How a request to publish ended. `pushed`: whether the work is on GitHub all the same. */
+export type PublishOutcome =
+  | { state: "opened"; number: number; url: string; existing: boolean }
+  | { state: "declined" | "no-answer" | "cancelled" }
+  | { state: "stopped"; reason: string; pushed?: boolean };
+
+const REASONS: Readonly<Record<string, string>> = {
+  "not-available": "This computer can't open pull requests.",
+  "capability-not-granted": "This person may not commit and publish on this computer.",
+  "github-not-set": "Nobody named this repository's GitHub project on this computer.",
+  "github-app-required": "This person hasn't connected the Zeros GitHub App.",
+  "repository-refused": "GitHub doesn't let this person use that repository.",
+  "git-identity-missing": "This computer has no name and email for commits.",
+  "changed": "The workspace changed while the person decided. Look at it again, then ask once more.",
+  "nothing": "There is nothing to commit and nothing to push.",
+  "conflict": "GitHub has newer commits on this branch. The person can pull them with the Git button.",
+  "rejected": "GitHub refused the push. The branch's rules on GitHub may be the reason.",
+  "pull-request-empty": "The branch has no commits that its target doesn't have.",
+  "pull-request-refused": "GitHub refused the pull request.",
+};
+
+export function publishText(outcome: PublishOutcome): { text: string; failed: boolean } {
+  switch (outcome.state) {
+    case "opened": return { failed: false, text: outcome.existing
+      ? `Pushed. This branch already has pull request #${outcome.number}, which now has these commits: ${outcome.url}`
+      : `Opened pull request #${outcome.number}: ${outcome.url}` };
+    case "declined": return { failed: true, text: "The person said no. Nothing was committed or pushed. Ask them what to change." };
+    case "no-answer": return { failed: true, text: "Nobody answered within 30 minutes. Nothing was committed or pushed, and the work is still in the workspace. The person can publish it with the Git button." };
+    case "cancelled": return { failed: true, text: "The turn ended before the person answered. Nothing was committed or pushed." };
+    case "stopped": return { failed: true, text: `${outcome.pushed ? "The work is pushed, but there is no pull request. " : ""}${REASONS[outcome.reason] ?? "GitHub couldn't be reached. Try again later."}` };
+  }
+}
+
+const TOOL: Tool = {
+  name: PUBLISH_TOOL,
+  description: "Commit every change in this workspace, push its branch to GitHub and open a pull request. Zeros asks the person first and does it in their name. " +
+    "Use it only when they asked for a pull request. It waits for their answer. Don't use git push or gh here: they have no access.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      title: { type: "string", description: "One line. Also the commit message." },
+      body: { type: "string", description: "Markdown. What changes and why, up to 8,000 characters." },
+      draft: { type: "boolean" },
+      base: { type: "string", description: "The branch to merge into. Leave it out for this workspace's own target." },
+    },
+    required: ["title"], additionalProperties: false,
+  },
+};
+
+class PublishTools implements DesignMcpToolHandler {
+  readonly token = randomBytes(32).toString("base64url");
+  private readonly retired = new AbortController();
+  constructor(private readonly publish: (ask: PublishAsk, signal: AbortSignal) => Promise<PublishOutcome>) {}
+
+  assertActive(token: string): void {
+    const given = Buffer.from(token), own = Buffer.from(this.token);
+    if (given.length !== own.length || !timingSafeEqual(given, own)) throw new Error("Invalid tool authority.");
+    this.retired.signal.throwIfAborted();
+  }
+
+  listTools(): Tool[] { return [TOOL]; }
+
+  async callTool(name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult> {
+    if (name !== PUBLISH_TOOL) throw new Error("Unknown tool.");
+    const asked = PublishAskSchema.safeParse(raw);
+    if (!asked.success) return { isError: true, content: [{ type: "text", text: "The title is one line of up to 256 characters, the body up to 8,000 characters, and base a branch name." }] };
+    const { text, failed } = publishText(await this.publish(asked.data, AbortSignal.any([signal, this.retired.signal])));
+    return { ...(failed && { isError: true }), content: [{ type: "text", text }] };
+  }
+
+  dispose(): void { this.retired.abort(); }
+}
+
+/** Gives a session the tool while this host can publish at all. */
+export const publishTools = (offered: () => boolean, publish: (executionId: string, ask: PublishAsk, signal: AbortSignal) => Promise<PublishOutcome>): AgentSessionToolFactory =>
+  async ({ executionId, signal }) => {
+    if (!offered()) return null;
+    const tools = new PublishTools((ask, aborted) => publish(executionId, ask, aborted));
+    const server = new DesignAgentMcpServer({ handler: tools, token: tools.token, name: PUBLISH_SERVER, credentialEnv: CAPABILITY_ENV, toolTimeoutSec: TOOL_TIMEOUT_SEC });
+    const dispose = async () => { tools.dispose(); await server.stop(); };
+    try { await server.start(); } catch {
+      // The agent still starts without it, and the person has the Git button.
+      await dispose();
+      return null;
+    }
+    if (signal.aborted) {
+      await dispose();
+      signal.throwIfAborted();
+    }
+    return { env: { [CAPABILITY_ENV]: `Bearer ${tools.token}` }, mcpServers: [server.registration], listedMcpServers: () => server.listedTools ? [server.name] : [],
+      revoke: () => tools.dispose(), dispose };
+  };

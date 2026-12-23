@@ -3,6 +3,7 @@ import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@/renderer/platform/bridge/agent-events";
 import { activeRemoteHostBridge, watchRemotePrompts } from "@/renderer/platform/bridge/remote-host-bridge";
 import type { RemoteHostPromptView } from "@/renderer/platform/bridge/remote-host-stream";
+import { GithubDeclined, panelFailure } from "@/renderer/platform/bridge/remote-unavailable";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { PermissionCard } from "../agent/permission-card";
 import { QuestionCard } from "../agent/question-card";
@@ -62,6 +63,12 @@ export function RemoteApprovals({ chatId, surfaceActive }: { chatId: string; sur
       if (result.ok) return;
       // Whatever became of it is in the chat, from the host itself.
       if (OVER.has(result.reason ?? "")) toast.info("That request is no longer waiting.", { id: `remote-answer-${requestId}` });
+      else if (asked.kind === "permission" && asked.publish) {
+        const failure = panelFailure(result.reason ?? "");
+        // Declined in the question about GitHub: the card is back, and says enough.
+        if (failure instanceof GithubDeclined) setSending(current => new Set([...current].filter(id => id !== requestId)));
+        else again(failure.message);
+      }
       else again("The other computer couldn't confirm your answer. Try again.");
     }, () => again(NOT_CONNECTED));
   }, [target]);

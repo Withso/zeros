@@ -1,3 +1,7 @@
+import { visible } from "./permission-text";
+import type { PublishCommit, PublishFacts } from "./publish-request";
+import type { PublishAsk, PublishOutcome } from "./publish-tool";
+import { RemotePublishConsentSchema, RemotePullRequestSchema, type RemotePublishConsent, type RemotePublishRequest } from "@zeros/protocol/remote-github";
 import type { StoredChatHistory } from "./stored-history";
 import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParams } from "@zeros/protocol/remote-history";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
@@ -131,6 +135,12 @@ export interface HostEnginePort {
   /** `seen`: leaves out names that work in any other workspace gave the shared repository. */
   readCheckout?(native: string, repository: string, request: CheckoutRead, seen?: SeenWorkspaces, controllerId?: string, seesNewFiles?: () => boolean): Promise<unknown>;
   readonly publishingEnabled?: boolean;
+  offerPublishing?(offered: () => boolean): void;
+  /** Whether the agent's call still waits, and its end. False: nobody waits any more. */
+  publishWaits?(id: string): boolean;
+  endPublish?(id: string, outcome: PublishOutcome): boolean;
+  publishFacts?(native: string, repository: string): Promise<PublishFacts | null>;
+  commitEverything?(native: string, repository: string, message: string, seen: PublishFacts, authorize: () => boolean, actor?: HostGitActor): Promise<PublishCommit | null>;
   /** False on a host without terminals, or without the providers' own logins. */
   readonly terminalsEnabled?: boolean;
   readonly fullTerminalsEnabled?: boolean;
@@ -288,7 +298,10 @@ export interface HostChatView {
   updatedAt: number;
 }
 
-export type HostAnswerResponse = { decision: "allow" | "deny" } | { text: string };
+export type HostAnswerResponse = { decision: "allow" | "deny"; publish?: RemotePublishConsent } | { text: string };
+
+/** What the person was asked to publish, and the workspace as it was then. */
+interface PendingPublish { request: RemotePublishRequest; facts: PublishFacts }
 
 /** Agent activity the engine reports for a turn the adapter started. A
  * prompt's `deadline` is the provider's own, when it has one. A permission's
@@ -296,7 +309,9 @@ export type HostAnswerResponse = { decision: "allow" | "deny" } | { text: string
  * inferred from its title. */
 export type HostAgentEvent =
   | { kind: "text"; turnId: string; text: string }
-  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; needs?: "edit"; deadline?: number }
+  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; needs?: "edit"; deadline?: number; publish?: PendingPublish }
+  /** The agent asks for a pull request, and its call waits. The host looks what would be in it, then asks the person. */
+  | { kind: "publish"; turnId: string; providerRequestId: string; ask: PublishAsk }
   | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
   /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
@@ -309,7 +324,7 @@ export type RemoteHostEvent =
   | z.infer<typeof RemoteMessageEventSchema>
   | (z.infer<typeof RemoteQueueEventSchema> & { turnId?: never })
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
-  | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string }
+  | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string; publish?: RemotePublishRequest }
   | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
   /** A provider session's activity. Recorded in full; a session that doesn't speak agent sessions sees its reply text or nothing. */
   | { kind: "update"; workspaceId: string; chatId: string; turnId: string; update: RemoteAgentUpdate }
@@ -480,6 +495,7 @@ type Turn = {
 
 /** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
 type Pending = RemotePendingAnswer & {
+  publish?: PendingPublish;
   providerRequestId: string; chatId: string; expiresAt: number;
   /** Exactly what the owner was shown, for the pending snapshot. */
   event: Extract<RemoteHostEvent, { kind: "permission" | "question" }>;
@@ -505,7 +521,7 @@ const AnswerEnvelopeSchema = z.object({
     kind: z.enum(["permission", "question"]),
   }).strict(),
   response: z.union([
-    z.object({ decision: z.enum(["allow", "deny"]) }).strict(),
+    z.object({ decision: z.enum(["allow", "deny"]), publish: RemotePublishConsentSchema.optional() }).strict(),
     z.object({ text: z.string().max(4096) }).strict(),
   ]),
 }).strict();
@@ -572,6 +588,7 @@ export class HostAdapter {
   private readonly newId: () => string;
 
   constructor(private readonly deps: HostAdapterDeps) {
+    deps.port.offerPublishing?.(() => !!deps.access && !!deps.github);
     this.digest = deps.digest ?? (input => createHash("sha256").update(input).digest("hex"));
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
@@ -1085,6 +1102,8 @@ export class HostAdapter {
       return refuse("expired");
     }
     if (this.deps.access && !this.promptOffered(session, pending, () => true)) return refuse("unknown-workspace");
+    if (pending.publish) return this.answerPublish(session, pending, pending.publish, response as Extract<HostAnswerResponse, { decision: unknown }>);
+    if ("publish" in response) return refuse("invalid-request");
     this.pending.delete(answer.requestId);
     let delivered: boolean;
     try {
@@ -1103,6 +1122,82 @@ export class HostAdapter {
     const after = this.recheck(session, "run-agent", target, pending.workspaceId);
     if (!after.ok) return refuse(after.reason);
     return delivered ? { ok: true, result: { answered: true } } : refuse("wrong-request");
+  }
+
+  private endPublish(id: string, reason: string, pushed = false): void {
+    this.deps.port.endPublish?.(id, { state: "stopped", reason, ...(pushed && { pushed }) });
+  }
+
+  private mayPublish(session: RemotePrincipal, target: RemoteResolvedTarget, workspaceId: string): boolean {
+    return (["commit-local", "push-publish", "read"] as const).every(capability => this.finalCheck(session, capability, target, workspaceId).ok);
+  }
+
+  /** Shows the turn's person what would be on GitHub, in the words that would be there. */
+  private async askToPublish(turn: Turn, { providerRequestId, ask }: Extract<HostAgentEvent, { kind: "publish" }>): Promise<void> {
+    const { port, access, github } = this.deps, { workspaceId, repositoryId, nativeWorkspaceId, bindingGeneration } = turn;
+    const stop = (reason: string) => this.endPublish(providerRequestId, reason);
+    if (!access || !github || !port.publishFacts || !port.commitEverything || turn.local) return stop("not-available");
+    const owner: RemotePrincipal = { hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.sender.controllerId, grantEpoch: turn.grantEpoch };
+    if (!this.mayPublish(owner, { kind: "workspace", repositoryId, nativeWorkspaceId, bindingGeneration }, workspaceId)) return stop("capability-not-granted");
+    const project = github.project(repositoryId);
+    if (!project) return stop("github-not-set");
+    const facts = await port.publishFacts(nativeWorkspaceId, repositoryId);
+    const pull = facts && RemotePullRequestSchema.safeParse({ head: "zeros/" + workspaceId, base: ask.base ?? facts.base, title: ask.title, body: ask.body, draft: ask.draft });
+    if (!facts || !pull?.success) return stop("host-operation-failed");
+    if (this.turns.get(turn.turnId) !== turn || !port.publishWaits?.(providerRequestId)) return;
+    const { head, base, title, body, draft } = pull.data, files = facts.files;
+    this.onAgentEvent({ kind: "permission", turnId: turn.turnId, providerRequestId, publish: { request: { project, pullRequest: pull.data }, facts },
+      title: [`Open ${draft ? "draft " : ""}pull request: ${title}`,
+        `${files ? `Commit ${files} ${files === 1 ? "file" : "files"}, push` : "Push"} ${head} to ${project}, for ${base}`, ...body.split(/\r?\n/).filter(line => line.trim())].map(visible).join("\n") });
+  }
+
+  private answerPublish(session: RemotePrincipal, pending: Pending, { request, facts }: PendingPublish, response: Extract<HostAnswerResponse, { decision: unknown }>): HostResult {
+    const { github, port } = this.deps, id = pending.providerRequestId, { workspaceId, repositoryId, nativeWorkspaceId, bindingGeneration } = pending;
+    const target: RemoteResolvedTarget = { kind: "workspace", repositoryId, nativeWorkspaceId, bindingGeneration };
+    const scope = { ...session, repositoryId, workspaceId, bindingGeneration };
+    const { publish: consent, decision } = response;
+    if (decision === "allow") {
+      if (!this.mayPublish(session, target, workspaceId)) return refuse("capability-not-granted");
+      // Without what the device signed nothing would come of it, so the request stays for one that can.
+      if (!consent || github?.project(repositoryId) !== request.project || !github.signed(scope, consent.push, "push", request.pullRequest) ||
+          !github.signed(scope, consent.pullRequest, "pull-request", request.pullRequest)) return refuse("publish-refused");
+    }
+    this.pending.delete(pending.requestId);
+    if (!port.publishWaits?.(id)) return refuse("wrong-request");
+    if (decision === "deny") port.endPublish?.(id, { state: "declined" });
+    else {
+      const work = this.publishNow(session, scope, target, request, facts, consent!, id).catch(() => { this.endPublish(id, "github-unavailable"); })
+        .finally(() => this.editing.delete(work));
+      this.editing.add(work);
+    }
+    return { ok: true, result: { answered: true } };
+  }
+
+  /** Commit, push, open: each only while the person who pressed may still do it, and no further once one didn't work. */
+  private async publishNow(session: RemotePrincipal, scope: PublishBinding["scope"], target: RemoteResolvedTarget, { project, pullRequest }: RemotePublishRequest,
+    facts: PublishFacts, consent: RemotePublishConsent, id: string): Promise<void> {
+    const { port, access, github } = this.deps, { repositoryId, workspaceId } = scope, native = (target as { nativeWorkspaceId: string }).nativeWorkspaceId;
+    const account = access!.member(session.controllerId, repositoryId)?.accountId;
+    const allowed = () => !!account && account === access!.member(session.controllerId, repositoryId)?.accountId && this.mayPublish(session, target, workspaceId);
+    const actor = hostGitActor(access, session.controllerId, repositoryId);
+    if (actor === null) return this.endPublish(id, "git-identity-missing");
+    const committed = await port.commitEverything!(native, repositoryId, pullRequest.title, facts,
+      () => allowed() && (!actor || sameGitActor(actor, hostGitActor(access, session.controllerId, repositoryId))), actor);
+    if (!committed) return this.endPublish(id, allowed() ? "host-operation-failed" : "capability-not-granted");
+    if (committed.state !== "committed") return this.endPublish(id, committed.state);
+    const push = (expectedRemote: string | null) => ({ operation: "git.push" as const, params: { project, expectedHead: committed.head, expectedRemote, intent: consent.push } });
+    const sent = await github!.transfer(scope, github!.signed(scope, consent.push, "push", pullRequest) ?? "", push(null), allowed, async (github, current) => {
+      const send = async (expectedRemote: string | null) => checkoutWriteResults["git.push"].safeParse(await port.changeCheckout?.(native, repositoryId, push(expectedRemote), current,
+        { ...session, workspaceId, bindingGeneration: scope.bindingGeneration, enrolled: true, publishing: { scope, target: github } })).data;
+      const first = await send(null);
+      // It was published before. The host itself proves that this branch contains the commit it names.
+      return first?.state === "conflict" && first.sha ? send(first.sha) : first;
+    });
+    if ("refusal" in sent) return this.endPublish(id, sent.refusal);
+    if (sent.result?.state !== "published") return this.endPublish(id, sent.result?.state ?? "github-unavailable");
+    const opened = await github!.openPullRequest(scope, consent.pullRequest, pullRequest, allowed);
+    if (opened?.state !== "pull-request") return this.endPublish(id, opened?.reason ?? "github-unavailable", true);
+    port.endPublish?.(id, { state: "opened", number: opened.number, url: opened.url, existing: opened.existing });
   }
 
   /** Only the profile writer observes these turns. The wire carries their
@@ -1188,13 +1283,14 @@ export class HostAdapter {
         const requestId = this.newId();
         const expiresAt = this.promptExpiry(turn, event.deadline);
         const shown: Pending["event"] = event.kind === "permission"
-          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: boundRemoteText(event.title, REMOTE_PROMPT_LIMITS.title) }
+          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: boundRemoteText(event.title, REMOTE_PROMPT_LIMITS.title), ...(event.publish && { publish: event.publish.request }) }
           : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: boundRemoteText(event.prompt, REMOTE_PROMPT_LIMITS.prompt) };
         const pending: Pending = {
           requestId, kind: event.kind, workspaceId: turn.workspaceId, repositoryId: turn.repositoryId,
           nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
           turnId: turn.turnId, turnOwnerId: turn.sender.controllerId, grantEpoch: turn.grantEpoch, resolverEpoch: 1,
           providerRequestId: event.providerRequestId, chatId: turn.chatId, expiresAt, event: shown,
+          ...(event.kind === "permission" && event.publish && { publish: event.publish }),
         };
         const offer = () => {
           // A turn that ended while its start was in flight leaves no prompt behind.
@@ -1228,6 +1324,17 @@ export class HostAdapter {
         const held = this.starting.get(turn.turnId);
         if (held) held.push(offer);
         else offer();
+        return;
+      }
+      case "publish": {
+        const ask = () => {
+          const work = this.askToPublish(turn, event).catch(() => { this.endPublish(event.providerRequestId, "host-operation-failed"); })
+            .finally(() => this.editing.delete(work));
+          this.editing.add(work);
+        };
+        const held = this.starting.get(turn.turnId);
+        if (held) held.push(ask);
+        else ask();
         return;
       }
       case "edit": {
@@ -1489,6 +1596,11 @@ export class HostAdapter {
     this.onAgentEvent({ kind: "update", turnId: pending.turnId, update: {
       sessionUpdate: "tool_call", toolCallId: `unanswered-${pending.requestId}`, title: UNANSWERED, kind: "other", status: "failed",
     } });
+    // The agent hears it and goes on. The work stays where it is.
+    if (pending.publish) {
+      this.deps.port.endPublish?.(pending.providerRequestId, { state: "no-answer" });
+      return;
+    }
     await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
     // Acceptance of cancellation only starts the provider's abort. A queued
     // successor must wait for its predecessor's actual completion.

@@ -67,7 +67,7 @@ import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
-import { resultForSession, eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
+import { requestsForSession, resultForSession, eventForSession, operationForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
 
 export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
@@ -78,7 +78,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -377,6 +377,8 @@ type Session = {
   /** Negotiated `grant-updates`: told of every change that keeps the grant's epoch. */
   grantUpdates?: boolean;
   operationCatalog?: boolean;
+  /** Negotiated `publish-requests`. */
+  publishRequests?: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -944,7 +946,7 @@ export class RemoteHostTransport {
           .then(result => current() ? { ok: true, result } as const : { ok: false, reason: "not-available" } as const);
       }
       case "pending":
-        return this.deps.adapter.pendingRequests(session.principal);
+        return this.deps.adapter.pendingRequests(session.principal).then(result => requestsForSession(result, !!session.publishRequests));
       case "operate": {
         const refused = operationForSession(request.request, session.agentSessions, this.prepares(session), session.authority);
         return refused ? Promise.resolve(refused) : this.deps.adapter.operate(
@@ -1035,7 +1037,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession(captured.result as object, session.structuredRefusals, session.agentSessions, session.authority),
+              ...snapshotForSession((requestsForSession(captured, !!session.publishRequests) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority),
             },
           },
         });
@@ -1081,6 +1083,7 @@ export class RemoteHostTransport {
     session.repositoryPreparation = announced.data.announce.includes("repository-preparation") && offered.includes("repository-preparation");
     session.grantUpdates = accepted.includes("grant-updates");
     session.operationCatalog = accepted.includes("operation-catalog");
+    session.publishRequests = accepted.includes("publish-requests");
     return { ok: true, result: { accepted } };
   }
 
@@ -1206,7 +1209,7 @@ export class RemoteHostTransport {
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
-    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority);
+    const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, session.publishRequests);
     if (!event) return false;
     this.noteShown(session, null, entry.routing.workspaceId);
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });

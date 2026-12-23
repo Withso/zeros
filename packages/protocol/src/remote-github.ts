@@ -27,12 +27,14 @@ export const RemoteGithubProjectSchema = z.string().max(140)
 
 /** The branch a host publishes a workspace on. */
 export const RemotePublishedBranchSchema = z.string().regex(/^zeros\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+/** Characters that show text in another order than it is written. */
+const reorders = /[\u202a-\u202e\u2066-\u2069]/;
 /** What a pull request says on GitHub, in that person's name. */
 export const RemotePullRequestSchema = z.strictObject({
   head: RemotePublishedBranchSchema,
   base: z.string().min(1).max(255).regex(/^(?![-/.])(?!.*(?:\.\.|\/\/|@\{|\.lock$|[/.]$))[^\s~^:?*[\\\p{Cc}]+$/u),
-  title: z.string().max(256).refine(value => value.trim() === value && value.length > 0 && !/\p{Cc}/u.test(value), 'Use one line of text'),
-  body: z.string().max(8_000).refine(value => !value.includes('\0')), draft: z.boolean(),
+  title: z.string().max(256).refine(value => value.trim() === value && value.length > 0 && !/\p{Cc}/u.test(value) && !reorders.test(value), 'Use one line of text'),
+  body: z.string().max(8_000).refine(value => !value.includes('\0') && !reorders.test(value)), draft: z.boolean(),
 });
 export type RemotePullRequest = z.infer<typeof RemotePullRequestSchema>;
 /** The text whose SHA-256 the device signs, so that a host can't change a word after the press. */
@@ -59,6 +61,13 @@ export const RemoteSignedIntentSchema = z.strictObject({
   payload: z.string().min(2).max(1024), deviceKey: RemoteDeviceKeySchema, signature: b64url(64),
 });
 export type RemoteSignedIntent = z.infer<typeof RemoteSignedIntentSchema>;
+
+/** What a card about a pull request stands for. The device signs `pullRequest` as it was shown. */
+export const RemotePublishRequestSchema = z.strictObject({ project: RemoteGithubProjectSchema, pullRequest: RemotePullRequestSchema });
+export type RemotePublishRequest = z.infer<typeof RemotePublishRequestSchema>;
+/** With Allow: one intent to push, one to open it. */
+export const RemotePublishConsentSchema = z.strictObject({ push: RemoteSignedIntentSchema, pullRequest: RemoteSignedIntentSchema });
+export type RemotePublishConsent = z.infer<typeof RemotePublishConsentSchema>;
 
 /** Sent as `RemoteSignedText`, signed by the host's key, as a directory request is. */
 export const RemoteGithubRequestSchema = z.strictObject({
