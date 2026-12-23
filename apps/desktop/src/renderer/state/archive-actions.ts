@@ -505,6 +505,7 @@ interface ArchiveFeedbackOptions {
   keepBranch?: boolean;
   onDeferred?: () => void;
   confirmedUnpushedHead?: string;
+  confirmedSubmodules?: string[];
   mergedPullRequest?: { number: number; head: string };
   label?: string;
   /** Runs in the same React batch that moves the confirmed row into Archived. */
@@ -732,6 +733,7 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     const result = await workspaceArchive({
       ...(opts?.keepBranch ? { keepBranch: true } : {}),
       ...(opts?.confirmedUnpushedHead ? { confirmedUnpushedHead: opts.confirmedUnpushedHead } : {}),
+      ...(opts?.confirmedSubmodules ? { confirmedSubmodules: opts.confirmedSubmodules } : {}),
       ...(opts?.mergedPullRequest ? { mergedPullRequest: { ...opts.mergedPullRequest, branch: workspace.branch } } : {}),
       workspaceId: workspace.id,
       stashUncommitted: true,
@@ -755,6 +757,21 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     if (opts?.mergedPullRequest && !isWorkspaceOpStillRunning(err)) {
       if (isGitErrorShape(err) && err.context?.archiveInUse === true) opts.onDeferred?.();
       settleArchiveLive(workspace, null);
+      return;
+    }
+    const submodules = isGitErrorShape(err) ? err.context?.unsavedSubmodules : null;
+    if (Array.isArray(submodules) && submodules.length) {
+      settleArchiveLive(workspace, null);
+      const id = `archive-submodules-${workspace.id}`, more = submodules.length - 1;
+      toast.info(`Archive workspace with unsaved work in ${submodules[0]}${more ? ` and ${more} more` : ""}?`, {
+        id,
+        description: "An archive can't keep files or commits that exist only in a submodule.",
+        duration: Infinity,
+        actions: createElement(Button, { variant: "primary", onClick: () => {
+          toast.dismiss(id);
+          void archiveWorkspaceWithFeedback(workspace, dispatch, { ...opts, confirmedSubmodules: submodules as string[] });
+        } }, "Archive anyway"),
+      });
       return;
     }
     const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;
