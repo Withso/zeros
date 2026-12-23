@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -342,9 +342,15 @@ export async function verify(record = json(state), reconnect) {
   }
   summary.rolledBack = true;
   mark("killed rollback");
-  const updater = spawn(program, updating("fourth"), { cwd: work, stdio: "ignore", detached: !windows, windowsHide: true });
-  const ended = new Promise(done => updater.once("close", done));
-  await wait(() => ["rollback", "restoring"].includes(json(join(install, "pending-update")).record.phase), 240000, 2);
+  const said = join(work, "updater.txt"), output = openSync(said, "w", 0o600);
+  const updater = spawn(program, updating("fourth"), { cwd: work, stdio: ["ignore", output, output], detached: !windows, windowsHide: true });
+  closeSync(output);
+  let exit;
+  const ended = new Promise(done => updater.once("close", (code, signal) => { exit = code ?? signal; done(); }));
+  // Its version gets two minutes for its whole start. An updater that ends before it goes back leaves nothing to kill.
+  await wait(() => exit !== undefined || ["rollback", "restoring"].includes(json(join(install, "pending-update")).record.phase), 420000, 25)
+    .then(() => assert.equal(exit, undefined))
+    .catch(error => { detail(`updater ${exit === undefined ? "still runs" : "ended with " + exit}: ${readFileSync(said, "utf8")}`); throw error; });
   if (windows) spawnSync(join(process.env.SystemRoot, "System32/taskkill.exe"), ["/PID", String(updater.pid), "/T", "/F"], { windowsHide: true });
   else process.kill(-updater.pid, "SIGKILL");
   await ended;

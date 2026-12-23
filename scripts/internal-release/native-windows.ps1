@@ -39,7 +39,7 @@ function Get-TestFailure {
       if ($line -cmatch '^ZEROS_NATIVE_STEP=([a-z ]{1,40})$' -and $steps -ccontains $Matches[1]) {
         $report.lastStep = $Matches[1]
         if ($report.lastStep -eq 'rollback') { $report.updated = $true }
-        if ($report.lastStep -eq 'cleanup') { $report.rolledBack = $true }
+        if ($report.lastStep -eq 'killed rollback') { $report.rolledBack = $true }
       } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,600})$') {
         # The host's own words, already without the account's name, folders or ids.
         $report.detail = $Matches[1]
