@@ -203,6 +203,8 @@ export async function paginate(
   key = null,
   maxPages = 10,
   perPage = 100,
+  /** For a list sorted by age: true for a row past which nothing is needed. */
+  past = () => false,
 ) {
   const rows = [];
   for (let page = 1; page <= maxPages; page++) {
@@ -218,7 +220,9 @@ export async function paginate(
     if (!Array.isArray(batch))
       throw new Error("Invalid GitHub recovery collection");
     rows.push(...batch);
-    if (batch.length < perPage) return rows;
+    // Every row is looked at, so one without a date is never passed over.
+    if (batch.filter((row) => past(row)).length || batch.length < perPage)
+      return rows;
   }
   throw new Error(
     "GitHub recovery pagination bound exceeded; no writes are safe",

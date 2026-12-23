@@ -455,15 +455,30 @@ export class RecoveryController {
   }
 
   async incidents(metadata) {
-    // Full pull requests include their descriptions: 100 per page exceeded
-    // the 2 MiB response bound. Smaller pages keep the ~1,000-PR scan.
-    const pulls = await paginate(
-      this.read,
-      REPO_API + "/pulls?state=all&sort=created&direction=desc",
-      null,
-      34,
-      30,
-    );
+    // Only open incidents and those created today decide anything, so older
+    // closed pull requests are not read. Full pull requests include their
+    // descriptions: 100 per page exceeded the 2 MiB response bound.
+    const today = Date.parse(this.now.toISOString().slice(0, 10));
+    const before = (pr) => {
+      const created = Date.parse(pr.created_at);
+      if (!Number.isFinite(created))
+        throw new Error("Invalid pull request date; no writes are safe");
+      return created < today;
+    };
+    const lists = [
+      await paginate(this.read, REPO_API + "/pulls?state=open", null, 34, 30),
+      await paginate(
+        this.read,
+        REPO_API + "/pulls?state=all&sort=created&direction=desc",
+        null,
+        34,
+        30,
+        before,
+      ),
+    ];
+    const pulls = [
+      ...new Map(lists.flat().map((pr) => [pr.number, pr])).values(),
+    ];
     const records = [];
     for (const candidate of pulls.filter((pr) =>
       BRANCH.test(pr.head?.ref ?? ""),

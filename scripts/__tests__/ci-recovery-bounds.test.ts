@@ -26,6 +26,84 @@ function compareFetch(requests: string[]) {
 }
 
 describe("recovery response bounds", () => {
+  // Every pull request ever opened was read, up to 1,020. The repository outgrew that, and each inspection stopped.
+  it("reads open incidents and today's, however many pull requests there ever were", async () => {
+    const signature = "c".repeat(64),
+      requests: string[] = [];
+    const incident = (number: number, state: string, created_at: string) => ({
+      number,
+      state,
+      created_at,
+      head: { ref: "ci-fix/" + signature },
+      base: {},
+      body: "",
+    });
+    const all = [
+      ...Array.from({ length: 40 }, (_, i) => ({
+        number: 5000 - i,
+        state: "closed",
+        created_at: "2026-10-07T00:10:00Z",
+        head: { ref: "feature" },
+      })),
+      incident(4900, "closed", "2026-10-07T00:05:00Z"),
+      ...Array.from({ length: 4000 }, (_, i) => ({
+        number: 4800 - i,
+        state: "closed",
+        created_at: "2026-10-06T23:59:59Z",
+        head: { ref: "feature" },
+      })),
+      incident(12, "open", "2026-08-01T00:00:00Z"),
+      incident(11, "closed", "2026-08-01T00:00:00Z"),
+    ];
+    const readApi = {
+      get: async (endpoint: string) => {
+        requests.push(endpoint);
+        const url = new URL("https://api.github.com" + endpoint),
+          one = /\/pulls\/(\d+)$/.exec(url.pathname);
+        if (one) return all.find((pull) => pull.number === Number(one[1]));
+        const rows = all.filter(
+          (pull) =>
+            url.searchParams.get("state") === "all" || pull.state === "open",
+        );
+        const size = Number(url.searchParams.get("per_page")),
+          page = Number(url.searchParams.get("page"));
+        return rows.slice((page - 1) * size, page * size);
+      },
+    };
+    const controller = new RecoveryController({
+      readApi,
+      now: new Date("2026-10-07T01:00:00Z"),
+    });
+    vi.spyOn(controller, "appAuthor").mockResolvedValue(null);
+    const found = await controller.incidents({});
+    expect(
+      found.map((record: { number: number }) => record.number).sort(),
+    ).toEqual([12, 4900]);
+    expect(
+      requests.filter((request) => request.includes("/pulls?")).length,
+    ).toBeLessThan(6);
+  });
+
+  it("refuses a list of pull requests it can't date", async () => {
+    const readApi = {
+      get: async () => [
+        {
+          number: 1,
+          state: "closed",
+          created_at: "soon",
+          head: { ref: "feature" },
+        },
+      ],
+    };
+    const controller = new RecoveryController({
+      readApi,
+      now: new Date("2026-10-07T01:00:00Z"),
+    });
+    await expect(controller.incidents({})).rejects.toThrow(
+      "no writes are safe",
+    );
+  });
+
   it.each(["changed count", "short page", "duplicate", "invalid timestamp"])(
     "refuses incomplete reservation history: %s",
     async (fault) => {
@@ -101,11 +179,12 @@ describe("recovery response bounds", () => {
 
   it("lists pull requests in pages that stay within the response bound", async () => {
     // A page of 100 full pull requests reached 2,288,850 bytes once
-    // descriptions grew; incident discovery needs only number and head ref.
+    // descriptions grew; incident discovery needs only number, head ref and date.
     const requests: string[] = [];
     const pull = (number: number) => ({
       number,
       head: { ref: "feature/" + number },
+      created_at: "2026-10-07T00:00:00Z",
       body: "x".repeat(60_000),
     });
     const readApi = createGitHubApi({
@@ -125,12 +204,17 @@ describe("recovery response bounds", () => {
         });
       }) as typeof fetch,
     });
-    const controller = new RecoveryController({ readApi });
+    const controller = new RecoveryController({
+      readApi,
+      now: new Date("2026-10-07T01:00:00Z"),
+    });
     await expect(controller.incidents({})).resolves.toEqual([]);
     expect(requests).toEqual(
-      [1, 2, 3].map(
-        (page) =>
-          `/repos/Withso/zeros/pulls?state=all&sort=created&direction=desc&per_page=30&page=${page}`,
+      ["state=open", "state=all&sort=created&direction=desc"].flatMap((list) =>
+        [1, 2, 3].map(
+          (page) =>
+            `/repos/Withso/zeros/pulls?${list}&per_page=30&page=${page}`,
+        ),
       ),
     );
   });
