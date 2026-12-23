@@ -6,10 +6,10 @@ import { FILE_LINK_LIMITS, fileLinkPathOrder, fileLinkPathsDigestInput, type Fil
 import type { CloudFileLinks, FileLinkGuard, FileLinkOutcome, FileLinkSide, FileLinkSnapshot } from "./store.js";
 import { FileLinkTransient, FileLinkWorkerError, type FileLinkConnection, type FileLinkDial, type FileLinkWorker } from "./worker-session.js";
 
-/** A pass about every minute per link; a worker without file-link-v1 is asked again after 10 minutes. A pass ends within
+/** A pass about every minute per link, looked for every tickMs; a worker without file-link-v1 is asked again after 10 minutes. A pass ends within
  * passMs; its lease outlives that, so a crashed process frees its links after leaseMs. A worker that answers errors
  * on `failures` passes in a row stops the link. */
-export const FILE_LINK_PASS = { intervalMs: 60_000, unsupportedMs: 600_000, passMs: 240_000, leaseMs: 300_000, inFlight: 4, failures: 3 };
+export const FILE_LINK_PASS = { intervalMs: 60_000, tickMs: 15_000, unsupportedMs: 600_000, passMs: 240_000, leaseMs: 300_000, inFlight: 4, failures: 3 };
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 type Text = Extract<FileLinkReadEntry, { kind: "text" }>;
@@ -39,27 +39,41 @@ export class CloudFileLinkPasses {
   private readonly passBytes: number;
   private readonly readBytes: number;
   private readonly running = new Set<Promise<void>>();
+  private claiming: Promise<number> | undefined;
+  private again = false;
+  private closed = false;
   constructor(private readonly deps: FileLinkPassDeps) {
     this.settings = { ...FILE_LINK_PASS, ...deps.pass };
     this.passBytes = deps.limits?.passBytes ?? FILE_LINK_LIMITS.passBytes;
     this.readBytes = deps.limits?.readBytes ?? FILE_LINK_LIMITS.readBytes;
   }
 
-  /** Claims what this process has room for, in one statement, and starts those passes. No room, no query. */
-  async tick(): Promise<number> {
+  /** Claims what this process has room for, in one statement, and starts those passes. No room, no query. Each pass that
+   * ends claims again, until nothing is due. */
+  tick(): Promise<number> {
+    if (this.claiming) { this.again = true; return this.claiming; }
+    return this.claiming = this.claim().finally(() => {
+      this.claiming = undefined;
+      if (this.again) { this.again = false; this.next(); }
+    });
+  }
+  private next(): void { void this.tick().catch(() => this.deps.logger?.warn("[file-links] claim_failed")); }
+  private async claim(): Promise<number> {
     const room = this.settings.inFlight - this.running.size;
-    if (room <= 0) return 0;
+    if (room <= 0 || this.closed) return 0;
     const claimed = await this.deps.store.claim(room, this.settings.leaseMs);
     for (const { id, passId } of claimed) {
       const run: Promise<void> = this.pass(id, passId).catch(() => this.deps.logger?.warn("[file-links] pass_failed"))
-        .finally(() => { this.running.delete(run); });
+        .finally(() => { this.running.delete(run); this.next(); });
       this.running.add(run);
     }
     return claimed.length;
   }
 
-  /** Waits for the passes in flight. */
-  async drain(): Promise<void> { await Promise.allSettled([...this.running]); }
+  /** Waits until no pass runs and nothing more is due. */
+  async drain(): Promise<void> { while (this.claiming || this.running.size) await Promise.allSettled([this.claiming, ...this.running]); }
+  /** Claims nothing more, and waits for the passes in flight. */
+  async close(): Promise<void> { this.closed = true; await this.drain(); }
 
   async pass(id: string, passId: string): Promise<void> {
     const { store } = this.deps;
@@ -202,10 +216,10 @@ function ready(result: FileLinkReadResult, asked: readonly string[], contents: b
   return now;
 }
 
-/** CLOUD_V2_FILE_LINKS on, lifecycle role only: one claim statement per minute while this process has room. */
+/** CLOUD_V2_FILE_LINKS on, lifecycle role only: one claim statement per tick while this process has room. */
 export function startFileLinkRunner(passes: CloudFileLinkPasses, logger: Pick<Console, "error"> = console): () => Promise<void> {
-  const scheduler = new CloudWorkerScheduler(FILE_LINK_PASS.intervalMs, async () => { await passes.tick(); },
+  const scheduler = new CloudWorkerScheduler(FILE_LINK_PASS.tickMs, async () => { await passes.tick(); },
     () => logger.error("[file-links] runner_unavailable"));
   scheduler.start();
-  return async () => { await scheduler.stop(); await passes.drain(); };
+  return async () => { await Promise.all([scheduler.stop(), passes.close()]); };
 }

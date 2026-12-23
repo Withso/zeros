@@ -362,19 +362,44 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect((await t.call(`/${body.id}`)).body.stop).toEqual({ code: "worker_error", path: null });
   });
 
-  it("copies within the pass's byte bound and continues at the next tick", async () => {
+  it("copies all of a person's ten links after one tick, one at a time, and holds nobody else up", async () => {
+    const t = await setup(), order: string[] = [];
+    await t.run(t.source);
+    const another = async (creatorUserId: string, name: string) => {
+      const made = await t.store.createWorkspace({ id: randomUUID(), organizationId: t.organizationId, creatorUserId, name, repository: `example/${name}`, branch: "work", baseBranch: "main", computerBuildId: null });
+      await t.store.transition(made.id, ["creating"], "stopped"); await t.run(made.id);
+      t.fake(made.id).beforeWrite = () => { order.push(name); };
+      return made.id;
+    };
+    t.fake(t.source).files.set("a.md", "a");
+    for (let i = 0; i < 10; i++) {
+      const destination = await another(t.owner.id, `mine-${i}`);
+      expect((await t.create(["a.md"], { destination: { workspaceId: destination } })).status).toBe(201);
+    }
+    const [from, to] = [await another(t.other.id, "theirs-a"), await another(t.other.id, "theirs-b")];
+    t.fake(from).files.set("a.md", "a");
+    expect((await t.call("", "POST", { source: { workspaceId: from }, destination: { workspaceId: to }, paths: ["a.md"] }, { "x-test-actor": t.other.id })).status).toBe(201);
+    let open = 0, most = 0;
+    const dial: FileLinkDial = async (target, signal) => {
+      const connection = await t.dial(target, signal), mine = target.workspace.id === t.source;
+      if (mine) most = Math.max(most, ++open);
+      return { ...connection, close() { if (mine) open--; connection.close(); } };
+    };
+    expect(await t.tick(t.passes({ dial }))).toBe(2);
+    expect(order).toHaveLength(11);
+    expect(order.indexOf("theirs-b")).toBeLessThan(3);
+    expect(most).toBe(1);
+  });
+
+  it("copies within the pass's byte bound and goes on at once", async () => {
     const t = await setup();
     await t.run(t.source); await t.run(t.destination);
     for (const name of ["a.md", "b.md", "c.md"]) t.fake(t.source).files.set(name, name.repeat(10));
     const { body } = await t.create(["a.md", "b.md", "c.md"]);
     // Only source content counts against the bound (40 bytes a file here); the first file of a read is never deferred.
     await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
-    expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md"]);
-    expect(t.fake(t.source).contentReads).toBe(1);
-    const soon = (await pool.query("SELECT next_pass_at <= clock_timestamp() AS due FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0];
-    expect(soon.due).toBe(true);
-    await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
-    await t.tick(t.passes({ limits: { passBytes: 40, readBytes: 25 } }));
+    const opened = t.fake(t.source).opened.map(client => client.claims.linkId);
+    expect(opened).toEqual([body.id, body.id, body.id]);
     expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md", "b.md", "c.md"]);
     // The confirmed paths cost digests only: one content read per written file.
     expect(t.fake(t.source).contentReads).toBe(3);
