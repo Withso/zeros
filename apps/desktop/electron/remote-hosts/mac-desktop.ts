@@ -11,6 +11,8 @@ import { MacControl } from "./mac-control";
 
 /** The first account to switch it on here has the file an older app knows. Each later one has its own. */
 const SHARED = "personal-remote-access.json", ANSWERS = /^personal-remote-access(-[0-9a-f-]{36})?\.json$/;
+/** There while the login item is being changed. Found at a start, that was cut short. Never one of ANSWERS, which decide whether the item goes. */
+const CHANGING = "remote-access-login-item";
 const saved = z.strictObject({
   account: z.uuid(), base: z.string(), origin: z.string(),
   selection: z.union([z.literal("all"), z.array(z.uuid()).max(1000)]),
@@ -34,22 +36,35 @@ export async function macDesktop(options: {
     const shared = read(SHARED);
     return shared?.account === account ? { file: SHARED, value: shared } : { file: shared || existsSync(join(root, own)) ? own : SHARED, value: read(own) };
   };
+  const changing = (now: boolean) => {
+    // On a full disk the answer must still go.
+    try { if (now) writePrivateFile(root, CHANGING, "", { exclusive: false }); else removePrivateFile(root, CHANGING); } catch { /* Only a crash meanwhile would need it. */ }
+  };
+  const login = (openAtLogin: boolean) => {
+    if (openAtLogin) changing(true);
+    // Another account here may still need it.
+    if (openAtLogin || !readdirSync(root).some(name => ANSWERS.test(name))) app.setLoginItemSettings({ openAtLogin });
+    if (!openAtLogin) changing(false);
+  };
   let hostId: string | null | undefined;
   const send = attachMacControl(message => { void control.accept(message).catch(() => undefined); }, () => { void access.resume(); });
   const control = new MacControl({ account, base, origin, send, request: options.request, current, settled, outcome: refused => access.settled(refused),
     identified: id => { hostId = id; }, removed: () => { void access.disable().catch(() => undefined).finally(options.changed); } });
   const access = new DesktopMacAccess({
-    login(openAtLogin) {
-      // Another account here may still need it.
-      if (openAtLogin || !readdirSync(root).some(name => ANSWERS.test(name))) app.setLoginItemSettings({ openAtLogin });
-    },
+    login,
     apply: (selection, pressed) => control.apply(selection, pressed),
     remember(selection) {
       const { file } = answer();
-      if (!selection) removePrivateFile(root, file);
-      else writePrivateFile(root, file, JSON.stringify({ account, base, origin, selection }), { exclusive: false });
+      if (!selection) {
+        changing(true);
+        removePrivateFile(root, file);
+      } else {
+        writePrivateFile(root, file, JSON.stringify({ account, base, origin, selection }), { exclusive: false });
+        changing(false);
+      }
     },
   });
+  if (existsSync(join(root, CHANGING))) try { login(false); } catch { /* At the next start. */ }
   const { value: prior } = answer();
   void access.restore(prior && account === prior.account && origin === prior.origin && base === prior.base ? prior.selection : null);
   return { access, hostId: () => hostId };
