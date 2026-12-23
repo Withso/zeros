@@ -80,7 +80,7 @@ async function connected(options: {
     },
   });
   harnesses.push(h);
-  const sent: Frame[] = [], answered = new Set<unknown>();
+  const sent: Frame[] = [];
   const hold = { type: null as string | null, ids: new Set<string>(), held: false };
   const script: CarrierScript = {
     outbound: frame => {
@@ -88,7 +88,6 @@ async function connected(options: {
       if (hold.type !== null && frame.type === hold.type) hold.ids.add(String(frame.id));
     },
     inbound: frame => {
-      if (frame.type === "result") answered.add(frame.id);
       if (frame.type === "result" && hold.ids.has(String(frame.id))) {
         hold.held = true;
         return "hold";
@@ -123,7 +122,7 @@ async function connected(options: {
   expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   const delivered = () => emitted.filter((event): event is Delivered => event.kind === "event" || event.kind === "sync");
-  return { h, c, service, emitted, delivered, sent, answered, hold, gate, away, carrier, alerts, open, update, tell, leave: async () => { await register!(null, permissions); tell(); } };
+  return { h, c, service, emitted, delivered, sent, hold, gate, away, carrier, alerts, open, update, tell, leave: async () => { await register!(null, permissions); tell(); } };
 }
 
 async function startTurn(service: RemoteHostsService, chatId = uuid(91)) {
@@ -167,16 +166,19 @@ describe("alerts for work on another computer", () => {
 });
 
 it("takes a workspace out of the window and refuses its late answers once the person may no longer see it", async () => {
-  const { c, service, emitted, sent, answered, leave } = await connected({ shared: "enrolled" });
+  const { c, service, emitted, hold, carrier, leave } = await connected({ shared: "enrolled" });
   const { workspaceId, chatId } = await startTurn(service);
   const window = workspaceDestination(workspaceId);
   expect(await service.openWorkspace(OWNER, HOST, workspaceId)).toMatchObject({ ok: true });
   expect(await service.devicePrompts(OWNER, { hostId: HOST, workspaceId, chatId }, { do: "list" })).toMatchObject({ ok: true });
-  const asked = sent.length;
+  hold.type = "read";
   const late = service.read(OWNER, HOST, "chats.list", window, {});
-  await until(() => sent.length > asked, "the question");
+  await until(() => hold.held, "the answer");
+  // It arrives while the app asks again, and the news right after it: in any other order the answer is not late.
   const token = service.suspend()!;
-  await until(() => answered.has(sent[asked]!.id), "the answer");
+  hold.type = null;
+  hold.ids.clear();
+  carrier.release();
   await leave();
   // Main hears of it at once, and tells the window only after the pause.
   await until(() => c.controller.repositoryOf(HOST, workspaceId) === undefined, "the host's news");

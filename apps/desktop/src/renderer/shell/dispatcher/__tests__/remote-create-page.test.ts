@@ -72,6 +72,8 @@ const menu = async (label: string) => {
   await act(async () => { button(label)!.focus(); button(label)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   return [...document.querySelectorAll<HTMLElement>("[role=menuitem]")];
 };
+/** A closed menu hands the focus back a moment later, which would close the next one. */
+const closed = (label: string) => vi.waitFor(async () => { await settle(); expect(document.activeElement).toBe(button(label)); });
 /** The line under the box, as on Local's Create page. */
 const line = () => document.querySelector("[role=status]")?.textContent ?? "";
 const refused = () => String(h.toast.error.mock.calls.at(-1)?.[0] ?? "");
@@ -270,7 +272,7 @@ it("greys out what the computer can't do, with why", async () => {
   const repositories = await menu("Choose repository");
   expect(repositories.map(item => [item.textContent, item.getAttribute("aria-disabled")])).toEqual([["tools", null], ["Website", "true"]]);
   await act(async () => repositories[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  await settle();
+  await closed("Choose repository");
   await click("Model: OpenCode, Default model");
   const rows = [...document.querySelectorAll<HTMLElement>("[data-model-key]")];
   expect(rows.map(row => [row.dataset.modelKey, row.hasAttribute("data-model-unavailable")])).toEqual([["claude:", true], ["opencode:", false], ["opencode:fast", false]]);
@@ -287,6 +289,7 @@ it("keeps the repository, model and mode picked when the person comes back to it
   const leave = await show();
   const [, website] = await menu("Choose repository");
   await act(async () => website!.click());
+  await closed("Choose repository");
   await click("Model: OpenCode, Default model");
   await act(async () => document.querySelector<HTMLElement>('[data-model-key="opencode:fast"]')!.click());
   await click([...document.querySelectorAll("button")].find(element => /default/i.test(element.getAttribute("aria-label") ?? ""))!.getAttribute("aria-label")!);
