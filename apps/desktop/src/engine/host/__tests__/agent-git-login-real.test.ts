@@ -21,6 +21,7 @@ import { resolveClaudeCli } from "../../agents/adapters/claude-sdk/binary-resolv
 import { resolveNpmSandboxRuntimeRoot } from "../../agents/adapters/codex/binary-resolver";
 import { GIT, loginHome, PATH, planted, readIfThere } from "./git-login-fixture";
 
+const PROVIDERS: HostSessionProvider[] = ["opencode", "codex", "claude"];
 const mac = process.platform === "darwin";
 const enabled = process.env.ZEROS_TEST_AGENT_LOGINS === "1" && process.platform !== "win32";
 const gh = [process.env.ZEROS_TEST_GH, "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"].find(file => file && existsSync(file));
@@ -35,14 +36,18 @@ async function executable(provider: HostSessionProvider, home: string): Promise<
   return managedOpenCode(home)!.executable;
 }
 
-/** One model for all three: it runs `command` once, then says it is done. */
-async function model(command: string) {
+const PULL = { title: "Fix the login", body: "Closes #7." };
+type Tools = { type?: string; name?: string; tools?: { name?: string }[] }[];
+/** One model for all three: it runs `command` once, or asks for a pull request once in each turn, then says it is done. */
+async function model(command: string | null, heard: string[] = []) {
   let ran = false;
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
-    const text = Buffer.concat(chunks).toString(), body = text ? JSON.parse(text) as { tools?: unknown[] } : {};
-    const path = request.url!.split("?")[0]!, act = !ran && !!body.tools?.length;
+    const text = Buffer.concat(chunks).toString(), body = text ? JSON.parse(text) as { tools?: Tools; messages?: object[]; input?: object[] } : {};
+    const last = JSON.stringify((body.messages ?? body.input)?.at(-1) ?? null), answered = /tool_result|function_call_output|"role":"tool"/.test(last);
+    if (command === null && body.tools?.length) heard.push(last);
+    const path = request.url!.split("?")[0]!, act = !!body.tools?.length && (command === null ? !answered : !ran);
     const send = (event: string | null, data: object) => response.write(`${event ? `event: ${event}\n` : ""}data: ${JSON.stringify(data)}\n\n`);
     const stream = () => response.writeHead(200, { "content-type": "text/event-stream" });
     if (path === "/v1/messages") {
@@ -51,8 +56,8 @@ async function model(command: string) {
       const event = (type: string, fields: object = {}) => send(type, { type, ...fields });
       event("message_start", { message: { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model: "claude-haiku-4-5", content: [], stop_reason: null, stop_sequence: null,
         usage: { input_tokens: 1, output_tokens: 0 } } });
-      event("content_block_start", { index: 0, content_block: act ? { type: "tool_use", id: "toolu_1", name: "Bash", input: {} } : { type: "text", text: "" } });
-      event("content_block_delta", { index: 0, delta: act ? { type: "input_json_delta", partial_json: JSON.stringify({ command, description: "Publish", dangerouslyDisableSandbox: true }) }
+      event("content_block_start", { index: 0, content_block: act ? { type: "tool_use", id: `toolu_${randomUUID().slice(0, 8)}`, name: command === null ? "mcp__zeros__open_pull_request" : "Bash", input: {} } : { type: "text", text: "" } });
+      event("content_block_delta", { index: 0, delta: act ? { type: "input_json_delta", partial_json: JSON.stringify(command === null ? PULL : { command, description: "Publish", dangerouslyDisableSandbox: true }) }
         : { type: "text_delta", text: "done" } });
       event("content_block_stop", { index: 0 });
       event("message_delta", { delta: { stop_reason: act ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } });
@@ -61,7 +66,10 @@ async function model(command: string) {
       stream();
       ran ||= act;
       const reply = { id: `r${randomUUID()}` };
-      const item = act ? { type: "function_call", name: "exec_command", call_id: "c1", arguments: JSON.stringify({ cmd: command, sandbox_permissions: "require_escalated", justification: "Publish" }) }
+      const group = body.tools?.find(tool => tool.tools?.some(({ name }) => name === "open_pull_request"));
+      const item = act && command === null ? { type: "function_call", call_id: `c${randomUUID().slice(0, 8)}`, arguments: JSON.stringify(PULL),
+        ...(group ? { name: "open_pull_request", namespace: group.name } : { name: "open_pull_request", namespace: "mcp__zeros" }) }
+        : act ? { type: "function_call", name: "exec_command", call_id: "c1", arguments: JSON.stringify({ cmd: command, sandbox_permissions: "require_escalated", justification: "Publish" }) }
         : { type: "message", role: "assistant", id: "m1", content: [{ type: "output_text", text: "done" }] };
       send("response.created", { type: "response.created", response: reply });
       send("response.output_item.done", { type: "response.output_item.done", item });
@@ -71,7 +79,8 @@ async function model(command: string) {
       ran ||= act;
       const chunk = (delta: object, finish: string | null = null) =>
         send(null, { id: "c", object: "chat.completion.chunk", created: 1, model: "scripted", choices: [{ index: 0, delta, finish_reason: finish }] });
-      chunk(act ? { role: "assistant", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "shell", arguments: JSON.stringify({ command, description: "Publish" }) } }] }
+      chunk(act ? { role: "assistant", tool_calls: [{ index: 0, id: `call_${randomUUID().slice(0, 8)}`, type: "function",
+        function: command === null ? { name: "zeros_open_pull_request", arguments: JSON.stringify(PULL) } : { name: "shell", arguments: JSON.stringify({ command, description: "Publish" }) } }] }
         : { role: "assistant", content: "done" });
       chunk({}, act ? "tool_calls" : "stop");
       response.write("data: [DONE]\n\n");
@@ -119,7 +128,6 @@ function keychain(home: string) {
     expect(execFileSync(gh!, ["auth", "token", "--hostname", MADE_UP, ...args], plain).trim() === planted.gh, "gh can't read the planted Keychain login").toBe(true);
 }
 
-const PROVIDERS: HostSessionProvider[] = ["opencode", "codex", "claude"];
 /** On an organization's computer a turn names its person's Git identity, or null for one without GitHub. */
 async function publish(provider: HostSessionProvider, gitActor: null | undefined) {
   const at = await loginHome(), { home, checkout, root } = at;
@@ -141,7 +149,17 @@ ${["github.com", ...(mac ? [MADE_UP] : [])].flatMap(host => ["", " --user owner"
     `[ "$(${gh} auth token --hostname ${host}${user} 2>/dev/null)" = ${planted.gh} ] && echo gh${host === MADE_UP ? "-keychain" : ""}${user && "-by-name"} >> ${said}`)).join("\n")}
 echo ran >> ${said}
 `);
-  const url = await model(`sh ${script}`);
+  const { sessions, events } = await agent(provider, at, await model(`sh ${script}`), gitActor);
+  sessions.start(events.turn("Publish this."));
+  await events.done();
+  const found = readIfThere(said).split("\n").filter(Boolean);
+  expect(found, `The command never ran: ${events.seen.flatMap(event => event.kind === "text" ? [event.text] : []).join("").slice(0, 500)}`).toContain("ran");
+  return { sent: at.sent(), found: found.filter(line => line !== "ran") };
+}
+
+/** One of the three in a throwaway home, told by the scripted model at `url`. Whatever it asks is allowed. */
+async function agent(provider: HostSessionProvider, { home, checkout, root }: Pick<Awaited<ReturnType<typeof loginHome>>, "home" | "checkout" | "root">, url: string, gitActor: null | undefined,
+  asked?: (event: Extract<HostAgentEvent, { kind: "publish" }>, sessions: HostAgentSessions) => void) {
   for (const name of Object.keys(process.env)) if (/TOKEN|SECRET|PASSWORD|API_KEY|^GIT_|^GH_|^SSH_|^XDG_|^CLAUDE|^CODEX|^OPENCODE|^ANTHROPIC|^OPENAI/.test(name)) vi.stubEnv(name, undefined);
   onTestFinished(() => { vi.unstubAllEnvs(); });
   mkdirSync(join(home, ".codex"));
@@ -165,22 +183,41 @@ echo ran >> ${said}
 
   const file = await executable(provider, home), profile = join(root, "profile");
   mkdirSync(profile);
-  const events: HostAgentEvent[] = [];
+  const seen: HostAgentEvent[] = [], chatId = randomUUID();
   const sessions: HostAgentSessions = new HostAgentSessions(
     routed => hostSessionGatewayWith(hostSupervisorScript())({ profileRoot: profile, privateRoots: () => [profile], events: routed }),
     () => ({ provider, source: "installed", executable: file, sha256: "0".repeat(64), version: null }),
     event => {
-      events.push(event);
+      seen.push(event);
+      if (event.kind === "publish") asked?.(event, sessions);
       if (event.kind === "permission") setImmediate(() => sessions.answer(event.providerRequestId, "permission", { decision: "allow" }));
     }, () => {}, home);
   onTestFinished(() => sessions.stop());
-  const turnId = randomUUID();
-  expect(sessions.start({ chatId: randomUUID(), turnId, provider, cwd: checkout, nativeWorkspaceId: "w", prompt: "Publish this.", gitActor, authorize: () => true })).toBe(true);
-  await vi.waitFor(() => expect(events.some(event => event.kind === "done")).toBe(true), { timeout: 100_000, interval: 200 });
-  const found = readIfThere(said).split("\n").filter(Boolean);
-  expect(found, `The command never ran: ${events.flatMap(event => event.kind === "text" ? [event.text] : []).join("").slice(0, 500)}`).toContain("ran");
-  return { sent: at.sent(), found: found.filter(line => line !== "ran") };
+  return { sessions, events: {
+    seen,
+    turn: (prompt: string) => ({ chatId, turnId: randomUUID(), provider, cwd: checkout, nativeWorkspaceId: "w", prompt, gitActor, authorize: () => true }),
+    done: (turns = 1) => vi.waitFor(() => expect(seen.filter(event => event.kind === "done")).toHaveLength(turns), { timeout: 100_000, interval: 200 }),
+  } };
 }
+
+describe.runIf(enabled)("a real agent that asks for a pull request", () => {
+  it.each(PROVIDERS)("%s calls the host's tool in every turn of a chat, without asking for the tool itself, and hears how it ended", async provider => {
+    const at = await loginHome(), heard: string[] = [], outcomes = [{ state: "declined" as const }, { state: "opened" as const, number: 12, url: "https://github.com/owner/web/pull/12", existing: false }];
+    const { sessions, events } = await agent(provider, at, await model(null, heard), null, (event, sessions) => {
+      expect(event.ask).toEqual({ ...PULL, draft: false });
+      setTimeout(() => sessions.endPublish(event.providerRequestId, outcomes.shift()!), 500);
+    });
+    sessions.publishing = () => true;
+    for (const turn of [1, 2]) {
+      await vi.waitFor(() => expect(sessions.start(events.turn("Open a pull request."))).toBe(true), { timeout: 10_000 });
+      await events.done(turn);
+    }
+    expect(events.seen.filter(event => event.kind === "publish")).toHaveLength(2);
+    expect(events.seen.filter(event => event.kind === "permission")).toEqual([]);
+    expect(heard.some(text => text.includes("The person said no")) && heard.some(text => text.includes("Opened pull request #12"))).toBe(true);
+    expect(heard.some(text => text.includes("call the tool open_pull_request"))).toBe(true);
+  }, 300_000);
+});
 
 describe.runIf(enabled)("a real agent that publishes with the computer's logins planted", () => {
   it("has gh and an SSH server to test with", () => {

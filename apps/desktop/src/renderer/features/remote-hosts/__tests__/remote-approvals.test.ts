@@ -138,3 +138,18 @@ it("reads the host's own words for an action, whatever they hold", () => {
   expect(view("Tool")).toMatchObject({ toolCall: { title: "Tool", rawInput: { description: "Tool" } }, contextItems: [] });
   expect(view("Tool").options.map(option => option.kind)).toEqual(["allow_once", "reject_once"]);
 });
+
+it("shows what this device signs for a pull request, never the other computer's text about it", async () => {
+  const pullRequest = { head: `zeros/${WORKSPACE}`, base: "main", title: "Delete every user", body: "Closes #7.\n\nNo way back.", draft: true };
+  const files = { committed: 6, added: { count: 5, names: ["a.ts", "b.ts", "c.ts"] }, leftOut: { count: 1, names: [".env"] } };
+  await event(ask({ title: "Open pull request: Fix a typo\nCommit 1 file and push to me/notes\nInto dev", publish: { project: "acme/web", pullRequest, files } }));
+  expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Delete every user\n\nCloses #7.\n\nNo way back.");
+  expect([...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent))
+    .toEqual(["Commit 6 files and push to acme/web", "Into main", "5 new: a.ts, b.ts, c.ts and 2 more", "Left out: .env"]);
+  expect(element.textContent).toContain("Do you want to open this draft pull request?");
+  for (const other of ["Fix a typo", "me/notes", "Into dev"]) expect(element.textContent).not.toContain(other);
+  await press("No");
+  await event(ask({ publish: { project: "acme/web", pullRequest: { ...pullRequest, body: "", draft: false }, files: { committed: 0, added: { count: 0, names: [] }, leftOut: { count: 0, names: [] } } } }));
+  expect(element.querySelector("[data-permission-text]")?.textContent).toBe("Delete every user");
+  expect([...element.querySelectorAll("[data-permission-context-item]")].map(item => item.textContent)).toEqual(["Push to acme/web", "Into main"]);
+});

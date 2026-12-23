@@ -4,6 +4,9 @@
 // The window can ask for a resync from a snapshot, and can follow up, retry
 // or dismiss an uncertain send by id; it never sees a send's parameters.
 
+import { remoteGithubSigned } from "@zeros/protocol/remote-github";
+import { nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
+import { pullRequestDigest } from "../../../src/engine/host/github-access";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -1313,6 +1316,49 @@ it("asks once for simultaneous window pushes, remembers only Allow and never del
   expect(await service.operate(OWNER, HOST, "git.fetch", dest, {}, ask)).toMatchObject({ reason: "github-declined" });
   expect(ask).toHaveBeenCalledTimes(3);
   expect(transfers()).toHaveLength(2);
+});
+
+it("signs an agent's pull request exactly as its person saw it, once they agreed to the repository", async () => {
+  const { service, h, sent, delivered } = await connected({ shared: "enrolled" });
+  const { workspaceId, turnId } = await startTurn(service), project = "owner/web";
+  await until(() => h.port.turns.has(turnId), "the provider start");
+  h.db.prepare("INSERT INTO host_repository_github VALUES ('web', ?, 0)").run(project);
+  const pullRequest = { head: "zeros/" + workspaceId, base: "main", title: "Fix the login", body: "Closes #7.", draft: false };
+  const files = { committed: 1, added: { count: 1, names: ["a.ts"] }, leftOut: { count: 0, names: [] } };
+  const facts = { head: "a".repeat(40), changes: "c".repeat(64), files: 1, base: "main", added: ["a.ts"], leftOut: [] };
+  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-1", title: "Open pull request: Fix the login",
+    publish: { request: { project, pullRequest, files }, facts } });
+  const card = () => delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[0]!;
+  await until(() => !!card(), "the card");
+  expect(card().publish).toEqual({ project, pullRequest, files });
+  const { requestId, resolverEpoch } = card(), ask = vi.fn(async () => false), answers = () => sent.filter(frame => frame.type === "answer");
+  const press = (response: object) => service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" } as never, response, ask);
+  expect(await press({ decision: "allow" })).toMatchObject({ ok: false, reason: "github-declined" });
+  // A window can't bring a signature of its own.
+  expect(await press({ decision: "allow", publish: {} })).toMatchObject({ ok: false, reason: "invalid-request" });
+  expect(answers()).toEqual([]);
+  ask.mockResolvedValue(true);
+  await press({ decision: "allow" });
+  const { publish } = (answers()[0]!.request as { response: { publish: Record<"push" | "pullRequest", { payload: string; deviceKey: string; signature: string }> } }).response;
+  const own = sessionOf(service).principal;
+  for (const [signed, use] of [[publish.push, "push"], [publish.pullRequest, "pull-request"]] as const) {
+    expect(nodeRemoteCrypto.verify(signed.deviceKey, remoteGithubSigned("intent", signed.payload), signed.signature)).toBe(true);
+    expect(JSON.parse(signed.payload)).toEqual({ format: 1, hostId: HOST, profileId: own.profileId, operationId: expect.any(String), at: h.clock.now, project, use,
+      ...(use === "pull-request" && { pullRequest: pullRequestDigest(pullRequest) }) });
+  }
+  expect(JSON.parse(publish.push.payload).operationId).not.toBe(JSON.parse(publish.pullRequest.payload).operationId);
+  // It shows no branch, so it signs only this workspace's own.
+  h.adapter.onAgentEvent({ kind: "permission", turnId, providerRequestId: "call-2", title: "Open pull request: Fix the login",
+    publish: { request: { project, pullRequest: { ...pullRequest, head: "zeros/" + crypto.randomUUID() }, files }, facts } });
+  const second = () => delivered().flatMap(e => e.kind === "event" && e.event.kind === "permission" ? [e.event] : [])[1];
+  await until(() => !!second(), "the second card");
+  expect(await service.answer(OWNER, HOST, { destination: { hostId: HOST, workspaceId }, requestId: second()!.requestId, resolverEpoch, turnId, kind: "permission" } as never, { decision: "allow" }, ask))
+    .toMatchObject({ ok: false, reason: "publish-refused" });
+  expect(answers()).toHaveLength(1);
+  // Saying no needs no word about GitHub.
+  await press({ decision: "deny" });
+  expect((answers().at(-1)!.request as { response: object }).response).toEqual({ decision: "deny" });
+  expect(ask).toHaveBeenCalledTimes(2);
 });
 
 it("reports a connection ending during GitHub consent without blaming the person or sending a push", async () => {
