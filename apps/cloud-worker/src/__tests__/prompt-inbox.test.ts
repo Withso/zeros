@@ -524,7 +524,7 @@ it("fences saved native work when worker authorization ends", async () => {
   relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });
   await until(() => relay.calls.some(call => call.op === "ack")).toBe(true);
-  await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("cancelled");
+  await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("interrupted");
   expect(f.driver.prompts).toHaveLength(0);
   expect(f.driver.opened).toBeUndefined();
 });
@@ -539,7 +539,7 @@ it.each([
   await until(() => first.relay.calls.some(call => call.op === "outcome" && call.body.state === "completed")).toBe(true);
   first.relay.onAck = async () => { throw Object.assign(new Error("Unauthorized"), { status: 401 }); };
   first.relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "2")], stops: [] });
-  await until(async () => (await persisted(first.directory))[0].inbox.at(-1).state).toBe("cancelled");
+  await until(async () => (await persisted(first.directory))[0].inbox.at(-1).state).toBe("interrupted");
   await first.worker.flush();
   const copy = await mkdtemp(join(tmpdir(), "zeros-outbox-again-")); directories.push(copy);
   await cp(join(first.directory, "sessions"), join(copy, "sessions"), { recursive: true });
@@ -599,6 +599,39 @@ it("goes on in a chat after the machine lost its access and got a new one, thoug
   const f = await setup({ directory });
   expect(await ended(f, "old", "0")).toBe("completed");
   expect(await ended(f, "new", "0")).toBe("completed");
+});
+
+it.each([
+  ["interrupted when nobody stopped it", false, "interrupted", ["failed", undefined]],
+  ["cancelled when a Stop came first", true, "cancelled", ["cancelled", "cancelled"]],
+] as const)("saves and reports a running turn that lost access as %s", async (_, stopFirst, state, turn) => {
+  const relay = new PullRelay(), f = await setup({ relay }), item = delivery();
+  relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  await until(() => !!relay.waiting).toBe(true);
+  const agents = (f.worker as unknown as { agents: Agents }).agents;
+  if (stopFirst) {
+    const held = defer(), interrupt = f.driver.interrupt.bind(f.driver);
+    vi.spyOn(f.driver, "interrupt").mockImplementation(async () => { await held.promise; await interrupt(); });
+    const stopping = agents.stopOutbox("chat", "1");
+    await until(async () => (await persisted(f.directory))[0].inbox[0].cancelRequested).toBe(true);
+    const fencing = agents.fenceOutbox(); held.resolve(); await stopping; await fencing;
+  } else {
+    const request = relay.promptRequest.bind(relay);
+    relay.promptRequest = async (op, body, signal) => {
+      if (op === "pull" || op === "outcome") throw Object.assign(new Error("Unauthorized"), { status: 401 });
+      return request(op, body, signal);
+    };
+    relay.enqueue({ prompts: [], stops: [] });
+  }
+  await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe(state);
+  await until(() => f.relay.bridge("AGENT_SESSION_UPDATE").flatMap(({ frame }) => frame.type === "AGENT_SESSION_UPDATE" &&
+    frame.notification.update.sessionUpdate === "turn_state" ? [[frame.notification.update.state, frame.notification.update.stopReason]] : []).at(-1)).toEqual(turn);
+  await f.worker.dispose();
+  if (stopFirst) return;
+  const again = await setup({ directory: f.directory });
+  await until(() => again.relay.calls.find(call => call.op === "outcome")?.body).toMatchObject({ userMessageId: item.receipt.userMessageId, state });
+  expect(again.driver.prompts).toHaveLength(0);
 });
 
 it("re-adopts the persisted execution after wake and confirms Stop on the original app route", async () => {
