@@ -1,9 +1,12 @@
 // What keeps a Mac awake, read from macOS itself: only Remote access while it is on. No agent works here, and no Relay is needed.
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "@playwright/test";
-import { showMachines } from "./installed-own-mac";
-import { exact, until } from "./own-mac-proof";
+import { runningMacHosts } from "../../../src/engine/host/direct-registration";
+import { packagedEngine, packagedWriter, showMachines } from "./installed-own-mac";
+import { connector, exact, until } from "./own-mac-proof";
 
 const timeout = 20_000, minutes = 60_000;
 
@@ -42,4 +45,40 @@ export async function holdsPowerOnlyWhileOn({ page, engine, stage, quit }: { pag
   await stays("free", "free-once-off");
   await quit();
   await stays("free", "free-in-the-background");
+}
+
+interface KilledSeat {
+  page: Page; data: string; app: string; stage(step: string): void;
+  login(): Promise<boolean>; appPid(): number; open(): Promise<Page>;
+}
+/** Switched off and killed the moment the saved answer is gone. Names what the next start leaves on, up to five times. */
+export async function killedWhileSwitchingOff({ data, app, stage, login, appPid, open, ...seat }: KilledSeat) {
+  let { page } = seat;
+  const engine = packagedEngine(app), answer = join(data, "personal-remote-access.json");
+  const toggle = () => page.getByRole("switch", exact("Remote access"));
+  const found: string[] = [];
+  await showMachines(page);
+  for (let n = 1; n <= 5; n += 1) {
+    await toggle().waitFor({ timeout });
+    stage(`confirm-${n}`);
+    await toggle().click({ timeout });
+    await until(() => existsSync(answer), 150_000);
+    await until(login, minutes);
+    const pids = [appPid(), packagedWriter(data, app).pid];
+    void toggle().click({ timeout }).catch(() => {});
+    for (const late = Date.now() + minutes; existsSync(answer); await sleep(1)) if (Date.now() > late) throw new Error("The switch stayed on");
+    for (const pid of pids) try { process.kill(pid, "SIGKILL"); } catch { /* It ended meanwhile. */ }
+    page = await open();
+    let owner: ReturnType<typeof packagedWriter> | undefined;
+    await until(() => { try { owner = packagedWriter(data, app); return true; } catch { return false; } }, 2 * minutes);
+    await showMachines(page);
+    await toggle().waitFor({ timeout });
+    // A start has this long to clean up after a crash.
+    await sleep(15_000);
+    const left = [await toggle().isChecked() && "switch", runningMacHosts().some(host => host.writerBootId === owner!.bootId) && "host",
+      connector(owner!.pid, engine) !== null && "connector", await login() && "login-item"].filter(Boolean).join("-and-") || "nothing";
+    found.push(left);
+    stage(`left-${n}-${left}`);
+  }
+  if (found.some(left => left !== "nothing")) throw new Error("Something stayed on after the kill");
 }
