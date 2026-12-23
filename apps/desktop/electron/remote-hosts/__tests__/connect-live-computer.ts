@@ -84,10 +84,10 @@ async function main() {
     return {
       exit, shown, over: () => over, kill: () => { if (open.has(child)) child.kill(); },
       type: (line: string) => child.write(line + "\r"), interrupt: () => child.write("\u0003"),
-      /** Waits until the terminal says it after `from`, and gives where that ends. */
+      /** Waits until the terminal says it after `from`, and gives where that ends. Windows' terminal drops spaces at a line's end. */
       async says(words: string | RegExp, from = 0, ms = minutes): Promise<{ found: RegExpExecArray; end: number }> {
         const late = AbortSignal.timeout(ms);
-        const looked = typeof words === "string" ? new RegExp(words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) : words;
+        const looked = typeof words === "string" ? new RegExp(words.trimEnd().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) : words;
         for (;; await pause(100, waiting)) {
           const found = looked.exec(shown().slice(from));
           if (found) return { found, end: from + found.index + found[0].length };
