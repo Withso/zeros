@@ -11,22 +11,28 @@ export async function used({ home, temp, checkout }) {
   return stdout.split("\n").reduce((sum, line) => sum + (Number(line.split("\t")[0]) || 0), 0) * 1024;
 }
 
-/** `each`: the most one space may hold. `stay`: what must stay free. Looks ten times a second, and counts folders every half minute or when 1 GB went. */
-export function watchDisk(path, spaces, { each, stay, ended, step = 2 ** 30, look = 100, count = 30_000 }) {
-  let counted = { at: Date.now(), free: free(path) }, busy = false;
+/**
+ * `each`: the most one space may hold. `stay`: what must stay free. Looks ten times a second, and counts folders every
+ * half minute or when 1 GB went. `ended` hears which space it ended, and why. Its files stay: they are that person's work.
+ */
+export function watchDisk(path, spaces, { each, stay, ended, step = 2 ** 30, still = 64 * 2 ** 20, look = 100, count = 30_000 }) {
+  let counted = { at: Date.now(), free: free(path) }, busy = false, reported = false;
   const before = new Map();
   const act = async () => {
-    const now = free(path), low = now < stay;
-    if (!low && Date.now() - counted.at < count && counted.free - now < step) return;
+    const now = free(path), low = now < stay, gone = counted.free - now;
+    // The files of an ended space keep the disk full. That alone is no reason to end another one: only who still writes.
+    if (low ? reported && gone < still : Date.now() - counted.at < count && gone < step) return;
+    reported = low;
     const open = [...spaces];
     if (low) for (const space of open) freeze(space.group, true);
-    const sizes = await Promise.all(open.map(async space => [space, await used(space)]));
+    const sizes = await Promise.all(open.map(async space => [space, await used(space)])), grown = ([space, size]) => size - (before.get(space) ?? 0);
     counted = { at: Date.now(), free: free(path) };
     const over = sizes.filter(([, size]) => size > each).map(([space]) => space);
-    // With too little left somebody has to go, also when each one alone is within its own limit: the one that grew most.
-    if (low && !over.length) over.push(...sizes.sort((a, b) => (b[1] - (before.get(b[0]) ?? 0)) - (a[1] - (before.get(a[0]) ?? 0))).slice(0, 1).map(([space]) => space));
-    for (const space of over) { spaces.delete(space); before.delete(space); await space.end(); ended(space, low ? "disk-full" : "too-large"); }
-    for (const [space, size] of sizes) if (!over.includes(space)) { before.set(space, size); if (low) freeze(space.group, false); }
+    if (low && !over.length) over.push(...sizes.filter(row => grown(row) >= still).sort((a, b) => grown(b) - grown(a)).slice(0, 1).map(([space]) => space));
+    for (const [space, size] of sizes) before.set(space, size);
+    for (const space of over) { spaces.delete(space); before.delete(space); await space.end(); }
+    if (low) for (const space of open) if (!over.includes(space)) freeze(space.group, false);
+    for (const space of over) ended(space, low ? "disk-full" : "too-large");
   };
   const timer = setInterval(() => { if (busy) return; busy = true; void act().finally(() => { busy = false; }); }, look);
   return { stop: () => clearInterval(timer) };

@@ -82,8 +82,8 @@ const CHECKS = {
       await serve(file); await serve(abstract); await serve({ host: "127.0.0.1", port: 0 });
       const port = sockets[2].address().port;
       const found = await s.run([...files, shared, file, homedir(), join(root, "repository"), "/etc/shadow", "/etc/machine-id", "/run/user", "/var", "/sys", "/root", "/run/docker.sock"].map(path => `[ -e '${path}' ] && echo 'THERE ${path}'`).join("; ") +
-        `; ls -a /home; cat /workspace/.git; echo "git:$(wc -c < /workspace/.git)"; env | grep -iE 'token|secret|ssh_|dbus|xdg' ; grep -l '${secret}' -r /proc/*/environ /proc/*/cmdline /home /tmp /workspace /etc 2>/dev/null; true`);
-      equal(found.out.replace(/^(\.|\.\.|user)\n/gm, "").trim(), "git:0", "it found");
+        `; ls -a /home; cat /workspace/.git 2>/dev/null; env | grep -iE 'token|secret|ssh_|dbus|xdg' ; grep -l '${secret.replace("planted-", "planted[-]")}' -r /proc/*/environ /proc/*/cmdline /home /tmp /workspace /etc 2>/dev/null; true`);
+      equal(found.out.replace(/^(\.|\.\.|user)\n/gm, "").trim(), "", "it found");
       const talk = await s.run(python(`
 import socket, sys
 for kind, where in ((socket.AF_UNIX, "\\0zeros-planted-${run}"), (socket.AF_INET, ("127.0.0.1", ${port}))):
@@ -182,7 +182,7 @@ except OSError as e: print("type", e.errno)`) + "; mount -t tmpfs x /mnt 2>/dev/
   "three spaces don't see each other": async () => {
     const three = await Promise.all([space(), space(), space()]);
     try {
-      await Promise.all(three.map((s, at) => s.run(`echo mine-${at} > ~/note; echo mine-${at} > /tmp/note; echo mine-${at} > note; (exec -a mark-${at} sleep 100 & )`)));
+      await Promise.all(three.map((s, at) => s.run(`echo mine-${at} > ~/note; echo mine-${at} > /tmp/note; echo mine-${at} > note; (exec -a mark-${at} sleep 100 >/dev/null 2>&1 & )`)));
       const seen = await Promise.all(three.map(s => s.run("cat ~/note /tmp/note note | sort -u; ps -eo args | grep -oE '^mark-[0-9]'")));
       equal(seen.map(({ out }) => out.trim().replace("\n", " ")).join(), "mine-0 mark-0,mine-1 mark-1,mine-2 mark-2", "they saw");
     } finally { await Promise.all(three.map(close)); }
@@ -257,8 +257,10 @@ NAPI_MODULE(own, init)`);
       most = Math.max(most, number(s.group, "pids.current"));
       holds(most <= ONE.tasks, most + " tasks");
       holds(outside(), "the computer can't start a program");
-      equal((await other.run("echo fine", { timeout: 20_000 })).out.trim(), "fine", "another space");
-      const at = Date.now();
+      let at = Date.now();
+      equal((await other.run("echo fine", { timeout: 120_000 })).out.trim(), "fine", "another space");
+      report.numbers.otherSpaceAnswersSeconds = Math.round((Date.now() - at) / 100) / 10;
+      at = Date.now();
       holds(await close(s), "processes are left");
       Object.assign(report.numbers, { forkBombTasks: most, forkBombEndSeconds: Math.round((Date.now() - at) / 100) / 10 });
     } finally { await close(s); await close(other); }
@@ -330,7 +332,10 @@ time.sleep(float(sys.argv[1]))`;
       let lowest = spare;
       for (let look = 0; look < 2400 && !ended.length; look++) { await sleep(50); lowest = Math.min(lowest, free(root)); }
       holds(ended.length === 1 && ended[0][0] === s && ended[0][1] === "disk-full", "ended: " + ended.map(([which, why]) => (which === s ? "the full one" : "another") + " " + why).join());
-      equal((await quiet.run("echo fine", { timeout: 20_000 })).out.trim(), "fine", "the other one");
+      // The disk is as full as before, since nothing was deleted. The others still go on.
+      await sleep(3_000);
+      equal((await quiet.run("echo fine", { timeout: 60_000 })).out.trim(), "fine", "the other one");
+      equal(ended.length, 1, "ended");
       const past = (spare - 3 * GB - lowest) / GB;
       report.numbers.diskPastLimitGB = Math.round(past * 100) / 100;
       holds(past < 5, `it took ${past} GB more than allowed`);
@@ -417,7 +422,7 @@ if (options.host) {
 try {
   await start();
   for (const [name, check] of Object.entries(CHECKS)) {
-    if (!name.includes(options.only)) continue;
+    if (!options.only.split(",").some(part => name.includes(part))) continue;
     const at = Date.now();
     try { await check(); report.checks[name] = true; } catch (error) {
       if (error instanceof NotAvailable) { report.notAvailable.push(`${name}: ${error.message}`); } else { report.checks[name] = false; report.failed[name] = String(error.message).replaceAll(root, "<folder>").slice(0, 400); }

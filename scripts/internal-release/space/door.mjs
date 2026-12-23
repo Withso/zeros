@@ -1,5 +1,5 @@
 // The one way out of a closed space: HTTPS to names the administrator allows. It looks a name up itself, and connects
-// to the address it checked, so that no name can lead back to this computer or its network.
+// only to addresses it checked, so that no name can lead back to this computer or its network.
 import { lookup as resolve } from "node:dns/promises";
 import { BlockList, connect, createServer, isIP } from "node:net";
 
@@ -41,11 +41,15 @@ export function openDoor(path, { names = NAMES, lookup = name => resolve(name, {
       try { found = await lookup(host); } catch { return answer(client, 502, `${host} can't be found.`); }
       // One address that leads inside is enough to refuse the name: which one gets used must not be up to its owner.
       if (!found.length || !found.every(({ address }) => reachable(address))) return no(client, host, `${host} leads into this computer's own network.`);
-      const server = dial({ host: found[0].address, port: 443 });
+      // Tries the checked addresses in turn, since a computer may have no way to an IPv6 one. No second look at the name.
+      const checked = found.map(({ address }) => ({ address, family: isIP(address) }));
+      const server = dial({ host, port: 443, autoSelectFamily: true, lookup: (_, __, done) => done(null, checked) });
+      let through = false;
       sockets.add(server);
-      server.on("error", () => { server.destroy(); client.destroy(); }).on("close", () => { sockets.delete(server); client.destroy(); });
+      server.on("error", () => { if (through) client.destroy(); else answer(client, 502, `${host} can't be reached.`); }).on("close", () => { sockets.delete(server); if (through) client.destroy(); });
       client.on("close", () => server.destroy());
       server.once("connect", () => {
+        through = true;
         client.write("HTTP/1.1 200 Connection established\r\n\r\n");
         const rest = head.subarray(end + 4);
         if (rest.length) server.write(rest);
