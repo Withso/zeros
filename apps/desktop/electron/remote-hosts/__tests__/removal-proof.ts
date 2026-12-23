@@ -82,6 +82,12 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
   const reopened = async () => {
     page = await open();
     await until(() => { try { owner = packagedWriter(data, app); return true; } catch { return false; } }, 2 * minutes);
+    if (!await settings(page).isVisible()) await page.locator("[data-app-rail]").getByRole("button", exact("Settings")).click({ timeout });
+    // Its one read of the account can fail, and only a page that shows the organization asks again.
+    if (!await settings(page).getByRole("tab", exact("Internal")).waitFor({ timeout }).then(() => true, () => false)) {
+      stage("account-read-again");
+      await settings(page).getByRole("tab", exact("Members")).click({ timeout });
+    }
     await showMachines(page);
     await toggle().waitFor({ timeout });
   };
