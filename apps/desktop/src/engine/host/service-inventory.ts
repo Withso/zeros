@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { withoutStart } from "./service-definition";
 import type { ServiceRunner } from "./service-install";
 
 export interface InstalledService {
@@ -114,7 +115,7 @@ export function installedServices(prefix: string, deps: ServiceInventoryDeps = {
     const [label, program, args] = line.split("\t");
     if (!label || !program || args === undefined || !LABEL.test(label)) return [];
     const [file] = windowsArguments(program);
-    return file ? [{ label, argv: [file, ...windowsArguments(args)] }] : [];
+    return file ? [{ label, argv: withoutStart([file, ...windowsArguments(args)]) }] : [];
   });
 }
 

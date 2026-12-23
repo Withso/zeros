@@ -14,6 +14,7 @@ import { hostApprovalCode } from "../../src/engine/host/approval-args";
 import { acquireHostProfileLock, HostProfileBusyError } from "../../src/engine/host/profile-lock";
 import { readPrivateFile } from "../../src/engine/host/private-file";
 import { hostProfileLayout } from "../../src/engine/host/profile";
+import { WINDOWS_START } from "../../src/engine/host/service-definition";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
@@ -43,7 +44,8 @@ const manifest = z.tuple([z.literal("zeros.internal.release.v1"), z.literal(proc
 const bootstrapManifest = z.tuple([z.literal("zeros.internal.bootstrap.v1"), z.literal(process.platform), z.literal(process.arch),
   asset.shape.digest, asset.shape.digest, z.tuple([
     asset.extend({ name: z.literal(runtime) }), asset.extend({ name: z.literal("NODE-LICENSE") }), asset.extend({ name: z.literal(launcher) }),
-  ])]);
+    // Installations from before it was there have none.
+  ]).rest(asset.extend({ name: z.literal(WINDOWS_START) })).refine(files => files.length <= (windows ? 4 : 3))]);
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 function read(file: string, max = 16384) {
@@ -203,7 +205,7 @@ function unfinished(root: string, name: string) {
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
-  const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, POLICY, READY, ...UPDATE_FILES, ...bootstrapNames];
+  const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", ...(windows && standalone ? [WINDOWS_START] : []), REJECTED, POLICY, READY, ...UPDATE_FILES, ...bootstrapNames];
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
   const versions = entries.filter(name => !fixed.includes(name) && !incidental(root, name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
     !unfinished(root, name) && (removing || !privateStage(root, name))).map(name => {
@@ -621,9 +623,9 @@ function installFiles(root: string, source: string) {
     save(join(root, "zeros.cjs"), manager, true);
     for (const file of support) {
       owned();
-      save(join(root, file.name), file.data, file.name === runtime || file.name === launcher);
+      save(join(root, file.name), file.data, file.name === runtime || file.name === launcher || file.name === WINDOWS_START);
     }
-    if (windows && standalone) assertWindowsStorage(root, [...bootstrapNames, "zeros.cjs"].map(name => join(root, name)));
+    if (windows && standalone) assertWindowsStorage(root, ["zeros.cjs", ...support.map(file => file.name)].map(name => join(root, name)));
     if (!windows) syncDirectory(root);
     return version;
   } finally { lock.release(); }
@@ -782,7 +784,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
       ? acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "run.lock") }) : undefined;
     try {
       if (action === "uninstall" && args.length === 1) {
-        if (standalone) bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(__filename, 8 * 1024 * 1024));
+        const support = standalone ? bootstrap(root, read(join(root, "build-" + versions[0], "release.json")), read(__filename, 8 * 1024 * 1024)) : [];
         // Every version is checked before any is removed.
         for (const n of versions) if (inspect(join(root, "build-" + n), true).version !== n) throw unavailable();
         const ready = join(root, READY);
@@ -791,7 +793,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
         for (const n of versions) removeVersion(join(root, "build-" + n), n, owned);
         writeRejected(root, null);
         owned();
-        for (const name of bootstrapNames) {
+        for (const { name } of support) {
           // Windows keeps the running image locked until its PowerShell caller resumes.
           if (windows && name === runtime && process.execPath === join(root, runtime)) continue;
           unlinkSync(join(root, name));

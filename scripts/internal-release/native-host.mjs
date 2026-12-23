@@ -276,8 +276,8 @@ async function press(controller, before) {
 }
 
 /**
- * On Windows a task's program gets a console window. Both of Zeros' tasks hand over to a copy without one, so theirs
- * close by themselves. One that is still open at the end would end the host or an update when somebody closes it. Null elsewhere.
+ * On Windows a task's program gets a console window, and closing it ends a start or an update. Zeros' tasks start
+ * through a program that has none, so none may ever show. Null elsewhere.
  */
 function watchWindows() {
   if (!windows) return null;
@@ -292,11 +292,11 @@ function watchWindows() {
     try {
       writeFileSync(stop, "");
       await wait(() => existsSync(report));
-      const { found, windows: seen } = json(report), stayed = seen.filter(({ open }) => open);
-      summary.windows = { found, seen: seen.length, longest: Math.max(0, ...seen.map(({ seconds }) => seconds)), open: stayed.length };
+      const { found, windows: seen } = json(report);
+      summary.windows = { found, seen: seen.length, longest: Math.max(0, ...seen.map(({ seconds }) => seconds)), open: seen.filter(({ open }) => open).length };
       if (process.env.ZEROS_BATCH_ID) process.stderr.write("ZEROS_NATIVE_WINDOWS=" + JSON.stringify(summary.windows) + "\n");
-      if (!found || stayed.length) {
-        detail(found ? "open windows: " + stayed.map(({ seconds, command }) => seconds + " s " + command).join(" | ") : "the watch could not see its own window");
+      if (!found || seen.length) {
+        detail(found ? "windows: " + seen.map(({ seconds, command }) => seconds + " s " + command).join(" | ") : "the watch could not see its own window");
         throw Error("console windows");
       }
     } finally { remove(); }

@@ -26,7 +26,7 @@ import { canonicalHostPath } from "./profile";
 export { mirrorServiceFolder, mirrorServicesRoot };
 import { assertServiceSpec, type ServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
-import { installService, lingering, serviceState, startService, uninstallService, type ServiceInstallDeps } from "./service-install";
+import { installService, lingering, opensWindow, serviceState, startService, uninstallService, type ServiceInstallDeps } from "./service-install";
 import { clearServiceMarker, readServiceMarker } from "./service-marker";
 import { runningSupervisor, runSupervisor, stopRunningSupervisor, type SupervisorRunDeps } from "./service-runner";
 import { runningNodeMajor, serviceNode, serviceNodeExists, serviceNodeMismatch, type ServiceNodeDeps } from "./service-node";
@@ -512,7 +512,7 @@ export async function manageMirrorService(args: readonly string[], deps: MirrorS
         return 1;
       }
       out("Mirror service enabled. It keeps this Cloud mirror running now and whenever you sign in.");
-      if (platform === "win32") out("At each sign-in a console window opens for a moment while the service starts in the background.");
+      if (opensWindow(mirrorServiceSpec(dir, label, config), deps.install)) out("At each sign-in a console window opens for a moment while the service starts in the background.");
       if (platform === "linux") {
         out(lingering(deps.install)
           ? "Lingering is on, so it also starts at boot before you sign in."

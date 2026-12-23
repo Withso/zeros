@@ -12,6 +12,7 @@ assert.equal(process.argv.length, standalone ? 3 : 2, "Expected only [--standalo
 const windows = process.platform === "win32";
 const node = windows ? "node.exe" : "node";
 const command = windows ? "zeros.ps1" : "zeros";
+const start = windows ? ["zeros-start.exe"] : [];
 
 const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "host kit "));
 const root = join(dir, "install");
@@ -70,7 +71,7 @@ try {
     }
     assert.equal(spawnSync("node", ["--version"], { cwd: dir, env: consumer }).error?.code, "ENOENT");
     const install = join(a, windows ? "install.ps1" : "install");
-    for (const name of [node, "manager.cjs", "NODE-LICENSE", command]) {
+    for (const name of [node, "manager.cjs", "NODE-LICENSE", command, ...start]) {
       withDamagedFile(join(a, name), () => {
         const output = invoke(install, [root], false);
         assert.match(output, name === node || name === "manager.cjs"
@@ -189,7 +190,7 @@ try {
     writeFileSync(license, original);
   }
   run("uninstall");
-  if (standalone) for (const name of [node, command, "NODE-LICENSE", "zeros.cjs", "bootstrap.json"])
+  if (standalone) for (const name of [node, command, "NODE-LICENSE", "zeros.cjs", "bootstrap.json", ...start])
     assert.equal(existsSync(join(root, name)), false, name);
   assert.equal(readFileSync(profile, "utf8"), "untouched");
   console.log("Verified", standalone ? "standalone" : "managed", "install, signer, native integrity, manual and automatic update, downgrade refusal, roll-back and uninstall on", process.platform);
