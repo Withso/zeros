@@ -81,6 +81,8 @@ export const CloudWorkspaceDocumentSchema = z.object({
     designPreview: z.literal(1).optional(),
     /** sync-repositories-v1: this Mac may sync each repository of a workspace of several into its own subfolder. */
     syncRepositories: z.literal(1).optional(),
+    /** File links between this person's own workspaces. */
+    fileLinks: z.literal(1).optional(),
     /** Chat rename and archive go to the control plane route. */
     chatEdits: z.literal(1).optional(),
     canWrite: z.boolean(),
