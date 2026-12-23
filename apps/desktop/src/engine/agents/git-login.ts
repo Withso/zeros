@@ -10,7 +10,7 @@ export function withoutOwnGitLogin(platform: NodeJS.Platform = process.platform,
     ["credential.helper", ""], ["credential.https://github.com.helper", ""],
     ["http.extraHeader", ""], ["http.https://github.com/.extraHeader", ""],
     // Git and Git LFS read .netrc whatever the helpers are, unless the address has both a name and a password.
-    // With a name alone, some versions of libcurl still take the login .netrc has for that server.
+    // With a name alone, a libcurl without the fix for CVE-2026-8926 adds the owner's password, and so do some older ones.
     ["url.https://none:none@.insteadOf", "https://"], ["url.http://none:none@.insteadOf", "http://"],
   ];
   return {
