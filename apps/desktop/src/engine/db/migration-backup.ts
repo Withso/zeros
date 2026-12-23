@@ -81,18 +81,23 @@ function writeCopy(db: Database.Database, file: string, target: string) {
 }
 
 /** A pre-migration copy, or why none was made: an empty or current database
- * needs none; a schema this engine cannot identify is never assumed fresh. */
-export function prepareMigrationBackup(db: Database.Database, file: string, latest: number, now = () => new Date()): MigrationBackup {
+ * needs none; a schema this engine cannot identify is never assumed fresh.
+ * `before`: the copies from before an unfinished update. A new version that fails is started several times, and only
+ * the copy its first start made is what the update can put back, so that one is kept and none is removed. */
+export function prepareMigrationBackup(db: Database.Database, file: string, latest: number, now = () => new Date(), before?: readonly string[]): MigrationBackup {
   if (file === ":memory:") return { outcome: "not-needed" };
   try {
     const schema = classifyDatabaseSchema(db, latest);
     if (schema.kind === "unrecognized") return { outcome: "unrecognized", reason: schema.reason, ...(schema.version === undefined ? {} : { version: schema.version }) };
     if (schema.kind === "empty" || schema.version === latest) return { outcome: "not-needed" };
+    const first = before && migrationBackups(file).find(copy => !before.includes(path.basename(copy)));
+    if (first) return { outcome: "created", file: first };
     const applied = schema.version;
     const stamp = now().toISOString().replace(/[-:.]/g, "");
     const target = `${file}.pre-migration-v${applied}-${stamp}.bak`;
     if (existsSync(target)) throw new Error(`${target} already exists.`);
     writeCopy(db, file, target);
+    if (before) return { outcome: "created", file: target };
     // A clock correction can give this migration's recovery copy the oldest timestamp.
     const previous = migrationBackups(file).filter(copy => path.basename(copy) !== path.basename(target));
     for (const old of previous.slice(0, -KEEP_PREVIOUS)) rmSync(old, { force: true });

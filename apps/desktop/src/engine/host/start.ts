@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { HostUpdatingError, openUpdate, type Installation } from "./update-gate";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
@@ -54,7 +55,7 @@ function assertExpectedRoot(root: string, expected: { dev: bigint; ino: bigint }
   if (!found.isDirectory() || found.dev !== expected.dev || found.ino !== expected.ino) throw new HostProfileReplacedError(root);
 }
 
-type OpenHostProfileDeps = {
+export type OpenHostProfileDeps = {
   env?: NodeJS.ProcessEnv;
   isolation?: Parameters<typeof assertHostProfileIsolated>[1];
   openDb?: typeof openZerosDb;
@@ -69,6 +70,9 @@ type OpenHostProfileDeps = {
    * any file, folder or database in it is created or opened.
    */
   expectRoot?: { dev: bigint; ino: bigint };
+  installation?: Installation | null;
+  /** Only waitForUpdate names the unfinished update it opens the profile for. Everyone else is refused during one. */
+  duringUpdate?: string;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -148,6 +152,9 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   const desktopRoots = Object.freeze(captureDesktopRoots(env, deps.desktop));
   assertNoDesktopOverlap(layout, desktopRoots);
   assertHostProfilePathsSafe(layout);
+  const update = openUpdate(layout.root, deps.installation);
+  if (update && update.id !== deps.duringUpdate) throw new HostUpdatingError();
+  const { copies: copiesBeforeUpdate } = update ?? {};
   // Before the lock too: a folder put in place of the caller's never gets a lock file written into it.
   assertExpectedRoot(layout.root, deps.expectRoot);
   const ownership = acquireHostProfileLock(layout);
@@ -185,12 +192,12 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     setHostGitEnvironment({ ...git, workspacesRoot: canonicalHostPath(layout.workspacesRoot) });
     if (!deps.openDb) assertEffectiveRoots(layout);
     if (!deps.openHostDb && existsSync(hostDbFile)) preflightHostLedger(hostDbFile, ledgerId ?? undefined);
-    const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
+    const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true, copiesBeforeUpdate });
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
     const closeHostDb = deps.closeHostDb ?? ((handle: Database.Database) => handle.close());
     let hostDb: Database.Database;
     try {
-      hostDb = (deps.openHostDb ?? openHostStateDb)(hostDbFile, { bootId: ownership.bootId, ...(ledgerId === null ? {} : { ledgerId }) });
+      hostDb = (deps.openHostDb ?? openHostStateDb)(hostDbFile, { bootId: ownership.bootId, copiesBeforeUpdate, ...(ledgerId === null ? {} : { ledgerId }) });
       if (ledgerId === null) {
         try {
           const id = readHostLedgerId(hostDb);

@@ -1382,8 +1382,8 @@ export function preflightHostLedger(file: string, ledgerId?: string): void {
  */
 export function openHostStateDb(
   file: string,
-  { bootId, ledgerId, now = Date.now, open = openSqlite }:
-    { bootId: string; ledgerId?: string; now?: () => number; open?: typeof openSqlite },
+  { bootId, ledgerId, now = Date.now, open = openSqlite, copiesBeforeUpdate }:
+    { bootId: string; ledgerId?: string; now?: () => number; open?: typeof openSqlite; copiesBeforeUpdate?: readonly string[] },
 ): Database.Database {
   const handle = open(file, { hostLedger: true });
   try {
@@ -1399,7 +1399,7 @@ export function openHostStateDb(
     // A changed or removed row's old bytes are zeroed, not left in free space:
     // a digest a sign-in's receipts had then can't outlive its redaction.
     handle.pragma("secure_delete = FAST");
-    const backup = prepareMigrationBackup(handle, file, latest);
+    const backup = prepareMigrationBackup(handle, file, latest, undefined, copiesBeforeUpdate);
     if (backup.outcome === "failed")
       throw new MigrationBackupRequiredError(`The host database was not migrated because its backup failed: ${backup.error.message}`);
     if (backup.outcome === "unrecognized") throw unsupportedHostSchema({ kind: "unrecognized", reason: backup.reason, version: backup.version }, latest);

@@ -2,17 +2,21 @@
 // running host holds the installation's run lock, so the services are
 // stopped first and started again afterwards, on the new version.
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readdirSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { mirrorServiceFolder } from "../../src/engine/host/mirror-service-paths";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
 import { canonicalHostPath, hostProfileLayout } from "../../src/engine/host/profile";
+import {
+  inodeOf, installationIdentity, isMigrationCopy, loadPendingUpdate, MAX_UPDATE_RECORD, migrationCopy, PENDING_UPDATE, recordHash,
+  UPDATE_ID, UPDATE_WAIT, UpdateRecordError, type PendingUpdate, type RestoreStep, type UpdateBuild,
+} from "../../src/engine/host/update-record";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "../../src/engine/host/service-inventory";
 import { syncDirectory } from "./controller-identity";
-import { isMigrationCopy, migratedDatabase, restoreDatabases } from "./database-restore";
+import { moveBack, planRestore } from "./database-restore";
 
 /** A failed service-aware update, with what the operator should know. */
 export class UpdateRefused extends Error {
@@ -51,7 +55,7 @@ export interface ServiceUpdateDeps {
    */
   lock?: () => () => void;
   /** Tests supply a virtual one. */
-  restoreDatabases?: typeof restoreDatabases;
+  restoreDatabases?: (folder: string, copies: readonly string[]) => void;
 }
 
 /**
@@ -82,59 +86,31 @@ const KINDS: readonly ServiceKind[] = [
 const REPORT_LINES = 12;
 const REPORT_CHARS = 2000;
 
-export const PENDING_UPDATE = "pending-update";
-export const UPDATE_ID = "pending-update-id";
-const MAX_RECORD = 1024 * 1024;
-const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const release = z.strictObject({ version: z.int().positive(), digest });
-export type UpdateBuild = z.infer<typeof release>;
-const pendingUpdate = z.strictObject({
-  format: z.literal(2), id: z.uuid(), installation: digest, from: release, to: release,
-  // "restoring": databases are being written back, so no version may open them.
-  phase: z.enum(["stopping", "publishing", "rollback", "restoring"]),
-  services: z.array(z.strictObject({
-    label: z.string().min(1), identity: digest, copies: z.array(z.string().refine(isMigrationCopy)), manual: z.boolean(),
-  })).min(1),
-});
-type Pending = z.infer<typeof pendingUpdate>;
-type Evidence = { identity: string; copies: string[] };
+type Pending = PendingUpdate;
+interface Evidence { identity: string; copies: string[]; /** What the identity is made of. */ parts?: Record<string, string> }
+const identityOf = (parts: Record<string, string>) => recordHash(JSON.stringify(Object.entries(parts).sort()));
 /** The copies a version made since. Those `lost` with no newer one of the same database were not taken away by it. */
 function migration(old: Evidence, now: Evidence) {
-  const made = now.copies.filter(name => !old.copies.includes(name)), replaced = new Set(made.map(migratedDatabase));
-  return { made, lost: old.copies.filter(name => !now.copies.includes(name) && !replaced.has(migratedDatabase(name))) };
+  const made = now.copies.filter(name => !old.copies.includes(name)), replaced = new Set(made.map(name => migrationCopy(name)!.database));
+  return { made, lost: old.copies.filter(name => !now.copies.includes(name) && !replaced.has(migrationCopy(name)!.database)) };
 }
+/** A database's inode once its copy has been moved into its place. */
+const moved = (steps: readonly RestoreStep[] = []) => Object.fromEntries(steps.map(({ database, inode }) => [database, inode]));
+/** Held for the records of going back: a full disk can be why a version failed. */
+const room = (id: string) => `.pending-update.${id}.tmp`;
+const ROOM_BYTES = 48 * 1024;
 const recoveryError = (older = false) => new UpdateRefused(
   (older ? "An older updater recorded device numbers. " : "") +
   "Cannot recover the interrupted update. Run zeros build-version and check service registrations, profile storage and migration copies. " +
   "Stop the affected services and preserve pending-update and pending-update-id outside the installation before manual recovery.", 8);
 
-function identity(file: string, directory: boolean) {
-  const info = lstatSync(file, { bigint: true });
-  if (!(directory ? info.isDirectory() : info.isFile())) throw recoveryError();
-  // A reboot can renumber the volume without changing the registered paths or their inodes.
-  return String(info.ino);
-}
-
-function installation(root: string) {
-  return hash(JSON.stringify([root, identity(root, true), identity(join(root, "zeros.cjs"), false)]));
-}
-
 function loadPending(root: string) {
-  try {
-    const text = readPrivateFile(root, PENDING_UPDATE, MAX_RECORD);
-    if (text === null) return null;
-    const data = JSON.parse(text);
-    if (data?.record?.format === 1) throw recoveryError(true);
-    const { record, checksum } = z.strictObject({ record: pendingUpdate, checksum: digest }).parse(data);
-    if (record.id !== readPrivateFile(root, UPDATE_ID, 128) || hash(JSON.stringify(record)) !== checksum || record.installation !== installation(root) ||
-        record.from.version >= record.to.version || new Set(record.services.map(item => item.label)).size !== record.services.length)
-      throw recoveryError();
-    return record;
-  } catch (error) { throw error instanceof UpdateRefused ? error : recoveryError(); }
+  try { return loadPendingUpdate(root); } catch (error) { throw recoveryError(error instanceof UpdateRecordError && error.older); }
 }
 
 export function clearPending(root: string) {
+  // The room, and what an updater that was killed while it wrote a record left.
+  for (const name of readdirSync(root)) if (/^\.pending-update(?:-id)?\.[0-9a-f-]{36}\.tmp$/.test(name)) removePrivateFile(root, name);
   removePrivateFile(root, PENDING_UPDATE);
   removePrivateFile(root, UPDATE_ID);
   if (process.platform !== "win32") syncDirectory(root);
@@ -147,8 +123,8 @@ export function checkPendingUninstall(root: string) {
 }
 
 function savePending(root: string, record: Pending) {
-  const text = JSON.stringify({ record, checksum: hash(JSON.stringify(record)) });
-  if (Buffer.byteLength(text) > MAX_RECORD) throw recoveryError();
+  const text = JSON.stringify({ record, checksum: recordHash(JSON.stringify(record)) });
+  if (Buffer.byteLength(text) > MAX_UPDATE_RECORD) throw recoveryError();
   try {
     writePrivateFile(root, PENDING_UPDATE, text, { exclusive: false });
     if (process.platform !== "win32") syncDirectory(root);
@@ -237,21 +213,21 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   const pause = deps.pause ?? (ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
   // Migration evidence is useful only on the same mounted profile. A missing
   // disk or inaccessible directory can never prove that no migration ran.
-  const inspect = (target: Target) => {
+  const inspect = (target: Target): Evidence | null => {
     try {
-      let binding = "";
+      const parts: Record<string, string> = {};
       if (deps.releases) {
         const config = serviceSettings(target);
         if (config.launcher !== join(root, "zeros.cjs") || config.node !== target.node || canonicalHostPath(target.folder) !== target.folder ||
             (target.host ? target.label !== "build.zeros.host." + config.profileId : target.label !== target.command("start").at(-1))) return null;
-        binding = hash(JSON.stringify([target.folder, identity(target.folder, true), config]));
+        Object.assign(parts, { service: JSON.stringify([target.folder, inodeOf(target.folder, true), config]) });
       }
-      if (!target.host) return { identity: binding, copies: [] as string[] };
-      const storage = deps.readDir ? target.data : [target.data, join(target.data, "host.db"), join(target.data, "zeros.db")]
-        .map((file, index) => identity(file, index === 0)).join("/");
+      if (!target.host) return { identity: identityOf(parts), copies: [], parts };
+      if (!deps.readDir) Object.assign(parts, { data: inodeOf(target.data, true), "host.db": inodeOf(join(target.data, "host.db"), false),
+        "zeros.db": inodeOf(join(target.data, "zeros.db"), false) });
       const names = deps.readDir ? deps.readDir(target.data) : readdirSync(target.data);
       if (!names.includes("host.db") || !names.includes("zeros.db")) return null;
-      return { identity: hash(binding + storage), copies: names.filter(isMigrationCopy) };
+      return { identity: identityOf(parts), copies: names.filter(isMigrationCopy), parts };
     } catch { return null; }
   };
   const run = (target: Target, verb: string) => cli(target.command(verb));
@@ -304,7 +280,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
         const target = matches[0];
         if (!target || matches.length !== 1) throw recoveryError();
         const evidence = inspect(target);
-        if (!evidence || evidence.identity !== item.identity || stateOf(target) === "unknown" ||
+        if (!evidence || identityOf({ ...evidence.parts, ...moved(item.restore) }) !== item.identity || stateOf(target) === "unknown" ||
             migration(item, evidence).lost.length || (!after && !goingBack && migration(item, evidence).made.length))
           throw recoveryError();
         before.set(target, item);
@@ -362,8 +338,10 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   // Before publication the old version is still selected. Only restore stops already confirmed.
   const checkpoint = (record: Pending) => {
     try {
-      if (record.phase === "stopping" && record.services.length === 1)
+      if (record.phase === "stopping" && record.services.length === 1) {
+        writePrivateFile(root, room(record.id), randomBytes(ROOM_BYTES).toString("base64"), { exclusive: false });
         writePrivateFile(root, UPDATE_ID, record.id, { exclusive: false });
+      }
       savePending(root, record);
     } catch {
       const reason = "Cannot save recovery information. Check available space and permissions. Nothing was updated.";
@@ -371,46 +349,59 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       throw new UpdateRefused(reason);
     }
   };
-  /** Once the failed version is gone: puts back what it migrated. Returns the services whose storage can't prove that it is theirs. */
-  const undo = (targets: readonly Target[]) => {
-    const unverified: Target[] = [], migrated: { target: Target; made: string[] }[] = [];
-    for (const target of targets) {
-      const old = before.get(target)!, current = inspect(target);
+  /** From here on only going back is left. */
+  const goBack = (phase: "rollback" | "restoring") => {
+    if (!journal) return;
+    removePrivateFile(root, room(journal.id));
+    journal.phase = phase;
+    savePending(root, journal);
+  };
+  /**
+   * Once the failed version is gone: puts back what it migrated. `unverified`: storage that can't prove it is the
+   * service's. `used`: a version that let devices in, whose data only the owner can give up.
+   */
+  const undo = () => {
+    const unverified: Target[] = [], used: { target: Target; copies: string[] }[] = [], back: { target: Target; steps: RestoreStep[]; made: string[] }[] = [];
+    for (const target of stopped) {
+      const old = before.get(target)!, current = inspect(target), entry = journal?.services.find(item => item.label === target.label);
       const { made, lost } = current ? migration(old, current) : { made: [], lost: [] };
-      if (!current || current.identity !== old.identity || lost.length) {
-        unverified.push(target);
-        continue;
+      if (!current || identityOf({ ...current.parts, ...moved(entry?.restore) }) !== old.identity || lost.length) unverified.push(target);
+      else if (made.length && journal && readPrivateFile(target.folder, UPDATE_WAIT, 128) !== journal.id)
+        used.push({ target, copies: made.map(name => join(target.data, name)) });
+      else if (made.length || entry?.restore) {
+        try {
+          const steps = entry?.restore ?? (deps.restoreDatabases ? [] : planRestore(target.data, made));
+          const next = { identity: identityOf({ ...current.parts, ...moved(steps) }), copies: old.copies.filter(name => current.copies.includes(name)) };
+          before.set(target, next);
+          if (entry) Object.assign(entry, next, { restore: steps });
+          back.push({ target, steps, made });
+        } catch (error) { throw unrestored(target, made, error); }
       }
-      if (made.length) migrated.push({ target, made });
-      const copies = old.copies.filter(name => current.copies.includes(name)), entry = journal?.services.find(item => item.label === target.label);
-      before.set(target, { ...old, copies });
-      if (entry) entry.copies = copies;
     }
-    if (migrated.length) {
-      if (journal) {
-        journal.phase = "restoring";
-        savePending(root, journal);
-      }
-      for (const { target, made } of migrated) {
-        try { (deps.restoreDatabases ?? restoreDatabases)(target.data, made); } catch (error) {
-          report(target, "could not be given its data back", error instanceof Error ? error.message : "");
-          throw new UpdateRefused(`The ${target.name} stays stopped: its data from before the update could not be written back. ` +
-            `It is kept in ${made.map(name => join(target.data, name)).join(", ")}. Check available space and permissions, then run the update again.`, 8);
-        }
+    if (back.length) {
+      goBack("restoring");
+      for (const { target, steps, made } of back) {
+        try { (deps.restoreDatabases ?? ((folder, copies) => moveBack(folder, steps, copies)))(target.data, made); } catch (error) { throw unrestored(target, made, error); }
         log(`Restored the data of the ${target.name} from before the update.`);
       }
+      for (const entry of journal?.services ?? []) delete entry.restore;
+      goBack("rollback");
     }
-    if (journal && journal.phase === "restoring") {
-      journal.phase = "rollback";
-      savePending(root, journal);
-    }
-    return unverified;
+    return { unverified, used };
+  };
+  const unrestored = (target: Target, made: readonly string[], error: unknown) => {
+    report(target, "could not be given its data back", error instanceof Error ? error.message : "");
+    return new UpdateRefused(`The ${target.name} stays stopped: its data from before the update could not be put back. ` +
+      `It is in ${made.map(name => join(target.data, name)).join(", ")}. Check the folder's permissions, then run the update again.`, 8);
   };
   let published: PublishedVersion;
   if (pending && releases && installed) {
     if (installed.version === pending.from.version) {
       const goingBack = pending.phase === "rollback" || pending.phase === "restoring";
-      if (goingBack && undo(stopped).length) throw recoveryError();
+      if (goingBack) {
+        const { unverified, used } = undo();
+        if (unverified.length || used.length) throw recoveryError();
+      }
       restore(stopped);
       if (goingBack)
         throw new UpdateRefused(`Recovered the interrupted rollback. Services run version ${installed.version} again.`);
@@ -432,7 +423,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     if (releases && running.length) {
       const from = releases.current(), to = releases.candidate();
       if (to.version <= from.version) throw new UpdateRefused("The update must be newer than the installed version.");
-      journal = { format: 2, id: randomUUID(), installation: installation(root), from, to, phase: "stopping", services: [] };
+      journal = { format: 2, id: randomUUID(), installation: installationIdentity(root), from, to, phase: "stopping", services: [] };
     }
     for (const target of running) {
       try { deps.beforeStop?.(); } catch (error) {
@@ -440,7 +431,8 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
         throw error;
       }
       if (journal) {
-        journal.services.push({ label: target.label, ...before.get(target)!, manual: false });
+        const { identity, copies } = before.get(target)!;
+        journal.services.push({ label: target.label, identity, copies, manual: false });
         checkpoint(journal);
       }
       const stop = run(target, "stop");
@@ -484,10 +476,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     }
     return published.version;
   }
-  if (journal && !rollingBack) {
-    journal.phase = "rollback";
-    savePending(root, journal);
-  }
+  if (!rollingBack) goBack("rollback");
   // Every restarted service stops before the version under it is removed.
   const stillRunning = stopped.filter(target => !withheld.has(target) && run(target, "stop").status !== 0);
   let removed = false;
@@ -504,16 +493,19 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     8);
   }
   // The previous version cannot open a profile the failed one migrated.
-  const unverified = undo(stopped);
-  const previous = stopped.filter(target => !unverified.includes(target));
+  const { unverified, used } = undo();
+  const previous = stopped.filter(target => !unverified.includes(target) && !used.some(entry => entry.target === target));
   const down = restart(previous);
   for (const target of down) run(target, "stop");
-  if (!down.length && !unverified.length) clear();
+  if (!down.length && !unverified.length && !used.length) clear();
   const removedText = `Version ${published.version} did not serve for the ${names(failed)}, so it was removed.`;
-  if (unverified.length || down.length) {
+  if (unverified.length || used.length || down.length) {
     throw new UpdateRefused(removedText +
       unverified.map(target => ` The ${target.name} stays stopped because its profile and migration history could not be verified.` +
         " Check the storage and database versions before restarting.").join("") +
+      used.map(({ target, copies }) => ` The ${target.name} stays stopped: version ${published.version} migrated its profile and may have let devices in, ` +
+        `so its changes are kept. Its copy from before is ${copies.join(", ")}. Restore that copy while it is stopped, or update to a version that serves, ` +
+        `then run zeros ${target.command("start").join(" ")}.`).join("") +
       (down.length ? ` The ${names(down)} did not serve on the previous version either, so it stays stopped. ` +
         `Check its log, then run ${startCommands(down)}.` : "") +
       (previous.length > down.length ? ` The others run the previous version again.` : "") +

@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import ts from "typescript";
@@ -88,10 +89,11 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
     "./host-install": { lockHostInstallation: () => ({ owned() {}, lock: { release() { if (fault === "install-lock") fail(); } } }) },
     "../../src/engine/host/approval-args": { hostApprovalCode },
     "../../src/engine/host/private-file": {},
+    "../../src/engine/host/update-record": { PENDING_UPDATE: "pending-update", UPDATE_ID: "pending-update-id" },
     "../../src/engine/host/profile": { hostProfileLayout: (root: string) => ({ root }) },
     "../../src/engine/host/windows-profile": {},
     "../../src/engine/host/profile-lock": { acquireHostProfileLock: () => ({ release() { if (fault === "run-lock") fail(); } }) },
-    "./internal-service-update": { UpdateRefused, serviceAwareUpdate: (_root: string, publish: () => PublishedVersion) => publish().version },
+    "./internal-service-update": { UpdateRefused, clearPending() {}, serviceAwareUpdate: (_root: string, publish: () => PublishedVersion) => publish().version },
   };
   const launcher = join(root, "zeros.cjs");
   const argv = fault === "uninstall-partial" ? ["node", launcher, "uninstall"] : ["node", launcher, "update", source];
@@ -185,7 +187,7 @@ async function interrupted() {
       }
     };
     const published = () => fs.existsSync("installation/build-2");
-    if (stage?.startsWith("restore-")) published.gone = !published();
+    if (stage?.startsWith("restore-")) published.gone = !published() && fs.existsSync("installation/pending-update");
     if (stage === "remounted") for (const method of ["lstatSync", "statSync", "fstatSync"]) {
       const stat = fs[method];
       fs[method] = (file, opts) => {
@@ -244,23 +246,27 @@ async function interrupted() {
     // As a new version's first start does: a copy, then its own changes, killed before SQLite folds its log back in.
     function migrate(data) {
       const { DatabaseSync } = require("node:sqlite");
-      for (const [name, copies] of [["host.db", 1], ["zeros.db", 2]]) for (let at = 1; at <= copies; at++) {
+      if (process.env.MIGRATE !== "open") fs.writeFileSync(path.join(data, "../update-wait"), fs.readFileSync("installation/pending-update-id"), { mode: 0o600 });
+      for (const name of process.env.MIGRATE === "one" ? ["host.db"] : ["host.db", "zeros.db"]) {
         const file = path.join(data, name), db = new DatabaseSync(file);
-        db.exec("VACUUM INTO '" + file + ".pre-migration-v" + (at + 4) + "-2026122" + at + "T000000Z.bak'");
-        db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; ALTER TABLE notes ADD COLUMN later" + at + " TEXT; UPDATE notes SET text = 'migrated'; CREATE TABLE later" + at + "(id); INSERT INTO notes(text) SELECT hex(randomblob(900)) FROM notes, notes b, notes c LIMIT 600");
+        db.exec("VACUUM INTO '" + file + ".pre-migration-v5-20261221T000000Z.bak'");
+        db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; ALTER TABLE notes ADD COLUMN later TEXT; UPDATE notes SET text = 'migrated'; CREATE TABLE later(id)");
       }
       process.kill(process.pid, "SIGKILL");
     }
     const step = Number(stage?.startsWith("restore-") && stage.slice(8));
     let steps = 0;
-    if (step) for (const method of ["openSync", "writeSync", "ftruncateSync", "fsyncSync", "closeSync", "unlinkSync"]) {
-      const real = fs[method], opened = globalThis.opened ??= new Set();
+    if (step || stage === "full") for (const method of ["openSync", "renameSync", "unlinkSync"]) {
+      const real = fs[method];
       fs[method] = (file, ...rest) => {
-        const at = typeof file === "number" ? opened.has(file) : path.basename(path.dirname(file)) === "data";
-        if (at && published.gone && ++steps === step) process.kill(process.pid, "SIGKILL");
+        const name = path.basename(file), record = /^\\.?pending-update/.test(name);
+        if (step && published.gone && (record || path.basename(path.dirname(file)) === "data") && ++steps === step) process.kill(process.pid, "SIGKILL");
+        // Nothing has room until the updater gives up what it held.
+        if (stage === "full" && method === "openSync" && rest.length > 1 && published.once &&
+            fs.readdirSync("installation").some(name => name.startsWith(".pending-update.") && fs.lstatSync("installation/" + name).size > 60000))
+          throw Object.assign(new Error("No space left"), { code: "ENOSPC" });
         const result = real(file, ...rest);
-        if (at && method === "openSync") opened.add(result);
-        if (method === "closeSync") opened.delete(file);
+        if (method === "renameSync" && path.basename(rest[0]) === "build-2") published.once = true;
         return result;
       };
     }
@@ -444,11 +450,13 @@ installed("finishes a healthy migrated build without rolling its running service
   const fixture = await interrupted();
   expect(fixture.run("health").signal).toBe("SIGKILL");
   fs.writeFileSync(join(fixture.home, "a/data/zeros.db.pre-migration-v55-123.bak"), "");
-  expect(fixture.run().status).toBe(0);
+  const finished = fixture.run();
+  expect(finished.status, finished.output).toBe(0);
   expect(fixture.active()).toEqual(["a", "b"]);
   expect(fs.existsSync(join(fixture.root, "build-2"))).toBe(true);
 }, 30000);
 
+const attempt = <T>(read: () => T) => { try { return read(); } catch { return undefined; } };
 /** What someone's databases hold, read without changing them, and the files beside them. */
 function contents(data: string) {
   return Object.fromEntries(["host.db", "zeros.db"].map(name => {
@@ -471,18 +479,27 @@ async function migrating() {
   }
   // The new version removes older copies when it makes its own.
   fs.writeFileSync(join(data, "zeros.db.pre-migration-v3-20260101T000000Z.bak"), "");
-  const update = (stage = "") => fixture.run(stage, ["update", fixture.source, "--retry"], { MIGRATE: "1" });
+  const update = (stage = "", migrates = "both") => fixture.run(stage, ["update", fixture.source, "--retry"], { MIGRATE: migrates });
   return { ...fixture, data, before: contents(data), update };
 }
 
-installed("puts back what a failed version migrated, and starts the version before", async () => {
+installed.each([["both databases", "", "both"], ["one of two databases", "", "one"], ["both on a full disk", "full", "both"]])(
+  "puts back what a failed version migrated, and starts the version before: %s", async (_, stage, migrates) => {
   const f = await migrating();
-  const result = f.update();
+  const result = f.update(stage, migrates);
   expect(result.status, result.output).toBe(1);
   expect(result.output).toMatch(/previous version again/);
   expect(contents(f.data)).toEqual(f.before);
   expect(f.active()).toEqual(["a", "b"]);
-  expect([fs.existsSync(join(f.root, "build-2")), fs.existsSync(f.pending)]).toEqual([false, false]);
+  expect(fs.readdirSync(f.data).filter(name => name.endsWith(".bak") && !name.includes("-v3-"))).toEqual([]);
+  expect(fs.readdirSync(f.root).filter(name => name.includes("pending-update") || name === "build-2")).toEqual([]);
+}, 30000);
+
+installed("keeps the data of a version that did not wait to be accepted, and names the copies", async () => {
+  const f = await migrating(), result = f.update("", "open");
+  expect(result).toMatchObject({ status: 8, output: expect.stringMatching(/may have let devices in.*host\.db\.pre-migration-v5.*zeros\.db\.pre-migration-v5/s) });
+  expect(f.active()).toEqual(["b"]);
+  expect(contents(f.data)).not.toEqual(f.before);
 }, 30000);
 
 installed("puts everything back when it is killed at any step of that", async () => {
@@ -491,16 +508,17 @@ installed("puts everything back when it is killed at any step of that", async ()
   for (; ; kills++) {
     const cut = f.update("restore-" + (kills + 1));
     if (cut.signal !== "SIGKILL") break;
-    // Nothing may open a database that is only half written back.
-    if (kills) expect(JSON.parse(fs.readFileSync(f.pending, "utf8")).record.phase).toBe("restoring");
-    expect(f.active()).toEqual([]);
+    // The service manager starts the version before when the computer starts again.
+    const pending = fs.existsSync(f.pending) && JSON.parse(fs.readFileSync(f.pending, "utf8")).record;
+    const copies = () => fs.readdirSync(f.data).filter(name => name.endsWith(".bak"));
+    if (!isDeepStrictEqual(attempt(() => contents(f.data)), f.before)) expect(pending.phase === "restoring" || copies().length > pending.services[0].copies.length).toBe(true);
     const resumed = f.run();
     expect(resumed.status, resumed.output).toBe(1);
-    expect(resumed.output).toMatch(/interrupted rollback/);
+    expect(resumed.output).toMatch(pending ? /interrupted rollback/ : /was rolled back/);
     expect(contents(f.data), `after step ${kills + 1}`).toEqual(f.before);
-    expect([f.active(), fs.existsSync(f.pending), fs.readdirSync(f.data).filter(name => name !== "zeros.db.pre-migration-v3-20260101T000000Z.bak").sort()]).toEqual([["a", "b"], false, ["host.db", "zeros.db"]]);
+    expect([f.active(), copies().filter(name => !name.includes("-v3-")), pending ? fs.readdirSync(f.root).filter(name => name.includes("pending-update")) : []]).toEqual([["a", "b"], [], []]);
   }
-  expect(kills).toBeGreaterThan(20);
+  expect(kills).toBeGreaterThan(15);
 }, 180000);
 
 installed("honors a mirror stopped by workspace and folder and verifies the other by label", async () => {
@@ -562,9 +580,8 @@ installed.each(["healthy", "fails"])(
     const retry = fixture.run(outcome === "fails" ? "fail" : "");
     expect(fixture.events().slice(before).match(/a start/g)).toHaveLength(1);
     if (outcome === "fails") {
-      // That copy is no database, so nothing may start on what it can't put back.
       expect(retry).toMatchObject({ status: 8, output: expect.stringContaining("zeros.db.pre-migration-v55-123.bak") });
-      expect(fixture.active()).toEqual([]);
+      expect(fixture.active()).toEqual(["b"]);
     } else {
       expect(retry.status).toBe(0);
       expect(fixture.events().slice(before)).toContain("a health");
@@ -743,7 +760,8 @@ installed.each(["retry", "uninstall"])(
     }
     for (const name of f.active())
       expect(f.run("", ["host", "service", "disable", "--profile", join(f.home, name)]).status).toBe(0);
-    expect(f.run("", ["uninstall"]).status).toBe(0);
+    const removed = f.run("", ["uninstall"]);
+    expect(removed.status, removed.output).toBe(0);
     expect(fs.existsSync(f.pending)).toBe(false);
   }, 30000);
 

@@ -26,6 +26,8 @@ import { openHostProfile } from "./start";
 import { HostTerminals } from "./terminals";
 import { manageUnlockKey, offerToStoreUnlock, storedStartExit, storedUnlockFor, unlockExitCode, visibleLine } from "./unlock-cli";
 import { hostUnlockKey, type HostUnlockStoreDeps } from "./unlock-store";
+import { HostUpdatingError } from "./update-gate";
+import { waitForUpdate } from "./update-wait";
 import { createPrivateWindowsProfile } from "./windows-profile";
 import { HostWorkspaceAdmin, type WorkspaceRemovalOutcome } from "./workspace-removal";
 
@@ -229,6 +231,7 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       err("Direct SSH hosting requires macOS or Linux.");
       return stored ? SERVICE_EXIT.usage : 1;
     }
+    if (!await waitForUpdate(root, { say: err })) return SERVICE_EXIT.stopped;
     // Before the unlock: a host that can't run agents says so, and asks for nothing.
     const sessions = hostSessions();
     const identity = lstatSync(root, { bigint: true });
@@ -292,6 +295,10 @@ export async function runInternalHost(args: readonly string[], deps: Options = {
       },
     });
   } catch (error) {
+    if (error instanceof HostUpdatingError) {
+      err(error.message);
+      return stored ? SERVICE_EXIT.retryLater : 1;
+    }
     err(error instanceof HostProfileRealPathError || error instanceof HostPackageIncompleteError ||
       (stored && error instanceof HostProfileBusyError) ? error.message
       : "Host unavailable. Check the private profile, platform and unlock phrase.");
