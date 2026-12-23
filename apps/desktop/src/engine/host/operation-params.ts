@@ -43,14 +43,18 @@ export const isHostSessionProvider = (value: unknown): value is (typeof HOST_SES
  * still asks before edits and commands, or makes none: a mode that acts
  * without asking is never offered, since a person on another device answers
  * for this one. OpenCode's sessions ask through the permission defaults its
- * Local adapter installs, and offer no choice here.
+ * Local adapter installs, and offer no choice here. Codex's Read-Only is left
+ * out where its commands can't see the chat's own checkout: Codex 0.179.0 opens
+ * a folder inside the hidden profile again only for writing. See
+ * host-codex-sandbox.test.ts.
  */
 export const HOST_SESSION_MODES = {
   claude: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
-  codex: [{ id: "ask", name: "Ask First" }, { id: "read-only", name: "Read-Only" }],
+  codex: [{ id: "ask", name: "Ask First" }, ...(process.platform === "darwin" ? [{ id: "read-only", name: "Read-Only" }] : [])],
   opencode: [],
 } as const satisfies Record<(typeof HOST_SESSION_PROVIDERS)[number], readonly { id: string; name: string }[]>;
-const HOST_MODE_IDS = [...new Set(Object.values(HOST_SESSION_MODES).flatMap(modes => modes.map(mode => mode.id)))] as [string, ...string[]];
+/** What a chat may have saved or an app may ask for. Whether it can be chosen here is another question. */
+const HOST_MODE_IDS = ["default", "plan", "ask", "read-only"] as const;
 /** A provider's own model id, as its list names it. */
 const modelId = z.string().min(1).max(128).regex(/^[\x21-\x7e]+$/);
 
