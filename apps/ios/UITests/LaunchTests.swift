@@ -482,7 +482,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Edit plan"].exists)
         let approve = app.buttons["Approve and build"]
         XCTAssertTrue(approve.isEnabled)
-        try auditNamingIssues(app)
+        // As with the approval below: the chat still settles at its end when the card appears, and it opens with text under the bar.
+        waitUntilStill(card)
+        try auditNamingIssues(app, textUnderBar: true)
         approve.tap()
         XCTAssertTrue(app.staticTexts["Approved the plan"].waitForExistence(timeout: 10))
     }
