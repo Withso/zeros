@@ -25,6 +25,7 @@ const requests = {
   "git.push": z.strictObject({ workspaceId, setUpstream: disabled, force: disabled, remote: noRemote }),
   "git.fetch": z.strictObject({ workspaceId, prune: disabled, remote: noRemote }),
   "git.pull": z.strictObject({ workspaceId, strategy: noRemote, autoStash: disabled, remote: noRemote }),
+  "git.changeTarget": z.strictObject({ workspaceId, newTarget: z.string().min(1), rebase: disabled }),
   "git.renameBranch": z.strictObject({ workspaceId, expectedBranch: z.string().min(1), newName: z.string().min(1) }),
 };
 type Operation = keyof typeof requests;
@@ -119,6 +120,15 @@ export function remotePanelAction(message: RemoteWireRecord) {
       const result = checkoutWriteResults[op].parse(await host.change(op, input.data));
       if (result.path !== path || result.digest !== await digest(text)) throw panelFailure("invalid-response");
       return reply({ kind: "success", bytes: new TextEncoder().encode(text).length, path });
+    }
+    if ("newTarget" in params) {
+      if (!await host.supports("git.setTarget", 1)) throw remoteUnsupportedError(op);
+      if (!(await host.access()).may.capabilities.includes("commit-local")) throw panelFailure("capability-not-granted");
+      const { base: expectedBase } = await host.read<{ base: string }>("git.target");
+      const input = checkoutWrites["git.setTarget"].parse({ base: params.newTarget, expectedBase });
+      const { base } = checkoutWriteResults["git.setTarget"].parse(await host.change("git.setTarget", input));
+      if (base !== params.newTarget) throw panelFailure("invalid-response");
+      return reply({ baseBranch: base, conflicts: [] });
     }
     if ("newName" in params) {
       if (!(await host.access()).may.capabilities.includes("commit-local")) throw panelFailure("capability-not-granted");

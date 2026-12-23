@@ -15,6 +15,7 @@ import type { z } from "zod";
 import {
   RemoteMachineDetailSchema, RemoteMachineListSchema, type RemoteMachinePersonSchema, type RemoteMachineSettingsSchema,
 } from "@zeros/protocol/remote-machines";
+import { RemotePullRequestStateSchema, type RemotePullRequestLook } from "@zeros/protocol/remote-github";
 import { getSession, type AuthUser } from "../auth/auth-store";
 import { controlPlaneFetch } from "../update/control-plane-fetch";
 import { cloudRequestCensus } from "../../platform/cloud-request-census";
@@ -314,6 +315,8 @@ export const controlPlane = {
   /** Computers people control from another device, and who may use each. */
   listMachines: async () => RemoteMachineListSchema.parse(await request<unknown>("GET", MACHINES)).machines,
   machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}?updates=1`)),
+  /** The pull request of one workspace's branch there, as this person sees it on GitHub. */
+  remotePullRequest: async (look: RemotePullRequestLook) => RemotePullRequestStateSchema.parse(await request<unknown>("POST", "/v1/remote-hosts/pull-request", look)),
   setMachineRules: (machineId: string, change: z.input<typeof RemoteMachineSettingsSchema>) =>
     request<void>("PATCH", `${MACHINES}/${machineId}`, change),
   setMachinePerson: (machineId: string, accountId: string, person: z.input<typeof RemoteMachinePersonSchema>) =>
