@@ -26,6 +26,18 @@ describe('a directory', () => {
     expect(accepts(value => { value.machine.kind = 'personal'; value.machine.ownerId = uuid(6); value.maxAgeMs = null; value.projects = []; value.members[0]!.projects = []; })).toBe(true);
   });
 
+  it('says in format 2 whether it updates by itself and whose agents may control, each in its one place', () => {
+    expect(accepts(value => { value.format = 2; })).toBe(true);
+    expect(accepts(value => { value.format = 2; value.machine.automaticUpdates = false; value.members[0]!.projects[0]!.agentsMayControl = true; })).toBe(true);
+    const personal = (value: RemoteDirectory) => {
+      Object.assign(value, { format: 2, maxAgeMs: null, projects: [] });
+      Object.assign(value.machine, { kind: 'personal', ownerId: uuid(6), automaticUpdates: false });
+      Object.assign(value.members[0]!, { projects: [], agentsMayControl: true });
+    };
+    expect(accepts(personal)).toBe(true);
+    expect(accepts(value => { personal(value); value.members[0]!.projects = directory().members[0]!.projects; })).toBe(false);
+  });
+
   it('fits two hundred people in twenty projects each', () => {
     const value = directory();
     value.projects = Array.from({ length: 200 }, (_, n) => ({ projectId: uuid(1000 + n), name: `Project ${n}` }));
@@ -52,7 +64,11 @@ describe('a directory', () => {
     ['a full terminal without trust', value => { value.members[0]!.fullTerminal = true; }],
     ['a name that hides its direction', value => { value.members[0]!.name = 'Priya\u202e'; }],
     ['a field this format does not have', value => { Object.assign(value, { note: 'restriction' }); }],
-    ['a newer format', value => { Object.assign(value, { format: 2 }); }],
+    ['a newer format', value => { Object.assign(value, { format: 3 }); }],
+    ['updates by itself in format 1', value => { value.machine.automaticUpdates = false; }],
+    ['agents that may control in format 1', value => { value.members[0]!.projects[0]!.agentsMayControl = false; }],
+    ['a field format 2 does not have', value => { Object.assign(value, { format: 2, note: 'restriction' }); }],
+    ['an organization machine that allows a person\'s agents everywhere', value => { value.format = 2; value.members[0]!.agentsMayControl = true; }],
   ])('refuses %s', (_, change) => {
     expect(accepts(change)).toBe(false);
   });

@@ -744,6 +744,17 @@ installed("looks once a day by itself, and at once when somebody pressed Update"
   expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([null, { outcome: "updated", version: 2, at: expect.any(Number) }]);
 }, 30000);
 
+installed("installs nothing by itself where a host's organization turned that off, and still does when somebody presses", async () => {
+  const f = await automatic();
+  f.configure();
+  fs.writeFileSync(join(f.home, "b/updates-off"), "off", { mode: 0o600 });
+  expect(await f.tick()).toMatchObject({ status: 0, output: expect.stringMatching(/off for this computer/) });
+  expect([f.requested, fs.existsSync(join(f.root, "build-2"))]).toEqual([[], false]);
+  press(f.root);
+  expect((await f.tick()).status).toBe(0);
+  expect(fs.existsSync(join(f.root, "build-2"))).toBe(true);
+}, 30000);
+
 installed("keeps a press while the host works, and drops it when it was taken back", async () => {
   const f = await automatic();
   f.configure();

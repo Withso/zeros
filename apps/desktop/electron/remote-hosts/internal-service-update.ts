@@ -15,6 +15,7 @@ import {
   UPDATE_ID, UPDATE_WAIT, UpdateRecordError, type PendingUpdate, type RestoreStep, type UpdateBuild,
 } from "../../src/engine/host/update-record";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "../../src/engine/host/service-inventory";
+import { updatesOff } from "../../src/engine/host/update-files";
 import { syncDirectory } from "./controller-identity";
 import { moveBack, planRestore } from "./database-restore";
 
@@ -206,6 +207,11 @@ function servicesOf(root: string, deps: ServiceUpdateDeps): Target[] {
       ...(kind.says ? { says: kind.says } : {}),
     }];
   }));
+}
+
+/** Whether the organization of a host here turned updates by themselves off. They share one installation, so one no is enough. */
+export function automaticUpdatesOff(root: string, deps: ServiceUpdateDeps = {}): boolean {
+  return servicesOf(root, deps).some(target => target.host && updatesOff(target.folder));
 }
 
 // Hold the update lock through recovery and health checks. Only publication and rollback

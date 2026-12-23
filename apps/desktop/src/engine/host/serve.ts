@@ -28,6 +28,7 @@ import { openHostProfile, type OpenHostProfile } from "./start";
 import { HostWorkspaceAdmin } from "./workspace-removal";
 import { removePrivateFile } from "./private-file";
 import { HostUpdate } from "./host-update";
+import { keepUpdatesOff } from "./update-files";
 import { runningInstallation } from "./installation";
 import { startUpdater, updaterManages } from "./updater-service";
 import { UPDATE_WAIT } from "./update-record";
@@ -400,6 +401,13 @@ export function composeHostServices(
   // An agent ends with the access it ran under: after a change took that, nobody could approve, answer or stop it.
   // Deferred, so every device a new directory changes is told before any of their turns ends.
   controllers.onChange(controllerId => void Promise.resolve().then(() => adapter.endTurnsWithoutAccess(controllerId)).catch(() => undefined));
+  // The updater runs without this host, so it finds the answer in the profile.
+  const updates = () => {
+    try { keepUpdatesOff(profile.layout.root, directory?.updatesItself === false); }
+    catch { console.error("This host could not save whether it may update by itself. Check its free space and permissions."); }
+  };
+  updates();
+  if (directory) directory.onTaken = updates;
   if (directory) directory.onRenewed = () => transport.accessRenewed();
   if (directory) directory.onChange = changed => { for (const controllerId of changed) controllers.accessChanged(controllerId); };
   const workspaces = port instanceof RealHostEnginePort ? new HostWorkspaceAdmin({

@@ -26,4 +26,12 @@ export function readUpdateFile<N extends keyof typeof files>(installation: strin
 export function writeUpdateFile<N extends keyof typeof files>(installation: string, name: N, value: z.infer<(typeof files)[N]>): void {
   writePrivateFile(installation, name, JSON.stringify(value), { exclusive: false });
 }
+/** In a profile: its organization turned updates by themselves off. A press still updates. */
+export const UPDATES_OFF = "updates-off";
+export function keepUpdatesOff(profileRoot: string, off: boolean): void {
+  if (!off) removePrivateFile(profileRoot, UPDATES_OFF);
+  else if (readPrivateFile(profileRoot, UPDATES_OFF, 16) === null) writePrivateFile(profileRoot, UPDATES_OFF, "off", { exclusive: false });
+}
+export const updatesOff = (profileRoot: string) => readPrivateFile(profileRoot, UPDATES_OFF, 16) !== null;
+
 export const removeUpdateFile = (installation: string, name: keyof typeof files) => removePrivateFile(installation, name);

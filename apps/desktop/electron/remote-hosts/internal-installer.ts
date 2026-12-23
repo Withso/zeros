@@ -20,7 +20,7 @@ import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_FEED, UPDATE_FIL
 import { HostVersionSchema, type HostUpdateOutcome } from "@zeros/protocol/remote-host-update";
 import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
 import {
-  checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
+  automaticUpdatesOff, checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
   UpdateRefused, type PublishedVersion,
 } from "./internal-service-update";
 
@@ -511,6 +511,7 @@ async function automaticUpdate(root: string) {
     const configured = readPolicy(root), pressed = readUpdateFile(root, UPDATE_REQUEST);
     if (!configured) return console.log("Automatic updates disabled.");
     if (!pressed) {
+      if (automaticUpdatesOff(root)) return console.log("Automatic updates are off for this computer.");
       if (configured === "deferred") return console.log("Automatic update deferred.");
       const ended = readUpdateFile(root, UPDATE_ENDED), age = ended && Date.now() - ended.at;
       if (age !== null && age >= 0 && age < DAY_MS) return console.log("No update is due.");
