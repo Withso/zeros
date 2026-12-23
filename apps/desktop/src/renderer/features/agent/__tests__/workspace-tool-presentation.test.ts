@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { metaForEvent } from "../renderers/event-meta";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
@@ -8,9 +8,13 @@ import { toolPresentationReady } from "../renderers/tool-readiness";
 import { workspaceToolMeta } from "../renderers/workspace-tool-presentation";
 import { summaryIcons } from "../renderers/tool-summary";
 import { Laptop, Plug, Terminal } from "lucide-react";
-import { acceptLocalCommandApprovalsForTests, acceptLocalCommandsElsewhereForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
+import { acceptLocalCommandApprovalsForTests, acceptLocalCommandsElsewhereForTests, resetLocalCommandApprovalsForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { TooltipProvider } from "../../../shared/ui/primitives";
+
+const catalogStatus = vi.hoisted(() => new Map<string, string>());
+vi.mock("../../../state/cloud-workspace-catalog", async original => ({ ...await original<object>(),
+  cloudWorkspaceDocumentById: (id: string) => catalogStatus.has(id) ? { id, status: catalogStatus.get(id) } : undefined }));
 
 const args = { command: "xcrun simctl list devices | grep Booted", description: "List booted simulators", mac: "Studio" };
 const tool = (rawInput: unknown, title: string, status: AgentToolMessage["status"] = "completed", text?: string, toolKind = "mcp") =>
@@ -134,6 +138,35 @@ describe("zeros_workspace tools in the transcript", () => {
       acceptLocalCommandApprovalsForTests([]);
       expect(words(rowIn(tool({}, "mcp__zeros_workspace__RunLocalCommand", "pending"), chatId))).toEqual(["Run a command on your Mac"]);
     } finally { acceptLocalCommandApprovalsForTests([]); }
+  });
+
+  it("names another workspace, waits for the answer, then wakes it only once the question was answered and it still sleeps", () => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const id = "33333333-3333-4333-8333-333333333333", input = { command: "make", workspace: "Fix export" };
+    const asRow = (message: AgentToolMessage, chat = "chat-1") => renderToStaticMarkup(createElement(TooltipProvider, {
+      children: createElement(EventRowRenderer as never, { message, ctx: { editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
+    const running = tool(input, "mcp__zeros_workspace__RunLocalCommand", "in_progress");
+    const question = { requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat", macName: "w-9",
+      target: { id, title: "Fix export", asleep: true }, command: "make", timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView;
+    const catalog = (status: string) => { catalogStatus.set(id, status); };
+    try {
+      catalog("stopped");
+      expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]);
+      acceptLocalCommandApprovalsForTests([question]);
+      expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waiting for approval"]);
+      expect(asRow(running)).toContain("lucide-cloud");
+      acceptLocalCommandApprovalsForTests([]);
+      for (const status of ["stopped", "starting"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waking w-9"]); }
+      expect(asRow(running, "chat-2")).not.toContain("Waking");
+      expect(asRow(tool({ ...input, command: "ls" }, "mcp__zeros_workspace__RunLocalCommand", "in_progress"))).not.toContain("Waking");
+      catalog("running");
+      expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]);
+      const ended = (text: string) => words(asRow(tool(input, "mcp__zeros_workspace__RunLocalCommand", "failed", text))).at(-1);
+      expect(ended("outcome: failed\nworkspace: w-9\nw-9 couldn’t be started. The command was not run.\nerror: workspace_not_started\n")).toBe("Couldn’t wake w-9");
+      expect(ended("outcome: failed\nerror: workspace_not_found\n")).toBe("Could not start");
+      expect(ended("outcome: failed\nworkspace: w-9\nerror: cwd_not_found\n")).toBe("Folder not found");
+      expect(ended("outcome: denied\nworkspace: w-9\n")).toBe("Denied");
+    } finally { resetLocalCommandApprovalsForTests(); catalogStatus.clear(); }
   });
 
   it("says where a command waits that another app answers, for its chat and its computer, without showing it", () => {

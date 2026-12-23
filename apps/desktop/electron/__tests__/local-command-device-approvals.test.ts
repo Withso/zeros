@@ -80,3 +80,19 @@ describe("approving a paired machine's command from this app", () => {
     await expect(signedOut.list()).rejects.toMatchObject({ code: "signed_out" });
   });
 });
+
+describe("answering a command for another workspace", () => {
+  it("answers the exact view it listed, without a key, only once and never for always", async () => {
+    const requestId = randomUUID(), load = vi.fn(async () => null), answer = vi.fn(async () => ({ requestId, decision: "approve" }));
+    const view = { requestId, workspace: { id: workspaceId, name: "w-7", title: null }, chat: { id: "chat", title: "" }, input: { command: "make", workspace: "w-9" },
+      target: { id: machineId, name: "w-9", title: null, asleep: false, cwd: "/home/user/zeros/app" }, digest: "a".repeat(64), createdAt: new Date().toISOString(), approvalDeadline: new Date().toISOString() };
+    const approvals = new AppDeviceApprovals({ control: { deviceApprovals: async () => ({ approvals: [], workspaces: [view] }), workspaceCommandAnswer: answer, deviceApprove: vi.fn() } as never,
+      keys: () => ({ load, loadOrCreate: vi.fn(), forget: () => {} }) as never, session: () => ({ accountId: userId, sessionId: "s" }), device: () => device });
+    expect(await approvals.list()).toEqual({ shown: [], workspaces: [view], elsewhere: [] });
+    await expect(approvals.decide(requestId, "approve_always")).rejects.toThrow("approved once");
+    await approvals.decide(requestId, "approve");
+    expect(answer).toHaveBeenCalledExactlyOnceWith(device, workspaceId, requestId, { decision: "approve", digest: view.digest });
+    expect(load).not.toHaveBeenCalled();
+    await expect(approvals.decide(requestId, "deny")).rejects.toMatchObject({ code: "unknown" });
+  });
+});

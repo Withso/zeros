@@ -19,6 +19,13 @@ export async function localCommandDevice(): Promise<LocalCommandDeviceInfo> {
 
 let approvals: readonly LocalCommandApprovalView[] = [];
 let elsewhere: readonly LocalCommandElsewhere[] = [];
+/** Questions for another workspace that this window saw answered: only after one can that workspace be waking for it. */
+let answered: readonly LocalCommandApprovalView[] = [];
+const ANSWERED_KEPT = 20;
+const keepAnswered = (next: readonly LocalCommandApprovalView[]) => {
+  const gone = approvals.filter(approval => approval.target && !next.some(item => item.requestId === approval.requestId));
+  if (gone.length) answered = [...answered, ...gone].slice(-ANSWERED_KEPT);
+};
 let opened: string | null = null;
 const deciding = new Set<string>();
 const listeners = new Set<() => void>();
@@ -30,7 +37,7 @@ let started: Promise<() => void> | undefined;
 export function startLocalCommandApprovals(): void {
   if (started || !isElectron()) return;
   const accept = (next: readonly LocalCommandApprovalView[]) => {
-    approvals = next;
+    keepAnswered(next); approvals = next;
     for (const id of [...deciding]) if (!next.some(approval => approval.requestId === id)) deciding.delete(id);
     if (opened && !next.some(approval => approval.requestId === opened)) opened = null;
     changed();
@@ -46,11 +53,13 @@ export function startLocalCommandApprovals(): void {
     return () => { for (const stop of stops) stop(); };
   });
 }
-export function resetLocalCommandApprovalsForTests(next: readonly LocalCommandApprovalView[] = []): void { approvals = next; elsewhere = []; opened = null; deciding.clear(); started = undefined; changed(); }
-export function acceptLocalCommandApprovalsForTests(next: readonly LocalCommandApprovalView[]): void { approvals = next; changed(); }
+export function resetLocalCommandApprovalsForTests(next: readonly LocalCommandApprovalView[] = []): void { approvals = next; elsewhere = []; answered = []; opened = null; deciding.clear(); started = undefined; changed(); }
+export function acceptLocalCommandApprovalsForTests(next: readonly LocalCommandApprovalView[]): void { keepAnswered(next); approvals = next; changed(); }
 
 const approvalsSnapshot = () => approvals;
 export function useLocalCommandApprovals(): readonly LocalCommandApprovalView[] { return useSyncExternalStore(subscribe, approvalsSnapshot, approvalsSnapshot); }
+const answeredSnapshot = () => answered;
+export function useAnsweredWorkspaceCommands(): readonly LocalCommandApprovalView[] { return useSyncExternalStore(subscribe, answeredSnapshot, answeredSnapshot); }
 const elsewhereSnapshot = () => elsewhere;
 /** Commands that wait on a paired computer where this app may not answer. */
 export function useLocalCommandsElsewhere(): readonly LocalCommandElsewhere[] { return useSyncExternalStore(subscribe, elsewhereSnapshot, elsewhereSnapshot); }

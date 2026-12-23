@@ -1,3 +1,5 @@
+import { LOCAL_COMMAND_LIMITS } from "@zeros/protocol/local-commands";
+import type { WorkspaceCommandApprovalView } from "@zeros/protocol/workspace-commands";
 import type { LocalCommandApprovalView, LocalCommandDecision, LocalCommandElsewhere } from "../../shared/local-commands";
 import { DeviceControlError } from "./control";
 import { DeviceApprovalError, type AppDeviceApprovals, type DeviceApprovalShown } from "./device-approvals";
@@ -6,7 +8,7 @@ const DECISIONS = { deny: "deny", yes: "approve", always: "approve_always" } as 
 /** A request waits two minutes at most, so a list that failed is read again soon. */
 const RETRY_MS = [1_000, 3_000, 9_000, 30_000] as const;
 
-/** The commands of paired computers that wait for this app's answer, beside those this Mac is asked to run itself. */
+/** The commands of paired computers and of other Cloud workspaces that wait for this app's answer, beside those this Mac is asked to run itself. */
 export class MachineCommandApprovals {
   private away: LocalCommandElsewhere[] = [];
   private readonly held = new Map<string, { view: LocalCommandApprovalView; timer: ReturnType<typeof setTimeout> }>();
@@ -49,18 +51,19 @@ export class MachineCommandApprovals {
       }
     }
   }
-  private accept({ shown: listed, elsewhere }: Awaited<ReturnType<AppDeviceApprovals["list"]>>): void {
+  private accept({ shown, workspaces, elsewhere }: Awaited<ReturnType<AppDeviceApprovals["list"]>>): void {
     const now = Date.now(), away = elsewhere.map(({ requestId, workspaceId, chatId, machine }) => ({ requestId, workspaceId, chatId, macName: machine.name }));
     const moved = JSON.stringify(away) !== JSON.stringify(this.away);
     this.away = away;
+    const listed = [...shown.map(viewOf), ...workspaces.map(workspaceViewOf)];
     const waiting = listed.filter(item => Date.parse(item.approvalDeadline) > now && !this.answered.has(item.requestId)), added: LocalCommandApprovalView[] = [];
     const gone = [...this.held.keys()].filter(id => !waiting.some(item => item.requestId === id));
     for (const id of gone) this.drop(id);
-    for (const item of waiting) {
-      if (this.held.has(item.requestId)) continue;
-      const view = viewOf(item), timer = setTimeout(() => { this.drop(item.requestId); this.deps.changed([]); }, Date.parse(item.approvalDeadline) - now);
+    for (const view of waiting) {
+      if (this.held.has(view.requestId)) continue;
+      const timer = setTimeout(() => { this.drop(view.requestId); this.deps.changed([]); }, Date.parse(view.approvalDeadline) - now);
       timer.unref?.();
-      this.held.set(item.requestId, { view, timer }); added.push(view);
+      this.held.set(view.requestId, { view, timer }); added.push(view);
     }
     if (moved || gone.length || added.length) this.deps.changed(added);
   }
@@ -96,4 +99,11 @@ function viewOf({ requestId, workspace, chat, machine, input, approvalDeadline }
     macName: machine.name, machine: { platform: machine.platform, shell: machine.shell }, command: input.command, timeoutMs: input.timeoutMs, approvalDeadline,
     ...(input.cwd === null ? {} : { cwd: input.cwd }), ...(input.description === null ? {} : { description: input.description }),
     ...(input.reason === null ? {} : { reason: input.reason }), ...(input.extendedTimeoutReason === null ? {} : { extendedTimeoutReason: input.extendedTimeoutReason }) };
+}
+function workspaceViewOf({ requestId, workspace, chat, target, input, approvalDeadline }: WorkspaceCommandApprovalView): LocalCommandApprovalView {
+  return { requestId, workspaceId: workspace.id, workspaceName: workspace.name, workspaceTitle: workspace.title, chatId: chat.id, chatTitle: chat.title,
+    macName: target.name, target: { id: target.id, title: target.title, asleep: target.asleep }, command: input.command,
+    timeoutMs: input.timeoutMs ?? LOCAL_COMMAND_LIMITS.defaultTimeoutMs, approvalDeadline, ...(input.cwd === undefined ? {} : { cwd: target.cwd }),
+    ...(input.description === undefined ? {} : { description: input.description }), ...(input.reason === undefined ? {} : { reason: input.reason }),
+    ...(input.extendedTimeoutReason === undefined ? {} : { extendedTimeoutReason: input.extendedTimeoutReason }) };
 }
