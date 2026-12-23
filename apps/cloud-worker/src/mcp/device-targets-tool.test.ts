@@ -122,6 +122,9 @@ describe("device commands on", () => {
     expect(await text({ outcome: "denied" })).toBe("The person declined this command on Build box; it did not run.");
     expect(await text({ outcome: "completed", code: 0, stdout: "x", stdoutTruncated: true })).toContain("[stdout truncated on the computer at 1 MiB]");
     // The Mac path keeps its texts; a miss points at ListCommandTargets only because it is offered here.
+    for (const [said, words] of [[{}, "restarted before the command finished; it"], [{ mayHaveRun: true }, "restarted while the command was running, so it may have run; it"],
+      [{ mayHaveRun: false }, "restarted before the command started; it did not run and"]] as const)
+      expect(await text({ outcome: "interrupted", mac: "Studio", ...said }, { command: "ls" })).toBe(`The Zeros app on Studio ${words} was not run again.`);
     expect(await text({ outcome: "failed", mac: "Studio" }, { command: "ls" })).toBe("The login shell on Studio could not start the command; it did not run.");
     expect(await text({ outcome: "completed", code: 0, stdout: "x", stdoutTruncated: true, mac: "Studio" }, { command: "ls" })).toContain("[stdout truncated on the Mac at 1 MiB]");
     expect(await text({ outcome: "mac_not_connected", mac: "Studio" }, { command: "ls", mac: "Studio" }))

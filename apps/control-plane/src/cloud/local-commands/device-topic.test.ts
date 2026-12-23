@@ -344,7 +344,7 @@ describe("the device topic's gate under load", () => {
 });
 
 /** A held device topic whose access can change with no hint: it reads only on hints and its safety interval. */
-async function held(heartbeat: boolean) {
+async function held(heartbeat: boolean, machineTargets = false) {
   const identity = device(), user = person();
   const devices = new CloudLocalDevices({} as pg.Pool), waits = new CloudV2PromptSignals();
   let access = true;
@@ -358,7 +358,7 @@ async function held(heartbeat: boolean) {
     deviceChanges: () => () => {}, sessionChanged: () => () => {} };
   const messages: Array<{ event: string; data: unknown }> = [];
   const opened = await createDeviceTopic({ devices, signals: signals as unknown as CloudLocalCommandSignals, push: true,
-    presenceLease: lease as unknown as ProcessLease, tokenHandoff: true }, { gate: new DeviceTopicGate(3, 0), ...(heartbeat ? { heartbeat: true } : {}) })
+    presenceLease: lease as unknown as ProcessLease, tokenHandoff: true, requests: { machineTargets } as CloudLocalCommands }, { gate: new DeviceTopicGate(3, 0), ...(heartbeat ? { heartbeat: true } : {}) })
     .open({ topic: "device", device: identity }, { user: () => user, message: (event, data) => { messages.push({ event, data }); }, end: () => {} });
   if (!("stop" in opened)) throw new Error("ended");
   stops.push(() => opened.stop());
@@ -384,6 +384,11 @@ describe("the device topic's heartbeat (CLOUD_V2_DEVICE_TOPIC_HEARTBEAT)", () =>
     t.loseAccess();
     await vi.advanceTimersByTimeAsync(29 * 60_000);
     expect(t.messages.filter(message => message.event === "heartbeat").at(-1)?.data).toMatchObject({ presence: { presenceRequired: false } });
+  });
+
+  it("names device-may-have-run-v1 beside it where paired computers run commands", async () => {
+    expect((await held(true, true)).opened.features).toEqual([DEVICE_SOCKET_LIVENESS_FEATURE, "device-may-have-run-v1"]);
+    expect((await held(false, true)).opened.features).toEqual(["device-may-have-run-v1"]);
   });
 
   it("without it, offers nothing and keeps the ten-minute safety read", async () => {

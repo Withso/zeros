@@ -87,7 +87,7 @@ export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect
           {primary.map(row)}
           {paired?.machines.map(({ machineId, name, reachable, expiresAt }) => <MacRow key={machineId} Icon={Server} now={now} busyDeviceId={busyDeviceId} onConnect={onConnect}
             onDisconnect={paired.onDisconnect} model={{ key: machineId, online: reachable, anotherApp: false,
-              mac: { deviceId: machineId, name: machineName(name), thisMac: false, state: "connected", expiresAt: Date.parse(expiresAt), reachable } }} />)}
+              mac: { deviceId: machineId, name: machineName(name), thisMac: false, state: "connected", ...(expiresAt && { expiresAt: Date.parse(expiresAt) }), reachable } }} />)}
         </ul>
       )}
       {other.length > 0 && (

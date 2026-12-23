@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { clientAddress } from "../../client-address.js";
 import { rateLimit } from "../../ratelimit.js";
-import { DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema, DevicePairingNonceRequestSchema, DevicePairingRedeemRequestSchema } from "./machine-contract.js";
+import { DevicePairingConfirmRequestSchema, DevicePairingIssueRequestSchema, DevicePairingNonceRequestSchema, DevicePairingRedeemRequestSchema, MACHINE_CONNECT_FEATURE } from "./machine-contract.js";
 import type { CloudDevicePairings } from "./pairings.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "./routes.js";
 
@@ -35,7 +35,12 @@ export function createCloudDevicePairingRoutes(pairings: CloudDevicePairings): H
     return c.body(null, 204);
   });
 
-  app.get(machines, rateLimit("workspace-machines", 60, 60_000), async c => c.json(await pairings.machines(c.get("user"), localUuid(c.req.param("id")))));
+  app.get(machines, rateLimit("workspace-machines", 60, 60_000), async c => c.json(await pairings.machines(c.get("user"), localUuid(c.req.param("id")),
+    (c.req.header("X-Zeros-Client-Features") ?? "").split(",").some(value => value.trim() === MACHINE_CONNECT_FEATURE))));
+  app.post(`${machines}/:machineId/connect`, rateLimit("workspace-machine-connect", 30, 60_000), async c => {
+    await localBody(c, empty);
+    return c.json(await pairings.connect(c.get("user"), localUuid(c.req.param("id")), localUuid(c.req.param("machineId"))));
+  });
   app.delete(`${machines}/:machineId`, rateLimit("workspace-machine-disconnect", 30, 60_000), async c => {
     await localBody(c, empty, true);
     await pairings.disconnect(c.get("user"), localUuid(c.req.param("id")), localUuid(c.req.param("machineId")));

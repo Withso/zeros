@@ -8,14 +8,13 @@
 // that shows this app one command and delivers another to the machine gets a signature the machine refuses.
 //
 // Every field the digest covers must be shown to the person in full before they decide: escaped like the CLI's shownText
-// (controls, escape sequences, bidirectional overrides made visible), never truncated, never summarised. The approval
-// surface (E6b) shows `decision(...).shown` and nothing else as what will run.
+// (controls, escape sequences, bidirectional overrides made visible), never truncated, never summarised.
 //
-// The view's workspace name and title, chat title and machine name are not signed; only the ids are. The surface shows
-// workspace and chat names from this app's own records, looked up by id, and says so when it does not know the id.
+// The view's workspace name and title, chat title and machine name are not signed; only the ids are. The window puts the
+// question in the chat those ids name, and names a workspace it knows from its own list.
 import { createHash } from "node:crypto";
 import {
-  deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalInput, type DeviceApprovalStatement,
+  deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalElsewhere, type DeviceApprovalInput, type DeviceApprovalStatement,
   type DeviceApprovalView,
 } from "@zeros/protocol/device-commands";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
@@ -54,12 +53,12 @@ export class AppDeviceApprovals {
     return { session, device };
   }
 
-  /** The person's waiting requests, each as it is shown and signed. */
-  async list(): Promise<DeviceApprovalShown[]> {
+  /** The person's waiting requests: those this app may answer, each as it is shown and signed, and where the others wait. */
+  async list(): Promise<{ shown: DeviceApprovalShown[]; elsewhere: DeviceApprovalElsewhere[] }> {
     const { session, device } = this.ready();
-    const { approvals } = await this.deps.control.deviceApprovals(device);
+    const { approvals, elsewhere = [] } = await this.deps.control.deviceApprovals(device);
     this.listed.set(session.accountId, new Map(approvals.map(view => [view.requestId, view])));
-    return approvals.map(view => this.shown(view));
+    return { shown: approvals.map(view => this.shown(view)), elsewhere };
   }
 
   private shown(view: DeviceApprovalView): DeviceApprovalShown {

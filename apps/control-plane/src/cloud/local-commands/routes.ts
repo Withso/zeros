@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
-import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
+import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_MAY_HAVE_RUN_HEADER, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
 import { DeviceCommandReceivedRequestSchema, DeviceMachineClaimRequestSchema } from "./machine-contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
@@ -181,7 +181,8 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
         const ended = await runDeviceStream({ ...commands, ...(notifications && !passed ? { notifications } : {}) }, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
           abortedAs: () => drained ? "deploy_drain" : undefined, write: (event, data) => stream.writeSSE({ event, data }),
           options: { notifyTurnKey: c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1", syncWanted: !passed && c.req.header(SYNC_WANTED_HEADER) === "1",
-            syncHints: c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1", heldHeartbeat: c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" } });
+            syncHints: c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1", heldHeartbeat: c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1",
+            mayHaveRun: c.req.header(DEVICE_MAY_HAVE_RUN_HEADER) === "1" } });
         // A clean end names its reason, so the Mac's log says why; the Mac reopens as for any clean end.
         if ((ended === "deploy_drain" || ended === "token_end") && !stream.aborted && !c.req.raw.signal.aborted)
           await stream.writeSSE({ event: "ending", data: JSON.stringify({ reason: ended }) }).catch(() => {});

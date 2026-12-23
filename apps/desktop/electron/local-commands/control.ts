@@ -1,14 +1,14 @@
 import { z } from "zod";
 import { mainCloudRequestCensus } from "../cloud-request-census";
 import {
-  LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_SYNC_HINTS_HEADER, LOCAL_COMMAND_HELD_HEARTBEAT_HEADER, LOCAL_COMMAND_MACHINE_HEADER, LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, LocalCommandEventSchemas,
+  LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_SYNC_HINTS_HEADER, LOCAL_COMMAND_HELD_HEARTBEAT_HEADER, LOCAL_COMMAND_MACHINE_HEADER, LOCAL_COMMAND_MAY_HAVE_RUN_HEADER, LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, LocalCommandEventSchemas,
   LocalCommandNoticeSchema, LocalCommandPresenceSchema, LocalCommandRegistrationReplySchema, LocalCommandResultReplySchema, WorkspaceSyncFlagReplySchema,
   type LocalCommandDevice, type LocalCommandMacResult,
 } from "@zeros/protocol/local-commands";
 import { DeviceSyncConnectionsReplySchema, DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE, DirectGrantLifeReplySchema,
   SyncGrantReplySchema, SyncRepositoryGrantReplySchema, SyncRepositoryListSchema, type SyncRepository } from "@zeros/protocol/workspace-sync";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
-import {
+import { APPROVALS_ELSEWHERE_FEATURE,
   DeviceApprovalsReplySchema, DevicePairingAppViewSchema, DevicePairingIssueReplySchema, type DeviceApprovalStatement, type DevicePairingConfirmRequest,
   type DevicePairingIssueRequest, type DevicePairingNonceRequest,
 } from "@zeros/protocol/device-commands";
@@ -21,8 +21,9 @@ export class DeviceControlError extends Error {
 }
 
 type EventName = keyof typeof LocalCommandEventSchemas;
-/** `socketLiveness` (a ready from the device topic offering device-socket-liveness-v1): no heartbeat POST is needed. */
-export type DeviceEvent = { [K in EventName]: { event: K; data: z.infer<(typeof LocalCommandEventSchemas)[K]>; socketLiveness?: boolean } }[EventName];
+/** `socketLiveness` (a ready from the device topic offering device-socket-liveness-v1): no heartbeat POST is needed.
+ * `mayHaveRun` (the topic offers device-may-have-run-v1): the server takes that word with an interruption. */
+export type DeviceEvent = { [K in EventName]: { event: K; data: z.infer<(typeof LocalCommandEventSchemas)[K]>; socketLiveness?: boolean; mayHaveRun?: boolean } }[EventName];
 
 const ERROR_BYTES = 8192, REPLY_BYTES = 256 * 1024;
 const repository = z.string().max(201).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/);
@@ -50,7 +51,7 @@ export class DeviceControl {
   constructor(private readonly deps: { fetch: typeof fetch; baseUrl(): string; token(): Promise<string | null> }) {}
 
   /** `route`: its census name; null where the caller counts it (a workspace detail read, by reason). */
-  private async send<T>(method: string, path: string, options: { route: CloudControlRoute | null; device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true; machineId?: string | null; grantLife?: true }): Promise<T> {
+  private async send<T>(method: string, path: string, options: { route: CloudControlRoute | null; device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true; machineId?: string | null; grantLife?: true; features?: string }): Promise<T> {
     const token = await this.deps.token();
     if (!token) throw new DeviceControlError(401, "unauthorized");
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(options.accept ? { accept: options.accept } : {}) };
@@ -63,6 +64,7 @@ export class DeviceControl {
     if (options.teamSharing) { headers["x-zeros-team-sharing"] = "1"; headers["x-zeros-team-ownership"] = "1"; }
     // direct-grant-life-v1: only then may a terminal or read grant reply carry deadlineAt.
     if (options.grantLife) headers[DIRECT_GRANT_LIFE_HEADER] = DIRECT_GRANT_LIFE_HEADER_VALUE;
+    if (options.features) headers["x-zeros-client-features"] = options.features;
     if (options.device) Object.assign(headers, {
       [LOCAL_COMMAND_DEVICE_HEADERS.deviceId]: options.device.deviceId,
       [LOCAL_COMMAND_DEVICE_HEADERS.registrationId]: options.device.registrationId,
@@ -108,7 +110,7 @@ export class DeviceControl {
       headers: { authorization: `Bearer ${token}`, accept: "text/event-stream", [LOCAL_COMMAND_DEVICE_HEADERS.deviceId]: device.deviceId,
         [LOCAL_COMMAND_DEVICE_HEADERS.registrationId]: device.registrationId, [LOCAL_COMMAND_DEVICE_HEADERS.instanceId]: device.instanceId,
         // 12.z: forwarded wanted changes arrive as this stream's presence event, and with device-sync-hints-v1 also as sync.
-        "x-zeros-sync-wanted": "1", [LOCAL_COMMAND_SYNC_HINTS_HEADER]: "1", [LOCAL_COMMAND_HELD_HEARTBEAT_HEADER]: "1", [NOTIFY_USER_TURN_KEY_HEADER]: "1" } });
+        "x-zeros-sync-wanted": "1", [LOCAL_COMMAND_SYNC_HINTS_HEADER]: "1", [LOCAL_COMMAND_HELD_HEARTBEAT_HEADER]: "1", [LOCAL_COMMAND_MAY_HAVE_RUN_HEADER]: "1", [NOTIFY_USER_TURN_KEY_HEADER]: "1" } });
     if (!response.ok || !response.body) {
       let code = "unavailable";
       try { const value = JSON.parse(await bounded(response, ERROR_BYTES)) as { error?: { code?: unknown } }; if (typeof value.error?.code === "string") code = value.error.code.slice(0, 64); } catch { /* closed code only */ }
@@ -139,7 +141,7 @@ export class DeviceControl {
 
   /** A paired machine's commands this app may decide as its approver (device-approvals.ts). */
   deviceApprovals(device: LocalCommandDevice) {
-    return this.send("GET", "/v1/cloud-v2/device-approvals", { route: "device_approval", device, schema: DeviceApprovalsReplySchema });
+    return this.send("GET", "/v1/cloud-v2/device-approvals", { route: "device_approval", device, schema: DeviceApprovalsReplySchema, features: APPROVALS_ELSEWHERE_FEATURE });
   }
   deviceApprove(device: LocalCommandDevice, workspaceId: string, requestId: string, statement: DeviceApprovalStatement) {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/device-approvals/${encodeURIComponent(requestId)}`,

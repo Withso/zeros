@@ -22,7 +22,7 @@ import { AppDeviceApprovals, DeviceApprovalError, type DeviceApprovalDecision, t
 import { AppDevicePairing, DevicePairingError } from "../electron/local-commands/device-pairing";
 import type { DeviceBinding, VerifiedCliAccount } from "./cli-account";
 import { ApproverBusyError, openApproverStore, type ApproverRecord, type ApproverSigner, type ApproverStore } from "./cli-approver-store";
-import { shownText } from "./cli-device-commands";
+import { shownText } from "../shared/machine-text";
 import type { SealedKeyStoreDeps } from "./engine/host/sealed-key-store";
 
 export const APPROVER_USAGE = [
@@ -176,7 +176,7 @@ export async function runDevApprover(args: readonly string[], preview: string, l
       const parts = await ready();
       const approvals = new AppDeviceApprovals({ control: parts.control as DeviceControl, keys: () => parts.keys, session: parts.session,
         device: parts.device, ...(deps.now && { now: deps.now }) });
-      const listed = await approvals.list();
+      const { shown: listed } = await approvals.list();
       if (verb === "list") {
         if (!listed.length) out("No commands are waiting for approval.");
         for (const view of listed) for (const line of describe(view)) out(line);

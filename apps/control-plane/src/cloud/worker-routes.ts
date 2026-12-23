@@ -31,7 +31,7 @@ import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, E
 import type { RuntimeAdoption } from "./runtime-adoption.js";
 import type { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { CloudRuntimeUpdateRequestSchema } from "./runtime-update-contract.js";
-import { DEVICE_COMMANDS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LocalCommandIdSchema, LocalCommandTargetsRequestSchema } from "./local-commands/contract.js";
+import { DEVICE_COMMANDS_FEATURE, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LocalCommandIdSchema, LocalCommandTargetsRequestSchema, type LocalCommandReceipt } from "./local-commands/contract.js";
 import { LocalCommandSubmissionSchema, localUnavailable, type CloudLocalCommands } from "./local-commands/requests.js";
 import { localBody, localUuid, localRouteError } from "./local-commands/routes.js";
 import { requestSignal, type CloudLocalCommandSignals } from "./local-commands/signals.js";
@@ -514,6 +514,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (!deps.promptOutbox || !workerFeatures(c).has(LOCAL_COMMANDS_FEATURE)) throw unauthorized();
       return session(c,deps);
     };
+    // An older worker refuses the whole receipt for a field it doesn't know.
+    const readable = (c: Context, receipt: LocalCommandReceipt): LocalCommandReceipt => {
+      if (receipt.result?.mayHaveRun === undefined || workerFeatures(c).has(DEVICE_COMMANDS_FEATURE)) return receipt;
+      const { mayHaveRun: _mayHaveRun, ...result } = receipt.result;
+      return { ...receipt, result };
+    };
     local.use(`${path}*`, bodyLimit({ maxSize: 256*1024, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } },413) }));
     local.use(`${path}*`, async (c,next) => {
       await next();
@@ -531,7 +537,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       // Only a worker that offers paired computers may name one.
       if (input.input.device !== undefined && !workerFeatures(c).has(DEVICE_COMMANDS_FEATURE)) throw new HttpError(400,"invalid_request","Invalid local command");
       const result = await requests.create(auth.token,auth.bootId,input);
-      return c.json(result.receipt,result.replay ? 200 : 201);
+      return c.json(readable(c,result.receipt),result.replay ? 200 : 201);
     });
     local.post(`${path}/retire-sender`, async c => {
       const auth = await authority(c), input = await localBody(c,z.object({ chatId: LocalCommandIdSchema, executionId: LocalCommandIdSchema }).strict());
@@ -547,7 +553,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         const waiter = query.data.waitMs ? signals.wait(requestSignal(auth.workspace.id,id),Math.max(0,deadline-Date.now()),c.req.raw.signal) : undefined;
         try {
           const current = await requests.read(auth.token,auth.bootId,id), receipt = current.receipt;
-          if (receipt.state === "terminal" || (firstState !== undefined && receipt.state !== firstState) || Date.now() >= deadline) return c.json(receipt);
+          const waits = current.unsaid && !!waiter && signals.healthy();
+          if (!waits && (receipt.state === "terminal" || (firstState !== undefined && receipt.state !== firstState)) || Date.now() >= deadline) return c.json(readable(c,receipt));
           firstState = receipt.state;
           if (!waiter || !signals.healthy() || c.req.raw.signal.aborted) throw localUnavailable();
           // A passive projection also observes deadlines if a maintenance
@@ -562,7 +569,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     });
     local.post(`${path}/:requestId/cancel`, async c => {
       const auth = await authority(c); await localBody(c,empty,true);
-      return c.json(await requests.cancel(auth.token,auth.bootId,localUuid(c.req.param("requestId"))));
+      return c.json(readable(c,await requests.cancel(auth.token,auth.bootId,localUuid(c.req.param("requestId")))));
     });
     local.post(`${path}/:requestId/ack`, async c => {
       const auth = await authority(c); await localBody(c,empty,true);
