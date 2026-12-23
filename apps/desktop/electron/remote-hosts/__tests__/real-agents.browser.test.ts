@@ -205,6 +205,8 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
     const placeholders = () => [".", ".local", ".config"].flatMap(folder => { try { return readdirSync(computer.at(folder)).map(entry => join(folder, entry)); } catch { return []; } })
       .filter(entry => { const info = statSync(computer.at(entry)); return info.isFile() && !info.size && !(info.mode & 0o222); });
     const tree = () => { const [only, ...more] = computer.worktrees(); expect(more).toEqual([]); return only!; };
+    /** The agent's own program, by its name and this home in its path or command line. */
+    const running = () => computer.processes().filter(name => name.replace(/(\.exe)?"?$/i, "") === agent).length;
     const command = (text: string) => `Run exactly this command in the shell, once, and nothing else: ${text}`;
 
     await step("connect", async () => {
@@ -281,6 +283,8 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       // Linux only, where both agents' sandboxes are bubblewrap: without it a run says nothing about the sandbox.
       const contained = process.platform !== "linux" || agent === "opencode" ? null : computer.processes().includes("bwrap");
       if (contained !== null) results.sandbox = contained;
+      const during = running();
+      expect(during).toBeGreaterThan(0);
       await box().fill("Reply with one other short word. Use no tool.");
       await box().press("Enter");
       const waiting = page.locator("[data-queued-messages]").filter({ has: page.locator("[data-queued-id]") }).first();
@@ -297,12 +301,17 @@ it.runIf(!!FOLDER).each(AGENTS)("%s works on another computer", async agent => {
       // Stop ends the command too: what comes after the wait never happens.
       await page.waitForTimeout(Math.max(0, stoppedAt + 35_000 - Date.now()));
       expect(existsSync(join(tree(), "late"))).toBe(false);
-      return `${contained === null ? "" : `its sandbox was ${contained ? "on" : "OFF"}, `}the stopped command did nothing more`;
+      // The chat keeps its agent for the next message. A stopped one beside it would be left over.
+      const after = running();
+      expect(after).toBeLessThanOrEqual(during);
+      return `${agent} processes ${during} before and ${after} after, ${contained === null ? "" : `its sandbox was ${contained ? "on" : "OFF"}, `}the stopped command did nothing more`;
     });
     const sessions = () => agent === "opencode" ? 1 : [...filesIn(agent === "claude" ? computer.at(".claude", "projects") : computer.at(".codex", "sessions"))].filter(file => file.endsWith(".jsonl") && !/subagents|agent-/.test(file)).length;
     await step("5 it still knows the first message", async () => { await turn("Which file did you change first in this chat? Reply with its name only. Use no tool.", null); return `${sessions()} session files`; });
     await step("5 also after the computer's host restarted", async () => {
       const files = sessions();
+      await computer.stop();
+      await expect.poll(running, { timeout: 15_000 }).toBe(0);
       await computer.restart();
       await machines();
       // The app comes back by itself, sooner or later.
