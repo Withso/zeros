@@ -19,6 +19,14 @@ export interface Pasted { text: string; platform: NodeJS.Platform; until: number
 /** By clicks these are typed in the workspace's own terminal. */
 export const TYPED = { note: "in-terminal.txt", away: "journey-away", finish: "journey-finish" } as const;
 
+/** The messages that make the agent ask for a pull request, and its words. */
+export const PULL = {
+  ask: "Open a pull request.", again: "Put the new edit on GitHub as well.", empty: "Open one for this unchanged workspace.",
+  title: "Zeros check: open a pull request", second: "Zeros check: a second commit", nothing: "Zeros check: nothing to open", body: "Made by a test of Zeros. It can be closed.",
+} as const;
+/** What the agent heard, once for each time it asked. */
+export interface Answered { text: string }
+
 /** Written by the app's machine once the app shows the comparison code. */
 export interface Confirmed { code: string }
 
