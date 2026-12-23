@@ -26,11 +26,12 @@ export interface DeviceRegistrationDeps {
 }
 
 /**
- * `listed`: Zeros names this device for that computer, and the host hears it
- * within seconds. `refused`: this pairing's key can never be listed again, so
- * the device must be paired anew. `later`: nothing is known yet.
+ * `listed`: Zeros names this device for that computer under this sign-in, and
+ * the host hears it within seconds. `held`: it did so already, and could not be
+ * told of this sign-in. `refused`: this pairing's key can never be listed again,
+ * so the device must be paired anew. `later`: nothing is known yet.
  */
-type Outcome = "listed" | "refused" | "later";
+type Outcome = "listed" | "held" | "refused" | "later";
 type Run = { stop: AbortController; first: Promise<Outcome> };
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
@@ -49,7 +50,7 @@ const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => 
  */
 export class DeviceRegistrations {
   private readonly runs = new Map<string, Run>();
-  private readonly settled = new Map<string, Exclude<Outcome, "later">>();
+  private readonly settled = new Map<string, "listed" | "refused">();
 
   constructor(private readonly deps: DeviceRegistrationDeps) {}
 
@@ -65,7 +66,7 @@ export class DeviceRegistrations {
     this.runs.set(key, run);
     void this.keepTrying(host, owner, prove, stop.signal, answered).then(outcome => {
       if (this.runs.get(key) === run) this.runs.delete(key);
-      if (outcome !== "later" && !stop.signal.aborted) this.settled.set(key, outcome);
+      if ((outcome === "listed" || outcome === "refused") && !stop.signal.aborted) this.settled.set(key, outcome);
     });
     return run.first;
   }
@@ -122,9 +123,13 @@ export class DeviceRegistrations {
     const machine = await this.machineOf(host, owner);
     // Not enrolled as far as this person can see, or they are not one of its people yet.
     if (!machine?.devices) return "later";
-    if (machine.devices.includes(host.controllerKey)) return "listed";
-    const { machineId } = machine, at = (this.deps.now ?? Date.now)();
-    const signature = await prove({ accountId: owner.account, machineId, at });
+    const answer = await this.register(host, machine.machineId, owner, prove, signal).catch(() => "later" as const);
+    return answer === "later" && machine.devices.includes(host.controllerKey) ? "held" : answer;
+  }
+
+  /** Also a key Zeros names already: signing this sign-in out from another device then takes it off. */
+  private async register(host: RegisteredHost, machineId: string, owner: RemoteHostsIdentity, prove: ProveDevice, signal: AbortSignal): Promise<Outcome> {
+    const at = (this.deps.now ?? Date.now)(), signature = await prove({ accountId: owner.account, machineId, at });
     if (!signature || signal.aborted) return "later";
     const reply = await this.ask(owner, "POST", `${ROOT}/${machineId}/devices`, { deviceKey: host.controllerKey, at, signature });
     if (reply.status === 204) return "listed";

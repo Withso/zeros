@@ -52,10 +52,10 @@ suite("computers people control from another device", () => {
     };
     const owner = await person("Olga", "owner"), admin = await person("Arun", "admin"), priya = await person("Priya", "member"), stranger = await person("Sam", null);
     await pool.query("INSERT INTO cloud_projects(id, org_id, name, level) VALUES ($1, $3, 'Web', 'organization'), ($2, $3, 'API', 'organization')", [web, api, org]);
-    let actor = admin;
+    let actor = admin, session: string | null = null;
     const app = new Hono();
     app.route("/", createRemoteDirectoryRoute(machines));
-    app.use("*", async (c, next) => { c.set("user", { id: actor } as AuthedUser); await next(); });
+    app.use("*", async (c, next) => { c.set("user", { id: actor, authentication: { sessionId: session } } as AuthedUser); await next(); });
     const issuer = relayIssuer(randomBytes(32), "staging", () => now);
     app.route("/", createRemoteMachineRoutes(machines, issuer));
     const as = async (who: string, method: string, path = "", body?: unknown) => {
@@ -104,7 +104,7 @@ suite("computers people control from another device", () => {
     };
     const device = async (who: string, machineId: string, key = pair(), change: Record<string, unknown> = {}) => ({ key: key.key, reply: await as(who, "POST", `/${machineId}/devices`,
       { deviceKey: key.key, at: now, signature: signed(remoteMachineDeviceProof({ accountId: who, machineId, at: now }), key.privateKey), ...change }) });
-    return { app, machines, signer, org, web, api, owner, admin, priya, stranger, host, as, enrollment, question, send, ask, room, says, remove, issuer, enrolled, device, person, advance: (ms: number) => { now += ms; }, now: () => now };
+    return { app, machines, signer, org, web, api, owner, admin, priya, stranger, host, as, enrollment, question, send, ask, room, says, remove, issuer, enrolled, device, person, sign: (id: string | null) => { session = id; }, advance: (ms: number) => { now += ms; }, now: () => now };
   }
   type World = Awaited<ReturnType<typeof setup>>;
   const directory = async (w: World, after: number | null = null) => {
@@ -254,6 +254,15 @@ suite("computers people control from another device", () => {
     expect((await pool.query("SELECT * FROM remote_machine_removed_devices LIMIT 1")).fields.map(field => field.name).sort()).toEqual(["device_key", "machine_id", "removed_at"]);
     await pool.query("DELETE FROM remote_machines WHERE id = $1", [machineId]);
     expect((await pool.query("SELECT 1 FROM remote_machine_removed_devices")).rowCount).toBe(0);
+  });
+
+  it("keeps which sign-in a device registered under last", async () => {
+    const w = await setup(), machineId = await w.enrolled(w.admin, null), laptop = pair();
+    for (const session of [null, "first", "second"]) {
+      w.sign(session);
+      expect((await w.device(w.admin, machineId, laptop)).reply.status).toBe(204);
+      expect((await pool.query("SELECT provider_session_id AS id FROM remote_machine_devices")).rows).toEqual([{ id: session }]);
+    }
   });
 
   it("offers an administrator the organization's people and projects, and makes a project that starts nothing in the cloud", async () => {

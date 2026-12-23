@@ -441,6 +441,8 @@ export interface CodexSession {
    *  parent turn left subagent turns running, so tool calls kept
    *  streaming after the UI showed STOPPED BY USER. */
   activeTurns: Map<string, string>;
+  /** On a remote host: the commands that each thread's running turn started, by item. */
+  turnCommands: Map<string, { turnId: string; items: Set<string> }>;
   /** A collab SUBAGENT thread (any thread ≠ the session's parent thread)
    *  surfaced during the current prompt. Reset per prompt(). Drives
    *  drainCollabTurns' entry: `activeTurns.size > 0` alone misses the
@@ -2999,6 +3001,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       policyRequirements,
       activeTurnId: null,
       activeTurns: new Map(),
+      turnCommands: new Map(),
       sawCollabTurns: false,
       cancelRequested: false,
       postCancelInterruptUntil: 0,
@@ -3689,6 +3692,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
   }
 
+  /** Stop ends only Codex's turn, and its running command goes on. On a remote host nobody could see or stop it, so the
+   * commands that turn started end with it. What an earlier turn left running goes on. */
+  private async endCommands(session: CodexSession, threadId: string, started: ReadonlySet<string>): Promise<void> {
+    const { runtime } = session;
+    try {
+      for (const { itemId, processId } of await collectBackgroundTerminals((method, params, options) => runtime.request(method, params, options), threadId))
+        if (started.has(itemId)) await runtime.request("thread/backgroundTerminals/terminate", { threadId, processId }, { timeoutMs: 5_000 });
+    } catch {
+      // Without Codex's answer the session ends, and its commands with it. The chat's next message resumes it.
+      await runtime.dispose().catch(() => undefined);
+    }
+    void this.refreshBackgroundTasks(session);
+  }
+
   /** Maintain `session.activeTurns` (threadId → in-flight turnId) from the
    *  child's turn/item notifications. One app-server child per session, so
    *  every notification on this runtime belongs to this session — including
@@ -3743,8 +3760,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const p = params as {
         threadId?: string;
         turnId?: string;
-        item?: { type?: string; kind?: string };
+        item?: { type?: string; kind?: string; id?: string };
       };
+      if (this.ctx.hostSandboxDenied && p?.threadId && p.turnId && p.item?.type === "commandExecution" && p.item.id) {
+        const known = session.turnCommands.get(p.threadId);
+        if (known?.turnId === p.turnId) known.items.add(p.item.id);
+        else session.turnCommands.set(p.threadId, { turnId: p.turnId, items: new Set([p.item.id]) });
+      }
       // Codex 0.153.4 emits a subAgentActivity:completed start/completion
       // pair on the ORIGINAL parent turn after that turn's turn/completed.
       // Its queued child result uses trigger_turn=false, so no later parent
@@ -3762,8 +3784,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
       track(p?.threadId, p?.turnId);
     });
     runtime.onNotification("turn/completed", (params) => {
-      const p = params as { threadId?: string; turn?: { id?: string } };
+      const p = params as { threadId?: string; turn?: { id?: string; status?: string } };
       if (typeof p?.threadId === "string") {
+        const commands = session.turnCommands.get(p.threadId);
+        if (commands && commands.turnId === p.turn?.id) {
+          session.turnCommands.delete(p.threadId);
+          if (p.turn.status === "interrupted") void this.endCommands(session, p.threadId, commands.items);
+        }
         if (p.turn?.id && session.activeTurns.get(p.threadId) === p.turn.id)
           session.activeTurns.delete(p.threadId);
         if (p.threadId === session.threadId && p.turn?.id === session.activeTurnId)
