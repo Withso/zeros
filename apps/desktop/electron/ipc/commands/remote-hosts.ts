@@ -318,6 +318,8 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   const result = service.setEnabled(after, true, request);
   if (result.enabled && current && macOrigin() && !ownMac) void forMac(current).catch(() => undefined);
   if (result.enabled && current && service.authorizer === entitlements) machinesOf(current);
+  // A page that asked before now was told nothing.
+  if (result.enabled && macOrigin()) emitEvent("mac-access-changed", {});
   return result;
 };
 declare const __ZEROS_INTERNAL_RELAY_TARGET__: { account?: { origin: string } } | undefined;

@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Model } from "./own-mac-proof";
 import type { Page } from "@playwright/test";
+import { MAC_REFUSALS } from "../../../shared/mac-access";
 
 const labels = new Set([
   "Home", "Workspaces", "My workspaces", "Create workspace", "Create a workspace", "Customize", "Settings",
@@ -23,7 +24,7 @@ const controls = [
 /** What `host invite` can answer instead of an invitation. Its output itself never leaves here: it may hold one. */
 export const INVITE_WORDS = [
   "Choose the Zeros app with", "Expected host invite", "The host could not issue an invitation", "This computer needs to reach Zeros",
-  "hasn't reached Zeros for too long", "Pairing refused", "Pairing cancelled or expired", "Check that the Relay host is online", "it said nothing known",
+  "hasn't reached Zeros for too long", "Pairing refused", "Pairing cancelled or expired", "Check that the Relay host is online", ...Object.values(MAC_REFUSALS), "it said nothing known",
 ];
 const known = new Set([
   ...INVITE_WORDS.map(words => "Invitation unavailable: " + words),
@@ -32,7 +33,7 @@ const known = new Set([
   "Invitation unavailable", "Missing confirmation", "Pairing refused", "Duplicate message", "Expected a fresh profile",
   "No packaged connector", "Unexpected delivery", "Connector replaced", "Writer changed", "The switch went off",
   "The chat went away", "It was not away", "It still says Offline", "The request stayed until the turn was over",
-  "The other computer gave up", "It said why it wasn't reachable", "Not a login item", "A removed computer said something", "A device is still listed",
+  "The other computer gave up", "It said why it wasn't reachable", "Not a login item", "A removed computer said something",
   "It came back by itself", "The switch came back on", "The switch stayed on", "It was on for somebody else", "The other account's removal ended it",
   "The list couldn't be read", "More than one row", "The row stayed", "A computer is still in the account",
 ]);

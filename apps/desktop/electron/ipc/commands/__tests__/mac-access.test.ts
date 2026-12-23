@@ -62,6 +62,16 @@ it("is on after a launch whose first try failed, and can be switched off", async
   expect(native.login).toEqual([false]);
 });
 
+it("tells a page that asked before the account was checked to ask again", async () => {
+  rmSync(file());
+  const heard: string[] = [];
+  app.send = ((_channel: string, event: { name: string }) => { heard.push(event.name); }) as never;
+  expect(await ask("read")).toBeNull();
+  await remoteHostsFeature({ enabled: true } as never, from());
+  await vi.waitFor(() => expect(heard).toContain("mac-access-changed"));
+  expect(await ask("read")).toMatchObject({ enabled: false });
+});
+
 it("comes back when the same person signs in again, and not for anybody else", async () => {
   await remoteHostsFeature({ enabled: true } as never, from());
   await settle();

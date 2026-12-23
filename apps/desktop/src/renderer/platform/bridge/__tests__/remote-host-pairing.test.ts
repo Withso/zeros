@@ -83,3 +83,17 @@ describe("refreshing the window's pairings", () => {
     expect(steps()).toEqual({ [P2]: "confirm-code" });
   });
 });
+
+describe("the end of a pairing", () => {
+  // Main describes a computer this Mac already knew more fully, one that is added again or belongs to an organization.
+  it.each([["new here", {}], ["added again", { organizationId: null }],
+    ["an organization's", { organizationId: P2, historyProhibited: true, unconfirmed: true }]] as const)("reaches the window for a computer that is %s", (_, known) => {
+    const { window, steps } = client();
+    window.apply({ kind: "pairing", pairingId: P1, progress: waiting });
+    window.apply({ kind: "pairing", pairingId: P1, progress: { step: "approved", host: {
+      hostId: HOST, name: "Mac mini", hostKeyFingerprint: "SHA256:host", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {},
+      connected: false, state: null, grant: { repositories: {} }, pairing: "0".repeat(32), ...known,
+    } } });
+    expect(steps()).toEqual({ [P1]: "approved" });
+  });
+});

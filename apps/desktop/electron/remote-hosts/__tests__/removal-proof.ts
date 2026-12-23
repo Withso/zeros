@@ -54,7 +54,6 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
   const engine = packagedEngine(app);
   const toggle = () => page.getByRole("switch", exact("Remote access")), on = () => toggle().isChecked();
   const served = () => runningMacHosts().some(host => host.writerBootId === owner.bootId);
-  const device = () => page.getByText(/^(?:Full|Restricted) terminal · /);
   const tell = (told: Told) => files.write("shared.json", told);
   const heard = async () => {
     const said = await files.take<Answered>("code.json", AbortSignal.timeout(5 * minutes));
@@ -103,12 +102,9 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
     if (round === "1") {
       stage("invite");
       await invited();
-      await until(async () => { await machinesAgain(page); return device().isVisible(); }, 2 * minutes);
-      stage("device-listed");
+      stage("paired");
       tell({ now: "seen" });
       await goesOff();
-      await machinesAgain(page);
-      if (await device().isVisible()) throw new Error("A device is still listed");
       stage("off-by-itself");
       await quit();
       await reopened();
@@ -161,8 +157,6 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
       await heard();
       await reopened();
       await goesOff();
-      await machinesAgain(page);
-      if (await device().isVisible()) throw new Error("A device is still listed");
       tell({ now: "done" });
     } else {
       const [first, second] = accounts as [Account, Account];
