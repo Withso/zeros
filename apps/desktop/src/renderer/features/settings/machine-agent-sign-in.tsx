@@ -104,8 +104,8 @@ function TerminalSignIn({ hostId, provider, before, onEnd, onClose }: Omit<SignI
 /** What the computer found once its terminal had ended: a program can't say so itself. Null: nobody can tell from here. */
 async function outcomeOf(hostId: string, provider: TerminalAgent, before: number | undefined): Promise<RemoteAgentSignInOutcome | null> {
   for (let tries = 0; tries < 30; tries++, await wait()) {
-    const list = await activeRemoteHostBridge()?.hostAgents.list(hostId).catch(() => null);
-    const row = list?.agents.find(agent => agent.provider === provider);
+    const list = await activeRemoteHostBridge()?.hostAgents.list(hostId).catch(() => undefined);
+    const row = typeof list === "object" ? list.agents.find(agent => agent.provider === provider) : undefined;
     if (!row || row.signingIn) continue;
     if (row.lastSignIn && row.lastSignIn.at !== before) return row.lastSignIn.outcome;
     return row.signIn === "signed-in" || row.signIn === "configured" ? "signed-in" : "signed-out";

@@ -22,8 +22,9 @@ import { MachineAgentSignIn, type SignInEnd } from "./machine-agent-sign-in";
 import { agentsRefusalText, machineAgentView, signInOutcomeText } from "./machine-agents-model";
 import { SettingsEmpty, SettingsGroup, SettingsRow } from "./settings-ui";
 
-/** Null: Zeros is too old there. The key names the account and the pairing, so neither another person's nor an earlier pairing's list shows. */
-const lists = new KeyedAsyncCache<HostAgentsList | null>({ maxEntries: 16 });
+/** The key names the account and the pairing, so neither another person's nor an earlier pairing's list shows. */
+const lists = new KeyedAsyncCache<HostAgentsList | keyof typeof NOT_LISTED>({ maxEntries: 16 });
+const NOT_LISTED = { update: "Update Zeros on that computer to see its agents.", there: "Manage its agents in Zeros on that Mac." };
 const SIGNING_IN_POLL_MS = 3_000;
 
 /** The agents of a computer, for whoever may manage them. `own`: it belongs to this person alone. */
@@ -39,7 +40,9 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
   const [busy, setBusy] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState<HostAgentRow | null>(null);
   const reload = (refresh = false) => lists.load(key, ask(refresh), { force: true }).catch(() => undefined);
-  const list = read.data, active = useDocumentActive(surfaceActive);
+  const shown = read.data, list = typeof shown === "object" ? shown : undefined, active = useDocumentActive(surfaceActive);
+  // Leaving the page closes its dialog, which ends the sign-in: coming back must not start another one by itself.
+  useEffect(() => { if (!surfaceActive) setSigningIn(null); }, [surfaceActive]);
 
   // Another device's sign-in ends there, and nothing tells this one.
   const waiting = !!list?.agents.some(row => row.signingIn) && active && connected && !signingIn;
@@ -53,11 +56,11 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
   const run = async (row: HostAgentRow, change: () => Promise<void>, done: (now: HostAgentRow | undefined) => boolean) => {
     setBusy(row.provider);
     const failed = await change().then(() => null, (error: unknown) => ({ error }));
-    const now = await reload();
+    const now = await reload(), rows = typeof now === "object" ? now.agents : undefined;
     setBusy(null);
     void activeRemoteHostBridge()?.agentLists.refresh(hostId);
     // An answer that was lost on its way changed it all the same.
-    if (failed && !done(now?.agents.find(({ provider }) => provider === row.provider))) toast.error(agentsRefusalText(failed.error));
+    if (failed && !done(rows?.find(({ provider }) => provider === row.provider))) toast.error(agentsRefusalText(failed.error));
   };
   const allow = (row: HostAgentRow, allowed: boolean) => run(row, async () => activeRemoteHostBridge()!.hostAgents.allow(hostId, row.provider, allowed), now => now?.allowed === allowed);
   const cancel = (row: HostAgentRow) => run(row, async () => {
@@ -65,14 +68,15 @@ export function MachineAgents({ machine, computer, own, surfaceActive }: { machi
     if (mine && mine.by !== "another-device") await activeRemoteHostBridge()!.hostAgents.cancel(hostId, "signInId" in mine ? { signInId: mine.signInId } : { terminalId: mine.terminalId });
   }, now => !!now && !now.signingIn);
   const ended = ({ provider }: HostAgentRow, end: SignInEnd) => {
-    setSigningIn(null);
+    // A terminal's outcome comes after its dialog closed, and another agent's may be open by now.
+    setSigningIn(open => open?.provider === provider ? null : open);
     if ("error" in end) toast.error(agentsRefusalText(end.error));
     else if (end.outcome === "signed-in") toast.success(signInOutcomeText(end.outcome, provider, computer));
     else toast.error(signInOutcomeText(end.outcome, provider, computer));
     void reload().then(() => activeRemoteHostBridge()?.agentLists.refresh(hostId));
   };
 
-  if (list === null) return <Agents><SettingsEmpty title="Update Zeros on that computer to see its agents." /></Agents>;
+  if (typeof shown === "string") return <Agents><SettingsEmpty title={NOT_LISTED[shown]} /></Agents>;
   if (!list) {
     if (!connected) return <Agents><SettingsEmpty title="Offline. Connect to see its agents." /></Agents>;
     if (read.error) return <Agents><MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" onClick={() => read.refresh()}>Retry</Button>}>Couldn’t load this computer’s agents.</MessageRow></Agents>;

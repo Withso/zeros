@@ -45,7 +45,7 @@ afterEach(() => { setRemoteRouter(null); bridge.close(); vi.useRealTimers(); });
 const soon = () => vi.advanceTimersByTimeAsync(1_100);
 
 it("asks a computer without a repository about its agents, and only about them", async () => {
-  expect((await bridge.hostAgents.list(HOST))?.agents[0]?.provider).toBe("claude");
+  expect(await bridge.hostAgents.list(HOST)).toMatchObject({ agents: [{ provider: "claude" }] });
   expect(read).toHaveBeenCalledExactlyOnceWith(HOST, "hostAgents.list", destination, {});
   await bridge.hostAgents.list(HOST, true);
   expect(read).toHaveBeenLastCalledWith(HOST, "hostAgents.list", destination, { refresh: true });
@@ -55,9 +55,11 @@ it("asks a computer without a repository about its agents, and only about them",
   expect(operate).not.toHaveBeenCalled();
 });
 
-it.each([["an older computer", catalog("workspace.list")], ["one from before the catalog", { ok: false, reason: "not-available" }]])("asks %s nothing", async (_, answer) => {
+/** As `HostAdapter.operationCatalog` answers on a Mac opened through its own app. */
+const mac = { ok: true, result: { operations: [{ operation: "hostAgents.list", revision: 1, state: "unavailable", reason: "not-on-this-placement" }] } };
+it.each([["an older computer", catalog("workspace.list"), "update"], ["one from before the catalog", { ok: false, reason: "not-available" }, "update"], ["a Mac opened through its own app", mac, "there"]])("asks %s nothing", async (_, answer, says) => {
   operations.mockResolvedValue(answer);
-  expect(await bridge.hostAgents.list(HOST)).toBeNull();
+  expect(await bridge.hostAgents.list(HOST)).toBe(says);
   expect(read).not.toHaveBeenCalled();
 });
 

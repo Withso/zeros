@@ -43,13 +43,13 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-async function show(change: object = {}, own = true) {
+async function show(change: object = {}, own = true, surface = { active: true }) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   const root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); document.body.innerHTML = ""; });
   const draw = async (next: object) => {
-    await act(async () => { root.render(createElement(MachineAgents, { machine: { ...machine, ...next }, computer: "Studio", own, surfaceActive: true })); });
+    await act(async () => { root.render(createElement(MachineAgents, { machine: { ...machine, ...next }, computer: "Studio", own, surfaceActive: surface.active })); });
     await settle();
   };
   await draw(change);
@@ -105,7 +105,8 @@ it("keeps what it last knew while the computer is offline, and changes nothing",
 
 it.each<[string, object, () => void, string]>([
   ["it is offline and was never read", { connected: false }, () => {}, "AgentsOffline. Connect to see its agents."],
-  ["Zeros is older there", {}, () => hostAgents.list.mockResolvedValue(null), "AgentsUpdate Zeros on that computer to see its agents."],
+  ["Zeros is older there", {}, () => hostAgents.list.mockResolvedValue("update"), "AgentsUpdate Zeros on that computer to see its agents."],
+  ["it is a Mac opened through its own app", {}, () => hostAgents.list.mockResolvedValue("there"), "AgentsManage its agents in Zeros on that Mac."],
 ])("says so in the empty state when %s", async (_, change, set, words) => {
   set();
   expect((await show(change)).parent.textContent).toBe(words);
@@ -251,4 +252,35 @@ it("cancels a sign-in this device left running", async () => {
   await click(named("Cancel: Claude"));
   expect(hostAgents.cancel).toHaveBeenCalledExactlyOnceWith("h", { terminalId: "t" });
   expect(parent.textContent).toContain("ClaudeNot signed in · 2.1.353");
+});
+
+it("keeps another agent's sign-in open when the last one's outcome arrives", async () => {
+  rows[0] = agent("claude", out);
+  hostAgents.startLink.mockResolvedValue("sign-in-2");
+  hostAgents.linkState.mockResolvedValue({ state: "waiting", expiresAt: 1, link: { provider: "codex", url: "https://auth.openai.com/codex/device", code: "ABCD-1234" } });
+  await show();
+  await click(named("Sign in: Claude"));
+  rows[0] = agent("claude", { ...out, signingIn: { by: "this-device-terminal", terminalId: "t" } });
+  await act(async () => page.terminal!.onExit());
+  await settle();
+  await click(named("Sign in: Codex"));
+  await settle(1_000);
+  rows[0] = agent("claude", { lastSignIn: { outcome: "signed-in", at: 6 } });
+  await settle(3_000);
+  expect(page.said.mock.calls).toEqual([["success", "Signed in to Claude on Studio."]]);
+  expect(dialog()?.textContent).toContain("ABCD-1234");
+  expect(hostAgents.cancel).not.toHaveBeenCalled();
+});
+
+it("ends a sign-in when the page is left, and starts none by itself on the way back", async () => {
+  hostAgents.startLink.mockResolvedValue("sign-in-1");
+  hostAgents.linkState.mockResolvedValue({ state: "starting", expiresAt: 1 });
+  const surface = { active: true }, { draw } = await show({}, true, surface);
+  await click(named("Sign in: Codex"));
+  surface.active = false;
+  await draw({});
+  expect(hostAgents.cancel).toHaveBeenCalledExactlyOnceWith("h", { signInId: "sign-in-1" });
+  surface.active = true;
+  await draw({});
+  expect([dialog(), hostAgents.startLink.mock.calls.length]).toEqual([null, 1]);
 });

@@ -19,13 +19,14 @@ interface Host {
 export class RemoteHostAgents {
   constructor(private readonly host: Host) {}
 
-  /** Null: Zeros is too old there to be asked. */
-  async list(hostId: string, refresh = false): Promise<HostAgentsList | null> {
+  /** "update": Zeros is too old there to be asked. "there": a Mac opened through its own app, which keeps its agents to itself. */
+  async list(hostId: string, refresh = false): Promise<HostAgentsList | "update" | "there"> {
     const listed = await this.host.catalog(hostId);
     // A computer from before the catalog was never asked for one.
     if (!listed.ok && listed.reason !== "not-available") throw new RemoteRefusedError(listed.reason ?? "refused");
     const operations = listed.ok ? OperationCatalogSchema.parse(listed.result).operations : [];
-    if (!operations.some(({ operation, state }) => operation === "hostAgents.list" && state === "available")) return null;
+    const listing = operations.find(({ operation }) => operation === "hostAgents.list");
+    if (listing?.state !== "available") return listing?.reason === "not-on-this-placement" ? "there" : "update";
     return this.host.read(hostId, "hostAgents.list", refresh ? { refresh } : {});
   }
 

@@ -416,10 +416,10 @@ export class HostSignIns {
     return entry;
   }
 
-  /** Whether `entry` was this owner's own and is now over. One that still runs is not waited for. */
+  /** Whether `entry` was this owner's own and is now over. One that runs is not waited for, one still starting is: its dialog was closed before it had an id. */
   private async stoppedOne(entry: Running, owner: string): Promise<boolean> {
     const link = entry.linkId && this.links.get(entry.linkId)?.state.state;
-    if (entry.owner !== owner || (entry.terminalId ? this.terminals.has(entry.terminalId) : !link || link === "starting" || link === "waiting")) return false;
+    if (entry.owner !== owner || (entry.terminalId ? this.terminals.has(entry.terminalId) : link === "starting" || link === "waiting")) return false;
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([entry.over.then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), STOPPED_WAIT_MS); })]);
