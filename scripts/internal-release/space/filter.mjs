@@ -1,10 +1,12 @@
 // The system calls a closed space may not make, as a classic BPF program for Bubblewrap's --seccomp.
-const ALLOW = 0x7fff0000, ERRNO = 0x00050000, EPERM = 1, ENOSYS = 38, EOPNOTSUPP = 95;
+const ALLOW = 0x7fff0000, ERRNO = 0x00050000, EPERM = 1, ENOSYS = 38, EOPNOTSUPP = 95, EAFNOSUPPORT = 97;
 const CLONE_NEWUSER = 0x10000000, X32 = 0x40000000, TIOCSTI = 0x5412;
 const NUMBERS = {
-  x64: { audit: 0xc000003e, clone: 56, unshare: 272, setns: 308, ioctl: 16, fallocate: 285, keyctl: 250, add_key: 248, request_key: 249, bpf: 321, perf_event_open: 298, userfaultfd: 323 },
-  arm64: { audit: 0xc00000b7, clone: 220, unshare: 97, setns: 268, ioctl: 29, fallocate: 47, keyctl: 219, add_key: 217, request_key: 218, bpf: 280, perf_event_open: 241, userfaultfd: 282 },
+  x64: { audit: 0xc000003e, clone: 56, unshare: 272, setns: 308, ioctl: 16, socket: 41, socketpair: 53, fallocate: 285, keyctl: 250, add_key: 248, request_key: 249, bpf: 321, perf_event_open: 298, userfaultfd: 323 },
+  arm64: { audit: 0xc00000b7, clone: 220, unshare: 97, setns: 268, ioctl: 29, socket: 198, socketpair: 199, fallocate: 47, keyctl: 219, add_key: 217, request_key: 218, bpf: 280, perf_event_open: 241, userfaultfd: 282 },
 };
+/** Unix, IPv4, IPv6 and the kernel's own answers about them. Others reach past the network's namespace, such as the one to a virtual machine's host. */
+const FAMILIES = [1, 2, 10, 16];
 const load = offset => ({ code: 0x20, k: offset });
 const equal = (k, jt, jf) => ({ code: 0x15, k, jt, jf });
 const ret = k => ({ code: 0x06, k });
@@ -24,7 +26,9 @@ export function spaceFilter(arch = process.arch) {
     // The kernel keeps one keyring for the whole account.
     ...[n.keyctl, n.add_key, n.request_key, n.userfaultfd].map(k => equal(k, "absent")),
     ...[n.bpf, n.perf_event_open, n.setns].map(k => equal(k, "deny")),
-    equal(n.unshare, "flags"), equal(n.clone, "flags"), equal(n.ioctl, "terminal"), ret(ALLOW),
+    equal(n.unshare, "flags"), equal(n.clone, "flags"), equal(n.ioctl, "terminal"),
+    equal(n.socket, "family"), equal(n.socketpair, "family"), ret(ALLOW),
+    { label: "family" }, load(16), ...FAMILIES.map(k => equal(k, "allow")), ret(ERRNO | EAFNOSUPPORT), { label: "allow" }, ret(ALLOW),
     { label: "flags" }, load(16), { code: 0x45, k: CLONE_NEWUSER, jt: "deny" }, ret(ALLOW),
     { label: "terminal" }, load(24), equal(TIOCSTI, "deny"), ret(ALLOW),
     { label: "deny" }, ret(ERRNO | EPERM), { label: "absent" }, ret(ERRNO | ENOSYS), { label: "unsupported" }, ret(ERRNO | EOPNOTSUPP),

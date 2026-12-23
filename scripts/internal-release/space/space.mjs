@@ -1,14 +1,15 @@
 // One closed space on Linux, for one person and one workspace: their checkout, a home folder of its own, and one door out.
 // Its terminal, setup and run are programs in the same space, so that they see each other's servers.
-import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { spaceFilter } from "./filter.mjs";
 import { alive, kill } from "./groups.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), PORT = 3128;
+/** The longest word a space may say at once. Whoever sends more has taken over the program that speaks for it. */
+const LONGEST = 256 * 1024;
 const FROM_ETC = ["alternatives", "ssl", "ca-certificates", "ld.so.cache", "localtime"];
 
 /** Joins the space's own user namespace before anything runs in it, as only its maker may, and lowers what may be opened there. */
@@ -17,7 +18,8 @@ import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
 fd = os.open("/proc/%s/ns/user" % sys.argv[1], os.O_RDONLY)
 if libc.setns(fd, 0x10000000): sys.exit(1)
-for name, value in (("max_inotify_instances", "32"), ("max_inotify_watches", "131072")):
+for name, value in (("max_inotify_instances", "32"), ("max_inotify_watches", "131072"), ("max_fanotify_groups", "32")):
+    if name == "max_fanotify_groups" and not os.path.exists("/proc/sys/user/" + name): continue
     with open("/proc/sys/user/" + name, "w") as f: f.write(value)
 `;
 
@@ -42,13 +44,21 @@ export function spaceProblem(bwrap) {
   }
 }
 
+/** Removes what somebody in a space made, however deep it is and whatever rights it has. */
+export function removeFolder(path) {
+  if (!existsSync(path)) return;
+  spawnSync("/bin/chmod", ["-R", "u+rwX", "--", path], { stdio: "ignore", timeout: 120_000 });
+  spawnSync("/bin/rm", ["-rf", "--one-file-system", "--", path], { stdio: "ignore", timeout: 300_000 });
+  if (existsSync(path)) throw Error("A space's folder couldn't be removed.");
+}
+
 /**
  * `folder`: private to this person and workspace, on the disk whose use is counted. `tools`: folders the administrator named, read-only.
  * `group`: where its processes are counted and ended. `door`: the socket of its one way out.
  */
 export async function openSpace({ bwrap, folder, checkout, tools = [], group, door, onOutput = () => {} }) {
   const home = join(folder, "home"), temp = join(folder, "tmp"), made = join(folder, "made");
-  rmSync(temp, { recursive: true, force: true });
+  removeFolder(temp);
   for (const path of [home, temp, made]) mkdirSync(path, { recursive: true, mode: 0o700 });
   const uid = process.getuid(), gid = process.getgid();
   const file = (name, text) => { const path = join(made, name); writeFileSync(path, text, { mode: 0o600 }); return ["--ro-bind", path, "/etc/" + name]; };
@@ -68,25 +78,40 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     ...(existsSync(join(checkout, ".git")) ? ["--ro-bind", "/dev/null", "/workspace/.git"] : []),
     ...tools.flatMap(path => ["--ro-bind", path, path]), "--ro-bind", door, "/run/door.sock", "--ro-bind", join(HERE, "inside.py"), "/run/inside.py", "--chdir", "/workspace"];
   const [program, ...prefix] = group.prefix;
-  const child = spawn(program, [...prefix, bwrap, ...args, "/usr/bin/python3", "-I", "-S", "/run/inside.py", "6", String(PORT)], {
+  // What waits to be told to the account's programs is counted for all of them together, so a space gets a small part.
+  // Its settings travel in a pipe: the process list would show this computer's folders to whoever is inside.
+  const child = spawn(program, [...prefix, "/usr/bin/prlimit", "--sigpending=2048:2048", "--", bwrap, "--args", "7", "/usr/bin/python3", "-I", "-S", "/run/inside.py", "6", String(PORT)], {
     cwd: folder, env: { PATH: "/usr/bin:/bin", ...(process.env.XDG_RUNTIME_DIR && { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS ?? "" }) },
-    stdio: ["ignore", "ignore", "pipe", "pipe", "pipe", "pipe", "pipe"] });
+    stdio: ["ignore", "ignore", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] });
   let said = "", next = 0, ready;
-  const [, , errors, filter, block, info, control] = child.stdio, waiting = new Map();
-  for (const stream of [filter, block, info, control]) stream.on("error", () => {});
+  const [, , errors, filter, block, info, control, settings] = child.stdio, waiting = new Map();
+  for (const stream of [filter, block, info, control, settings]) stream.on("error", () => {});
+  settings.end(args.join("\0") + "\0");
   errors.on("data", data => { said = (said + data).slice(-2_000); });
   const ended = new Promise(done => child.once("close", code => { for (const wait of waiting.values()) wait.done({ code: null, out: wait.out }); waiting.clear(); done(code); }));
   const started = new Promise((done, fail) => { ready = done; void ended.then(() => fail(Error("The space ended before it was ready: " + said.trim().slice(0, 300)))); child.once("error", fail); });
   started.catch(() => {});
   filter.end(spaceFilter());
-  createInterface({ input: control }).on("line", line => {
+  const hear = line => {
     let word;
     try { word = JSON.parse(line); } catch { return; }
+    if (!word || typeof word !== "object") return;
     if (word.ready) return ready();
     const wait = waiting.get(word.id);
     if (!wait) return;
-    if (word.out) { const text = Buffer.from(word.out, "base64").toString(); wait.out = (wait.out + text).slice(-200_000); onOutput(text); }
-    if (word.exit !== undefined) { waiting.delete(word.id); wait.done({ code: word.exit, out: wait.out }); }
+    if (typeof word.out === "string") { const text = Buffer.from(word.out, "base64").toString(); wait.out = (wait.out + text).slice(-200_000); onOutput(text); }
+    if (Number.isInteger(word.exit)) { waiting.delete(word.id); wait.done({ code: word.exit, out: wait.out }); }
+  };
+  let rest = Buffer.alloc(0);
+  control.on("data", data => {
+    let at = 0;
+    for (let end = data.indexOf(10); end >= 0; end = data.indexOf(10, at)) {
+      hear(Buffer.concat([rest, data.subarray(at, end)]).toString());
+      rest = Buffer.alloc(0);
+      at = end + 1;
+    }
+    rest = Buffer.concat([rest, data.subarray(at)]);
+    if (rest.length > LONGEST) { control.destroy(); kill(group.path); }
   });
   const pid = await Promise.race([started.then(() => null), new Promise(done => { let text = ""; info.on("data", data => { text += data; const found = /"child-pid": (\d+)/.exec(text); if (found) done(Number(found[1])); }); })]);
   execFileSync("/usr/bin/python3", ["-I", "-S", "-c", LOWER, String(pid)], { timeout: 10_000 });
@@ -107,12 +132,12 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
       const job = space.start(["/bin/bash", "-c", script], options), late = setTimeout(() => job.stop(), timeout);
       try { return await job.over; } finally { clearTimeout(late); }
     },
-    /** Every process of it at once, however it was started. */
+    /** Every process of it at once, however it was started. The kernel can need seconds to take back what one of them held. */
     async end() {
       kill(space.group);
       child.kill("SIGKILL");
       await ended;
-      for (let look = 0; alive(space.group) && look < 100; look++) await new Promise(done => setTimeout(done, 50));
+      for (let look = 0; alive(space.group) && look < 600; look++) await new Promise(done => setTimeout(done, 50));
       return !alive(space.group);
     },
   };
