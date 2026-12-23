@@ -55,6 +55,7 @@ export const workerSupportsPush = (socket: WebSocket): boolean => peerFeatures.g
 
 /** file-link-v1 (cloud/file-links): the worker serves `link-open` clients. */
 export const workerSupportsFileLinks = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("file-link-v1") ?? false;
+export const workerSupportsFileLinkFolders = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("file-link-v2") ?? false;
 
 export const workerSupportsAgentInteractions = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("agent-interactions-v1") ?? false;
 

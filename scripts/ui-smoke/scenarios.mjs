@@ -370,6 +370,7 @@ export const scenarioRegistry = [
   fresh("local-commands", "local-commands", "runLocalCommandsSmoke", 900, 700),
   fresh("notify-user", "notify-user", "runNotifyUserSmoke", 900, 700),
   fresh("cloud-workspace-details", "cloud-workspace-details", "runCloudWorkspaceDetailsSmoke", 900, 700),
+  fresh("file-links", "file-links", "runFileLinksSmoke", 900, 700),
   fresh("team-sharing", "team-sharing", "runTeamSharingSmoke", 1200, 800),
   fresh("team-writing", "team-writing", "runTeamWritingSmoke", 1100, 700),
   // Subscription installs a context-wide clock. Keep it last, including in its

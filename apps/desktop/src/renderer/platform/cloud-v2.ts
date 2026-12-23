@@ -36,6 +36,7 @@ export const CloudV2CapabilitiesSchema = z.object({
   designPreview: z.literal(1).optional(),
   /** sync-repositories-v1: this Mac may sync each repository of a workspace of several into its own subfolder. */
   syncRepositories: z.literal(1).optional(),
+  fileLinks: z.literal(1).optional(),
 });
 export type CloudV2Capabilities = z.infer<typeof CloudV2CapabilitiesSchema>;
 
@@ -166,6 +167,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
       ...(workspace.capabilities.designPreview === 1 ? { designPreview: 1 as const } : {}),
       ...(workspace.capabilities.githubAutoMerge === 1 ? { githubAutoMerge: 1 as const } : {}),
       ...(workspace.capabilities.syncRepositories === 1 ? { syncRepositories: 1 as const } : {}),
+      ...(workspace.capabilities.fileLinks === 1 ? { fileLinks: 1 as const } : {}),
       ...(workspace.chatEdits === 1 ? { chatEdits: 1 as const } : {}),
       canWrite: !readOnly, canEdit: !readOnly || canManage, canManage,
       canStart: !readOnly && startable(workspace),

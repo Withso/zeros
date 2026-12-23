@@ -6,7 +6,7 @@ import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_
 import { DIRECT_TERMINALS_FEATURE } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_GITHUB_FEATURE, DIRECT_READS_FEATURE } from "@zeros/protocol/cloud-v2-reads";
 import { DIRECT_GRANT_LIFE_FEATURE, SYNC_REPOSITORIES_FEATURE } from "@zeros/protocol/workspace-sync";
-import { FILE_LINK_FEATURE } from "@zeros/protocol/cloud-v2-file-links";
+import { FILE_LINK_FEATURE, FILE_LINK_FOLDERS_FEATURE } from "@zeros/protocol/cloud-v2-file-links";
 import { WORKSPACE_COMMANDS_FEATURE } from "@zeros/protocol/workspace-commands";
 
 /** Advertised on hello and on the relay's inbound dial. The control plane gates
@@ -93,6 +93,8 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   SYNC_REPOSITORIES_FEATURE,
   /** Serves `link-open` clients: a server-side file link's digest and content reads and guarded writes, never activity. */
   FILE_LINK_FEATURE,
+  /** Lists a link's folders, and takes more files and names. */
+  FILE_LINK_FOLDERS_FEATURE,
   /** Offers RunLocalCommand's device and ListCommandTargets (with config.deviceCommands). */
   DEVICE_COMMANDS_FEATURE,
   /** Offers RunLocalCommand's workspace (with config.workspaceCommands) and runs a command approved for this workspace. */

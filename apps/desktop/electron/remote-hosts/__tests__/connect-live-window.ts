@@ -28,13 +28,15 @@ async function freePort() {
 }
 
 export async function rehearsalWindow(input: {
-  person: { user: string; session: string; organization: string; workspace: string; title: string; other?: string };
+  person: { user: string; session: string; organization: string; workspace: string; title: string; other?: string; files?: true };
   device: LocalCommandDevice;
   /** Zeros, for this signed-in person. */
   zeros(path: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }): Promise<Response>;
   /** The chat's agent: its row's ending, if that has words, and what it says last. */
   agent(prompt: string): Promise<{ row?: string; said: string }>;
   stopAgent?(): void;
+  /** More of what the page may ask for. */
+  native?: Record<string, (args: never) => unknown>;
   folder: string;
 }): Promise<Page> {
   const { person, device } = input, over = new AbortController();
@@ -70,7 +72,7 @@ export async function rehearsalWindow(input: {
   page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
   page.on("pageerror", error => console.error(`[connect-live window] ${error.message}`));
   await page.addInitScript(value => { (globalThis as unknown as { rehearsal: unknown }).rehearsal = value; }, person);
-  await page.exposeFunction("rehearsalNative", async (command: string, args: Args) => await native[command]?.(args) ?? null);
+  await page.exposeFunction("rehearsalNative", async (command: string, args: Args) => await (native[command] ?? input.native?.[command] as typeof native[string] | undefined)?.(args) ?? null);
   await page.exposeFunction("rehearsalAsk", input.agent);
   await page.exposeFunction("rehearsalStop", () => input.stopAgent?.());
   await page.route(`${ZEROS}/**`, async route => {

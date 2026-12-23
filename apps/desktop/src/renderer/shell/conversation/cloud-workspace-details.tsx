@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Activity, ArrowUpRight, CircleDollarSign, Clock, Cloud, Cpu, FolderGit2, GitBranch, HardDrive, MemoryStick, RotateCw, UserRound, Users, Wrench, type LucideIcon } from "lucide-react";
 import type { CloudWorkspaceResources } from "@zeros/protocol/cloud-v2-relay";
@@ -31,6 +31,8 @@ import { WorkspaceTitle } from "./workspace-title";
 import { useWorkspaceLinkActions } from "./workspace-link-actions";
 import { renameCheckedOutBranch, useCheckedOutBranch, WorkspaceBranchLabel } from "./workspace-branch-label";
 import { openWorkbenchTerminal } from "../workbench/open-terminal";
+import { LinkedFiles, LinkedFilesDialog } from "../file-links/linked-files";
+import { useFileLinks } from "../file-links/use-file-links";
 
 /** With this desktop's engine connection, Running waits until agents can run. */
 export function cloudStatusLabel(status: string, availability?: WorkspaceAvailability): string {
@@ -204,6 +206,8 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   const [changing, setChanging] = useState(false);
   /** The chat it was opened from. */
   const [addingFor, setAddingFor] = useState<string | null>(null);
+  /** The link whose files are listed. */
+  const [showing, setShowing] = useState<string | null>(null);
   const running = !!workspace && ["ready", "busy"].includes(workspace.status);
   const checkedOut = useCheckedOutBranch(folder, checkout?.id,
     shown && running && !readOnly && !reader && availability.connection === "connected");
@@ -216,6 +220,11 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   );
   const macs = useWorkspaceMacs(target && allowed && !reader ? target.workspaceId : null, shown,
     workspace ? { repository: workspace.repository.name, workspace: workspaceNumberName(workspace) ?? workspace.name } : undefined);
+  const files = useFileLinks(target && allowed && !reader && workspace?.capabilities.fileLinks === 1 ? target.workspaceId : null, shown || showing !== null);
+  const shownLink = showing === null ? undefined : files.links.find(link => link.id === showing);
+  // Its last file was removed, or the link ended elsewhere.
+  const ended = showing !== null && files.read && !shownLink;
+  useEffect(() => { if (ended) { setShowing(null); setOpen(true); } }, [ended, setOpen]);
   if (!target || !allowed) return <WorkspaceIdentityLabel name={name} title={title} placement="cloud" />;
   const change = (operation: LifecycleChange) => {
     setChanging(true);
@@ -251,8 +260,10 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
         {workspace && !reader && macs.macs && <ConnectedMacs macs={macs.macs} now={Date.now()} busyDeviceId={macs.busyDeviceId} onConnect={macs.connect} onDisconnect={macs.disconnect} sync={macs.sync} onSetWanted={macs.setWanted}
           {...(macs.machines ? { paired: { machines: macs.machines, onAdd: addMachine, onConnect: macs.connectMachine, onDisconnect: macs.disconnectMachine } } : {})}
           {...(workspaceSyncUnavailable(workspace) ? { syncUnavailable: workspaceSyncUnavailable(workspace) } : {})} />}
+        {workspace && !reader && <LinkedFiles workspaceId={target.workspaceId} files={files} onShow={id => { setOpen(false); setShowing(id); }} />}
       </PopoverContent>
     </Popover>
+    {surfaceActive && shownLink && <LinkedFilesDialog link={shownLink} files={files} onClose={() => { setShowing(null); setOpen(true); }} />}
     {surfaceActive && addingFor && <AddWorkspaceMachine workspaceId={target.workspaceId} chatId={addingFor} onClose={() => { setAddingFor(null); setOpen(true); }} />}
     </>
   );

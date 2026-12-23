@@ -15,7 +15,7 @@ import { SyncRootError } from "../electron/workspace-sync/engine-errors";
 import { PROJECT_INDEX, ProjectIndexSchema, type ProjectIndex } from "../electron/workspace-sync/project-index";
 import type { SyncProblem } from "../electron/workspace-sync/paths";
 import { runCloudCopy, type CopyOptions } from "./cli-cloud-copy";
-import { CliLoginEnded, CliLoginPending, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
+import { CliLoginEnded, CliLoginPending, LOGIN_EXPIRED, loginEndingNotice, runCliAccount, type VerifiedCliAccount } from "./cli-account";
 import { mirrorRunLock as vaultMirrorLock } from "./cli-vault";
 import {
   assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout,
@@ -261,9 +261,14 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
   const path = "/v1/cloud-v2/workspaces/" + workspaceId + "/sync/";
   const out = deps.out ?? console.log;
   const now = deps.now ?? Date.now;
+  // The ended login is gone by now, and with it the key of a record sealed under a stored login key.
+  const resumable = () => { try { return !!(persistence || service) && !!storage?.read(); } catch { return false; } };
+  const loginEnded = (error: CliLoginEnded, next = "") => new LoginEnded(!folder || error.message !== LOGIN_EXPIRED ? error.message + next
+    : "This computer's sign-in ran out. Run zeros login" + (service ? `, then zeros connect with ${resumable() ? "--resume to go on copying in this folder." : "a new folder to go on copying."}`
+      : ` to go on copying. Then run this command again with ${resumable() ? "--resume" : "a new folder"}.`));
   const end = async (requestId?: string) => {
     const response = await account.post(path + "device/disconnect", requestId ? { requestId } : {}).catch((error: unknown) => {
-      if (error instanceof CliLoginEnded) throw new LoginEnded(error.message + " Then run zeros disconnect --cloud for this workspace.");
+      if (error instanceof CliLoginEnded) throw loginEnded(error, " Then run zeros disconnect --cloud for this workspace.");
       return null;
     });
     return response?.status === 204;
@@ -361,7 +366,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       const enrolled = await account.post(path + "device", { platform: process.platform, requestId: attempt,
         ...(proof && { takeover: { registrationId: proof.registrationId, instanceId: proof.instanceId } }), ...(relink && { relink: true }) })
         .catch((error: unknown) => {
-          if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
+          if (error instanceof CliLoginEnded) throw loginEnded(error);
           if (relink || error instanceof CliLoginPending) throw new RetryablePull();
           throw error;
         });
@@ -418,7 +423,7 @@ async function mirror(account: VerifiedCliAccount, workspaceId: string, folder: 
       const response = await send({
         [headers.deviceId]: deviceId, [headers.registrationId]: registrationId, [headers.instanceId]: instanceId,
       }).catch((error: unknown) => {
-        if (error instanceof CliLoginEnded) throw new LoginEnded(error.message);
+        if (error instanceof CliLoginEnded) throw loginEnded(error);
         if (error instanceof CliLoginPending) throw new RetryablePull();
         const code = (error as { cause?: { code?: string } })?.cause?.code;
         if (error instanceof Error && error.name === "TimeoutError" ||

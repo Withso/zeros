@@ -31,11 +31,16 @@ import {
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { Kbd } from "@/renderer/shared/ui/primitives/kbd";
 import { cn } from "@/renderer/shared/ui/cn";
+import { openLinkFiles } from "@/renderer/platform/link-files-signal";
+import { useMyUserId } from "@/renderer/platform/team-sharing-state";
+import { getCloudWorkspaceDocuments } from "@/renderer/state/cloud-workspace-catalog";
+import { fileLinkTargets, linkFilesRequest } from "../file-links/file-link-model";
 import { availableWorkspaceSyncFolder } from "../../../../shared/workspace-sync";
 
 interface FileItemProps {
   cwd?: string;
   path: string;
+  folder?: boolean;
   onCopyPath?: (path: string) => void;
   itemClassName?: string;
 }
@@ -136,7 +141,7 @@ function AvailableItemSubmenu({ target, itemClassName }: { target: OpenItemTarge
   return available ? <OpenItemSubmenu target={target} itemClassName={itemClassName} /> : null;
 }
 
-export function FileItemMenuItems({ cwd, path, onCopyPath, itemClassName }: FileItemProps) {
+export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemClassName }: FileItemProps) {
   const cloud = cloudFolder(cwd);
   const workspaceId = cloud?.workspaceId ?? null;
   const relativePath = cloud?.relativePath ?? "";
@@ -169,6 +174,13 @@ export function FileItemMenuItems({ cwd, path, onCopyPath, itemClassName }: File
   }, [workspaceId, relativePath, cwd, path, cloudCwd]);
   // Another computer's folder has only an id here, which is no path to copy.
   const copyPath = localPath ?? (!cloudCwd && cwd && !isRemoteDestinationValue(cwd) ? joinItemPath(cwd, path) : null);
+  // Read once, for the moment this menu is open.
+  const me = useMyUserId();
+  const link = useMemo(() => {
+    const docs = getCloudWorkspaceDocuments();
+    const request = workspaceId && safeItem ? linkFilesRequest(docs.find((doc) => doc.id === workspaceId), relativePath, path, folder) : null;
+    return request && fileLinkTargets(docs, me, request).length > 0 ? request : null;
+  }, [workspaceId, relativePath, path, folder, safeItem, me]);
   const copy =
     onCopyPath ??
     ((value: string) => {
@@ -190,6 +202,11 @@ export function FileItemMenuItems({ cwd, path, onCopyPath, itemClassName }: File
       <ContextMenuItem className={itemClassName} onSelect={() => copy(path)}>
         Copy relative path
       </ContextMenuItem>
+      {link && (
+        <ContextMenuItem className={itemClassName} onSelect={() => openLinkFiles(link)}>
+          Link to workspace…
+        </ContextMenuItem>
+      )}
     </>
   );
 }

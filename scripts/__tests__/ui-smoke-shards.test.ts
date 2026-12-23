@@ -128,6 +128,7 @@ const originalOrder = [
   "local-commands",
   "notify-user",
   "cloud-workspace-details",
+  "file-links",
   "team-sharing",
   "team-writing",
   "subscription",

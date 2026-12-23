@@ -998,7 +998,7 @@ function TreeMenu({
             Download
           </ContextMenuItem>
         )}
-        <FileItemMenuItems cwd={owner} path={path} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
+        <FileItemMenuItems cwd={owner} path={path} folder={!isFile} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
       </ContextMenuContent>
     </ContextMenu>
   );

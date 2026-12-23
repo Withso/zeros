@@ -2,6 +2,14 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0356_cloud_v2_file_link_folders.sql": {
+    "widen-check": [`ALTER TABLE cloud_v2_file_link_paths
+  DROP CONSTRAINT cloud_v2_file_link_paths_path_check,
+  ADD CONSTRAINT cloud_v2_file_link_paths_path_check CHECK (char_length(path) BETWEEN 1 AND 512 AND path !~ '(^|/)([.]|/|$)' AND path !~ '[ .](/|$)' AND path !~ '[[:cntrl:]\\\\]');`,
+      `ALTER TABLE cloud_v2_file_links
+  DROP CONSTRAINT cloud_v2_file_links_waiting_check,
+  ADD CONSTRAINT cloud_v2_file_links_waiting_check CHECK (waiting IN ('worker_unsupported','git_busy','worker_error'));`],
+  },
   "0355_cloud_workspace_commands.sql": {
     "widen-check": [`ALTER TABLE local_command_requests
   DROP CONSTRAINT local_command_requests_check1,
