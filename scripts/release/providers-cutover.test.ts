@@ -150,6 +150,8 @@ describe("cutover provider adapters", () => {
     await f.providers.waitPreviousDeploymentsStopped("fence");
     const reads = f.calls.filter(call => call.query?.includes("CutoverDeployments"));
     expect(reads.map(call => call.variables.after)).toEqual([null, "cursor1", null, "cursor1"]);
+    expect(reads[0].query).toContain("status:$status");
+    expect(reads[0].variables.status).toEqual({ notIn: ["REMOVED", "FAILED", "CRASHED", "SKIPPED"] });
   });
 
   it("writes only the maintenance switch with deploys skipped and confirms it", async () => {

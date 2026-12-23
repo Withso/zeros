@@ -9,6 +9,7 @@ type DevelopmentServer = {
 
 export const PRIVATE_DEV_FILES: string[];
 export function isPrivateDevPath(file: string): boolean;
+export function withinDevRoot(root: string, file: string, paths?: Pick<typeof import("node:path"), "resolve" | "sep">): boolean;
 export function developmentServerOptions(allow: string[], env?: Record<string, string | undefined>): {
   host: string;
   allowedHosts: string[];
