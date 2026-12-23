@@ -28,3 +28,12 @@ it("re-renders earlier agent text when its turn stops streaming", () => {
   const streaming = { message: text, ctx: { ...context, isStreaming: true, lastMessageId: "a2" } };
   expect(compare(streaming, { message: text, ctx: { ...streaming.ctx, isStreaming: false } })).toBe(false);
 });
+
+it("re-renders a command's row when its turn stops, and no other tool's", () => {
+  const compared = (tool: object) => {
+    const message = { ...tool, id: "t", kind: "tool", toolCallId: "t", status: "in_progress" } as AgentMessage, running = { ...context, isStreaming: true };
+    return compare({ message, ctx: running }, { message, ctx: { ...running, isStreaming: false } });
+  };
+  expect(compared({ toolKind: "mcp", title: "mcp__zeros_workspace__RunLocalCommand", rawInput: { command: "make" } })).toBe(false);
+  expect(compared({ toolKind: "execute", title: "ls", rawInput: { command: "ls" } })).toBe(true);
+});
