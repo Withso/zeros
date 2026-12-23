@@ -24,6 +24,10 @@ function machine(options: {
     inventory: { platform: "linux", home: "/home/u", readDir: () => Object.keys(files).map(f => f.split("/").pop()!), readFile: f => files[f]! },
     readDir: dir => data.get(dir) ?? [],
     healthMs: 0, pause: () => {}, log: line => log.push(line),
+    restoreDatabases: (dir, copies) => {
+      calls.push(`restore ${dir} ${copies.join(" ")}`);
+      data.set(dir, data.get(dir)!.filter(name => !copies.includes(name)));
+    },
     cli: args => {
       const profile = args.at(-1)!;
       calls.push(args.join(" "));
@@ -167,16 +171,19 @@ describe("updating with host services", () => {
     expect(n.running.has("/srv/a")).toBe(true);
   });
 
-  it("leaves a service stopped, never reporting success, when the new version migrated its profile", () => {
+  it("puts the data back that the new version migrated, before the previous version starts", () => {
     const m = machine({ serves: (_, version) => version === 1, migratesOn: 2 });
+    expect(() => serviceAwareUpdate(root, m.publish, m.deps)).toThrow(/run the previous version again/);
+    expect(m.calls.slice(m.calls.indexOf("reject 2"), -1)).toEqual(["reject 2", "restore /srv/a/data host.db.pre-migration-v14-20261219T000000Z.bak", "host service start --profile /srv/a"]);
+    expect(m.running.has("/srv/a")).toBe(true);
+  });
+
+  it("starts nothing on data it could not put back, and names the copy", () => {
+    const m = machine({ serves: (_, version) => version === 1, migratesOn: 2 });
+    m.deps.restoreDatabases = () => { throw new Error("no space"); };
     let refused: unknown;
     try { serviceAwareUpdate(root, m.publish, m.deps); } catch (error) { refused = error; }
-    expect(refused).toBeInstanceOf(UpdateRefused);
-    expect((refused as UpdateRefused).exit).toBe(8);
-    expect((refused as UpdateRefused).message).toMatch(
-      /Version 2 did not serve for the host service for \/srv\/a, so it was removed\..*host service for \/srv\/a stays stopped: version 2 began migrating its profile.*\/srv\/a\/data\/host\.db\.pre-migration-v14-20261219T000000Z\.bak/s);
-    expect((refused as UpdateRefused).message).not.toMatch(/run the previous version again/);
-    // Nothing starts on the profile the previous version cannot open.
+    expect(refused).toMatchObject({ exit: 8, message: expect.stringMatching(/\/srv\/a stays stopped.*\/srv\/a\/data\/host\.db\.pre-migration-v14-20261219T000000Z\.bak/s) });
     expect(m.calls.slice(m.calls.indexOf("reject 2"))).toEqual(["reject 2"]);
     expect(m.running.has("/srv/a")).toBe(false);
   });
