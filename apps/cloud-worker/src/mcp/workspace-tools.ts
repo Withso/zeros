@@ -4,11 +4,16 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, InitializeRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CodeReviewError } from "@zeros/protocol/code-review";
+import { LOCAL_COMMAND_LIMITS } from "@zeros/protocol/local-commands";
+import { reportMcpProgress } from "@zeros/protocol/mcp-progress";
 import type { AgentToolSet } from "./agent-tools";
 import type { DriverMcpServers } from "./gateway";
 import { McpRuntimeActivity } from "./runtime-activity";
 /** The native name of the product tools every execution receives. */
 export const WORKSPACE_TOOLS_MCP_KEY = "zeros_workspace";
+/** Codex counts from the call and ignores progress. RunLocalCommand answers within its
+ * approval, the command's own limit and the client's 40 s to settle. */
+export const WORKSPACE_TOOL_TIMEOUT_MS = LOCAL_COMMAND_LIMITS.approvalMs + LOCAL_COMMAND_LIMITS.extendedTimeoutMs + 60_000;
 
 export interface WorkspaceToolAccess {
   env: Readonly<Record<string, string>>;
@@ -154,6 +159,7 @@ export class WorkspaceToolsMcp {
     server.setRequestHandler(ListToolsRequestSchema, () => { this.assertCurrent(entry); return { tools: entry.tools.listTools() }; });
     server.setRequestHandler(CallToolRequestSchema, (request, extra) => this.call(entry, async () => {
       this.assertCurrent(entry);
+      const quiet = reportMcpProgress(extra._meta?.progressToken, notification => extra.sendNotification(notification));
       try {
         const result = await entry.tools.callTool(request.params.name, request.params.arguments ?? {}, AbortSignal.any([extra.signal, entry.controller.signal, entry.calls.signal]));
         this.assertCurrent(entry);
@@ -162,7 +168,7 @@ export class WorkspaceToolsMcp {
         this.assertCurrent(entry);
         return { isError: true, content: [{ type: "text", text: JSON.stringify(error instanceof CodeReviewError
           ? { code: error.code, message: error.message } : { code: "CODE_REVIEW_UNAVAILABLE", message: "The workspace review request could not complete." }) }] };
-      }
+      } finally { quiet(); }
     }));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID,
       onsessioninitialized: key => { entry.pending.delete(session); entry.sessions.set(key, session); },
