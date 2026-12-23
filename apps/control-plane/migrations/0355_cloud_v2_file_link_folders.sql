@@ -37,8 +37,10 @@ ALTER TABLE cloud_v2_file_link_paths
   DROP CONSTRAINT cloud_v2_file_link_paths_path_check,
   ADD CONSTRAINT cloud_v2_file_link_paths_path_check CHECK (char_length(path) BETWEEN 1 AND 512 AND path !~ '(^|/)([.]|/|$)' AND path !~ '[ .](/|$)' AND path !~ '[[:cntrl:]\\]');
 
--- Which workspace a link stopped for.
-ALTER TABLE cloud_v2_file_links ADD COLUMN stop_end text CHECK (stop_end IN ('source','destination'));
+-- Which workspace a link stopped for, or waits for.
+ALTER TABLE cloud_v2_file_links
+  ADD COLUMN stop_end text CHECK (stop_end IN ('source','destination')),
+  ADD COLUMN waiting_end text CHECK (waiting_end IN ('source','destination'));
 
 -- zeros-expand-exception: widen-check A link waits for a workspace that refuses instead of stopping
 ALTER TABLE cloud_v2_file_links

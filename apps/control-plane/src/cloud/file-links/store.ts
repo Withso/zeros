@@ -39,13 +39,13 @@ type FolderRow = { folder: string; skipped: FileLinkSkip | null; refused: string
 /** A link as stored; fileLinkView and fileLinkStatus are what a client reads of it. */
 export type FileLinkRow = {
   id: string; org_id: string; creator_user_id: string; state: "active" | "paused" | "stopped"; stop_code: FileLinkStopCode | null; stop_path: string | null; stop_end: FileLinkRole | null;
-  waiting: StoredWaiting | null; failures: number; last_pass_at: Date | null; created_at: Date;
+  waiting: StoredWaiting | null; waiting_end: FileLinkRole | null; failures: number; last_pass_at: Date | null; created_at: Date;
   source_workspace_id: string; source_position: number | null; source_repository_id: string | null; source_folder: string | null;
   destination_workspace_id: string; destination_position: number | null; destination_repository_id: string | null; destination_folder: string | null;
   source_running: boolean; destination_running: boolean;
   paths: PathRow[]; folders: FolderRow[];
 };
-const COLUMNS = `l.id,l.org_id,l.creator_user_id,l.state,l.stop_code,l.stop_path,l.stop_end,l.waiting,l.failures,l.last_pass_at,l.created_at,
+const COLUMNS = `l.id,l.org_id,l.creator_user_id,l.state,l.stop_code,l.stop_path,l.stop_end,l.waiting,l.waiting_end,l.failures,l.last_pass_at,l.created_at,
   l.source_workspace_id,l.source_position,l.source_repository_id::text,l.source_folder,
   l.destination_workspace_id,l.destination_position,l.destination_repository_id::text,l.destination_folder,
   ${runs("l", "source")} AS source_running,${runs("l", "destination")} AS destination_running,
@@ -79,7 +79,8 @@ export function fileLinkView(row: FileLinkRow): FileLinkView {
 
 export function fileLinkStatus(row: FileLinkRow): FileLinkStatus {
   const { waiting, rest } = common(row), listed = row.paths.filter(path => path.listed);
-  return FileLinkStatusSchema.parse({ ...rest, waiting, stop: row.stop_code ? { code: row.stop_code, path: row.stop_path, end: row.stop_end } : null,
+  return FileLinkStatusSchema.parse({ ...rest, waiting,
+    waitingEnd: waiting === "waiting_source" ? "source" : waiting === "waiting_destination" ? "destination" : waiting && row.waiting_end, stop: row.stop_code ? { code: row.stop_code, path: row.stop_path, end: row.stop_end } : null,
     files: listed.filter(path => path.folder === null).map(path => ({ path: path.path, status: path.skipped ? "skipped" : progress(path), reason: path.skipped })),
     folders: row.folders.map(folder => {
       const copied = listed.filter(path => path.folder === folder.folder && !path.skipped);
@@ -93,7 +94,7 @@ export type FileLinkEnd = { workspaceId: string; repository?: FileLinkRepository
 /** One side of a link as a pass sees it, read with the link in one statement. */
 export type FileLinkSide = { workspaceId: string; repository: FileLinkRepository | null; running: boolean; access: boolean;
   repositoryHeld: boolean; bootId: string | null; accessEpoch: string };
-export type FileLinkSnapshot = { id: string; passId: string; creatorUserId: string; waiting: StoredWaiting | null;
+export type FileLinkSnapshot = { id: string; passId: string; creatorUserId: string; waiting: StoredWaiting | null; waitingEnd: FileLinkRole | null;
   failures: number; cursor: string | null; source: FileLinkSide; destination: FileLinkSide;
   paths: PathRow[]; folders: FolderRow[];
   /** Files that a link the other way copies back, so one deleted at this destination was deleted on purpose. */
@@ -104,7 +105,7 @@ export type FileLinkFolderResult = { folder: string; files: string[]; refused: s
 /** What the pass checked of each workspace before a write: the boot it dialed and the access epoch it named. */
 export type FileLinkGuard = { source: { bootId: string; accessEpoch: string }; destination: { bootId: string; accessEpoch: string } };
 /** `cursor`: set only by a pass that ran out of its byte bound; otherwise the next pass starts at the first path. */
-export type FileLinkOutcome = { waiting: StoredWaiting | null; failures: number; nextMs: number; passed: boolean; cursor?: string | null };
+export type FileLinkOutcome = { waiting: StoredWaiting | null; waitingEnd: FileLinkRole | null; failures: number; nextMs: number; passed: boolean; cursor?: string | null };
 
 function uniqueRefusal(error: unknown): HttpError | undefined {
   const { code, constraint } = (error ?? {}) as { code?: string; constraint?: string };
@@ -248,7 +249,7 @@ export class CloudFileLinks {
       await localUserAuthority(tx, user, true);
       const row = await this.read(tx, user.id, id, true);
       if (row.state === "stopped") throw new HttpError(409, "file_link_stopped", "This link stopped. Resume it instead.");
-      await tx.query(`UPDATE cloud_v2_file_links SET state='paused',waiting=NULL,pass_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
+      await tx.query(`UPDATE cloud_v2_file_links SET state='paused',waiting=NULL,waiting_end=NULL,pass_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
         WHERE id=$1 AND state='active'`, [id]);
       return this.read(tx, user.id, id);
     });
@@ -274,7 +275,7 @@ export class CloudFileLinks {
         await writes(tx, id, true);
         await this.sole(tx, id);
       }
-      await tx.query(`UPDATE cloud_v2_file_links SET state='active',stop_code=NULL,stop_path=NULL,stop_end=NULL,waiting=NULL,failures=0,pass_id=NULL,lease_until=NULL,
+      await tx.query(`UPDATE cloud_v2_file_links SET state='active',stop_code=NULL,stop_path=NULL,stop_end=NULL,waiting=NULL,waiting_end=NULL,failures=0,pass_id=NULL,lease_until=NULL,
         next_pass_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1`, [id]);
       return this.read(tx, user.id, id);
     });
@@ -349,7 +350,7 @@ export class CloudFileLinks {
       workspaceId: row[`${name}_workspace_id`], repository: repositoryOf(row[`${name}_position`], row[`${name}_repository_id`], row[`${name}_folder`]),
       running: value?.running === true, access: value?.access === true, repositoryHeld: value?.repository === true,
       bootId: value?.bootId ?? null, accessEpoch: value?.accessEpoch ?? "0" });
-    return { id: row.id, passId: row.pass_id, creatorUserId: row.creator_user_id, waiting: row.waiting, failures: row.failures, cursor: row.pass_cursor,
+    return { id: row.id, passId: row.pass_id, creatorUserId: row.creator_user_id, waiting: row.waiting, waitingEnd: row.waiting_end, failures: row.failures, cursor: row.pass_cursor,
       source: of("source", row.source), destination: of("destination", row.destination), paths: row.paths, folders: row.folders, mutual: new Set(row.mutual) };
   }
 
@@ -405,17 +406,17 @@ export class CloudFileLinks {
 
   /** Ends the pass and schedules the next one. */
   async finish(id: string, passId: string, outcome: FileLinkOutcome): Promise<void> {
-    await withSystemTx(this.pool, tx => tx.query(`UPDATE cloud_v2_file_links SET waiting=$3,failures=$4,
+    await withSystemTx(this.pool, tx => tx.query(`UPDATE cloud_v2_file_links SET waiting=$3,waiting_end=$8,failures=$4,
         next_pass_at=clock_timestamp()+make_interval(secs => $5::double precision / 1000),
         last_pass_at=CASE WHEN $6 THEN clock_timestamp() ELSE last_pass_at END,pass_cursor=CASE WHEN $6 THEN $7 ELSE pass_cursor END,
         pass_id=NULL,lease_until=NULL,updated_at=clock_timestamp()
-      WHERE id=$1 AND pass_id=$2`, [id, passId, outcome.waiting, outcome.failures, outcome.nextMs, outcome.passed, outcome.cursor ?? null]));
+      WHERE id=$1 AND pass_id=$2`, [id, passId, outcome.waiting, outcome.failures, outcome.nextMs, outcome.passed, outcome.cursor ?? null, outcome.waitingEnd]));
   }
 
   /** Stops the link with a closed code and releases its destination files. */
   async stop(id: string, passId: string, code: FileLinkStopCode, end: FileLinkRole): Promise<void> {
     await withSystemTx(this.pool, async tx => {
-      const stopped = await tx.query(`UPDATE cloud_v2_file_links SET state='stopped',stop_code=$3,stop_end=$4,waiting=NULL,pass_id=NULL,lease_until=NULL,
+      const stopped = await tx.query(`UPDATE cloud_v2_file_links SET state='stopped',stop_code=$3,stop_end=$4,waiting=NULL,waiting_end=NULL,pass_id=NULL,lease_until=NULL,
         updated_at=clock_timestamp() WHERE id=$1 AND pass_id=$2 AND state='active'`, [id, passId, code, end]);
       if (stopped.rowCount) await writes(tx, id, false);
     });

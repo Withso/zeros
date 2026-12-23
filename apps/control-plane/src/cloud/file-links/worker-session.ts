@@ -3,7 +3,7 @@ import WebSocket from "ws";
 import { dialWorker, WorkerConnectionFailure, workerSupportsFileLinkFolders, workerSupportsFileLinks, type WorkerRoute } from "../worker-connection.js";
 import {
   FILE_LINK_LIST_OP, FILE_LINK_READ_OP, FILE_LINK_WRITE_OP, FileLinkListResultSchema, FileLinkReadResultSchema, FileLinkWriteResultSchema,
-  type FileLinkListResult, type FileLinkReadResult, type FileLinkWriteParams, type FileLinkWriteResult,
+  type FileLinkListResult, type FileLinkReadResult, type FileLinkRole, type FileLinkWriteParams, type FileLinkWriteResult,
 } from "./contract.js";
 
 /** The connection ended, timed out or was never made: the next pass tries again. A write whose reply is lost this way
@@ -14,7 +14,8 @@ export class FileLinkTransient extends Error {
 /** The worker answered with an error, refused the link client or broke the contract. `code` is closed: the worker's
  * error code when it matches [A-Z_]{1,64}, else "invalid_reply". */
 export class FileLinkWorkerError extends Error {
-  constructor(readonly code: string) { super("File link worker refused"); }
+  /** `end`: whose worker it was. */
+  constructor(readonly code: string, public end?: FileLinkRole) { super("File link worker refused"); }
 }
 
 /** One open link client: digest reads and content reads (either role), and guarded writes (destination). */

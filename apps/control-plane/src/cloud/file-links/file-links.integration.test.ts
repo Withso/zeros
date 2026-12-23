@@ -383,6 +383,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await t.tick();
     expect(t.fake(t.source).opened).toEqual([]);
     expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", waiting: "worker_unsupported" });
+    expect(await t.status(body.id)).toMatchObject({ waiting: "worker_unsupported", waitingEnd: "destination" });
     const next = (await pool.query("SELECT next_pass_at - clock_timestamp() > interval '9 minutes' AS later FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0];
     expect(next.later).toBe(true);
     t.fake(t.destination).supported = true;
@@ -390,6 +391,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
       t.fake(side).gitBusy = true;
       await t.due(body.id); await t.tick();
       expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", waiting: "git_busy" });
+      expect(await t.status(body.id)).toMatchObject({ waiting: "git_busy", waitingEnd: side === t.source ? "source" : "destination" });
       expect(t.fake(t.destination).writes).toEqual([]);
       t.fake(side).gitBusy = false;
     }
@@ -412,12 +414,14 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     const wait = async () => (await pool.query("SELECT round(extract(epoch FROM next_pass_at-clock_timestamp())/60)::int AS minutes FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0].minutes;
     for (let pass = 0; pass < 2; pass++) { await t.again(body.id); expect(await wait()).toBe(1); expect((await t.status(body.id)).waiting).toBeNull(); }
     for (let pass = 0; pass < 2; pass++) { await t.again(body.id); expect(await wait()).toBe(10); }
-    expect(await t.status(body.id)).toMatchObject({ state: "active", stop: null, waiting: "worker_error" });
+    expect(await t.status(body.id)).toMatchObject({ state: "active", stop: null, waiting: "worker_error", waitingEnd: "source" });
     expect((await t.call(`/${body.id}`)).body).toMatchObject({ state: "active", stop: null, waiting: null });
     t.fake(t.source).error = undefined;
     await t.again(body.id);
     expect(t.fake(t.destination).files.get("a.md")).toBe("a");
-    expect(await t.status(body.id)).toMatchObject({ waiting: null });
+    expect(await t.status(body.id)).toMatchObject({ waiting: null, waitingEnd: null });
+    await t.halt(t.destination);
+    expect(await t.status(body.id)).toMatchObject({ waiting: "waiting_destination", waitingEnd: "destination" });
     expect(await wait()).toBe(1);
   });
 
@@ -479,7 +483,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     // The crashed pass's writes are fenced by its pass id.
     expect(await t.links.settle(body.id, crashed.passId, [{ path: "a.md", confirmed: sha("a") }])).toBe(false);
     expect(await t.links.settleFolders(body.id, crashed.passId, [])).toBe(false);
-    await t.links.finish(body.id, crashed.passId, { waiting: "git_busy", failures: 0, nextMs: 0, passed: true });
+    await t.links.finish(body.id, crashed.passId, { waiting: "git_busy", waitingEnd: "source", failures: 0, nextMs: 0, passed: true });
     expect((await pool.query("SELECT pass_id,waiting FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0]).toEqual({ pass_id: taken!.passId, waiting: null });
     await t.passes().pass(body.id, taken!.passId);
     expect(t.fake(t.destination).files.get("a.md")).toBe("a");
@@ -742,7 +746,7 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
       for (const [add, remove] of [[{ addFolders: ["docs"] }, { removeFolders: ["docs"] }], [{ add: ["[id].tsx"] }, { remove: ["[id].tsx"] }], [{ add: many }, { remove: many }]]) {
         const writes = t.fake(t.destination).writes.length;
         await change(add!); await t.again(body.id);
-        expect((await t.status(body.id)).waiting).toBe("worker_unsupported");
+        expect(await t.status(body.id)).toMatchObject({ waiting: "worker_unsupported", waitingEnd: older === t.source ? "source" : "destination" });
         expect(t.fake(t.destination).writes).toHaveLength(writes);
         await change(remove!); await t.again(body.id);
         expect((await t.status(body.id)).waiting).toBeNull();

@@ -221,6 +221,8 @@ export const FileLinkStatusSchema = z.strictObject({
   id: z.uuid(),
   state: FileLinkStateSchema,
   waiting: FileLinkStatusWaitingSchema.nullable(),
+  /** Which workspace it waits for, where one is known. */
+  waitingEnd: FileLinkRoleSchema.nullable(),
   /** `end`: which workspace it stopped for; null for a link stopped before that was kept. */
   stop: z.strictObject({ code: FileLinkStopCodeSchema, path: FileLinkNameSchema.nullable(), end: FileLinkRoleSchema.nullable() }).nullable(),
   source: end,

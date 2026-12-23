@@ -22,7 +22,7 @@ const unreadable = (entry: Extract<FileLinkReadEntry, { kind: keyof typeof UNREA
 
 /** The link itself may not go on; anything about one file only skips that file. */
 class Stop extends Error { constructor(readonly code: FileLinkStopCode, readonly end: FileLinkRole) { super(code); } }
-class Wait extends Error { constructor() { super("git_busy"); } }
+class Wait extends Error { constructor(readonly end: FileLinkRole) { super("git_busy"); } }
 /** The pass no longer holds the link (lease ran out, paused, deleted): it writes nothing more. */
 class Lost extends Error {}
 
@@ -87,7 +87,7 @@ export class CloudFileLinkPasses {
     const link = await store.load(id, passId);
     if (!link) return;
     const keep = (nextMs = this.settings.intervalMs, failures = link.failures): FileLinkOutcome =>
-      ({ waiting: link.waiting, failures, nextMs, passed: false });
+      ({ waiting: link.waiting, waitingEnd: link.waitingEnd, failures, nextMs, passed: false });
     const refused = refusal(link);
     if (refused) return store.stop(id, passId, refused.code, refused.end);
     // Claimed while both ran; stopped since. Waiting is read from the workspaces themselves.
@@ -101,10 +101,11 @@ export class CloudFileLinkPasses {
       for (const result of dialed) if (result.status === "fulfilled") connections.push(result.value);
       for (const result of dialed) if (result.status === "rejected") throw result.reason;
       const [source, destination] = connections as [FileLinkConnection, FileLinkConnection];
-      const unsupported = () => store.finish(id, passId, { waiting: "worker_unsupported", failures: link.failures, nextMs: this.settings.laterMs, passed: false });
+      const unsupported = (end: FileLinkRole) => store.finish(id, passId, { waiting: "worker_unsupported", waitingEnd: end, failures: link.failures, nextMs: this.settings.laterMs, passed: false });
       const able = (names: readonly string[]) => source.folders && destination.folders
         || !link.folders.length && names.length <= FILE_LINK_LIMITS.paths && names.every(name => FileLinkPathSchema.safeParse(name).success);
-      if (!source.supported || !destination.supported || !able(link.paths.map(path => path.path))) return await unsupported();
+      if (!source.supported || !destination.supported) return await unsupported(source.supported ? "destination" : "source");
+      if (!able(link.paths.map(path => path.path))) return await unsupported(source.folders ? "destination" : "source");
       // As the relay's control-only dial does: the route must still be the one dialed.
       const again = await this.routes(link);
       if (!again || again.some((route, index) => route.bootId !== routes[index]!.bootId || route.workerTokenHash !== routes[index]!.workerTokenHash
@@ -116,7 +117,7 @@ export class CloudFileLinkPasses {
       let paths = link.paths;
       if (link.folders.length) {
         const folders = fileLinkPathOrder(link.folders.map(folder => folder.folder));
-        const lists = await source.list(grant(link.source, "source", guard.source, fileLinkFoldersDigestInput(folders)), folders);
+        const lists = await by("source", source.list(grant(link.source, "source", guard.source, fileLinkFoldersDigestInput(folders)), folders));
         if (!await store.settleFolders(id, passId, listed(folders, lists, link.paths.filter(path => path.folder === null).length))) return;
         const now = await store.load(id, passId);
         if (!now) return;
@@ -125,21 +126,21 @@ export class CloudFileLinkPasses {
       const ordered = fileLinkPathOrder(paths.filter(path => path.listed).map(path => path.path)), names = fileLinkPathsDigestInput(ordered);
       let cursor: string | null = null;
       if (ordered.length) {
-        const [from, to] = await Promise.all([source.open(grant(link.source, "source", guard.source, names), ordered),
-          destination.open(grant(link.destination, "destination", guard.destination, names), ordered)]);
+        const [from, to] = await Promise.all([by("source", source.open(grant(link.source, "source", guard.source, names), ordered)),
+          by("destination", destination.open(grant(link.destination, "destination", guard.destination, names), ordered))]);
         // A pass that ran out of bytes left a cursor: this one starts after it, so every path is reached in turn.
         const { cursor: last } = link, after = last === null ? 0 : ordered.findIndex(path => compareFileLinkPaths(path, last) > 0);
         cursor = await this.copy({ ...link, paths }, after > 0 ? [...ordered.slice(after), ...ordered.slice(0, after)] : ordered, from, to, guard);
       }
-      await store.finish(id, passId, { waiting: null, failures: 0, nextMs: cursor ? 0 : this.settings.intervalMs, passed: true, cursor });
+      await store.finish(id, passId, { waiting: null, waitingEnd: null, failures: 0, nextMs: cursor ? 0 : this.settings.intervalMs, passed: true, cursor });
     } catch (error) {
       if (error instanceof Stop) return store.stop(id, passId, error.code, error.end);
-      if (error instanceof Wait) return store.finish(id, passId, { waiting: "git_busy", failures: link.failures, nextMs: this.settings.intervalMs, passed: false });
+      if (error instanceof Wait) return store.finish(id, passId, { waiting: "git_busy", waitingEnd: error.end, failures: link.failures, nextMs: this.settings.intervalMs, passed: false });
       if (error instanceof Lost) return;
       if (error instanceof FileLinkWorkerError) {
         const failures = Math.min(link.failures + 1, this.settings.failures);
         return store.finish(id, passId, failures < this.settings.failures ? keep(undefined, failures)
-          : { waiting: "worker_error", failures, nextMs: this.settings.laterMs, passed: false });
+          : { waiting: "worker_error", waitingEnd: error.end ?? null, failures, nextMs: this.settings.laterMs, passed: false });
       }
       await store.finish(id, passId, keep());
       if (!(error instanceof FileLinkTransient)) throw error;
@@ -170,13 +171,13 @@ export class CloudFileLinkPasses {
    * null. Destination content is never fetched. */
   private async copy(link: FileLinkSnapshot, ordered: string[], from: FileLinkWorker, to: FileLinkWorker, guard: FileLinkGuard): Promise<string | null> {
     const { store } = this.deps, rows = new Map(link.paths.map(path => [path.path, path]));
-    const source = ready(await from.digests(ordered), ordered, false), target = ready(await to.digests(ordered), ordered, false);
+    const source = ready(await by("source", from.digests(ordered)), ordered, false, "source"), target = ready(await by("destination", to.digests(ordered)), ordered, false, "destination");
     // Never copied, and not named as changed there: a file changed before it was linked, if the other side still has the text it began with.
     const first = source.filter((text, index) => {
       const row = rows.get(text.path)!, current = target[index]!;
       return text.kind === "text" && current.kind === "text" && current.sha256 !== text.sha256 && row.confirmed === null && row.skipped !== "conflict";
     }).map(entry => entry.path);
-    const began = new Map(first.length && from.started ? ready(await from.started(first), first, false).map(entry => [entry.path, entry.kind === "text" ? entry.sha256 : null]) : []);
+    const began = new Map(first.length && from.started ? ready(await by("source", from.started(first)), first, false, "source").map(entry => [entry.path, entry.kind === "text" ? entry.sha256 : null]) : []);
     const found: FileLinkResult[] = [], writes: Array<{ text: Text; expected: string | null }> = [];
     source.forEach((text, index) => {
       const { path } = text, row = rows.get(path)!, current = target[index]!;
@@ -202,7 +203,7 @@ export class CloudFileLinkPasses {
     while (queue.length) {
       if (budget <= 0) return last;
       const asked = queue.map(write => write.text.path), planned = new Map(queue.map(write => [write.text.path, write]));
-      const fetched = ready(await from.read(asked, Math.max(1, Math.min(this.readBytes, budget))), asked, true);
+      const fetched = ready(await by("source", from.read(asked, Math.max(1, Math.min(this.readBytes, budget)))), asked, true, "source");
       for (const entry of fetched) {
         const { text, expected } = planned.get(entry.path)!;
         if (entry.kind === "text") budget -= entry.bytes;
@@ -212,9 +213,9 @@ export class CloudFileLinkPasses {
         if (!await store.sending(link.id, link.passId, entry.path, entry.sha256, guard)) throw await this.why(link);
         const write: FileLinkWriteParams = expected === null ? { path: entry.path, mirrorText: entry.content!, expectedMissing: true }
           : { path: entry.path, mirrorText: entry.content!, expectedSha256: expected };
-        const result = await to.write(write);
-        if (result.kind === "git-busy") throw new Wait();
-        if (result.path !== entry.path) throw new FileLinkWorkerError("invalid_reply");
+        const result = await by("destination", to.write(write));
+        if (result.kind === "git-busy") throw new Wait("destination");
+        if (result.path !== entry.path) throw new FileLinkWorkerError("invalid_reply", "destination");
         await settle([result.kind === "success" ? { path: entry.path, confirmed: entry.sha256 }
           : { path: entry.path, skipped: result.kind === "changed" ? "conflict" : UNREADABLE[result.kind] }]);
         last = entry.path;
@@ -231,16 +232,21 @@ function refusal(link: FileLinkSnapshot): Stop | undefined {
   return undefined;
 }
 
+/** A refusal, with whose worker it was. */
+async function by<T>(end: FileLinkRole, work: Promise<T>): Promise<T> {
+  try { return await work; } catch (error) { if (error instanceof FileLinkWorkerError) error.end ??= end; throw error; }
+}
+
 /** What each folder brings, within the link's files: a folder that would go past them brings none of its own. */
 function listed(folders: readonly string[], lists: readonly FileLinkListResult[], named: number): FileLinkFolderResult[] {
   let room = FILE_LINK_LIMITS.files - named;
   return folders.map((folder, index): FileLinkFolderResult => {
     const list = lists[index]!, none = (skipped: FileLinkSkip) => ({ folder, files: [], refused: [], skipped });
-    if (list.state === "git-busy") throw new Wait();
+    if (list.state === "git-busy") throw new Wait("source");
     if (list.state === "missing") return none("missing");
     if (list.state === "unsupported") return none(list.link ? "symbolic_link" : "unsupported_file");
     if (list.state === "too-many" || list.files.length + list.refused.length > room) return none("too_many_files");
-    if (list.files.some(file => !file.startsWith(`${folder}/`)) || new Set(list.files).size !== list.files.length) throw new FileLinkWorkerError("invalid_reply");
+    if (list.files.some(file => !file.startsWith(`${folder}/`)) || new Set(list.files).size !== list.files.length) throw new FileLinkWorkerError("invalid_reply", "source");
     room -= list.files.length + list.refused.length;
     return { folder, files: list.files, refused: list.refused, skipped: null };
   });
@@ -249,15 +255,15 @@ function listed(folders: readonly string[], lists: readonly FileLinkListResult[]
 /** The entries a read answered now, after checking it covers exactly the paths asked, in order: a digest read with no
  * content and nothing deferred, a content read with each text's own digest and size. `git-busy` waits; `changing` is
  * tried again at the next pass. */
-function ready(result: FileLinkReadResult, asked: readonly string[], contents: boolean): Exclude<FileLinkReadEntry, { kind: "deferred" }>[] {
-  if (result.state === "git-busy") throw new Wait();
+function ready(result: FileLinkReadResult, asked: readonly string[], contents: boolean, end: FileLinkRole): Exclude<FileLinkReadEntry, { kind: "deferred" }>[] {
+  if (result.state === "git-busy") throw new Wait(end);
   if (result.state === "changing") throw new FileLinkTransient();
   if (result.files.length !== asked.length || result.files.some((entry, index) => entry.path !== asked[index]))
-    throw new FileLinkWorkerError("invalid_reply");
+    throw new FileLinkWorkerError("invalid_reply", end);
   const now = result.files.filter(entry => entry.kind !== "deferred");
-  if (!now.length || result.files[0]!.kind === "deferred" || (!contents && now.length !== asked.length)) throw new FileLinkWorkerError("invalid_reply");
+  if (!now.length || result.files[0]!.kind === "deferred" || (!contents && now.length !== asked.length)) throw new FileLinkWorkerError("invalid_reply", end);
   for (const entry of now) if (entry.kind === "text" && (contents ? entry.content === undefined || sha256(entry.content) !== entry.sha256
-    || Buffer.byteLength(entry.content) !== entry.bytes : entry.content !== undefined)) throw new FileLinkWorkerError("invalid_reply");
+    || Buffer.byteLength(entry.content) !== entry.bytes : entry.content !== undefined)) throw new FileLinkWorkerError("invalid_reply", end);
   return now;
 }
 
