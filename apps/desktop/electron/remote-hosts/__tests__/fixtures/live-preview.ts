@@ -21,7 +21,7 @@ const { Pool } = controlPlane("pg") as { Pool: new (options: { connectionString:
 const { Hono } = controlPlane("hono") as { Hono: new () => Routes };
 type Name = "a" | "b" | "c";
 
-export async function livePreview(issuer: RelayIssuer, lease: string, database: string) {
+export async function livePreview(issuer: RelayIssuer, lease: string, database: string, github?: (signed: string) => object) {
   const pool = new Pool({ connectionString: database, max: 8 }), listening = new Pool({ connectionString: database, max: 2 });
   await pool.query("DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;");
   await runMigrations(pool);
@@ -59,8 +59,8 @@ export async function livePreview(issuer: RelayIssuer, lease: string, database: 
     if (!path.startsWith(at + "/v1/")) return json(404);
     const route = path.slice(at.length);
     asked.push({ path: route, body });
-    // A preview has no GitHub App, so it has no such route.
-    if (route === "/v1/remote-hosts/github-access") return json(404);
+    // A preview without GitHub has no such route.
+    if (route === "/v1/remote-hosts/github-access") return github ? json(200, github(body)) : json(404);
     if (route.startsWith("/v1/remote-hosts/machines") || route === "/v1/remote-hosts/directory")
       return app.request(route, { method, signal, headers: { "content-type": "application/json", ...(bearer && { authorization: "Bearer " + bearer }) }, ...(body && { body }) });
     const who = tokens.get(bearer ?? "");
