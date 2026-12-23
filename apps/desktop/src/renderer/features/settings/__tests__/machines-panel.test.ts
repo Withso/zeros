@@ -10,7 +10,7 @@ import { MachinesPanel } from "../machines-panel";
 const state = vi.hoisted(() => ({
   client: null as RemotePairingClient | null,
   machines: [] as { name: string; hostId: string; pairing: string; connected: boolean; reconnects?: true; organizationId?: string | null }[],
-  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0,
+  disconnect: vi.fn(), connect: vi.fn(), devices: vi.fn(), listMachines: vi.fn(), generation: 0, ownHosts: [] as string[],
 }));
 // Each test signs in anew, so none sees the list another one read.
 vi.mock("../../team/team-store", async original => ({ ...await original<object>(), getOrganizationStoreGeneration: () => state.generation }));
@@ -19,7 +19,7 @@ vi.mock("../../team/control-plane", async original => ({
 }));
 vi.mock("../../remote-hosts/remote-workspaces-sync", () => ({
   activeRemotePairing: () => state.client, subscribeActiveRemotePairing: () => () => {},
-  useRemoteMachines: () => state.machines, connectMachine: state.connect, disconnectMachine: state.disconnect,
+  useRemoteMachines: () => state.machines, useOwnHosts: () => state.ownHosts, connectMachine: state.connect, disconnectMachine: state.disconnect,
 }));
 vi.mock("../../../platform/runtime", async original => ({
   ...await original<typeof import("../../../platform/runtime")>(),
@@ -81,6 +81,7 @@ async function paste(text: string) {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.machines = [];
+  state.ownHosts = [];
   state.generation += 1;
   state.listMachines.mockReset().mockResolvedValue([]);
   state.disconnect.mockReset();
@@ -356,10 +357,11 @@ const choose = async (name: string, item: string) => {
   return names;
 };
 
-it("lists the person's own computers that this Mac doesn't have, after the ones it has, and never this Mac", async () => {
+it("lists the person's own computers that this Mac doesn't have, after the ones it has, and never this Mac or a host on it", async () => {
   state.machines = [machine];
+  state.ownHosts = [crypto.randomUUID()];
   main(known);
-  state.listMachines.mockResolvedValue([listed("this-mac", 0, { hostId: thisMac }), listed("old-mac", 3 * 24 * 60 * MINUTE), listed("tower", 9 * MINUTE),
+  state.listMachines.mockResolvedValue([listed("this-mac", 0, { hostId: thisMac }), listed("this-mac-host", 0, { hostId: state.ownHosts[0] }), listed("old-mac", 3 * 24 * 60 * MINUTE), listed("tower", 9 * MINUTE),
     listed("den", 10 * MINUTE), listed("new-box", null), listed("office", 0, { kind: "organization", organizationId: crypto.randomUUID() }), listed("studio-linux", 0, { hostId })]);
   mount();
   await settle();

@@ -12,7 +12,7 @@ import type { DeviceChange, LocalDevice } from "../../../../shared/local-devices
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { useInternalFeatureActive } from "./internal-features";
 import { AddMachine, ForgetMachine, machineName, RemoveMachine } from "./machine-pairing";
-import { connectMachine, disconnectMachine, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
+import { connectMachine, disconnectMachine, useOwnHosts, useRemoteMachines, type RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { setEngineAfterQuit, useQuitConfirmPreference, type EngineChoice } from "./quit-confirm";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines, useOwnMachines } from "./machine-people-store";
@@ -192,10 +192,10 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
   const enabled = useInternalFeatureActive("remoteWorkspaces");
   const mac = useMacAccess(surfaceActive && !openMachine);
   const { devices, busy, change } = useLocalDevices(enabled && surfaceActive && !openMachine);
-  const paired = new Set(machines.map(row => row.hostId));
+  const known = new Set([...machines.map(row => row.hostId), ...useOwnHosts()]);
   // Without knowing which one is this Mac, it could be offered for removal as another computer.
   const thisMac = mac.view === null ? null : mac.view?.hostId;
-  const unadded = thisMac === undefined ? [] : own.filter(({ hostId }) => hostId !== thisMac && !paired.has(hostId));
+  const unadded = thisMac === undefined ? [] : own.filter(({ hostId }) => hostId !== thisMac && !known.has(hostId));
   if (openMachine) return <MachinePeoplePage key={openMachine.machine.machineId} machine={openMachine.machine} surfaceActive={surfaceActive} />;
   return (
     <>

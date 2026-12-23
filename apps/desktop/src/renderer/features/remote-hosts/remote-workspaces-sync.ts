@@ -86,6 +86,8 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
 export type RemoteMachine = Pick<RemoteHostView, "hostId" | "pairing" | "name" | "connected" | "reconnects" | "historyProhibited" | "organizationId">;
 const empty: readonly RemoteMachine[] = [];
 let machines = empty;
+/** Separate hosts on this Mac itself, which the app attaches without asking. */
+let ownHosts: readonly string[] = [];
 const machineListeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   machineListeners.add(listener);
@@ -98,6 +100,8 @@ export function useRemoteMachines() {
   const rows = useSyncExternalStore(subscribe, remoteMachines, () => empty);
   return active ? rows : empty;
 }
+
+export const useOwnHosts = () => useSyncExternalStore(subscribe, () => ownHosts, () => ownHosts);
 
 export async function connectMachine(machine: RemoteMachine) {
   if (machine.connected || !machines.includes(machine)) return;
@@ -124,6 +128,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
       const hosts = [...listed];
       if (activeRemoteHostBridge() !== bridge) return;
       retainCreates(new Set(hosts.map(host => host.hostId)));
+      ownHosts = hosts.filter(host => host.carrier === "local").map(host => host.hostId);
       machines = hosts.filter(host => host.carrier !== "local")
         .map(({ hostId, pairing, name, connected, reconnects, historyProhibited, organizationId }) =>
           ({ hostId, pairing, name, connected, ...(organizationId !== undefined && { organizationId }), ...(reconnects && { reconnects }), ...(historyProhibited && { historyProhibited }) }));
