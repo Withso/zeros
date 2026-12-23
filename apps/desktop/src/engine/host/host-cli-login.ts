@@ -1,7 +1,7 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { execFile } from "node:child_process";
 import { closeSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, win32 } from "node:path";
 import { z } from "zod";
 import { antigravitySupportsUsage } from "../agents/adapters/antigravity/runtime";
@@ -66,7 +66,7 @@ export async function discoverHostCliLogin(
   const nodeDir = dirname(process.execPath);
   const path = basename(process.execPath) === "node" && !nodeDir.includes(":")
     ? nodeDir + ":/usr/bin:/bin" : "/usr/bin:/bin";
-  const cwd = await mkdtemp(join(await realpath(tmpdir()), "zeros-login-probe-"));
+  const cwd = createPrivateDirectory("login-probe-");
   try {
     const launch = process.platform === "win32" ? windowsLoginEnvironment(target, cwd, process.env.SystemRoot) : { PATH: target.path || path };
     if (!launch) return { provider, status: "unavailable" };

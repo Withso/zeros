@@ -127,6 +127,7 @@ import { DispatcherPage } from "./shell/dispatcher/dispatcher-modal";
 import { useActiveWorkspace } from "./state/use-active-workspace";
 import { LocalLinkNavigation } from "./shell/local-link-navigation";
 import { useProjects } from "./state/use-projects";
+import { useCloudListPending } from "./state/cloud-list-pending";
 import { SettingsPage } from "./features/settings/settings-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
@@ -955,9 +956,15 @@ function MainShellBody({
   // Work on another computer needs no project on this Mac.
   const showWelcome = projects.length === 0 && !isRemoteDestinationValue(activeWorkspaceFolder);
   const nothingSelected = activePage === "workspace" && !activeWorkspaceFolder;
-  const opensCreate =
+  const nothingToShow =
     (showWelcome && (activePage === "dashboard" || activePage === "workspace")) ||
     nothingSelected;
+  // Not before the Cloud list of the organization on screen was read: until
+  // then its repositories are unknown, and the page's own quiet placeholder stays.
+  const cloudListPending = useCloudListPending();
+  const opensCreate = nothingToShow && !cloudListPending;
+  const workspacePending =
+    activePage === "workspace" && (workspaceLoading || (nothingToShow && cloudListPending));
   // The Home sub-pages share one shell beside the app sidebar. "repo" is the
   // per-repo page (workspaces + settings) reached from a repository's settings
   // action; "customize" is agent capabilities (MCP now) scoped User / per-repo.
@@ -1013,6 +1020,7 @@ function MainShellBody({
   }, [activePage]);
   const renderWorkspaceShell =
     !workspaceLoading &&
+    !workspacePending &&
     !showWelcome &&
     (workspaceShellRetainedRef.current || activePage === "workspace");
   // Settings fills the sidebar column with its own section nav.
@@ -1048,7 +1056,7 @@ function MainShellBody({
         tabStrip={<ShellTabStrip />}
       >
         <div className="text-fg1 relative flex min-h-0 min-w-0 flex-1 overflow-hidden font-sans text-sm antialiased">
-          {activePage === "workspace" && workspaceLoading && (
+          {workspacePending && (
             <div className="flex-1" aria-label="Loading workspace" aria-busy="true" />
           )}
           {/* Every workspace uses the same conversation tree. Read-only

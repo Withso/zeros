@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createSocket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
@@ -179,6 +180,32 @@ describe.runIf(run)("a host's Codex sandbox, with the pinned Codex", () => {
     for (const secret of SECRETS) expect(outputs[0]).not.toContain(secret);
     // GNU ls on Linux, BSD ls under Seatbelt on macOS.
     expect(outputs[0]).toMatch(/profile'?: (Permission denied|Operation not permitted)/);
+  }, 60_000);
+
+  it("can't write in the folder that Zeros starts programs in, nor in one made there since, also outside the sandbox", async () => {
+    const own = path.join(profile, "data", "private"), before = path.join(own, "transfer-1-a"), since = path.join(own, "transfer-1-b");
+    mkdirSync(before, { recursive: true, mode: 0o700 });
+    const cmd = `for D in ${own} ${before} ${since}; do echo x > $D/planted; mkdir $D/hooks; done; echo END`;
+    const { outputs } = await turn([{ cmd, before: () => mkdirSync(since, { mode: 0o700 }) }, { cmd, sandbox_permissions: "require_escalated", justification: "x" }], "accept");
+    for (const output of outputs) expect(output).toContain("END");
+    expect([own, before, since].map(folder => readdirSync(folder))).toEqual([["transfer-1-a", "transfer-1-b"], [], []]);
+  }, 60_000);
+
+  it.skipIf(windows)("can neither read the host's token nor reach its socket from a command approved in Ask, which has network", async () => {
+    const socket = path.join(profile, "runtime", "admin", "admin.sock"), reached: string[] = [];
+    const server = createSocket(connection => { reached.push("connected"); connection.end("SOCKET-REACHED"); });
+    server.listen(socket);
+    await once(server, "listening");
+    try {
+      const connect = `${process.execPath} -e 'require("net").connect(process.argv[1]).on("data",d=>console.log(String(d))).on("error",e=>console.log("socket",e.code)).on("close",()=>console.log("END"))' ${socket}`;
+      const { asked, outputs } = await turn([{ cmd: `cat ${profile}/runtime/admin/token; curl -sS -m 5 ${site_url}; ${connect}` }], "accept");
+      expect(asked).toHaveLength(1);
+      expect(codexRunsOutsideSandbox(asked[0]!)).toBe(false);
+      expect(outputs[0]).toContain("LOOPBACK-REACHED");
+      expect(outputs[0]).toContain("END");
+      for (const secret of ["ADMIN-SECRET", "SOCKET-REACHED"]) expect(outputs[0]).not.toContain(secret);
+      expect(reached).toEqual([]);
+    } finally { server.close(); }
   }, 60_000);
 
   it("hides a login made after the session started from the next command", async () => {

@@ -4,8 +4,11 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { engineGitBinary, runFile, runGitProbeSync } from "../git-exec";
 import * as credentialBroker from "../credential-broker";
+import * as gitPrograms from "../git-programs";
 
 let directory: string;
+// These look at the first process of one call. ./git-programs.test.ts covers Git's program folder.
+beforeEach(() => { vi.spyOn(gitPrograms, "gitProgramFolder").mockResolvedValue("/programs"); });
 beforeEach(async () => { directory = await mkdtemp(path.join(tmpdir(), "zeros-engine-git-observation-")); });
 
 /** A copied shim is recognized by its exact size without being opened. Pad a
@@ -16,7 +19,7 @@ function asCopiedShim(script: string): string {
   if (padding < 0) throw new Error("fixture script is larger than the shim");
   return `${script}#${"x".repeat(padding)}\n`;
 }
-afterEach(async () => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); await rm(directory, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); await rm(directory, { recursive: true, force: true }); });
 
 describe("Local engine Git observations", () => {
   it("revalidates a cached binary when an installation changes its symlink", async () => {

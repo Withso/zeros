@@ -1,8 +1,9 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { execFile } from "node:child_process";
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import { copyFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import BetterSqlite3 from "better-sqlite3";
 import type Database from "better-sqlite3";
@@ -391,6 +392,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
   private readonly logins: CredentialSource[];
   private checkedAt = -Infinity;
   private scratch: string | undefined;
+  private own: string | undefined;
   /** Sources being read off the event loop; a source isn't read again until its read settles. */
   private readonly reading = new Map<string, Promise<void>>();
 
@@ -428,7 +430,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
 
   /**
    * The host profile's runtime folder: where a source copies a file to read
-   * it (until set, the system's temporary folder), and where this run's admin
+   * it (until set, a private one of its own), and where this run's admin
    * channel token is, which is covered from then on. Copies a stopped host
    * left there are removed first.
    */
@@ -461,7 +463,7 @@ export class HostCredentialTripwire extends CredentialTripwire {
       // forced check also compares what the files hold.
       const digest = digestOf(source.watch);
       if (unchanged && digest !== null && this.digests.get(source.name) === digest) continue;
-      const values = source.read(this.scratch ?? tmpdir());
+      const values = source.read(this.scratch ?? (this.own ??= createPrivateDirectory("logins-")));
       if (!(values instanceof Promise)) {
         this.apply(source.name, current, digest, values);
         continue;

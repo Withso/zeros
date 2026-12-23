@@ -20,6 +20,7 @@ import {
 import path from "node:path";
 import { lstatSync } from "node:fs";
 import { archiveContext } from "../files/archived-contexts";
+import { unseenSubmodules } from "./submodules";
 import { writeGitTemporaryFile } from "./git-temporary";
 
 import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
@@ -2901,7 +2902,8 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
   await assertManagedWorktreeOwnership(ws);
   const head = await revParseCommitOrNull(ws.path, "HEAD");
   if (merged && (!head || head !== merged.head || (merged.branch !== undefined && merged.branch !== ws.branch) ||
-    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout)) {
+    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout ||
+    (await unseenSubmodules(ws.path)).length)) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
   }
   if (merged && opts.archiveInUse?.(ws.id, ws.path) !== false) {

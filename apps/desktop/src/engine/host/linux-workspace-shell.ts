@@ -1,6 +1,6 @@
+import { createPrivateDirectory } from "../env/private-directory";
 import { execFileSync, spawn as spawnCommand } from "node:child_process";
-import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, rmSync, writeFileSync } from "node:fs";
 import type { WorkspaceCommand } from "./text-turns";
 import { boundedCommand, checkout, readyShell } from "./workspace-shell";
 import { isAbsolute, join } from "node:path";
@@ -162,11 +162,11 @@ export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<
   try { bwrap = bubblewrap(); }
   catch { return unavailable("the configured Bubblewrap changed since the host verified it. Restart the host."); }
   let folder: string;
-  try { folder = mkdtempSync(join(realpathSync(tmpdir()), "zeros-terminal-probe-")); }
-  catch { return unavailable("the host couldn't create a private temporary folder to check Bubblewrap. Check the temporary folder, then restart the host."); }
+  try { folder = createPrivateDirectory("terminal-probe-"); }
+  catch { return unavailable("the host couldn't create a private folder to check Bubblewrap. Check free space in this profile, then restart the host."); }
   try {
     try { writeFileSync(join(folder, ".git"), ""); }
-    catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in the temporary folder, then restart the host."); }
+    catch { return unavailable("the host couldn't prepare a private folder to check Bubblewrap. Check free space in this profile, then restart the host."); }
     const launched = await run(bwrap, folder);
     if (launched.code === 0 && launched.stdout === "ZEROS_READY") return null;
     if (launched.missing) return unavailable(`Bubblewrap isn't installed at ${bwrap}. Install Bubblewrap there, such as your distribution's bubblewrap package, then restart the host.`);
@@ -181,6 +181,6 @@ export async function linuxTerminalReadiness(bubblewrap: () => string): Promise<
   } catch {
     return unavailable(`the host couldn't check Bubblewrap at ${bwrap}. Restart the host to check again.`);
   } finally {
-    try { rmSync(folder, { recursive: true, force: true }); } catch { /* the temporary folder's own cleanup removes it */ }
+    try { rmSync(folder, { recursive: true, force: true }); } catch { /* a later engine removes it */ }
   }
 }
