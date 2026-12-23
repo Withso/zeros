@@ -149,7 +149,7 @@ import {
   type LocalEnginePorts,
 } from "./local-orchestration/engine-ports";
 import type { LocalMessagePresentation } from "./local-orchestration/types";
-import { ensureLocalCliBinDir } from "./local-orchestration/launcher";
+import { localCliPathDirectory } from "./local-orchestration/launcher";
 import { LocalDropbox } from "./local-orchestration/dropbox";
 import {
   LocalCapabilityRegistry,
@@ -3040,7 +3040,7 @@ export class ZerosEngine {
     // The same launcher serves `zeros computer` and `zeros browser`, which
     // agent control admits beyond the Local Personal owner.
     try {
-      this.localCliBinDir = await ensureLocalCliBinDir({ dataDir: zerosDataDir() });
+      this.localCliBinDir = await localCliPathDirectory({ dataDir: zerosDataDir() });
     } catch (error) {
       console.warn(
         `[Zeros] Local CLI launcher unavailable: ${error instanceof Error ? error.message : String(error)}`,
