@@ -28,6 +28,21 @@ export function useAdministeredMachines(surfaceActive: boolean): ReadonlyMap<str
   return useMemo(() => new Map((active && data || []).filter(row => row.administer && row.kind === "organization").map(row => [row.hostId, row])), [active, data]);
 }
 
+/** The person's own computers, wherever they are added. */
+export function useOwnMachines(surfaceActive: boolean) {
+  const active = useInternalFeatureActive("remoteWorkspaces") && !!CONTROL_PLANE_URL;
+  const { data, error, refresh } = useRecoveringRead(machines, active ? keyed() : null, listMachines,
+    { enabled: surfaceActive, maxAgeMs: 30_000 });
+  const own = useMemo(() => (active && data || []).filter(row => row.administer && row.kind === "personal"), [active, data]);
+  return { own, failed: active && !data && !!error, refresh };
+}
+
+/** Leaves the list at once, as it has left the account. */
+export function dropMachine(machineId: string) {
+  const key = keyed(), listed = machines.getSnapshot(key).data;
+  if (listed) machines.setData(key, listed.filter(row => row.machineId !== machineId));
+}
+
 /** The organization of each enrolled computer this account may use. Null while Zeros hasn't said. */
 export function useMachineOrganizations(active: boolean): ReadonlyMap<string, string | null> | null {
   const { data } = useRecoveringRead(machines, active && CONTROL_PLANE_URL ? keyed() : null, listMachines, { enabled: active, maxAgeMs: 30_000 });
