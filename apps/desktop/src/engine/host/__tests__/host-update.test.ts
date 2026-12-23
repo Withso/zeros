@@ -78,6 +78,29 @@ it("asks the feed at most once an hour, and only while somebody looks", async ()
   expect(c.ask).toHaveBeenCalledOnce();
 });
 
+it("asks again only after a while when the feed didn't answer, also where nobody installs updates", async () => {
+  const c = computer(), update = c.open();
+  c.state.managed = false;
+  c.state.now += 60 * 60_000;
+  for (let look = 0; look < 20; look++) { update.show(); await vi.advanceTimersByTimeAsync(3_000); c.state.now += 3_000; }
+  expect(c.ask).toHaveBeenCalledOnce();
+  c.state.now += 5 * 60_000;
+  update.show();
+  expect(c.ask).toHaveBeenCalledTimes(2);
+});
+
+it("starts the updater again ever later while it can't take the press, and at once for a new one", async () => {
+  const c = computer(), update = c.open(), pass = async (minutes: number) => {
+    for (let second = 0; second < minutes * 60; second += 5) { c.state.now += 5_000; await vi.advanceTimersByTimeAsync(5_000); }
+    return c.start.mock.calls.length;
+  };
+  update.start();
+  expect([await pass(1), await pass(2), await pass(4), await pass(8), await pass(60)]).toEqual([2, 3, 4, 5, 9]);
+  update.cancel();
+  update.start();
+  expect(c.start).toHaveBeenCalledTimes(10);
+});
+
 it("says how the last one ended by the name of what was really installed", () => {
   const c = computer();
   writeUpdateFile(c.root, UPDATE_RESULT, { outcome: "updated", at: 7, version: 43, name: "0.4.3" });

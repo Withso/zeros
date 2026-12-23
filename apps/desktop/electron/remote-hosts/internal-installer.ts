@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -192,15 +193,20 @@ function privateStage(root: string, name: string) {
 const incidental = (root: string, name: string) =>
   finderFile(root, name) || ((/^(?:install|run|update)-[0-9a-f-]{36}\.tmp$/.test(name) || /^recovery-[0-9a-f]{64}\.lock$/.test(name)) && passing(join(root, name)));
 
+/** What a command left that was killed while it wrote one of the installation's small files. */
+function unfinished(root: string, name: string) {
+  const [start, file, id, end, ...more] = name.split(".");
+  return start === "" && end === "tmp" && !more.length && z.uuidv4().safeParse(id).success &&
+    [PENDING_UPDATE, UPDATE_ID, REJECTED, ...UPDATE_FILES].includes(file!) && passing(join(root, name));
+}
+
 function installedVersions(root: string, removing = false) {
   const entries = readdirSync(root);
   if (!bootstrapNames.every(name => entries.includes(name))) throw unavailable();
   const fixed = ["install.lock", "run.lock", UPDATE_LOCK, "zeros.cjs", REJECTED, POLICY, READY, ...UPDATE_FILES, ...bootstrapNames];
-  const temporary = (name: string) => /^\.(?:pending-update(?:-id)?|rejected-build)\./.test(name) && name.endsWith(".tmp") &&
-    z.uuidv4().safeParse(name.split(".")[2]).success && name.split(".").length === 4 && passing(join(root, name));
   if (removing && (entries.includes(PENDING_UPDATE) || entries.includes(UPDATE_ID))) checkPendingUninstall(root);
   const versions = entries.filter(name => !fixed.includes(name) && !incidental(root, name) && name !== PENDING_UPDATE && name !== UPDATE_ID &&
-    !temporary(name) && (removing || !privateStage(root, name))).map(name => {
+    !unfinished(root, name) && (removing || !privateStage(root, name))).map(name => {
     if (!/^build-[1-9][0-9]*$/.test(name)) throw unavailable();
     const n = Number(name.slice(6));
     if (!Number.isSafeInteger(n)) throw unavailable();
@@ -508,56 +514,90 @@ async function automaticUpdate(root: string) {
         { releases: releases(root, join(root, READY)), recoverOnly: true });
       return console.log("Recovered internal host version", version);
     }
-    const configured = readPolicy(root), pressed = readUpdateFile(root, UPDATE_REQUEST);
-    if (!configured) return console.log("Automatic updates disabled.");
-    if (!pressed) {
-      if (automaticUpdatesOff(root)) return console.log("Automatic updates are off for this computer.");
-      if (configured === "deferred") return console.log("Automatic update deferred.");
-      const ended = readUpdateFile(root, UPDATE_ENDED), age = ended && Date.now() - ended.at;
-      if (age !== null && age >= 0 && age < DAY_MS) return console.log("No update is due.");
-    }
-    const policyNow = () => readPolicy(root, !!pressed);
-    const chosen = policyNow();
-    if (!chosen || chosen === "deferred") return;
-    const end = (outcome: HostUpdateOutcome, version: number, name?: string) => {
-      writeUpdateFile(root, UPDATE_ENDED, { at: Date.now() });
-      if (!pressed) return;
-      writeUpdateFile(root, UPDATE_RESULT, { outcome, at: Date.now(), version, ...(name && { name }) });
-      removeUpdateFile(root, UPDATE_REQUEST);
-    };
-    const { lock, owned } = lockHostInstallation(root, false);
-    lock.release();
-    let staged: Awaited<ReturnType<typeof stageUpdate>>;
-    try { staged = await stageUpdate(root, chosen.feed, owned, !!pressed); } catch (error) {
-      // The release it was about, or the installed one when not even that is known.
-      const known = readUpdateFile(root, UPDATE_FEED);
-      if (pressed) end(diskRefused(error) ? "no-space" : error instanceof UpdateRefused ? "failed" : "download-failed", known?.version ?? installedVersions(root).latest, known?.name);
+    const pressed = !!readUpdateFile(root, UPDATE_REQUEST);
+    try { await installNewest(root, pressed); } catch (error) {
+      // A press waits for work that still runs. Anything else would keep it waiting for good, so whoever pressed hears of it.
+      const waits = error instanceof UpdateRefused && (error.busy || !error.exit);
+      if (pressed && !waits && readUpdateFile(root, UPDATE_REQUEST)) ended(root, pressed, diskRefused(error) ? "no-space" : "failed");
       throw error;
     }
-    if (!staged) {
-      writeUpdateFile(root, UPDATE_ENDED, { at: Date.now() });
-      if (pressed) removeUpdateFile(root, UPDATE_REQUEST);
-      return console.log("No newer compatible version.");
-    }
-    const { source, version, name } = staged;
-    const confirm = () => {
-      const now = policyNow();
-      if (!now || now === "deferred" || now.text !== chosen.text || (pressed && !readUpdateFile(root, UPDATE_REQUEST))) throw new UpdateRefused("Automatic update deferred.", 0);
-      owned();
-    };
-    confirm();
-    try {
-      serviceAwareUpdate(root, expected => publishNext(root, source, !!pressed, expected, confirm),
-        { releases: releases(root, source), beforeStop: confirm });
-    } catch (error) {
-      // A host that got busy meanwhile leaves everything as it was, and the press waits on.
-      if (readRejected(root)?.version === version) end("not-started", version, name);
-      else if (diskRefused(error)) end("no-space", version, name);
-      throw error;
-    }
-    end("updated", version, name);
-    console.log("Installed internal host version", version);
   } finally { unlock(); }
+}
+
+/** Says how a run ended, and takes the press away. `release`: what it was about, once that is known. */
+function ended(root: string, pressed: boolean, outcome: HostUpdateOutcome, release?: { version: number; name?: string }) {
+  try {
+    writeUpdateFile(root, UPDATE_ENDED, { at: Date.now() });
+    if (!pressed) return;
+    const feed = readUpdateFile(root, UPDATE_FEED);
+    const { version, name } = release ?? { version: feed?.version ?? installedVersions(root).latest, name: feed?.name };
+    writeUpdateFile(root, UPDATE_RESULT, { outcome, at: Date.now(), version, ...(name && { name }) });
+  } finally { if (pressed) removeUpdateFile(root, UPDATE_REQUEST); }
+}
+
+async function installNewest(root: string, pressed: boolean) {
+  const configured = readPolicy(root);
+  if (!configured) {
+    if (pressed) ended(root, pressed, "failed");
+    return console.log("Automatic updates disabled.");
+  }
+  if (!pressed) {
+    if (automaticUpdatesOff(root)) return console.log("Automatic updates are off for this computer.");
+    if (configured === "deferred") return console.log("Automatic update deferred.");
+    const last = readUpdateFile(root, UPDATE_ENDED), age = last && Date.now() - last.at;
+    if (age !== null && age >= 0 && age < DAY_MS) return console.log("No update is due.");
+  }
+  const policyNow = () => readPolicy(root, pressed);
+  const chosen = policyNow();
+  if (!chosen || chosen === "deferred") return;
+  const { lock, owned } = lockHostInstallation(root, false);
+  lock.release();
+  let staged: Awaited<ReturnType<typeof stageUpdate>>;
+  try { staged = await stageUpdate(root, chosen.feed, owned, pressed); } catch (error) {
+    if (pressed && !(error instanceof UpdateRefused) && !diskRefused(error)) ended(root, pressed, "download-failed");
+    throw error;
+  }
+  if (!staged) {
+    writeUpdateFile(root, UPDATE_ENDED, { at: Date.now() });
+    if (pressed) removeUpdateFile(root, UPDATE_REQUEST);
+    return console.log("No newer compatible version.");
+  }
+  const { source, version } = staged;
+  const confirm = () => {
+    const now = policyNow();
+    if (!now || now === "deferred" || now.text !== chosen.text || (pressed && !readUpdateFile(root, UPDATE_REQUEST))) throw new UpdateRefused("Automatic update deferred.", 0);
+    owned();
+  };
+  confirm();
+  const before = readRejected(root);
+  try {
+    serviceAwareUpdate(root, expected => publishNext(root, source, pressed, expected, confirm),
+      { releases: releases(root, source), beforeStop: confirm });
+  } catch (error) {
+    // Rejected in this run, not in an earlier one.
+    const rejected = readRejected(root);
+    if (rejected?.version === version && rejected.at !== before?.at) ended(root, pressed, "not-started", staged);
+    throw error;
+  }
+  ended(root, pressed, "updated", staged);
+  console.log("Installed internal host version", version);
+  removeOlder(root);
+}
+
+/** Keeps the first version, which the launcher was signed with, the one before and the newest: an update by itself would fill the disk in time. */
+function removeOlder(root: string) {
+  try {
+    const { lock, owned } = lockHostInstallation(root, false);
+    try {
+      for (const n of installedVersions(root).versions.slice(1, -2)) {
+        const retired = join(root, ".stage-" + randomUUID());
+        owned();
+        renameSync(join(root, "build-" + n), retired);
+        removeVersion(retired, n, owned);
+      }
+      if (!windows) syncDirectory(root);
+    } finally { lock.release(); }
+  } catch { console.error("An older version could not be removed. The next update tries again."); }
 }
 
 /** Asks the feed what is new, for a host that shows it. Installs nothing. */
@@ -659,8 +699,12 @@ function main(args: string[]) {
   if (action === "update" && __filename === join(dirname(__filename), "zeros.cjs")) {
     const root = dirname(__filename);
     if (dest === "--automatic") {
-      if (args.length === 2) return automaticUpdate(root);
-      throw unavailable();
+      const detached = args.length === 3 && source === "--detached";
+      if (args.length !== 2 && !detached) throw unavailable();
+      if (!windows || detached) return automaticUpdate(root);
+      // A task on Windows has a console window, and closing it would end an update half way.
+      spawn(process.execPath, [...process.execArgv, __filename, ...args, "--detached"], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+      return;
     }
     if (args.length === 2 && dest === "--check") return checkFeed(root);
     if (args.length === 2 && dest === "--roll-back") {
@@ -753,7 +797,8 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
           unlinkSync(join(root, name));
         }
         unlinkSync(__filename);
-        for (const name of readdirSync(root)) if (incidental(root, name)) rmSync(join(root, name), { force: true });
+        for (const name of readdirSync(root))
+          if (incidental(root, name) || UPDATE_FILES.includes(name) || unfinished(root, name)) rmSync(join(root, name), { force: true });
         return console.log("Uninstalled internal host. Profiles retained.");
       }
       if (holding && run) process.once("exit", () => run.release());

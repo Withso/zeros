@@ -11,10 +11,12 @@ declare const __ZEROS_BUILD_NAME__: string | undefined;
 /** What this build calls itself, set when it is built. */
 const ownName = typeof __ZEROS_BUILD_NAME__ === "string" ? __ZEROS_BUILD_NAME__ : "";
 
-/** How often it may ask the feed while somebody looks. */
-const ASK_MS = 60 * 60_000;
+/** How often it may ask the feed while somebody looks, and again when it had no answer. */
+const ASK_MS = 60 * 60_000, ASK_AGAIN_MS = 5 * 60_000;
 /** How often a press looks whether anything still runs. */
 const LOOK_MS = 5_000;
+/** Before the updater is started again for the same press: each time longer, since every run reads the whole release. */
+const AGAIN_MS = 60_000, AGAIN_MAX_MS = 15 * 60_000;
 
 export interface HostUpdateDeps {
   installation: Installation;
@@ -39,7 +41,10 @@ const askFeed = (installation: string) => new Promise<void>(resolve => {
 /** Zeros' own version here, and updating it. A press is a file: it survives a restart, and the updater takes it. */
 export class HostUpdate {
   private asking?: Promise<void>;
+  private asked = -Infinity;
   private timer?: NodeJS.Timeout;
+  private starts = 0;
+  private started = -Infinity;
 
   constructor(private readonly deps: HostUpdateDeps) {
     if (this.waiting) this.look();
@@ -47,8 +52,10 @@ export class HostUpdate {
 
   show(): HostUpdateView {
     const { installation: { root, version } } = this.deps, managed = this.deps.managed(), feed = readUpdateFile(root, UPDATE_FEED), last = readUpdateFile(root, UPDATE_RESULT);
-    if (managed && (!feed || Math.abs(this.now() - feed.at) >= ASK_MS))
-      this.asking ??= (this.deps.ask ?? askFeed)(root).finally(() => { this.asking = undefined; });
+    if (!this.asking && (!feed || this.since(feed.at) >= ASK_MS) && this.since(this.asked) >= ASK_AGAIN_MS) {
+      this.asked = this.now();
+      this.asking = (this.deps.ask ?? askFeed)(root).finally(() => { this.asking = undefined; });
+    }
     return {
       version: (this.deps.name ?? ownName) || nameOf(version),
       ...(feed?.version && feed.version > version && { available: feed.name ?? nameOf(feed.version) }),
@@ -62,6 +69,7 @@ export class HostUpdate {
     if (state === "by-hand" || (state === "idle" && !available)) return null;
     if (state === "idle") {
       writeUpdateFile(this.deps.installation.root, UPDATE_REQUEST, { at: this.now() });
+      this.starts = 0;
       this.look();
     }
     return { version: available ?? version };
@@ -76,12 +84,19 @@ export class HostUpdate {
 
   private get waiting() { return readUpdateFile(this.deps.installation.root, UPDATE_REQUEST) !== null; }
   private now() { return (this.deps.now ?? Date.now)(); }
+  /** Also right after the clock was set back. */
+  private since(at: number) { return Math.abs(this.now() - at); }
 
   /** Until the updater stops this host, or the press is taken back. It ends nobody's work, and never keeps new work out. */
   private look(): void {
     clearTimeout(this.timer);
     if (!this.waiting) return;
-    if (this.deps.managed() && !updaterRuns(this.deps.installation.root) && this.deps.idle()) this.deps.start();
+    const due = !this.starts || this.since(this.started) >= Math.min(AGAIN_MS * 2 ** (this.starts - 1), AGAIN_MAX_MS);
+    if (due && this.deps.managed() && !updaterRuns(this.deps.installation.root) && this.deps.idle()) {
+      this.starts++;
+      this.started = this.now();
+      this.deps.start();
+    }
     this.timer = setTimeout(() => this.look(), LOOK_MS);
     this.timer.unref();
   }

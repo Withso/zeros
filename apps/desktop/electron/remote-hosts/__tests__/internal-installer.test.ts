@@ -231,6 +231,7 @@ async function interrupted() {
       const verb = args[1] === "service" && !args.includes("--serving") ? args[2] : "health";
       const active = fs.existsSync(flag);
       if (verb === "status") console.log("Host service: enabled, " + (active ? "running (supervisor process 9)." : "not running."));
+      if (verb === "status" && process.env.GONE === path.basename(dir)) process.exitCode = 1;
       if (verb === "stop" && stage === "busy" && args.includes("--if-idle")) process.exitCode = 1;
       else if (verb === "stop" || verb === "disable") fs.rmSync(flag, {force:true});
       if (verb === "disable") {
@@ -778,6 +779,61 @@ installed("tries a version again that failed before when somebody presses, and s
   press(f.root);
   expect((await f.tick()).status).toBe(0);
   expect(left(f.root, "update-result")).toMatchObject({ outcome: "updated" });
+}, 30000);
+
+installed("keeps a press on a version that failed before while the host works", async () => {
+  const f = await automatic();
+  f.configure();
+  expect((await f.tick("fail")).status).toBe(1);
+  press(f.root);
+  expect((await f.tick("busy")).status).toBe(1);
+  expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([{ at: 1 }, null]);
+}, 30000);
+
+installed.each([["whose profile is gone", { GONE: "off" }], ["and updates were disabled since", {}]] as const)(
+  "says that a pressed update failed where nothing would ever let it go on (a service %s)", async (_, env) => {
+    const f = await automatic();
+    f.configure({ enabled: !!Object.keys(env).length });
+    press(f.root);
+    await f.tick("", env);
+    expect([left(f.root, "update-request"), left(f.root, "update-result")]).toEqual([null, { outcome: "failed", version: Object.keys(env).length ? 2 : 1, at: expect.any(Number) }]);
+    expect(f.active()).toEqual(["a", "b"]);
+  }, 30000);
+
+installed.each(["update-request", "update-result", "update-feed", "update-ended"])("keeps every command working beside an unfinished %s, and takes it along at the end", async name => {
+  const f = await automatic();
+  f.configure();
+  fs.writeFileSync(join(f.root, `.${name}.${randomUUID()}.tmp`), "{");
+  expect(f.run("", ["build-version"]).status).toBe(0);
+  expect(f.run("", ["host", "service", "start", "--profile", join(f.home, "a")]).status).toBe(0);
+  press(f.root);
+  expect((await f.tick()).status).toBe(0);
+  for (const profile of ["a", "b", "off"]) f.run("", ["host", "service", "disable", "--profile", join(f.home, profile)]);
+  expect(f.run("", ["uninstall"]).status).toBe(0);
+  // Anything else here would keep a later installation out.
+  expect(fs.readdirSync(f.root)).toEqual(["update-policy.json"]);
+}, 30000);
+
+installed("keeps the first version, the one before and the newest", async () => {
+  const f = await automatic();
+  f.configure();
+  for (const version of [2, 3, 4, 5]) {
+    fs.rmSync(f.source, { recursive: true });
+    f.release(f.source, version);
+    f.metadata(f.source);
+    press(f.root);
+    expect((await f.tick()).status).toBe(0);
+  }
+  expect(fs.readdirSync(f.root).filter(name => /^build-|^\.stage-/.test(name))).toEqual(["build-1", "build-4", "build-5"]);
+  expect(f.active()).toEqual(["a", "b"]);
+}, 40000);
+
+installed("hands over on Windows to a copy without a window, which nobody can close half way", async () => {
+  const f = await automatic(), preload = join(f.home, "windows.cjs");
+  fs.writeFileSync(preload, `Object.defineProperty(process, "platform", { value: "win32" });
+    require("node:child_process").spawn = (...call) => { console.log(JSON.stringify(call)); return { unref() {} }; };`);
+  const run = spawnSync(process.execPath, ["--no-global-search-paths", "--require", preload, f.launcher, "update", "--automatic"], { cwd: f.home, encoding: "utf8", env: { HOME: f.home } });
+  expect(JSON.parse(run.stdout)).toEqual([process.execPath, ["--no-global-search-paths", "--require", preload, f.launcher, "update", "--automatic", "--detached"], { detached: true, stdio: "ignore", windowsHide: true }]);
 }, 30000);
 
 installed("says that a pressed update couldn't be downloaded", async () => {

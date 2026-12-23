@@ -21,8 +21,8 @@ import { moveBack, planRestore } from "./database-restore";
 
 /** A failed service-aware update, with what the operator should know. */
 export class UpdateRefused extends Error {
-  /** 1 by default; 8 when the services are left stopped for the operator. */
-  constructor(message: string, readonly exit = 1) { super(message); }
+  /** 1 by default; 8 when the services are left stopped for the operator. `busy`: only work that still runs was in the way. */
+  constructor(message: string, readonly exit = 1, readonly busy = false) { super(message); }
 }
 
 /** The installation as an update publishes into it. */
@@ -464,7 +464,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
         restore(stopped, !uncertain);
         if (uncertain)
           throw new UpdateRefused(`The stop of the ${target.name} is unconfirmed. Check its service status before restarting.`, 8);
-        throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`);
+        throw new UpdateRefused(`The ${target.name} did not stop, so nothing was updated. Check its service status.`, 1, true);
       }
       stopped.push(target);
       log(`Stopped the ${target.name}.`);
