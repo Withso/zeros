@@ -109,7 +109,7 @@ function setup(options: { base?: string | undefined } = {}) {
   };
 
   const login: MachineAccount = { accountId: userId, sessionId: "session-1", ...("base" in options ? options.base !== undefined && { base: options.base } : { base }),
-    deviceRequest, approverRequest };
+    deviceRequest, approverRequest, deviceEvents: async () => { throw new Error("No stream here"); } };
   /** What each terminal answers: the computer and the approver say yes only when both show the same code. */
   const codes = { computer: undefined as string | undefined, approver: undefined as string | undefined };
   const answers: string[] = [];
@@ -122,7 +122,7 @@ function setup(options: { base?: string | undefined } = {}) {
     return answers.shift() ?? "";
   };
   const deps = (side: "computer" | "approver") => ({ home, machineStore: store, approverStore: store, platform: "linux" as const,
-    computerName: () => side === "computer" ? "build-box" : "lead-laptop", pollMs: 1, wait: tick, prompt: prompt(),
+    computerName: () => side === "computer" ? "build-box" : "lead-laptop", pollMs: 1, wait: tick, prompt: prompt(), serve: { stopped: Promise.resolve(), terminal: null },
     out: (line: string) => {
       lines.push(line);
       const shown = /^Comparison code: (\S+)/.exec(line)?.[1];

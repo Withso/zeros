@@ -13,11 +13,12 @@ import { describeWorkspaceRuntimeStatus, type WorkspaceAvailability } from "../w
 import { formatCompactAge } from "../../features/agent/format-age";
 import { useCloudWorkspaceSurfaceActive } from "./use-cloud-workspace-surface";
 import { manageCloudWorkspace } from "../../state/cloud-workspace-catalog";
-import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { useCloudWorkspaceAccountAccess, useSignedInUserName } from "../../features/team/cloud-workspace-account-access";
 import { useWorkbenchAvailability } from "../../state/workbench-availability";
 import { useCloudWorkspaceResources } from "../../platform/cloud-workspace-resources";
+import { AddWorkspaceMachine } from "./add-workspace-machine";
 import { ConnectedMacs } from "./connected-macs";
 import { useWorkspaceMacs } from "./use-workspace-macs";
 import { cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer as runsAsViewer, toastCloudLifecycleFailure, type CloudLifecycleChange as LifecycleChange } from "../cloud-workspace-stop";
@@ -201,6 +202,8 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   const [open, setOpen] = useWorkspaceDetailsOpen(pageActive);
   const shown = open && surfaceActive;
   const [changing, setChanging] = useState(false);
+  /** The chat it was opened from. */
+  const [addingFor, setAddingFor] = useState<string | null>(null);
   const running = !!workspace && ["ready", "busy"].includes(workspace.status);
   const checkedOut = useCheckedOutBranch(folder, checkout?.id,
     shown && running && !readOnly && !reader && availability.connection === "connected");
@@ -220,7 +223,13 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
       .catch(error => toastCloudLifecycleFailure(operation, error))
       .finally(() => setChanging(false));
   };
+  const addMachine = () => {
+    const chat = parseCloudScopedId(useWorkspaceStore.getState().activeChatId);
+    setOpen(false);
+    setAddingFor(chat?.workspaceId === target.workspaceId ? chat.id : target.workspaceId);
+  };
   return (
+    <>
     <Popover open={shown} onOpenChange={setOpen}>
       <WorkspaceIdentityTrigger name={name} title={title} placement="cloud" open={shown} linkActions={linkActions}
         warning={resourcesActive && !reader && isDiskAlmostFull(resources) ? DISK_WARNING : undefined} />
@@ -240,8 +249,11 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
             resources={running ? resources : null} changing={changing} onChange={change} />
         ) : <p className="text-fg2 text-xs">Loading workspace details…</p>}
         {workspace && !reader && macs.macs && <ConnectedMacs macs={macs.macs} now={Date.now()} busyDeviceId={macs.busyDeviceId} onConnect={macs.connect} onDisconnect={macs.disconnect} sync={macs.sync} onSetWanted={macs.setWanted}
+          {...(macs.machines ? { paired: { machines: macs.machines, onAdd: addMachine, onDisconnect: macs.disconnectMachine } } : {})}
           {...(workspaceSyncUnavailable(workspace) ? { syncUnavailable: workspaceSyncUnavailable(workspace) } : {})} />}
       </PopoverContent>
     </Popover>
+    {surfaceActive && addingFor && <AddWorkspaceMachine workspaceId={target.workspaceId} chatId={addingFor} onClose={() => { setAddingFor(null); setOpen(true); }} />}
+    </>
   );
 }

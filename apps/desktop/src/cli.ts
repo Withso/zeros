@@ -12,6 +12,7 @@
 // ──────────────────────────────────────────────────────────
 
 import * as path from "node:path";
+import { machineCommand, withLastPreview } from "./cli-last-preview";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { findProjectRoot } from "./engine/framework-detector";
 import { engineBasePort, ENGINE_PORT_SPAN } from "./engine/runtime";
@@ -272,15 +273,15 @@ if (command === "mac-relay" && installedDevProfile() && process.connected) {
     .then(code => { process.exitCode = code; })
     .catch(() => { console.error("Host provider command unavailable."); process.exitCode = 1; });
 } else if (command === "login" || command === "whoami" || command === "logout") {
-  void import("./cli-account").then(({ runCliAccount }) => runCliAccount(args))
+  void import("./cli-account").then(({ runCliAccount }) => withLastPreview(args, runCliAccount))
     .then(code => { process.exitCode = code; })
     .catch(() => { console.error("Account command failed."); process.exitCode = 1; });
-} else if (command === "machine" || (command === "connect" && (/^zc-/i.test(args[1] ?? "") || args[1] === "--preview"))) {
-  void import("./cli-device").then(({ runMachineCli }) => runMachineCli(args))
+} else if (machineCommand(args)) {
+  void import("./cli-device").then(({ runMachineCli }) => withLastPreview(args, runMachineCli))
     .then(code => { process.exitCode = code; })
     .catch(() => { console.error("Machine command failed."); process.exitCode = 1; });
 } else if ((command === "connect" || command === "disconnect") && args[1] === "--cloud") {
-  void import("./cli-cloud").then(({ runCloudCli }) => runCloudCli(args))
+  void import("./cli-cloud").then(({ runCloudCli }) => withLastPreview(args, runCloudCli))
     .then(code => { process.exitCode = code; })
     .catch(() => { console.error("Cloud connection unavailable."); process.exitCode = 1; });
 } else if (command === "connect" || command === "devices" || command === "disconnect") {

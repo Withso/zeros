@@ -30,7 +30,11 @@ beforeAll(async () => {
   if (!address || typeof address === "string") throw new Error("Missing browser fixture address");
   origin = `http://127.0.0.1:${address.port}`;
   browser = await chromium.launch();
-}, 120_000);
+  // The first load compiles the whole page, which can take more than half a minute on a busy runner.
+  const page = await browser.newPage();
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-mode.html`, { timeout: 150_000 });
+  await page.close();
+}, 180_000);
 
 afterAll(async () => {
   await browser?.close();

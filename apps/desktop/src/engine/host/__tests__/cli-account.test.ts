@@ -46,6 +46,7 @@ it("polls Dev with backoff, verifies the Zeros account and revokes only that log
   expect(lines.join(" ")).toContain(grant.user_code);
   expect(deps.client.verifyIssuedSession).toHaveBeenCalledOnce();
   expect(await run("whoami")).toBe(0);
+  expect(readFileSync(join(home, ".zeros-cli-dev", "last-preview"), "utf8")).toBe("zd-1234abcd/12345678abcd\n");
   const file = readdirSync(home, { recursive: true, encoding: "utf8" }).find(f => f.endsWith(".sealed"))!;
   const stored = readFileSync(join(home, file), "utf8");
   for (const secret of [session.accessToken, session.refreshToken, grant.device_code]) {
@@ -88,7 +89,7 @@ it.each(["denied", "origin", "expired", "signature"])("never saves an incomplete
   if (kind === "signature") deps.client.verifyIssuedSession.mockRejectedValue(new Error("private detail"));
   expect(await run("login")).not.toBe(0);
   expect(lines.join(" ")).not.toMatch(/private detail|foreign.invalid/);
-  expect(readdirSync(home, { recursive: true, encoding: "utf8" }).some(f => f.endsWith(".sealed"))).toBe(false);
+  expect(readdirSync(home, { recursive: true, encoding: "utf8" }).some(f => f.endsWith(".sealed") || f.endsWith("last-preview"))).toBe(false);
   if (kind === "expired" || kind === "origin") expect(deps.send).toHaveBeenCalledOnce();
 });
 

@@ -67,6 +67,19 @@ describe("scoped catalog HTTP reads", () => {
     expect(snapshot.complete).toBe(false);
   });
 
+  it("keeps a global list when the account is read again meanwhile and says the same", async () => {
+    const organizations = [{ id: org, slug: "fixture", name: "Fixture", logo: null, isPersonal: false, role: "member" as const,
+      defaultTeamId: null, workspaceCapabilities: { local: false, cloud: true }, teamCapabilities: { multiple: false as const, canCreate: false as const } }];
+    io.me = { user: { id: "account", email: "account@example.test", displayName: null, staffRole: null }, organizations, teams: organizations };
+    let finish!: (response: Response) => void;
+    io.fetch.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const pending = listCloudWorkspaceCatalogSnapshot();
+    await vi.waitFor(() => expect(io.fetch).toHaveBeenCalledOnce());
+    io.me = structuredClone(io.me);
+    finish(Response.json({ workspaces: [] }));
+    await expect(pending).resolves.toMatchObject({ workspaces: [], complete: true });
+  });
+
   it("rejects membership replacement while a global list is pending", async () => {
     const organizations = [{ id: org, slug: "fixture", name: "Fixture", logo: null, isPersonal: false, role: "member" as const,
       defaultTeamId: null, workspaceCapabilities: { local: false, cloud: true }, teamCapabilities: { multiple: false as const, canCreate: false as const } }];
