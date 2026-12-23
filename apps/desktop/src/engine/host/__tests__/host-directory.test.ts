@@ -444,7 +444,7 @@ describe("a workspace", () => {
     const id = await workspaceOf(host, host.people.arun), arun = await connect(host, "arun");
     const may = async () => (await arun.access(id)).may;
     host.port.terminalIsolation = "anyone";
-    expect(await may()).toMatchObject({ share: true, agents: true, terminal: "isolated", untrackedFiles: false });
+    expect(await may()).toMatchObject({ share: true, agents: true, terminal: "isolated", untrackedFiles: true });
     host.port.terminalIsolation = "none";
     expect(await may()).toMatchObject({ terminal: "none" });
     host.plane.publish({ members: [{ ...host.arun, fullTerminal: true }, host.priya] });

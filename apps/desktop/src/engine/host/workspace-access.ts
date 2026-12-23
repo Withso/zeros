@@ -32,6 +32,8 @@ export interface HostAccessDirectory {
   candidates?(controllerId: string, binding: RemoteWorkspaceBinding): RemoteShareCandidates | null;
   share?(controllerId: string, binding: RemoteWorkspaceBinding, change: z.infer<typeof RemoteWorkspaceShareParamsSchema>): RemoteAuthorityRefusal | null;
   reassign?(controllerId: string, binding: RemoteWorkspaceBinding, change: z.infer<typeof RemoteWorkspaceReassignParamsSchema>): RemoteAuthorityRefusal | null;
+  /** Whether this device sees the workspace's new files, which Git doesn't track yet: its owner's always do. */
+  seesNewFiles?(controllerId: string, binding: RemoteWorkspaceBinding): boolean;
   /** Both only for a workspace this device's person may see now. */
   accessRevision?(controllerId: string, binding: RemoteWorkspaceBinding): string;
   summary?(controllerId: string, binding: RemoteWorkspaceBinding): z.infer<typeof RemoteWorkspaceAccessSummarySchema>;
