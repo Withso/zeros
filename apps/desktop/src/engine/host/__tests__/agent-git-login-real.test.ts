@@ -194,7 +194,8 @@ describe.runIf(enabled)("a real agent that publishes with the computer's logins 
   it.each(PROVIDERS)("%s keeps using them on one's own computer", async provider => {
     const { sent, found } = await publish(provider, undefined);
     expect(sent).toContain("ssh");
-    // Codex hides `gh`'s own file from every command, on any computer.
-    expect(found).toEqual(["git-login", ...(mac ? ["git-keychain"] : []), ...(provider === "codex" ? [] : ["gh", "gh-by-name"]), ...(mac ? ["gh-keychain", "gh-keychain-by-name"] : [])]);
+    // Codex hides `gh`'s own file from every command, on any computer, and `gh` stops there.
+    const gh = provider === "codex" ? [] : ["gh", "gh-by-name", ...(mac ? ["gh-keychain", "gh-keychain-by-name"] : [])];
+    expect(found).toEqual(["git-login", ...(mac ? ["git-keychain"] : []), ...gh]);
   }, 300_000);
 });

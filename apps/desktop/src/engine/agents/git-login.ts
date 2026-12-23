@@ -18,9 +18,10 @@ export function withoutOwnGitLogin(platform: NodeJS.Platform = process.platform,
     ...Object.fromEntries(settings.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${index}`, key], [`GIT_CONFIG_VALUE_${index}`, value]])),
     GIT_ASKPASS: "", GIT_TERMINAL_PROMPT: "0",
     GIT_SSH_COMMAND: "ssh -F none -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityAgent=none -oPreferredAuthentications=none", GIT_SSH_VARIANT: "ssh",
-    // `gh` uses a token it is given before its own, and this one opens nothing. Asked for an account by name it still
-    // looks in its files and the system's key store, so its folder is one that isn't there and only an administrator could make.
-    GH_CONFIG_DIR: windows ? `${env.SystemRoot || "C:\\Windows"}\\zeros-no-gh` : "/nonexistent/gh",
+    // `gh` uses a token it is given before its own, and this one opens nothing. Asked for an account by name it would still
+    // look in its files and the system's key store. A folder it can't open stops it before that. Windows reports such a
+    // folder as missing, which doesn't, so there it is one only an administrator could make.
+    GH_CONFIG_DIR: windows ? `${env.SystemRoot || "C:\\Windows"}\\zeros-no-gh` : "/dev/null/gh",
     GH_TOKEN: "none", GH_ENTERPRISE_TOKEN: "none", GITHUB_TOKEN: "", GITHUB_ENTERPRISE_TOKEN: "",
     // A shell reads its own start files after this, and they can export a token. The PATH they give is already here.
     ...(!windows && { ZDOTDIR: "/nonexistent", BASH_ENV: "" }),
