@@ -17,7 +17,7 @@ import { boundedJson } from "../zeros-dev-auth-workos.js";
 import { RemoteSignedTextSchema, type SignedText } from "./directory-contract.js";
 import {
   REMOTE_GITHUB_INTENT_AGE_MS, REMOTE_GITHUB_TOKEN_MS, RemoteGithubIntentSchema, RemoteGithubRequestSchema,
-  remoteGithubSigned, remotePullRequestText, type RemoteGithubReply, type RemotePullRequest,
+  remoteGithubSigned, RemotePullRequestLookSchema, remotePullRequestText, type RemoteGithubReply, type RemotePullRequest, type RemotePullRequestLook, type RemotePullRequestState,
 } from "./github-contract.js";
 import { cloudGithubUnavailableReason } from "../cloud/github-failure.js";
 import { GithubRevocations } from "./github-revocations.js";
@@ -30,6 +30,10 @@ const signIn = () => new HttpError(401, "github_authorization_required", "Connec
 const unavailable = () => new Error("GitHub unavailable");
 const route = "/v1/remote-hosts/github-access";
 const pullRequest = z.object({ number: z.int().positive() });
+const pullRequests = z.array(z.object({
+  number: z.int().positive(), state: z.enum(["open", "closed"]), draft: z.boolean().optional(), merged_at: z.string().nullable(),
+  head: z.object({ repo: z.object({ full_name: z.string() }).nullable() }),
+})).max(30);
 const repository = z.object({ id: z.int().positive(), full_name: z.string() });
 const credential = z.object({ token: z.string().regex(/^[A-Za-z0-9_.-]{10,2048}$/), expires_at: z.string().nullish() });
 
@@ -151,6 +155,37 @@ export class RemoteGithubAccess {
     if (after) return opened(after, response?.status === 422);
     if (response?.status === 422) return { state: "refused", reason: "pull-request-refused" };
     throw unavailable();
+  }
+
+  /** The pull request of one of their workspaces' branches, seen as this person, on a computer they may use now. Nothing of it is kept. */
+  async pullRequest(userId: string, { hostId, project, head }: RemotePullRequestLook): Promise<RemotePullRequestState> {
+    const machine = await withSystemTx(this.pool, async tx => (await tx.query<{ org_id: string | null }>(`
+      SELECT m.org_id FROM remote_machines m JOIN remote_machine_people p ON p.machine_id=m.id AND p.user_id=$2
+        JOIN users u ON u.id=$2 AND u.deleted_at IS NULL AND u.auth_status='active'
+      WHERE m.host_id=$1 AND m.released_at IS NULL AND (m.owner_user_id=$2 OR EXISTS (
+        SELECT 1 FROM organizations o JOIN organization_members om ON om.org_id=o.id AND om.user_id=$2
+        WHERE o.id=m.org_id AND o.deleted_at IS NULL
+      )) LIMIT 1`, [hostId,userId])).rows[0]);
+    if (!machine) throw new HttpError(404, "not_found", "Not found");
+    const refused = () => new HttpError(409, "github_refused", "GitHub doesn't show this repository to you.");
+    try {
+      const github = await this.connection(userId, machine.org_id);
+      if (!github) throw refused();
+      const response = await this.fetcher(this.config.apiBaseUrl + "/repos/" + project + "/pulls?state=all&head=" + encodeURIComponent(project.split("/")[0] + ":" + head) +
+        "&sort=created&direction=desc&per_page=30", { headers: { authorization: "Bearer " + github.accessToken, accept: "application/vnd.github+json" },
+        redirect: "manual", signal: AbortSignal.timeout(8_000) });
+      const body = await this.answer(response);
+      if (body === null) throw refused();
+      await github.assertCurrent();
+      // A fork of the same owner can have a branch of this name too.
+      const own = pullRequests.parse(body).filter(row => row.head.repo?.full_name.toLowerCase() === project.toLowerCase());
+      const found = own.find(row => row.state === "open") ?? own[0];
+      return { pullRequest: found ? { number: found.number, state: found.state === "open" ? (found.draft ? "draft" : "open") : found.merged_at ? "merged" : "closed" } : null };
+    } catch (error) {
+      // Never GitHub's own 401: here it would read as this person's sign-in to Zeros.
+      if (error instanceof HttpError && error.code === "github_refused" || !["unavailable", "rate-limited"].includes(cloudGithubUnavailableReason(error))) throw refused();
+      throw new HttpError(503, "unavailable", "Try again");
+    }
   }
 
   async access(signed: SignedText): Promise<RemoteGithubReply> {
@@ -283,6 +318,25 @@ export class RemoteGithubAccess {
       }
     }
   }
+}
+
+/** For signed-in people, so mounted after authentication. */
+export function pullRequestRoute(access: Pick<RemoteGithubAccess, "pullRequest">) {
+  const app = new Hono();
+  const path = "/v1/remote-hosts/pull-request";
+  app.use(path, rateLimit("remote-pull-request", 120, 60_000));
+  app.post(path, async c => {
+    c.header("Cache-Control", "no-store");
+    try {
+      const look = RemotePullRequestLookSchema.safeParse(await boundedJson(c.req.raw, 4096, AbortSignal.timeout(5_000)).catch(() => null));
+      if (!look.success) return c.json({ error: { code: "invalid_request", message: "Invalid request" } }, 400);
+      return c.json(await access.pullRequest(c.get("user").id, look.data));
+    } catch (error) {
+      if (error instanceof HttpError) return c.json({ error: { code: error.code, message: error.message } }, error.status);
+      return c.json({ error: { code: "unavailable", message: "Try again" } }, 503);
+    }
+  });
+  return app;
 }
 
 export function githubRoute(access: RemoteGithubAccess) {

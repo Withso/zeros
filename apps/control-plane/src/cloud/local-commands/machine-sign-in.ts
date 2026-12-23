@@ -1,7 +1,7 @@
 import type { Tx } from "../../db.js";
 
 /** Nobody ended the sign-in `s`, and its last token was valid less than 90 days ago: its machine may renew by its key. */
-const MACHINE_SIGN_IN_RENEWABLE = (s: string) => `(${s}.status='active' AND ${s}.revoked_at IS NULL AND isfinite(${s}.last_token_expires_at)
+export const MACHINE_SIGN_IN_RENEWABLE = (s: string) => `(${s}.status='active' AND ${s}.revoked_at IS NULL AND isfinite(${s}.last_token_expires_at)
   AND ${s}.last_token_expires_at>clock_timestamp()-interval '90 days')`;
 /** The sign-in `s` of the registration `d` still counts: it is live, or it ran out and the paired machine of `d` holds a
  * pass. A machine learns that its sign-in ran out only from a refused call, so it has two minutes to get its first pass;

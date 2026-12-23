@@ -31,6 +31,8 @@ const device = z.object({
 const session = z.object({
   accessToken: z.string().min(1).max(65536), refreshToken: z.string().min(1).max(65536),
   providerSubject: z.string().min(1), sessionId: z.string().min(1), expiresAt: z.int().positive(),
+  /** When Zeros said this sign-in ends. Unknown until then, and to an older `zeros`. */
+  endsAt: z.int().positive().optional(),
 });
 const saved = z.strictObject({ account: z.string().uuid(), session });
 const errorCode = z.object({ error: z.object({ code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/) }) });
@@ -378,6 +380,11 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     if (issued !== undefined) skew = issued - now();
   };
   const deadline = (current: z.infer<typeof session>) => current.expiresAt - skew;
+  /** A login that can't be renewed: whoever signed it out from elsewhere ends its records too, reaching its end doesn't. */
+  const drop = (vault: ReturnType<typeof accountVault>, { account, session: { endsAt } }: z.infer<typeof saved>) => {
+    if (command !== "logout" && endsAt !== undefined && now() + skew >= endsAt - RENEW_AHEAD_MS) vault.runOut(phrase, account);
+    else vault.remove();
+  };
   /** At logout: the sign-in this computer was paired under ends too, or its key could go on renewing it. That may be an
    * earlier one than the CLI login's. True when there was a pairing. */
   const endPairing = async () => {
@@ -444,7 +451,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
         if (expired() || verified.expiresAt <= now()) throw new Refused("Device code expired. Run login again.");
         await locked(async vault => {
           if (vault.exists()) throw new Refused("A CLI login already exists. Run whoami or logout first.");
-          vault.save(chosen, saved.parse({ account, session: verified }));
+          await vault.begin(chosen, saved.parse({ account, session: verified }), account, deps.store);
         });
       } catch (error) {
         await revoke(verified.accessToken).catch(() => {});
@@ -456,7 +463,8 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       return 0;
     }
     if (!await locked(async vault => vault.exists())) {
-      if (command !== "logout" || !await endPairing()) throw signedOut("Signed out. Run zeros login first.");
+      const kept = command === "logout" && await locked(async vault => vault.forgetKept(deps.store));
+      if (command !== "logout" || !await endPairing() && !kept) throw signedOut("Signed out. Run zeros login first.");
       out("Signed out of Zeros Dev.");
       return 0;
     }
@@ -478,7 +486,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           const next = await client.refresh({ refreshToken: prior.refreshToken, expectedSubject: prior.providerSubject,
             expectedSessionId: prior.sessionId });
           if (next.status === "terminal") {
-            vault.remove();
+            drop(vault, record);
             if (unpaired) return undefined;
             throw signedOut(LOGIN_EXPIRED);
           }
@@ -491,7 +499,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
             }
             throw new Refused("Unable to refresh this login. Retry later.", SERVICE_EXIT.retryLater);
           }
-          record.session = session.parse(next.session);
+          record.session = { ...session.parse(next.session), endsAt: prior.endsAt };
           received(record.session.accessToken);
           vault.save(phrase, record);
         }
@@ -515,6 +523,12 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
       await wait(delay);
     }
     if (id !== record.account) throw new Refused("Account changed. Sign out before continuing.", SERVICE_EXIT.needsSignIn);
+    if (sessionEndsAt !== undefined && sessionEndsAt !== record.session.endsAt) await locked(async vault => {
+      const latest = vault.exists() ? saved.parse(vault.open(phrase)) : undefined;
+      if (latest?.session.sessionId !== record.session.sessionId) return;
+      latest.session.endsAt = record.session.endsAt = sessionEndsAt;
+      vault.save(phrase, latest);
+    }).catch(() => { /* The next command saves it. */ });
   } catch (error) {
     if (error instanceof Refused && error.signedOut && options.signedOut) {
       const code = await options.signedOut();
@@ -563,7 +577,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           expectedSubject: live.providerSubject, expectedSessionId: live.sessionId });
         if (next.status === "terminal") {
           const error = end(LOGIN_EXPIRED);
-          store.remove();
+          drop(store, latest);
           throw error;
         }
         if (next.status !== "active") {
@@ -573,7 +587,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
           }
           throw new CliLoginPending();
         }
-        latest.session = session.parse(next.session);
+        latest.session = { ...session.parse(next.session), endsAt: latest.session.endsAt };
         received(latest.session.accessToken);
         store.save(phrase, latest);
       }

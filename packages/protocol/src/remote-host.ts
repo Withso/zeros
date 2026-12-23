@@ -379,7 +379,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
     'git.diff': 'read', 'git.show': 'read', 'git.blame': 'read', 'git.log': 'read', 'git.branches': 'read',
-    'git.remoteBranches': 'read', 'git.listAllBranches': 'read', 'git.stashList': 'read', 'git.tagList': 'read',
+    'git.remoteBranches': 'read', 'git.target': 'read', 'git.listAllBranches': 'read', 'git.stashList': 'read', 'git.tagList': 'read',
 
     'git.stage': 'edit', 'git.unstage': 'edit', 'git.stageHunk': 'edit', 'git.unstageHunk': 'edit',
     'git.discard': 'edit', 'git.discardHunk': 'edit', 'git.restore': 'edit', 'git.clean': 'edit',
@@ -388,7 +388,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'workspace.prepareCreate': 'create-workspace',
 
     'git.commit': 'commit-local', 'git.createBranch': 'commit-local', 'git.checkoutBranch': 'commit-local',
-    'git.deleteBranch': 'commit-local', 'git.renameBranch': 'commit-local', 'git.stashSave': 'commit-local',
+    'git.deleteBranch': 'commit-local', 'git.renameBranch': 'commit-local', 'git.setTarget': 'commit-local', 'git.stashSave': 'commit-local',
     'git.stashPop': 'commit-local', 'git.stashApply': 'commit-local', 'git.stashDrop': 'commit-local',
     'git.revert': 'commit-local', 'git.cherryPick': 'commit-local', 'git.reset': 'commit-local',
     'git.merge': 'commit-local', 'git.rebase': 'commit-local', 'git.abort': 'commit-local',

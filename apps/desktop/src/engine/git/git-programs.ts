@@ -132,6 +132,15 @@ export function checkoutOf(cwd: string): { root: string; modules: string } | nul
   }
 }
 
+/** Of `git status --porcelain=v2 -z --no-renames`, the submodules with changed or new files, also in a conflict. A new
+ * commit alone isn't one. */
+export function changedSubmodules(status: string): string[] {
+  return status.split("\0").flatMap(row => {
+    const name = /^(?:1 \S\S S.(?:M.|.U) (?:\S+ ){5}|u \S\S S.(?:M.|.U) (?:\S+ ){7})(.+)$/s.exec(row)?.[1];
+    return name ? [name] : [];
+  });
+}
+
 /** Of `git ls-files --stage -z`, the submodules with Git data that lies somewhere else. Zeros doesn't look into them. */
 export function foreignSubmodules(cwd: string, listing: string): string[] {
   const data = checkoutOf(cwd)?.modules;

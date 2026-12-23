@@ -370,6 +370,8 @@ export interface ArchiveOptions {
   /** Engine census under the lifecycle flight, including starts still awaiting a PTY. */
   archiveInUse?(workspaceId: string, worktreePath: string): boolean;
   confirmedUnpushedHead?: string;
+  /** Submodules whose unsaved work the person agreed to lose. */
+  confirmedSubmodules?: string[];
   mergedPullRequest?: { number: number; head: string; branch?: string };
   workspaceId: string;
   /** Legacy flag. Archive now ALWAYS captures the working tree into a durable

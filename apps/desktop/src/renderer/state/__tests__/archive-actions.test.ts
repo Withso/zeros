@@ -196,6 +196,24 @@ describe("sidebar archive presentation", () => {
     await vi.waitFor(() => expect(visible()).not.toContainEqual(target));
   });
 
+  it.each([[["lib"], "lib"], [["lib", "vendor/a", "vendor/b"], "lib and 2 more"]])("asks before unsaved work in a submodule is lost (%j)", async (unsavedSubmodules, shown) => {
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Unsaved", context: { unsavedSubmodules },
+    })).mockResolvedValueOnce(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    const [title, options] = vi.mocked(toast.info).mock.lastCall!;
+    expect(title).toBe(`Archive workspace with unsaved work in ${shown}?`);
+    expect(options?.description).toBe("An archive can't keep files or commits that exist only in a submodule.");
+    // Nothing is archived until the person says so.
+    expect(visible()).toContainEqual(target);
+    expect(workspaceArchive).toHaveBeenCalledOnce();
+    const button = options?.actions as ReactElement<{ children: string; onClick(): void }>;
+    expect(button.props.children).toBe("Archive anyway");
+    button.props.onClick();
+    expect(workspaceArchive).toHaveBeenLastCalledWith({ workspaceId: target.id, stashUncommitted: true, confirmedSubmodules: unsavedSubmodules });
+    await vi.waitFor(() => expect(visible()).not.toContainEqual(target));
+  });
+
   it.each(["updated", "created"] as const)("repoints using the selected %s order", async sort => {
     setSidebarWorkspaceSort(sort);
     const updatedLeft = { ...left, lastActiveAt: 200 };

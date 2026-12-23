@@ -1200,6 +1200,9 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   remediation?: string;
   /** Local archive feedback. Older engines omit this. */
   context?: { archiveInUse: true } | { unpushedHead: string } | {
+    /** Submodules with files or commits an archive can't keep. Answer with `confirmedSubmodules`. */
+    unsavedSubmodules: string[];
+  } | {
     /** Local only: GitHub over SSH was blocked and HTTPS can be offered. Answer with `git.githubHttps`. */
     githubHttpsOffer: string;
   };

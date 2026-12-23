@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
-  accountVault, CliVaultBusyError, loadStoredVaultKey, removeVaultKey, storedVaultKey, StoredVaultKey, storeVaultKey, VAULT_KEY_PROTECTION,
+  accountVault, CliVaultBusyError, loadStoredVaultKey, openAccountVault, removeVaultKey, storedVaultKey, StoredVaultKey, storeVaultKey, VAULT_KEY_PROTECTION,
 } from "../../../cli-vault";
 import { VAULT_V2_MAGIC } from "../../../cli-vault-slots";
 import type { SealedKeyStoreDeps } from "../sealed-key-store";
@@ -143,3 +143,48 @@ it("waits for a running mirror, rejects a key the login no longer accepts, and f
   held(vault(), v => v.remove());
   expect(storedVaultKey(home, lease, store)).toBeNull();
 });
+
+it.each(["same person", "another person", "logout", "90 days", "damaged", "older zeros", "key removed", "first format"] as const)(
+  "keeps a run-out login's record keys for the same person's next login only (%s)", async how => {
+    const { home, phrase, vault, held, file } = setup(), kept = join(home, ".zeros-cli-dev", lease + ".kept");
+    if (how !== "first format") await storeVaultKey(home, lease, phrase, store);
+    const token = randomUUID();
+    held(vault(), v => { v.save(phrase, { account: "a", token }); v.runOut(phrase, "a"); });
+    expect(existsSync(file(lease))).toBe(false);
+    expect(existsSync(kept)).toBe(how !== "first format");
+    if (how === "logout") expect(held(vault(), v => [v.forgetKept(store), v.forgetKept(store)])).toEqual([true, false]);
+    if (how === "90 days") {
+      const at = new Date(Date.now() - 91 * 86_400_000);
+      utimesSync(kept, at, at);
+      (await openAccountVault(home, lease)).release();
+      expect(existsSync(kept)).toBe(false);
+    }
+    if (how === "damaged") writeFileSync(kept, randomBytes(200));
+    if (how === "key removed") await removeVaultKey(home, lease, null, store);
+    if (how === "older zeros") {
+      // It knows nothing of the file, signs in and stores its own key.
+      held(vault(), v => v.save(phrase, { account: "a" }));
+      await removeVaultKey(home, lease, null, store);
+      await storeVaultKey(home, lease, phrase, store);
+      held(vault(), v => v.forgetKept(store));
+      expect((await loadStoredVaultKey(home, lease, store)).ok).toBe(true);
+      return;
+    }
+    if (existsSync(kept) && how !== "damaged") {
+      // Nothing in it signs in.
+      copyFileSync(kept, file(lease));
+      expect(held(vault(), v => v.open(phrase))).toEqual({ account: "a" });
+      rmSync(file(lease));
+    }
+    const next = vault();
+    try { await next.begin(phrase, { account: how === "another person" ? "b" : "a", token: "new" }, how === "another person" ? "b" : "a", store); } finally { next.release(); }
+    expect(existsSync(kept)).toBe(false);
+    expect(held(vault(), v => v.open(phrase))).toMatchObject({ token: "new" });
+    const opens = ["same person", "key removed", "first format"].includes(how);
+    const record = () => held(vault(mirror), v => v.open(phrase));
+    if (opens) expect(record()).toEqual({ checkpoint: 1 });
+    else expect(record).toThrow("CLI vault unavailable");
+    expect((await loadStoredVaultKey(home, lease, store)).ok).toBe(how === "same person");
+    // Whatever stays closed never keeps this login from a key of its own.
+    if (how !== "same person") expect(await storeVaultKey(home, lease, phrase, store)).toBe(storage);
+  });

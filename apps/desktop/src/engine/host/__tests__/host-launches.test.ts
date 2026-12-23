@@ -43,7 +43,7 @@ const STARTS: Record<HostOperationName, HostLaunch | null> = {
   "git.stageHunk": null, "git.unstageHunk": null, "git.discardHunk": null, "git.clean": null, "git.discard": null, "git.restore": null,
   "git.cherryPick": null, "git.revert": null, "git.rebase": null, "git.reset": null,
   "git.stashSave": null, "git.stashApply": null, "git.stashPop": null, "git.stashDrop": null,
-  "git.deleteBranch": null, "git.renameBranch": null, "git.tagDelete": null,
+  "git.deleteBranch": null, "git.renameBranch": null, "git.setTarget": null, "git.tagDelete": null,
   // An administrator's, on the computer itself: the agent's own login, and no workspace's.
   "hostAgents.signIn": null, "hostAgents.signInLink": null, "hostAgents.signInCancel": null, "hostAgents.write": null, "hostAgents.resize": null, "hostAgents.allow": null, "hostAgents.install": null, "hostAgents.cancel": null,
   // An administrator's as well. The system starts the updater, which only installs what its maker signed.

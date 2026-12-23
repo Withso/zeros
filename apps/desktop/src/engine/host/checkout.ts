@@ -203,9 +203,16 @@ export async function branchStart(root: string, shown: ShownNames, name: string)
   return (await published(root)).get(name)?.ref ?? null;
 }
 
+/** Whether they may name this branch as a target: one they see here, or one the remote had. */
+export async function branchKnown(root: string, shown: ShownNames | undefined, name: string): Promise<boolean> {
+  if (shown) return await branchStart(root, shown, name) !== null;
+  const local = `refs/heads/${name}`;
+  return (await published(root)).has(name) || (await runGitRead(root, ["for-each-ref", "--format=%(refname)", local], options)).stdout.split("\n").includes(local);
+}
+
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
-  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>, shown?: ShownNames, allowUntracked = false,
+  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>, shown?: ShownNames, allowUntracked = false, target?: string,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
   const extras = async (file?: string) => {
@@ -388,6 +395,7 @@ export async function readCheckout(
     case "git.tagList": return refs("tags", request.params.includeTargets);
     case "git.branches": return refs("heads", request.params.includeTargets);
     case "git.remoteBranches": return refs("remotes");
+    case "git.target": return target ? { base: target } : null;
     case "git.listAllBranches": return { local: await refs("heads"), remote: await refs("remotes") };
   }
 }

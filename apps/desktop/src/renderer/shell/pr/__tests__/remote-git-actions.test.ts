@@ -3,11 +3,15 @@ import { act, cloneElement, createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
-const HOST = "33333333-3333-4333-8333-333333333333", KEY = `remote://${HOST}/44444444-4444-4444-8444-444444444444`;
-const h = vi.hoisted(() => ({ bridge: null as never, listeners: new Set<() => void>(), push: vi.fn(async () => {}), pull: vi.fn(async () => {}), error: vi.fn(), refresh: 0, chat: null as string | null }));
+const HOST = "33333333-3333-4333-8333-333333333333";
+let KEY = "";
+const h = vi.hoisted(() => ({ bridge: null as never, listeners: new Set<() => void>(), push: vi.fn(async () => {}), pull: vi.fn(async () => {}), error: vi.fn(), refresh: 0, chat: null as string | null, look: vi.fn(), target: vi.fn(async () => ({ baseBranch: "", conflicts: [] })) }));
+vi.mock("../../../features/team/control-plane", async original => ({ ...await original<object>(), controlPlane: { remotePullRequest: h.look } }));
+vi.mock("../../../shared/lib/element-activity", async original => ({ ...await original<object>(), documentIsForeground: () => c.front, observeForeground: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
+vi.mock("../../../features/settings/use-git-remote", () => ({ useGitRemote: () => "origin" }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
-vi.mock("../../../platform/git", async original => ({ ...await original<object>(), gitPush: h.push, gitPull: h.pull }));
+vi.mock("../../../platform/git", async original => ({ ...await original<object>(), gitPush: h.push, gitPull: h.pull, gitChangeTargetBranch: h.target, gitListRemoteBranches: async () => [{ name: "main" }, { name: "release" }] }));
 vi.mock("../../../features/settings/internal-features", async original => ({ ...await original<object>(), useInternalFeatureActive: () => true }));
 vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => h.refresh, triggerGitRefresh: () => {} }));
 vi.mock("../../conversation/workspace-branch-label", () => ({ WorkspaceBranchLabel: () => null, useCheckedOutBranch: () => ({ data: "topic" }), renameCheckedOutBranch: vi.fn() }));
@@ -18,6 +22,7 @@ vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await o
 
 import { panelFailure } from "../../../platform/bridge/remote-unavailable";
 import { RemoteGitActions } from "../remote-git-actions";
+import { expectRemotePullRequest } from "../remote-pull-request";
 import { AGENT_WORKING_REASON } from "../use-agent-working";
 import { parseRemoteScopedId } from "@zeros/protocol/remote-host";
 import { isNewRemoteChat, newRemoteChat } from "../../../state/remote-new-chats";
@@ -26,16 +31,20 @@ import { useWorkspaceStore } from "../../../state/workspace-store";
 const lists = new Map<unknown, unknown>();
 const EVERYTHING = ["read", "edit", "commit-local", "push-publish", "run-agent"];
 /** What the computer answers. */
-let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[] };
+let c: { connected: boolean; key: number; capabilities: string[]; github: string | null; changed: boolean; head: string; all: number; operation?: unknown; publication: Record<string, unknown>; fails: boolean; turnId: string | null; acts: unknown[]; operated: unknown[]; refuses: boolean; failing: string; agents: unknown[]; base: string | null; front: boolean };
 const CLAUDE = { provider: "claude", allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [] };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  for (const mock of [h.push, h.pull, h.error]) mock.mockClear();
-  h.chat = `remote:${HOST}:44444444-4444-4444-8444-444444444444:55555555-5555-4555-8555-555555555555`;
-  c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", changed: false, head: "b", all: 1, publication: {}, fails: false, turnId: null, acts: [], operated: [], refuses: false, failing: "", agents: [CLAUDE] };
+  for (const mock of [h.push, h.pull, h.error, h.target]) mock.mockClear();
+  h.look.mockReset().mockResolvedValue({ pullRequest: null });
+  // What is known of a pull request outlives the row.
+  const workspaceId = crypto.randomUUID();
+  KEY = `remote://${HOST}/${workspaceId}`;
+  h.chat = `remote:${HOST}:${workspaceId}:55555555-5555-4555-8555-555555555555`;
+  c = { connected: true, key: 1, capabilities: EVERYTHING, github: "acme/web", changed: false, head: "b", all: 1, publication: {}, fails: false, turnId: null, acts: [], operated: [], refuses: false, failing: "", agents: [CLAUDE], base: "main", front: true };
   const answers: Record<string, () => unknown> = {
     "git.hasChanges": () => ({ changed: c.changed }), "git.status": () => ({ operation: c.operation, files: [] }),
-    "git.log": () => ({ commits: [{ sha: c.head }] }), "git.changeCounts": () => ({ all: c.all }),
+    "git.log": () => ({ commits: [{ sha: c.head }] }), "git.changeCounts": () => ({ all: c.all }), "git.target": () => ({ base: c.base }),
   };
   h.bridge = {
     accessKey: () => String(c.key), connected: () => c.connected, host: () => ({ name: "studio" }),
@@ -43,7 +52,7 @@ beforeEach(() => {
     operate: async (_to: unknown, operation: string, params: unknown) => { if (c.refuses) return { ok: false, reason: "refused" }; c.operated.push([operation, params]); return { ok: true }; },
     queues: { subscribe: () => () => {}, view: () => ({ turnId: c.turnId, choice: { modeId: "plan", modelId: null } }), act: async (_chat: string, action: unknown) => { c.acts.push(action); } },
     panelHost: () => ({
-      publication: c.publication, supports: async () => true, access: async () => ({ github: c.github, may: { agents: c.capabilities.includes("run-agent"), capabilities: c.capabilities } }),
+      publication: c.publication, supports: async (operation: string) => c.base !== null || !operation.includes("arget"), access: async () => ({ github: c.github, may: { agents: c.capabilities.includes("run-agent"), capabilities: c.capabilities } }),
       read: async (operation: string) => { if (c.fails || c.failing === operation) throw new Error("gone"); return answers[operation]!(); },
     }),
   } as never;
@@ -59,14 +68,18 @@ async function show() {
   return {
     /** Something happened there, or to the connection. */
     async after(change: Partial<typeof c>) { Object.assign(c, change); h.refresh++; await act(async () => { for (const listener of [...h.listeners]) listener(); }); await render(); },
-    buttons: () => [...parent.querySelectorAll<HTMLButtonElement>("button")],
+    parent,
+    /** The row's action, not the target's picker. */
+    buttons: () => [...parent.querySelectorAll<HTMLButtonElement>("button:not([aria-label='Change target branch'])")],
+    get target() { return parent.querySelector<HTMLButtonElement>("[aria-label='Change target branch']"); },
+    get pill() { const link = parent.querySelector("a"); return link && [link.textContent, link.getAttribute("href"), link.dataset.prTone]; },
     get text() { return this.buttons().map(button => button.textContent).filter(Boolean).join(); },
     get off() { return this.buttons()[0]!.getAttribute("aria-disabled") === "true" ? this.buttons()[0]!.dataset.reason ?? "" : null; },
     async press() { await act(async () => this.buttons()[0]!.click()); await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); },
   };
 }
 
-it("offers the one thing the workspace needs: resolve, commit, pull, push, then a Create PR that isn't there yet", async () => {
+it("offers the one thing the workspace needs: resolve, commit, pull, push, then Create PR", async () => {
   const row = await show();
   expect([row.text, row.off]).toEqual(["Push", null]);
   Object.assign(c.publication, { project: "acme/web", sha: "a", newer: true });
@@ -78,10 +91,119 @@ it("offers the one thing the workspace needs: resolve, commit, pull, push, then 
   expect(row.text).toBe("Resolve");
   Object.assign(c.publication, { sha: "b", newer: false });
   await row.after({ operation: undefined, changed: false });
-  expect([row.text, row.off]).toEqual(["Create PR", "This isn't available in a workspace on another computer yet."]);
-  expect(row.buttons()).toHaveLength(2);
+  expect([row.text, row.off]).toEqual(["Create PR", null]);
   await row.press();
-  expect([h.push.mock.calls, h.pull.mock.calls, c.acts]).toEqual([[], [], []]);
+  expect([h.push.mock.calls, h.pull.mock.calls]).toEqual([[], []]);
+  expect(c.acts).toMatchObject([{ do: "save", text: "Open a pull request.", modeId: "plan" }]);
+});
+
+const PUSHED = { project: "acme/web", sha: "b", newer: false };
+it("says why no pull request can be created yet", async () => {
+  Object.assign(c.publication, PUSHED);
+  const row = await show(), why = async (change: Partial<typeof c>) => { const before = { ...c }; await row.after(change); const { text, off } = row; await row.press(); await row.after(before); return [text, off]; };
+  expect(await why({ all: 0 })).toEqual(["Create PR", "Nothing to PR yet — this branch has no changes"]);
+  expect(await why({ base: null })).toEqual(["Create PR", "Update Zeros on that computer to create a pull request."]);
+  expect(await why({ capabilities: ["read", "edit", "push-publish"] })).toEqual(["Create PR", "This device needs permission to commit and run an agent."]);
+  expect(await why({ turnId: "turn" })).toEqual(["Create PR", AGENT_WORKING_REASON]);
+  expect(c.acts).toEqual([]);
+  await row.after({ github: null, all: 0 });
+  expect([row.text, row.off]).toEqual(["Create PR", "This computer needs a GitHub repository and permission to publish."]);
+});
+
+it("shows its pull request in place of the target and of Create PR, and keeps what it knew while GitHub or the computer is away", async () => {
+  Object.assign(c.publication, PUSHED);
+  h.look.mockResolvedValue({ pullRequest: { number: 12, state: "draft" } });
+  const row = await show();
+  expect(h.look.mock.calls).toEqual([[{ hostId: HOST, project: "acme/web", head: "zeros/" + KEY.split("/").at(-1) }]]);
+  expect([row.text, row.pill, row.target]).toEqual(["", ["#12", "https://github.com/acme/web/pull/12", "open"], null]);
+  h.look.mockRejectedValue(new Error("away"));
+  await row.after({ turnId: "turn" });
+  await row.after({ turnId: null });
+  expect(h.look).toHaveBeenCalledTimes(2);
+  await row.after({ connected: false });
+  expect([row.pill![0], h.error.mock.calls]).toEqual(["#12", []]);
+  // New work goes to the same one.
+  await row.after({ connected: true, changed: true });
+  expect([row.text, row.pill![0]]).toEqual(["Commit", "#12"]);
+  h.look.mockResolvedValue({ pullRequest: { number: 12, state: "merged" } });
+  await row.after({ changed: false, turnId: "turn" });
+  await row.after({ turnId: null });
+  expect([row.text, row.pill![2]]).toEqual(["", "merged"]);
+  h.look.mockResolvedValue({ pullRequest: { number: 12, state: "closed" } });
+  await row.after({ turnId: "turn" });
+  await row.after({ turnId: null });
+  expect([row.text, row.pill![2]]).toEqual(["", "closed"]);
+});
+
+it("shows the badge soon after the press on the card, while its agent goes on", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  Object.assign(c, { turnId: "turn" });
+  const parent = document.createElement("div"), root = createRoot(parent), pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  onTestFinished(() => act(() => root.unmount()));
+  await act(async () => { root.render(createElement(RemoteGitActions, { workspace: { id: KEY, path: KEY, placement: "remote", branch: "topic", baseBranch: "" } as never, active: true })); await vi.advanceTimersByTimeAsync(0); });
+  await pass(60_000);
+  expect(h.look).not.toHaveBeenCalled();
+  await act(async () => { expectRemotePullRequest(KEY); });
+  await pass(4_000);
+  h.look.mockResolvedValue({ pullRequest: { number: 12, state: "open" } });
+  await pass(3_000);
+  expect(parent.querySelector("a")?.textContent).toBe("#12");
+  const looks = h.look.mock.calls.length;
+  await pass(120_000);
+  expect(h.look).toHaveBeenCalledTimes(looks);
+  // One that never comes ends the search.
+  h.look.mockResolvedValue({ pullRequest: null });
+  await act(async () => { expectRemotePullRequest(KEY); });
+  await pass(120_000);
+  const after = h.look.mock.calls.length;
+  await pass(120_000);
+  expect(h.look).toHaveBeenCalledTimes(after);
+  expect(after - looks).toBeLessThan(25);
+});
+
+it("offers Create PR when the first look at GitHub fails, and nothing before", async () => {
+  Object.assign(c.publication, PUSHED);
+  let fail = () => {};
+  h.look.mockReturnValue(new Promise((_, reject) => { fail = () => reject(new Error("away")); }));
+  const row = await show();
+  expect(row.text).toBe("");
+  fail();
+  await row.after({});
+  expect([row.text, row.off, h.error.mock.calls]).toEqual(["Create PR", null, []]);
+});
+
+it("looks once a minute while a pull request is open and the window is in front, and otherwise not", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  h.look.mockResolvedValue({ pullRequest: { number: 12, state: "open" } });
+  const parent = document.createElement("div"), root = createRoot(parent);
+  onTestFinished(() => act(() => root.unmount()));
+  const minutes = (count: number) => act(async () => { await vi.advanceTimersByTimeAsync(count * 60_000); });
+  const front = async (value: boolean) => { c.front = value; await act(async () => { for (const listener of [...h.listeners]) listener(); }); };
+  await act(async () => { root.render(createElement(RemoteGitActions, { workspace: { id: KEY, path: KEY, placement: "remote", branch: "topic", baseBranch: "" } as never, active: true })); await vi.advanceTimersByTimeAsync(0); });
+  expect(h.look).toHaveBeenCalledTimes(1);
+  await minutes(3);
+  expect(h.look).toHaveBeenCalledTimes(4);
+  await front(false);
+  await minutes(5);
+  expect(h.look).toHaveBeenCalledTimes(4);
+  h.look.mockResolvedValue({ pullRequest: { number: 12, state: "merged" } });
+  // Zeros is asked, so the other computer may be off.
+  c.connected = false;
+  await front(true);
+  await minutes(5);
+  expect(h.look).toHaveBeenCalledTimes(5);
+  expect(parent.querySelector("a")?.dataset.prTone).toBe("merged");
+});
+
+it("names what the branch merges into, and lets nobody change it who may not", async () => {
+  const row = await show();
+  expect([row.target!.textContent, row.target!.disabled]).toEqual(["origin/main", false]);
+  await row.after({ capabilities: ["read"] });
+  expect(row.target!.disabled).toBe(true);
+  await row.after({ base: null });
+  expect(row.target).toBeNull();
 });
 
 it("pushes and pulls directly, and asks the agent to commit or resolve with the chat's own choice", async () => {
@@ -167,7 +289,7 @@ it("asks again by itself after a failed read, and shows nothing before the first
   expect(parent.querySelectorAll("button")).toHaveLength(0);
   c.fails = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-  expect(parent.textContent).toBe("Push");
+  expect(parent.textContent).toBe("origin/mainPush");
 });
 
 it("says that its computer is away, before anything was ever read", async () => {
