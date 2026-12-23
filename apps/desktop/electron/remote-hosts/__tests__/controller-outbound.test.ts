@@ -18,7 +18,7 @@ import {
 import { CheckoutRefused } from "../../../shared/remote-checkout-contract";
 import { PairedHostStoreError } from "../paired-hosts";
 import {
-  hostReceipt, pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, type CarrierScript, type DropGate, type TestController,
+  hostReceipt, pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, waitingOnly, type CarrierScript, type DropGate, type TestController,
 } from "./controller-fixtures";
 
 const harnesses: Harness[] = [];
@@ -148,11 +148,11 @@ describe("every outbound path is authorized first", () => {
     const clock = { now: h.clock.now };
     const gate: DropGate = { dropNext: false };
     const script = counting();
-    const c = await testController(socketCarrier(() => h.socketPath, gate, script), { now: () => clock.now, timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate, script), { now: () => clock.now });
     const host = await pairWithHarness(h, c, { web: FULL }, h.clock.now + 60_000);
     const session = await connected(c);
     gate.dropNext = true;
-    const lost = await session.operate("workspace.create", repoDestination("web"), {});
+    const lost = await waitingOnly(session, 400, () => session.operate("workspace.create", repoDestination("web"), {}));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
 
     clock.now = h.clock.now + 60_000;
@@ -425,7 +425,7 @@ describe("a create resolved through its status", () => {
   it.each([false, true])("settles a lost create without restoring a retired workspace (retired %s)", async retired => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
-    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate));
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     const hold = h.port.holdCreates();
@@ -553,7 +553,7 @@ describe("a notice that can't be removed", () => {
   it("never hides a confirmed result, and keeps a dismissal retryable until its notice is gone", async () => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
-    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath, gate));
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     const remove = c.notices.remove.bind(c.notices);
@@ -577,7 +577,7 @@ describe("a notice that can't be removed", () => {
     expect(c.controller.unreadableNotices()).toEqual([]);
 
     gate.dropNext = true;
-    const lost = await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } });
+    const lost = await waitingOnly(session, 400, () => session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } }));
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
     expect(() => c.controller.dismissUncertain(lost.operationId!)).toThrow("EIO");
     expect(c.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ operationId: lost.operationId })]);
