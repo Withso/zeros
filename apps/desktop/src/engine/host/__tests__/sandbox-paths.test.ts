@@ -16,7 +16,7 @@ function home() {
     mkdirSync(path.join(dir, folder), { recursive: true });
   for (const file of ["id_ed25519", "id_ed25519.pub", "known_hosts", "known_hosts.old", "config", "authorized_keys"])
     writeFileSync(path.join(dir, ".ssh", file), "");
-  touch(dir, ".codex/auth.json", ".cursor/sdk/auth.json", ".cursor/auth.json", ".config/cursor/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".claude/.credentials.json", ".claude.json", ".local/share/opencode/opencode.db", ".aws/credentials",
+  touch(dir, ".codex/auth.json", ".cursor/sdk/auth.json", ".cursor/auth.json", ".config/cursor/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/oauth_creds.json", ".gemini/gemini-credentials.json", ".claude/.credentials.json", ".claude.json", ".local/share/opencode/opencode.db", ".aws/credentials",
     ".azure/x", ".config/gcloud/x", ".gnupg/x", ".vault-token", ".terraformrc", ".terraform.d/credentials.tfrc.json",
     ".git-credentials", ".netrc");
   const profile = path.join(root, "profile");
@@ -40,7 +40,7 @@ describe("hostSandboxDenied", () => {
       profile, inHome(".zeros-host"), inHome(".zeros-cli-dev"), inHome(".zeros-local"),
       inHome(".local/share/zeros-local-a"), inHome(".local/share/zeros"), inHome(".cache/zeros"),
       inHome(".codex/auth.json"), inHome(".claude/.credentials.json"), inHome(".claude.json"), inHome(".local/share/opencode/opencode.db"),
-      inHome(".cursor/sdk/auth.json"), inHome(".cursor/auth.json"), inHome(".config/cursor/auth.json"), inHome(".gemini/antigravity-cli/antigravity-oauth-token"), inHome(".aws"), inHome(".azure"), inHome(".config/gcloud"), inHome(".gnupg"), inHome(".vault-token"), inHome(".terraformrc"),
+      inHome(".cursor/sdk/auth.json"), inHome(".cursor/auth.json"), inHome(".config/cursor/auth.json"), inHome(".gemini/antigravity-cli/antigravity-oauth-token"), inHome(".gemini/oauth_creds.json"), inHome(".gemini/gemini-credentials.json"), inHome(".aws"), inHome(".azure"), inHome(".config/gcloud"), inHome(".gnupg"), inHome(".vault-token"), inHome(".terraformrc"),
       inHome(".terraform.d/credentials.tfrc.json"), inHome(".config/gh"), inHome(".git-credentials"), inHome(".netrc"),
       inHome(".ssh/id_ed25519"), inHome(".ssh/config"), inHome(".ssh/authorized_keys"),
     ]));

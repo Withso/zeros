@@ -227,7 +227,8 @@ async function copiedDatabaseSecrets(path: string, open: ReadOnlySqlite, scratch
  * Where the host account's provider logins live, as the pinned versions read
  * them: Claude Code 2.1.341 (`.credentials.json`, and an API key in
  * `.claude.json`), Codex 0.175.0 (`auth.json`), OpenCode 2.4.4 (its database,
- * and a leftover `auth.json` it would import), Cursor and Antigravity 1.5.23.
+ * and a leftover `auth.json` it would import), Cursor, Antigravity 1.5.23 and
+ * the Gemini CLI 0.74.1 (`oauth_creds.json`, or its encrypted file).
  */
 export function providerCredentialSources(
   env: NodeJS.ProcessEnv = process.env, home: string = homedir(), open: ReadOnlySqlite = readOnlySqlite,
@@ -246,6 +247,7 @@ export function providerCredentialSources(
   const cursorCli = [join(env.XDG_CONFIG_HOME || join(home, ".config"), "cursor", "auth.json"), join(home, ".cursor", "auth.json"),
     ...(env.APPDATA ? [join(env.APPDATA, "Cursor", "auth.json")] : [])];
   const antigravity = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  const gemini = ["oauth_creds.json", "gemini-credentials.json"].map(file => join(env.GEMINI_CLI_HOME || home, ".gemini", file));
   return [
     { name: "Claude credentials file", watch: [join(claudeDir, ".credentials.json")],
       read: () => jsonFileSecrets(join(claudeDir, ".credentials.json"), secretNamed) },
@@ -257,6 +259,7 @@ export function providerCredentialSources(
     { name: "Cursor SDK auth.json", watch: [cursorAuth], read: () => jsonFileSecrets(cursorAuth, key => key === "apiKey") },
     { name: "Cursor sign-in", watch: cursorCli, read: () => everySecret(cursorCli.map(file => jsonFileSecrets(file, secretNamed))) },
     { name: "Antigravity sign-in", watch: [antigravity], read: () => textFileSecrets(antigravity, text => loginSecrets(text.trim())) },
+    { name: "Gemini CLI sign-in", watch: gemini, read: () => everySecret(gemini.map(file => textFileSecrets(file, text => loginSecrets(text.trim())))) },
   ];
 }
 

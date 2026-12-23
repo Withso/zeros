@@ -221,6 +221,9 @@ describe("the host's credential sources", () => {
     await mkdir(path.join(home, ".gemini", "antigravity-cli"), { recursive: true });
     const antigravityFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
     await writeFile(antigravityFile, JSON.stringify({ token: { access_token: antigravity, token_type: "Bearer", expiry: "2026-12-23T00:00:00.000000000Z" } }));
+    const [geminiAccess, geminiRefresh, geminiSealed] = [token(), token(), token()];
+    await writeFile(path.join(home, ".gemini", "oauth_creds.json"), JSON.stringify({ access_token: geminiAccess, refresh_token: geminiRefresh, token_type: "Bearer", expiry_date: 1 }));
+    await writeFile(path.join(home, ".gemini", "gemini-credentials.json"), geminiSealed);
     const dbFile = path.join(data, "opencode.db");
     const db = new BetterSqlite3(dbFile);
     db.pragma("journal_mode = WAL");
@@ -241,6 +244,9 @@ describe("the host's credential sources", () => {
     expect(read["Cursor sign-in"]).toEqual(cursorCli.slice(0, 2));
     expect(await providerCredentialSources({ APPDATA: path.join(home, "AppData") }, home).find(({ name }) => name === "Cursor sign-in")!.read(scratch)).toEqual(cursorCli);
     expect(read["Antigravity sign-in"]).toEqual([antigravity]);
+    expect(read["Gemini CLI sign-in"]).toEqual([geminiAccess, geminiRefresh, geminiSealed]);
+    expect(providerCredentialSources({ GEMINI_CLI_HOME: "/elsewhere" }, home).find(({ name }) => name === "Gemini CLI sign-in")!.watch)
+      .toEqual(["oauth_creds.json", "gemini-credentials.json"].map(file => path.join("/elsewhere", ".gemini", file)));
     // One that isn't JSON counts as a whole.
     await writeFile(antigravityFile, `${antigravity}\n`);
     expect(await sources.find(({ name }) => name === "Antigravity sign-in")!.read(scratch)).toEqual([antigravity]);
