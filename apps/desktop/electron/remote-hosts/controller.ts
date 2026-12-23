@@ -1983,12 +1983,12 @@ function answersRequest(operation: string, destination: RemoteDestination | unde
     case "chats.historyChanges":
     case "chats.queue":
       return asked.chatId === (result as { chatId: string }).chatId;
+    case "hostAgents.allow": {
+      const asked = params as { provider: string; allowed: boolean }, saved = result as typeof asked;
+      return saved.provider === asked.provider && saved.allowed === asked.allowed;
+    }
     case "PTY_LIST":
     case "PTY_RESIZE":
-    case "hostAgents.allow": {
-      const { provider, allowed } = params as { provider: string; allowed: boolean }, saved = result as typeof params & { provider: string; allowed: boolean };
-      return saved.provider === provider && saved.allowed === allowed;
-    }
     case "hostAgents.write":
     case "hostAgents.resize":
     case "hostAgents.terminal":
