@@ -173,7 +173,7 @@ function entryFor(folder: string): AvailabilityEntry {
   const target = parseCloudWorkspaceKey(folder);
   const remote = isRemoteDestinationValue(folder);
   const value: WorkspaceAvailability = {
-    cloud: !!target, connection: "disconnected", since: Date.now(),
+    cloud: !!target, ...(remote && { remote }), connection: "disconnected", since: Date.now(),
   };
   const entry: AvailabilityEntry = {
     value,
