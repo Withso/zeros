@@ -1,6 +1,6 @@
 param([switch]$DisposableWindows, [string]$SessionDriver)
 $ErrorActionPreference = 'Stop'
-$report = [ordered]@{ platform = 'windows'; ok = $false; step = 'arguments'; updated = $false; rolledBack = $false }
+$report = [ordered]@{ platform = 'windows'; ok = $false; step = 'arguments'; updated = $false; rolledBack = $false; resumed = $false }
 $user = $null
 $child = $null
 $profile = $null
@@ -40,6 +40,7 @@ function Get-TestFailure {
         $report.lastStep = $Matches[1]
         if ($report.lastStep -eq 'rollback') { $report.updated = $true }
         if ($report.lastStep -eq 'killed rollback') { $report.rolledBack = $true }
+        if ($report.lastStep -eq 'cleanup') { $report.resumed = $true }
       } elseif ($line -cmatch '^ZEROS_NATIVE_DETAIL=([\x20-\x7e]{1,600})$') {
         # The host's own words, already without the account's name, folders or ids.
         $report.detail = $Matches[1]
@@ -129,8 +130,8 @@ try {
   $report.logonTask = $true
   $report.step = 'verify restored host'
   [IO.File]::WriteAllText("$signal.returned", 'yes')
-  if (!$child.WaitForExit(1200000) -or $child.ExitCode -ne 0) { throw 'relay' }
-  $report.relay = $report.updated = $report.rolledBack = $true
+  if (!$child.WaitForExit(1800000) -or $child.ExitCode -ne 0) { throw 'relay' }
+  $report.relay = $report.updated = $report.rolledBack = $report.resumed = $true
   $report.step = 'complete'
   $report.ok = $true
 } catch { $report.ok = $false }

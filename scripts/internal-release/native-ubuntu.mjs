@@ -82,6 +82,7 @@ try {
   report.terminal = verified.terminal;
   report.updated = verified.updated;
   report.rolledBack = verified.rolledBack;
+  report.resumed = verified.resumed;
   report.step = "complete";
   report.ok = true;
 } catch (error) { failed(report, error); }

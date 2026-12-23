@@ -7,7 +7,7 @@ import { join } from "node:path";
 /* global require, __dirname -- it runs inside a CommonJS release */
 /* eslint-disable @typescript-eslint/no-require-imports */
 function migrate(when, code) {
-  const { dirname, join } = require("node:path"), fs = require("node:fs"), args = process.argv.slice(2), profile = args[args.indexOf("--profile") + 1];
+  const { basename, dirname, join } = require("node:path"), fs = require("node:fs"), args = process.argv.slice(2), profile = args[args.indexOf("--profile") + 1];
   const starts = args[0] === "host" && (when === "service" ? args[1] === "service" && ["start", "run"].includes(args[2]) : args[1] === "start");
   if (!starts) return false;
   const data = join(profile, "data"), root = dirname(__dirname), pending = join(root, "pending-update");
@@ -25,14 +25,15 @@ function migrate(when, code) {
     }
   };
   if (when === "host") {
-    // Its own program opens the databases, answers the updater and waits. It dies in the start that follows.
-    setInterval(() => {
-      let phase;
-      try { phase = JSON.parse(fs.readFileSync(pending, "utf8")).record.phase; } catch { return; }
-      if (phase !== "starting") return;
-      migrateAll();
-      process.kill(process.pid, "SIGKILL");
-    }, 10).unref();
+    // Its own program opens the databases, answers the updater and waits. It dies in the start that follows, before it works for anybody.
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = file => {
+      if (fs.existsSync(pending) && basename(file) === "update-wait") {
+        migrateAll();
+        process.kill(process.pid, "SIGKILL");
+      }
+      return unlink(file);
+    };
     return false;
   }
   if (fs.existsSync(pending) && fs.existsSync(data)) {

@@ -156,6 +156,9 @@ async function provision({ work, repo, profile, script, secret, enable, serving,
         onWaiting(view) { mark("controller confirmed"); confirmed.resolve(view); },
       });
       requireSuccess(paired);
+      // A real run ends after 15 minutes. This one also signs out, signs in and updates on a slow computer.
+      const rooms = await mf.getDurableObjectNamespace("ROOMS");
+      await rooms.get(rooms.idFromName(paired.host.carriers.relay.roomId)).extendRun(60 * 60000);
       await event(approved.promise);
       mark("relay shutdown");
     } finally {
@@ -221,7 +224,7 @@ it.runIf(windows && !!process.env.ZEROS_BATCH_ID)("tests a disposable standard u
     rmSync(signal + ".ready", { force: true });
     rmSync(signal + ".returned", { force: true });
   }
-}, 1500000);
+}, 2700000);
 
 it.runIf(process.platform === "linux").each([false, true])("serves a loopback terminal with the Windows fixture peer enabled: %s", async fixture => {
   const work = mkdtempSync(join(realpathSync.native("/tmp"), "loop-"));

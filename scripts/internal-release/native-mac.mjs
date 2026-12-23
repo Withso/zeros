@@ -39,6 +39,7 @@ try {
   report.power = verified.power;
   report.updated = verified.updated;
   report.rolledBack = verified.rolledBack;
+  report.resumed = verified.resumed;
   report.ok = true;
   report.step = "complete";
 } catch (error) { failed(report, error); }
