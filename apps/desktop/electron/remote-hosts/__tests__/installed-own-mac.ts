@@ -133,6 +133,10 @@ export function localChatConditions(data: string, root: string, chatId: string) 
   } finally { db.close(); }
 }
 
+/** The engine of an installed app, as its processes are named. */
+export const packagedEngine = (app: string) =>
+  realpathSync(join(app, ...(process.platform === "darwin" ? ["Contents", "Resources"] : ["resources"]), "zeros-engine"));
+
 export function packagedWriter(data: string, bundle: string) {
   const lock = JSON.parse(readFileSync(join(data, "engine-owner.lock"), "utf8"));
   if (lock.mode !== "service" || lock.directory !== data || !Number.isSafeInteger(lock.pid) || lock.pid <= 1 ||
@@ -140,7 +144,7 @@ export function packagedWriter(data: string, bundle: string) {
   const files = (...args: string[]) => execFileSync("/usr/sbin/lsof", ["-nP", ...args], {
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000,
   });
-  const engine = realpathSync(join(bundle, "Contents", "Resources", "zeros-engine"));
+  const engine = packagedEngine(bundle);
   const pid = String(lock.pid);
   if (!files("-a", "-p", pid, "-d", "txt", "-Fp", "--", engine).split("\n").includes("p" + pid) ||
       !soleWriter(files("-Fpfa", "--", join(data, "zeros.db")), lock.pid))

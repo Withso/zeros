@@ -1,7 +1,7 @@
 // E1 between two computers of one person: one is removed from the account, the other removes it.
 // Both run this at the same time. shared.json goes from the removed one to the other, code.json back,
 // each several times in a run: whoever carries them moves a file and never copies it twice.
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,7 +10,7 @@ import Database from "better-sqlite3";
 import { runningMacHosts } from "../../../src/engine/host/direct-registration";
 import { hostProfileLayout, hostStateDbFile } from "../../../src/engine/host/profile";
 import { MAC_REFUSALS } from "../../../shared/mac-access";
-import { packagedWriter, showMachines } from "./installed-own-mac";
+import { packagedEngine, packagedWriter, showMachines } from "./installed-own-mac";
 import { connector, exact, pasteInvitation, terminalInvite, until } from "./own-mac-proof";
 import type { Handover } from "./relay-journey-handover";
 
@@ -19,7 +19,7 @@ export type Account = { email: string; password: string };
 /** Which steps this window has room for: 1 while connected, 2 while it is gone, 3 with two accounts on it. */
 export type Round = "1" | "2" | "3";
 type Told = { line?: string; computer?: string; now?: "seen" | "started" | "back" | "away" | "remove" | "done" | "failed" };
-type Answered = { code?: string; done?: true; failed?: true };
+type Answered = { code?: string; ready?: true; done?: true; failed?: true };
 
 export interface Seat {
   page: Page; files: Handover; stage(step: string): void;
@@ -51,7 +51,7 @@ const gaveUp = "The other computer gave up";
 
 export async function beRemoved({ data, app, files, stage, login, appPid, quit, open, become, accounts, round, ...seat }: RemovedSeat & { round: Round }) {
   let { page } = seat, owner = packagedWriter(data, app);
-  const engine = realpathSync(join(app, "Contents", "Resources", "zeros-engine"));
+  const engine = packagedEngine(app);
   const toggle = () => page.getByRole("switch", exact("Remote access")), on = () => toggle().isChecked();
   const served = () => runningMacHosts().some(host => host.writerBootId === owner.bootId);
   const device = () => page.getByText(/^(?:Full|Restricted) terminal · /);
@@ -96,6 +96,8 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
   await showMachines(page);
   if (await on() || served()) throw new Error("Expected a fresh profile");
   try {
+    // The other one first takes out of the account what an earlier run left there.
+    await heard();
     stage("confirm");
     await press();
     if (round === "1") {
@@ -209,7 +211,7 @@ export async function removeOther({ page, files, stage, become, accounts, round 
   const answer = (said: Answered) => files.write("code.json", said);
   /** What Zeros says now, not what the page kept. */
   const readAgain = async () => {
-    const answered = page.waitForResponse(reply => reply.request().method() === "GET" && new URL(reply.url()).pathname === "/v1/remote-hosts/machines", { timeout: 90_000 });
+    const answered = page.waitForResponse(reply => reply.request().method() === "GET" && new URL(reply.url()).pathname.endsWith("/v1/remote-hosts/machines"), { timeout: 90_000 });
     let read = false;
     void answered.then(() => { read = true; }, () => {});
     await until(async () => { await machinesAgain(page); return read; }, 90_000);
@@ -247,6 +249,7 @@ export async function removeOther({ page, files, stage, become, accounts, round 
   await showMachines(page);
   await clean();
   stage("ready");
+  answer({ ready: true });
   try {
     if (round === "1") {
       await add(await heard());
