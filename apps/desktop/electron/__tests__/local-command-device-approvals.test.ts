@@ -38,7 +38,7 @@ const statementOf = (control: ReturnType<typeof setup>["control"]) =>
 describe("approving a paired machine's command from this app", () => {
   it("signs, with the account's approver key, exactly the fields it shows, and the machine holding that request accepts it", async () => {
     const s = setup();
-    const shown = await s.approvals.list();
+    const { shown } = await s.approvals.list();
     expect(shown).toEqual([{ requestId: s.requestId, workspace: s.view.workspace, chat: s.view.chat, machine: s.view.machine, approvalDeadline: s.view.approvalDeadline,
       input: { command: "make test", cwd: "/srv/app", timeoutMs: 60_000, description: null, reason: null, extendedTimeoutReason: null, platform: "linux", shell: "posix" } }]);
     await s.approvals.decide(s.requestId, "approve");

@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { chromium, type Browser } from "@playwright/test";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
@@ -19,11 +20,13 @@ it("negotiates a scoped read from Chromium using only the public browser WebSock
     entryPoints: ["@zeros/protocol/workspace-client"], platform: "browser", target: "es2022",
     format: "iife", globalName: "workspaceClient", bundle: true, write: false,
   });
-  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/fixture", maxPayload: 4096 });
+  // The page comes from the server itself: a browser lets a page that a test made up open no socket on this computer.
+  const http = createServer((_, response) => { response.setHeader("content-type", "text/html").end("<!doctype html>"); });
+  const server = new WebSocketServer({ server: http, path: "/fixture", maxPayload: 4096 });
   let browser: Browser | undefined;
   try {
-    await once(server, "listening");
-    const address = server.address();
+    await once(http.listen(0, "127.0.0.1"), "listening");
+    const address = http.address();
     if (!address || typeof address === "string") throw new Error("Missing fixture address");
     const origin = `http://127.0.0.1:${address.port}`;
     const exchanges: string[] = [];
@@ -52,7 +55,6 @@ it("negotiates a scoped read from Chromium using only the public browser WebSock
 
     browser = await chromium.launch();
     const page = await browser.newPage();
-    await page.route(origin + "/", route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
     await page.goto(origin + "/");
     await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
     const result = await page.evaluate(async target => {
@@ -95,6 +97,6 @@ it("negotiates a scoped read from Chromium using only the public browser WebSock
   } finally {
     await browser?.close();
     for (const peer of server.clients) peer.terminate();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => http.close(() => resolve())));
   }
 });

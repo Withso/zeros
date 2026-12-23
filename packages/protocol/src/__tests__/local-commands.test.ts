@@ -104,7 +104,7 @@ describe("order 2 wire v1.1 shapes", () => {
   });
 
   it("names the SSE events exactly and bounds worker, claim and setting bodies", () => {
-    expect(Object.keys(LocalCommandEventSchemas).sort()).toEqual(["ending", "heartbeat", "notify", "presence", "ready", "request", "revoked", "sync"]);
+    expect(Object.keys(LocalCommandEventSchemas).sort()).toEqual(["approvals", "ask-each-time", "ending", "heartbeat", "notify", "presence", "ready", "request", "revoked", "sync"]);
     expect(LocalCommandEventSchemas.ending.safeParse({ reason: "deploy_drain" }).success).toBe(true);
     expect(LocalCommandEventSchemas.ending.safeParse({ reason: "client_closed" }).success).toBe(false);
     expect(LocalCommandEventSchemas.ready.safeParse({ deviceId: uuid, registrationId: other, instanceId: uuid, presence, heartbeatIntervalMs: 25000 }).success).toBe(true);
@@ -132,6 +132,13 @@ describe("device-sync-hints-v1", () => {
     expect(LocalCommandEventSchemas.sync.safeParse({}).success).toBe(true);
     expect(LocalCommandEventSchemas.sync.safeParse({ workspaceId: uuid }).success).toBe(false);
   });
+});
+
+it("lets ready name device-may-have-run-v1 beside the other two", async () => {
+  const { DEVICE_MAY_HAVE_RUN_FEATURE, LOCAL_COMMAND_MAY_HAVE_RUN_HEADER, LocalCommandEventSchemas } = await import("../local-commands");
+  expect([DEVICE_MAY_HAVE_RUN_FEATURE, LOCAL_COMMAND_MAY_HAVE_RUN_HEADER]).toEqual(["device-may-have-run-v1", "X-Zeros-Device-May-Have-Run"]);
+  expect(LocalCommandEventSchemas.ready.safeParse({ deviceId: uuid, registrationId: other, instanceId: uuid, presence, heartbeatIntervalMs: 300000,
+    features: ["device-liveness-v1", "device-sync-hints-v1", DEVICE_MAY_HAVE_RUN_FEATURE] }).success).toBe(true);
 });
 
 describe("held-presence heartbeat", () => {

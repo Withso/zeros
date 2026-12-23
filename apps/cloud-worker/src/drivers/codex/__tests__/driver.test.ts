@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LOCAL_COMMAND_LIMITS } from "@zeros/protocol/local-commands";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import { CodexDriver } from "../driver";
 import { ApplicationEnvironment } from "../../../credentials/application-environment";
@@ -217,8 +218,16 @@ describe("Codex driver with an offline app-server process", () => {
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: {
       fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" },
         default_tools_approval_mode: "approve", tool_timeout_sec: 1020 },
-      zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" } },
+      zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" }, tool_timeout_sec: expect.any(Number) },
     } }, secretInArgs: false });
+  });
+
+  it("waits for the longest command on a computer, with the time to answer", async () => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, mcpServers: { zeros_workspace: { type: "http" as const, url: "http://127.0.0.1:3223/mcp/execution", headers: {} } } });
+    await driver.prompt(content("mcp-configuration"));
+    const { tool_timeout_sec: seconds } = JSON.parse(prose(events)).config.mcp_servers.zeros_workspace;
+    expect(seconds * 1000).toBeGreaterThan(LOCAL_COMMAND_LIMITS.approvalMs + LOCAL_COMMAND_LIMITS.extendedTimeoutMs + 40_000);
   });
 
   it("classifies a model refusal inside JSON-RPC data before flattening the reply", async () => {

@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
 import { createCloudV2WorkerRoutes } from "../worker-routes.js";
 import { deviceMachineProofMessage, type DeviceMachineProof } from "./machine-contract.js";
@@ -126,6 +126,100 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
     expect(Date.parse(gone.lastSeenAt as string)).toBeGreaterThan(Date.now() + 3_000_000);
   });
 
+  it("ends a machine's Always allow at its person's press once the machine confirms it, and only while it is online", async () => {
+    await setup();
+    const m = await machine(), path = `/v1/cloud-v2/machines/${m.machineId}`, app = { "x-test-actor": f.owner.id };
+    const list = async (features = "machine-always-allow-v1") => (await (await f.call("/v1/cloud-v2/machines", "GET", undefined,
+      { ...app, "x-zeros-client-features": features })).json() as { machines: Array<Record<string, unknown>> }).machines[0]!;
+    const says = async (on: boolean) => (await f.call(`${path}/always-allow`, "PUT", { on }, app)).json(), press = async (user = f.owner) =>
+      (await f.call(`${path}/ask-each-time`, "POST", {}, { "x-test-actor": user.id })).status;
+    expect(await list("machine-presence-v1")).not.toHaveProperty("alwaysAllowed");
+    expect([(await list()).alwaysAllowed, await says(true), (await list()).alwaysAllowed]).toEqual([false, { askEachTime: false }, true]);
+    expect(await press()).toBe(409);
+    expect(await says(true)).toEqual({ askEachTime: false });
+    const stream = await localDeviceStream(f, { device: m.device, headers: headers(f.owner, m.device) } as never); streams.push(stream);
+    await stream.event("ready");
+    expect(await press(f.other)).toBe(404);
+    expect(await press()).toBe(204);
+    expect(await stream.event("ask-each-time")).toEqual({});
+    // Asked, not done: the row still says what the machine does, also after it said "on" again.
+    expect([(await list()).alwaysAllowed, await says(true), (await list()).alwaysAllowed]).toEqual([true, { askEachTime: true }, true]);
+    expect([await says(false), (await list()).alwaysAllowed, await says(true), (await list()).alwaysAllowed]).toEqual([{ askEachTime: false }, false, { askEachTime: false }, true]);
+    await says(false);
+    expect(await press()).toBe(204);
+    expect(await says(true)).toEqual({ askEachTime: false });
+    expect((await f.call(`${path}/always-allow`, "PUT", { on: false }, { "x-test-actor": f.other.id })).status).toBe(404);
+  });
+
+  it("connects a paired machine to any workspace of its person at their press: never used there, after the 12 hours, and taken off", async () => {
+    const { worker } = await setup();
+    // The computer signed in for itself, so the app's sign-in is another one.
+    const signIn = async () => {
+      const sessionId = `session_${randomUUID()}`;
+      await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
+        VALUES('workos',$1,$2,$3,'desktop','active',now()+interval '90 days')`, [sessionId, f.owner.identity.subject, f.owner.id]);
+      return { ...f.owner, authentication: { ...f.owner.authentication, sessionId } };
+    };
+    const cli = await signIn(), m = await machine(cli), path = `/v1/cloud-v2/workspaces/${f.workspaceId}/machines`;
+    const list = async (features = "") => (await (await f.call(path, "GET", undefined,
+      { ...as(f.owner), ...(features && { "x-zeros-client-features": features }) })).json() as { machines: Array<Record<string, unknown>> }).machines;
+    const connect = async (user: AuthedUser = f.owner, machineId = m.machineId, workspaceId = f.workspaceId) => {
+      const reply = await f.call(`/v1/cloud-v2/workspaces/${workspaceId}/machines/${machineId}/connect`, "POST", {}, as(user));
+      return [reply.status, await reply.json() as any] as const;
+    };
+    const lapse = () => pool.query("UPDATE cloud_v2_machine_links SET connected_at=now()-interval '13 hours',last_used_at=now()-interval '13 hours' WHERE machine_id=$1", [m.machineId]);
+    const missing = [404, { error: expect.objectContaining({ code: "not_found" }) }];
+    expect(await list()).toEqual([]);
+    expect(await list("machine-connect-v1")).toEqual([expect.objectContaining({ machineId: m.machineId, connected: false, reachable: false })]);
+    // Offline it is refused, so that nothing waits for it to come back.
+    expect(await connect()).toEqual([409, { error: expect.objectContaining({ code: "machine_offline" }) }]);
+    const stream = await localDeviceStream(f, { device: m.device, headers: headers(cli, m.device) } as never); streams.push(stream);
+    expect(await stream.event("ready")).toMatchObject({ presence: { presenceRequired: false } });
+    expect(await list("machine-connect-v1")).toEqual([expect.objectContaining({ connected: false, reachable: true })]);
+
+    // Another person, an unknown workspace, and the computer for itself.
+    expect(await connect(f.other)).toEqual(missing);
+    expect(await connect(f.owner, m.machineId, randomUUID())).toEqual(missing);
+    expect(await connect(cli)).toEqual(missing);
+    // A teammate sees neither the computer nor a hint that it exists.
+    expect((await f.call(path, "GET", undefined, { ...as(f.other), "x-zeros-client-features": "machine-connect-v1" })).status).toBe(404);
+    expect((await pool.query("SELECT 1 FROM cloud_v2_machine_links WHERE machine_id=$1", [m.machineId])).rowCount).toBe(0);
+
+    const [status, reply] = await connect();
+    expect(status).toBe(200);
+    expect(Date.parse(reply.expiresAt)).toBeGreaterThan(Date.now() + 11.9 * 3_600_000);
+    // The running computer hears it, and takes commands again.
+    expect(await stream.event("presence")).toMatchObject({ presenceRequired: true });
+    expect(await list("machine-connect-v1")).toEqual([expect.objectContaining({ connected: true, reachable: true })]);
+    expect(await list()).toEqual([expect.not.objectContaining({ connected: expect.anything() })]);
+    expect((await list())[0]).toHaveProperty("expiresAt");
+    const call = input({ device: "Build box" });
+    expect(await (await worker("", "POST", call)).json()).toMatchObject({ state: "pending", mac: "Build box" });
+    // Twice, also at once, is one connection.
+    expect((await Promise.all([connect(), connect()])).map(([code]) => code)).toEqual([200, 200]);
+    expect((await pool.query("SELECT machine_id FROM cloud_v2_machine_links WHERE workspace_id=$1", [f.workspaceId])).rowCount).toBe(1);
+
+    // Twelve idle hours with `zeros connect` still running: it stays online, and a press is enough.
+    await lapse();
+    expect(await list()).toEqual([]);
+    expect(await list("machine-connect-v1")).toEqual([expect.objectContaining({ connected: false, reachable: true })]);
+    expect((await connect())[0]).toBe(200);
+    expect(await (await worker("", "POST", input({ device: "Build box" }))).json()).toMatchObject({ state: "pending" });
+    // Taken off this workspace, it can be connected again.
+    expect((await f.call(`${path}/${m.machineId}`, "DELETE", undefined, as(f.owner))).status).toBe(204);
+    expect(await list("machine-connect-v1")).toEqual([expect.objectContaining({ connected: false })]);
+    expect((await connect())[0]).toBe(200);
+
+    // The computer's sign-in ended.
+    await lapse();
+    await pool.query("UPDATE auth_sessions SET provider_session_expires_at=now()-interval '1 hour' WHERE provider_session_id=$1", [cli.authentication.sessionId]);
+    expect(await connect()).toEqual(missing);
+    await pool.query("UPDATE auth_sessions SET provider_session_expires_at=now()+interval '1 day' WHERE provider_session_id=$1", [cli.authentication.sessionId]);
+    // Removed from the account: only a new code brings it back.
+    expect((await f.call(`/v1/cloud-v2/machines/${m.machineId}`, "DELETE", undefined, as(f.owner))).status).toBe(204);
+    expect(await connect()).toEqual(missing);
+  });
+
   it("never names a Mac by `device` or a machine by `mac`, and refuses both at once", async () => {
     const { mac, worker } = await setup(), m = await machine(f.owner, "Fixture Mac");
     await link(m.machineId); await beat(f.owner, m.device);
@@ -200,14 +294,54 @@ database("local commands to a paired machine (CLOUD_V2_DEVICE_COMMANDS)", () => 
     expect((await macCall("result", { result: { outcome: "completed", code: 0 } })).status).toBe(200);
   });
 
-  it("with device commands on, still refuses a signature or mayHaveRun on a Mac's request", async () => {
+  it("tells the waiting worker of a restart together with whether the command may have run, and waits for that only shortly", async () => {
+    const { worker } = await setup(), m = await machine();
+    await link(m.machineId);
+    for (const said of [true, false]) {
+      await beat(f.owner, m.device);
+      const call = input({ device: "Build box" });
+      expect((await worker("", "POST", call)).status).toBe(201);
+      expect((await onDevice(f.owner, m.device, call.requestId, "claim", claimBody(f.owner, m.key, m.machineId, m.device, call.requestId))).status).toBe(200);
+      const waits = vi.spyOn(f.signals, "wait");
+      const answer = worker(`/${call.requestId}?waitMs=20000`).then(async reply => ({ at: performance.now(), body: await reply.json() }));
+      await expect.poll(() => waits.mock.calls.length).toBeGreaterThan(0);
+      waits.mockRestore();
+      const restarted = performance.now();
+      Object.assign(m, await m.register());
+      if (said) expect((await onDevice(f.owner, m.device, call.requestId, "result", { result: { outcome: "interrupted", mayHaveRun: true } })).status).toBe(200);
+      const { at, body } = await answer;
+      expect(body).toMatchObject({ state: "terminal", result: { outcome: "interrupted", ...(said ? { mayHaveRun: true } : {}) } });
+      expect(at - restarted).toBeLessThan(said ? 2_900 : 6_000);
+      if (!said) expect(body.result).not.toHaveProperty("mayHaveRun");
+      // Later reads never wait for it.
+      expect(await (await worker(`/${call.requestId}`)).json()).toMatchObject({ state: "terminal" });
+    }
+  });
+
+  it("takes a restarted Mac's word on whether the command may have run, and leaves it out for an older worker", async () => {
+    const { mac, worker } = await setup(), started = input({}), never = input({});
+    for (const call of [started, never]) expect((await worker("", "POST", call)).status).toBe(201);
+    const macCall = (from: typeof mac, id: string, action: string, body: unknown) =>
+      f.call(`/v1/cloud-v2/devices/${from.device.deviceId}/requests/${id}/${action}`, "POST", body, from.headers);
+    expect((await macCall(mac, started.requestId, "claim", { decision: "approve" })).status).toBe(200);
+    const again = await f.register(mac.device.deviceId);
+    expect(again.device.registrationId).toBe(mac.device.registrationId);
+    expect((await macCall(again, started.requestId, "result", { result: { outcome: "interrupted", mayHaveRun: true } })).status).toBe(200);
+    expect((await macCall(again, never.requestId, "result", { result: { outcome: "interrupted", mayHaveRun: false } })).status).toBe(200);
+    for (const [call, mayHaveRun] of [[started, true], [never, false]] as const) {
+      expect((await (await worker(`/${call.requestId}`)).json() as { result: unknown }).result).toEqual({ outcome: "interrupted", mayHaveRun, mac: "Fixture Mac" });
+      for (const [suffix, method, body] of [[`/${call.requestId}`, "GET", undefined], [`/${call.requestId}/cancel`, "POST", {}], ["", "POST", call]] as const)
+        expect((await (await worker(suffix, method, body, "local-commands-v1")).json() as { result: unknown }).result).toEqual({ outcome: "interrupted", mac: "Fixture Mac" });
+    }
+  });
+
+  it("with device commands on, still refuses a signature on a Mac's request", async () => {
     const { mac, worker } = await setup(true);
     const call = input({});
     expect((await worker("", "POST", call)).status).toBe(201);
     const macCall = (action: string, body: unknown) => f.call(`/v1/cloud-v2/devices/${mac.device.deviceId}/requests/${call.requestId}/${action}`, "POST", body, mac.headers);
     expect((await macCall("claim", { decision: "approve", signature: "B".repeat(86) })).status).toBe(400);
     expect((await macCall("claim", { decision: "approve" })).status).toBe(200);
-    expect((await macCall("result", { result: { outcome: "interrupted", mayHaveRun: true } })).status).toBe(400);
   });
 
   it("takes `device` only from a worker that offers paired computers", async () => {

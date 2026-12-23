@@ -127,11 +127,14 @@ export async function runWorkspaceHoverCards({ page, check, harnessBase, capture
   const readsBeforeSwitch = (await requests()).length;
   await page.evaluate(id => window.appSidebarSelectOwner(id), cloud.otherOrganizationId);
   await expect(card(cloud.keys[0])).toHaveCount(0);
+  // Chromium 153 doesn't tell React about a pointer that rests where another row took this one's place. A person's comes back from the owner menu.
+  await page.mouse.move(1000, 700);
   const other = await open(cloud.keys[2]);
   await expect(other).toContainText("Saved progress for cloud-other activity.");
   await expect(other).not.toContainText("cloud-one activity");
   await page.evaluate(id => window.appSidebarSelectOwner(id), cloud.organizationId);
   await expect(card(cloud.keys[2])).toHaveCount(0);
+  await page.mouse.move(1000, 700);
   await open(cloud.keys[0]);
   await expect(card(cloud.keys[0])).toContainText("Saved progress for cloud-one activity.");
   expect((await requests()).slice(readsBeforeSwitch).some(request => /wake|start|create|sendPrompt/i.test(request.op))).toBe(false);

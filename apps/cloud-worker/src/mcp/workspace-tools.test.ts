@@ -56,6 +56,45 @@ describe("per-execution workspace MCP grants", () => {
     expect(f.run).toHaveBeenCalledOnce();
   });
 
+  it("reports a running tool while it is silent, until it answers", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const started = vi.spyOn(globalThis, "setInterval"), stopped = vi.spyOn(globalThis, "clearInterval");
+    cleanups.push(() => { started.mockRestore(); stopped.mockRestore(); vi.useRealTimers(); });
+    let finish!: () => void;
+    const answered = new Promise<void>(resolve => { finish = resolve; }), f = fixture();
+    const slow = vi.spyOn(f.tools, "callTool").mockImplementation(async () => { await answered; return { content: [{ type: "text", text: "done" }] }; });
+    const client = await connect(await f.mcp.admit(randomUUID(), f.tools)), onprogress = vi.fn();
+    const call = client.callTool({ name: "code_review_list" }, undefined, { onprogress });
+    await expect.poll(() => slow.mock.calls.length).toBe(1);
+    for (const count of [1, 2, 3]) {
+      vi.advanceTimersByTime(30_000);
+      await expect.poll(() => onprogress.mock.calls.length).toBe(count);
+    }
+    const report = started.mock.results[started.mock.calls.findIndex(([, ms]) => ms === 30_000)].value;
+    expect(stopped).not.toHaveBeenCalledWith(report);
+    finish();
+    expect((await call).content).toEqual([{ type: "text", text: "done" }]);
+    expect(stopped).toHaveBeenCalledWith(report);
+  });
+
+  it("ends the wait at once on Stop, also between two reports", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const started = vi.spyOn(globalThis, "setInterval"), stopped = vi.spyOn(globalThis, "clearInterval");
+    cleanups.push(() => { started.mockRestore(); stopped.mockRestore(); vi.useRealTimers(); });
+    const f = fixture(), grant = await f.mcp.admit(randomUUID(), f.tools), client = await connect(grant), onprogress = vi.fn();
+    const slow = vi.spyOn(f.tools, "callTool").mockImplementation((_name, _input, signal) => new Promise((_resolve, reject) =>
+      signal.addEventListener("abort", () => reject(new Error("Stopped")), { once: true })));
+    const call = client.callTool({ name: "code_review_list" }, undefined, { onprogress });
+    await expect.poll(() => slow.mock.calls.length).toBe(1);
+    vi.advanceTimersByTime(30_000);
+    await expect.poll(() => onprogress.mock.calls.length).toBe(1);
+    vi.advanceTimersByTime(10_000);
+    grant.cancel();
+    expect((await call).isError).toBe(true);
+    expect(onprogress).toHaveBeenCalledOnce();
+    expect(stopped).toHaveBeenCalledWith(started.mock.results[started.mock.calls.findIndex(([, ms]) => ms === 30_000)].value);
+  });
+
   it("keeps an active POST tool counted until its handler settles", async () => {
     const f = fixture(), grant = await f.mcp.admit(randomUUID(), f.tools), client = await connect(grant);
     let entered = false, release!: () => void;

@@ -268,7 +268,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     { historyTailRange: deps.historyTailRange === true }));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.deviceMachines) app.route("/", createCloudDeviceMachineRoutes(deps.deviceMachines));
-  if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings));
+  if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings, deps.promptOutbox === true));
   if (deps.deviceApprovals) app.route("/", createCloudDeviceApprovalRoutes(deps.deviceApprovals.requests, deps.deviceApprovals.machines));
   if (deps.fileLinks) app.route("/", createCloudFileLinkRoutes(deps.fileLinks));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync, deps.cliMirrors ? deps.localDevices?.devices : undefined));

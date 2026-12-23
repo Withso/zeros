@@ -48,9 +48,14 @@ export const DeviceMachineClaimRequestSchema = z.object({ decision: z.enum(["app
 export type DeviceMachineClaimRequest = z.infer<typeof DeviceMachineClaimRequestSchema>;
 
 export const MACHINE_PRESENCE_FEATURE = "machine-presence-v1";
+export const MACHINE_CONNECT_FEATURE = "machine-connect-v1";
+export const MACHINE_ALWAYS_ALLOW_FEATURE = "machine-always-allow-v1";
+/** The approvals list also names requests this app may not answer (`elsewhere`). */
+export const APPROVALS_ELSEWHERE_FEATURE = "approvals-elsewhere-v1";
+export const DeviceMachineAlwaysAllowRequestSchema = z.object({ on: z.boolean() }).strict();
 export type DeviceMachine = { machineId: string; name: string; platform: typeof DEVICE_MACHINE_PLATFORMS[number];
   shell: typeof DEVICE_MACHINE_SHELLS[number]; hardwareHash: string | null; current: boolean; sessionExpiresAt: string | null;
-  createdAt: string; lastSeenAt: string | null; online?: boolean };
+  createdAt: string; lastSeenAt: string | null; online?: boolean; alwaysAllowed?: boolean };
 
 export type DeviceMachineProof =
   /** `challenge`: the control plane's current one for this machine (DeviceMachineChallengeReplySchema). */
@@ -139,6 +144,8 @@ export const DeviceCommandReceivedRequestSchema = z.object({ challenge: DeviceAp
 export type DeviceApprovalView = { requestId: string; workspace: { id: string; name: string; title: string | null }; chat: { id: string; title: string };
   input: z.infer<typeof LocalCommandInputSchema>; machine: { id: string; name: string; platform: typeof DEVICE_MACHINE_PLATFORMS[number];
     shell: typeof DEVICE_MACHINE_SHELLS[number] }; challenge: string; createdAt: string; approvalDeadline: string };
+/** What an app that may not answer learns of a waiting request: where it waits, never what it would run. */
+export type DeviceApprovalElsewhere = { requestId: string; workspaceId: string; chatId: string; machine: { id: string; name: string }; approvalDeadline: string };
 
 /** Pairing from a Cloud chat (`zeros connect zc-…`): a one-time code, valid for 10 minutes, then a review on both sides. */
 export const DEVICE_PAIRING_LIMITS = { ttlSeconds: 600, pendingPerPerson: 3, failedRedeems: 5, codeChars: 26 } as const;

@@ -187,6 +187,10 @@ export function deviceTopicRoutes<Routes>(v2: { accountStreamTopics?: boolean | 
   return v2.accountStreamTopics && v2.deviceTopic && presenceLease ? routes : undefined;
 }
 
+/** RunLocalCommand reaches an agent only with message delivery, so paired computers are its targets only then. */
+export const machineTargets = (v2: { deviceCommands?: boolean | undefined; promptOutbox?: boolean | undefined }, pairings: unknown): boolean =>
+  !!pairings && v2.deviceCommands === true && v2.promptOutbox === true;
+
 export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boolean; lifecycle: boolean }, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool, leasePool: pg.Pool = pool) {
   const v2 = config.cloudV2;
   if (!v2) return null;
@@ -233,7 +237,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Paired machines sign in with the desktop client for now, so they stay in Dev previews (as CLI mirrors do).
   const devicePairings = config.previewWorkOS && v2.devicePairing ? new CloudDevicePairings(pool, localDevices) : undefined;
   // Commands to a paired machine need its pairing routes too; both stay off outside Dev previews.
-  localCommands.machineTargets = devicePairings !== undefined && v2.deviceCommands === true;
+  localCommands.machineTargets = machineTargets(v2, devicePairings);
   const deviceMachines = devicePairings ? new CloudDeviceMachines(pool) : undefined;
   // File links stay in Dev previews too: off, nothing below is built, so no route answers and no runner queries.
   const fileLinks = config.previewWorkOS && v2.fileLinks ? new CloudFileLinks(pool) : undefined;

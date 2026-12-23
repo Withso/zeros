@@ -1,3 +1,4 @@
+import { alwaysAllowCovers } from "../../../cli-device-approvals";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,8 +48,9 @@ function setup(options: Options = {}) {
   const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cli-device-"));
   onTestFinished(() => rmSync(home, { force: true, recursive: true }));
   const lines: string[] = [];
-  const userId = randomUUID(), workspaceId = randomUUID(), chatId = "chat-1";
-  const app = generateKeyPairSync("ed25519"), approverKey = raw(app.publicKey);
+  const userId = randomUUID(), chatId = "chat-1";
+  let workspaceId: string = randomUUID();
+  let app = generateKeyPairSync("ed25519"), approverKey = raw(app.publicKey);
   const relay = generateKeyPairSync("ed25519"), relayKey = raw(relay.publicKey);
   const machines = new Map<string, { key: string; session: string }>();
   type Pairing = { id: string; state: "pending" | "redeemed" | "confirmed" | "cancelled"; machineKey?: string; machineRef: string | null;
@@ -188,7 +190,10 @@ function setup(options: Options = {}) {
     try { return await store.read(); } finally { store.release(); }
   };
   return { home, lines, login, calls, run, answers, prompt, shown, printed, record, issue, approverKey, machines, deps,
-    pairing: () => pairing!, workspaceId };
+    pairing: () => pairing!, workspaceId,
+    /** The next code comes from another Cloud workspace of the same person, in the same app. */
+    another: () => { workspaceId = randomUUID(); issue(); return workspaceId; },
+    anotherApp: () => { app = generateKeyPairSync("ed25519"); approverKey = raw(app.publicKey); }, approverKeyNow: () => approverKey };
 }
 
 it("pairs only after the person compares codes, and pins the app's key after verifying its signature over this machine", async () => {
@@ -382,6 +387,36 @@ it("keeps the machine identity through logout and a new login", async () => {
   } finally { again.release(); }
 });
 
+it.skipIf(onWindows)("leaves Always allow where a person said it, when the same app pairs this computer with a second workspace", async () => {
+  const t = setup();
+  t.answers.push("yes", "yes", "yes");
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const first = await t.record();
+  if (first.kind !== "ready") throw new Error(first.kind);
+  const file = alwaysAllowFile(join(t.home, ".zeros-cli-dev"), lease), { workspaceId } = t, machineId = first.record.machineId!;
+  file.enable({ machineId, enabledAt: new Date().toISOString(), via: "terminal", approverKeyId: null, workspaces: [{ workspaceId, approverKeyId: null }] });
+  const second = t.another();
+  t.lines.length = 0;
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  expect(t.lines.join("\n")).toContain("You approve each one.");
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  const covered = (id: string) => alwaysAllowCovers(file.read(machineId), read.record, { workspace: { id } } as never);
+  expect({ first: covered(workspaceId), second: covered(second) }).toEqual({ first: true, second: false });
+});
+
+it("keeps every app that may answer, however many workspaces one of them pairs", async () => {
+  const t = setup();
+  t.answers.push(...Array.from({ length: 34 }, () => "yes"));
+  expect(await t.run("connect", code, "--preview", preview)).toBe(0);
+  const other = t.approverKey;
+  t.anotherApp();
+  for (let n = 0; n < 33; n += 1) { t.another(); expect(await t.run("connect", code, "--preview", preview)).toBe(0); }
+  const read = await t.record();
+  if (read.kind !== "ready") throw new Error(read.kind);
+  expect(read.record.approvers.map(pin => pin.publicKey)).toEqual([other, t.approverKeyNow()]);
+});
+
 it("says before the question which account, organization and workspace the code belongs to", async () => {
   const t = setup({ about: { account: "ada@example.test\u202e", organization: "Example" } });
   t.answers.push("no");
@@ -398,17 +433,18 @@ it("says before the question which account, organization and workspace the code 
   expect(older.lines.join("\n")).toContain("Workspace:     Payments");
 });
 
-it.skipIf(onWindows)("doesn't promise a question for each command while Always allow is on", async () => {
+it.skipIf(onWindows)("doesn't promise a question for each command to a workspace that has Always allow", async () => {
   const t = setup();
   t.answers.push("yes", "yes");
   expect(await t.run("connect", code, "--preview", preview)).toBe(0);
   const first = await t.record();
   if (first.kind !== "ready") throw new Error(first.kind);
-  alwaysAllowFile(join(t.home, ".zeros-cli-dev"), lease).enable({ machineId: first.record.machineId!, enabledAt: new Date().toISOString(), via: "terminal", approverKeyId: null });
+  alwaysAllowFile(join(t.home, ".zeros-cli-dev"), lease).enable({ machineId: first.record.machineId!, enabledAt: new Date().toISOString(), via: "terminal", approverKeyId: null,
+    workspaces: [{ workspaceId: t.workspaceId, approverKeyId: null }] });
   t.issue();
   t.lines.length = 0;
   expect(await t.run("connect", code, "--preview", preview)).toBe(0);
-  expect(t.lines.join("\n")).toContain("Always allow is on, so they run without asking.");
+  expect(t.lines.join("\n")).toContain("Always allow is on for it, so they run without asking.");
   expect(t.lines.join("\n")).not.toContain("You approve each one.");
 });
 

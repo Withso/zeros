@@ -12,7 +12,7 @@ import { RUNTIME_HANDOFF_SESSION } from "../runtime-handoff-store.js";
 import { cloudChatSender } from "../prompt-sender.js";
 import { LocalCommandIdSchema, LocalCommandInputSchema, LocalCommandReasonSchema, StoredLocalCommandInputSchema, LocalMacResultSchema, type LocalCommandInput, type LocalCommandNotice,
   type LocalCommandOutcome, type LocalCommandReceipt, type LocalCommandResult, type LocalCommandTarget, type LocalDeviceBinding } from "./contract.js";
-import { CloudLocalDevices, DEVICE_REACHABLE, limited, localUserAuthority, notFound } from "./devices.js";
+import { CloudLocalDevices, DEVICE_REACHABLE, ANSWERED_HERE, WAITS_FOR_ANSWER, limited, localUserAuthority, notFound } from "./devices.js";
 import { openLocalInput, openLocalResult, sealLocalInput, sealLocalResult } from "./envelope.js";
 import { localCommandDiagnostic, type LocalCommandDiagnostic, type LocalTargetReason } from "./diagnostics.js";
 import { commandLinkLive } from "./connection-window.js";
@@ -20,7 +20,7 @@ import { machineLinkLive } from "./machine-links.js";
 import { deviceSignInLive } from "./machine-sign-in.js";
 import { ed25519Verified, proven } from "./machines.js";
 import { DEVICE_APPROVAL_LIMITS, deviceApprovalInput, deviceApprovalInputMessage, deviceApprovalMessage, type DeviceApprovalStatement,
-  type DeviceApprovalView } from "./machine-contract.js";
+  type DeviceApprovalElsewhere, type DeviceApprovalView } from "./machine-contract.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
 import { actorChanged } from "../execution/errors.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
@@ -31,6 +31,8 @@ export const NewLocalCommandSchema = z.object({ requestId: z.string().uuid(), ch
 // applies current bounds only after the exact existing-receipt hash check.
 export const LocalCommandSubmissionSchema = NewLocalCommandSchema.extend({ input: StoredLocalCommandInputSchema });
 export type NewLocalCommand = z.infer<typeof NewLocalCommandSchema>;
+/** How long a worker's wait stays open after a restart ended its command, for the computer's word on whether it may have run. */
+const RESTART_WORD_MS = 3_000;
 type MacResult = z.infer<typeof LocalMacResultSchema>;
 export const LOCAL_REQUEST_LIMITS = { chatRate: 10, deviceRate: 30, chatPending: 2, devicePending: 4,
   notices: 128, receipts: 10_000, deviceBytes: 32*1024*1024, workspaceBytes: 64*1024*1024 };
@@ -74,7 +76,7 @@ export type LocalRequestRow = {
 // bound N-1 writers, but this current snapshot is the execution authority.
 const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_allowed AS enabled,mm.public_key AS machine_key,mm.provider_session_id AS machine_session_id,
   mm.platform AS machine_platform,mm.shell AS machine_shell,
-  w.name AS workspace_name,w.title AS workspace_title,coalesce(h.row->>'title','') AS chat_title,p.sender_device_id AS default_device_id,
+  coalesce('w-'||w.number,w.name) AS workspace_name,w.title AS workspace_title,coalesce(h.row->>'title','') AS chat_title,p.sender_device_id AS default_device_id,
   coalesce(${DEVICE_REACHABLE},false) AS reachable,
   d.instance_id IS DISTINCT FROM r.target_instance_id AS instance_changed,
   coalesce(d.reason_instance_id=d.instance_id,false) AS reason_supported,
@@ -359,7 +361,10 @@ export class CloudLocalCommands {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx,token,bootId);
       const row = await this.row(tx,workspace.id,requestId);
-      return { workspaceId: workspace.id, receipt: await this.receipt(tx,row), wakeAt: (row.phase === "claimed"
+      // The fence ends it a moment before the restarted computer says whether the command may have run.
+      const unsaid = this.machineTargets && row.outcome === "interrupted" && !row.result_hash && row.output_ack_at === null
+        && row.terminal_at !== null && row.terminal_at.getTime()+RESTART_WORD_MS > row.checked_at.getTime();
+      return { workspaceId: workspace.id, receipt: await this.receipt(tx,row), unsaid, wakeAt: unsaid ? row.terminal_at!.getTime()+RESTART_WORD_MS : (row.phase === "claimed"
         ? row.run_deadline! : row.delivered_at ? row.approval_deadline : row.delivery_deadline).getTime() };
     }, { consistentRead: true });
   }
@@ -503,13 +508,11 @@ export class CloudLocalCommands {
       // random, sent only in the reply to a registration (no listing or stream returns them), and for a paired machine that
       // registration signed a fresh challenge with the machine key; the claim before this was key-signed as well. A copy of
       // the login without the key cannot learn a machine's binding, so it cannot report a result for it.
-      // mayHaveRun is a paired machine's word on its own restart; a Mac never sends it.
-      if (value.mayHaveRun !== undefined && row.target_kind !== "machine") throw invalid();
       if (row.phase === "terminal") {
         if (row.result_hash && !row.result_hash.equals(digest(value))) throw conflict();
-        // A machine's restart ends its claimed request as interrupted the moment it registers again (the device fence
+        // A computer's restart ends its claimed request as interrupted the moment it registers again (the device fence
         // trigger), before it reads its journal. Its report then only adds whether the command may have started.
-        if (!row.result_hash && row.target_kind === "machine" && row.outcome === "interrupted" && value.outcome === "interrupted"
+        if (!row.result_hash && row.outcome === "interrupted" && value.outcome === "interrupted"
           && value.mayHaveRun !== undefined && row.output_ack_at === null) {
           const summarized: LocalCommandResult = { ...(row.result_summary ?? { outcome: "interrupted" }), outcome: "interrupted", mayHaveRun: value.mayHaveRun };
           await tx.query(`UPDATE local_command_requests SET result_summary=$3,result_hash=$4,updated_at=clock_timestamp()
@@ -535,13 +538,14 @@ export class CloudLocalCommands {
 
   /** An approver app's list (or the Dev approver's): the person's own paired-machine requests waiting for a decision, each
    * with the machine's challenge and its input in full, exactly as the machine's notice has it. Only from an app's own
-   * command registration, never a machine's. */
-  approvals(user: AuthedUser, binding: LocalDeviceBinding): Promise<{ approvals: DeviceApprovalView[] }> {
+   * command registration, never a machine's, and only to an app whose key that machine pinned: it ignores every other. */
+  approvals(user: AuthedUser, binding: LocalDeviceBinding, elsewhere = false): Promise<{ approvals: DeviceApprovalView[]; elsewhere?: DeviceApprovalElsewhere[] }> {
     return withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx,user,true);
       if ((await this.devices.verify(tx,user,binding)).machine_ref) throw notAnApp();
-      const { rows } = await tx.query<LocalRequestRow>(`${snapshot} WHERE r.sender_user_id=$1 AND r.target_kind='machine' AND r.phase='pending'
-        AND r.device_challenge IS NOT NULL AND r.approval_decision IS NULL ORDER BY r.created_at,r.request_id LIMIT $2`, [user.id,DEVICE_APPROVAL_LIMITS.listed]);
+      const waiting = async (here: string) => (await tx.query<LocalRequestRow>(`${snapshot} WHERE ${WAITS_FOR_ANSWER} AND ${here}
+        ORDER BY r.created_at,r.request_id LIMIT $3`, [user.id,binding.deviceId,DEVICE_APPROVAL_LIMITS.listed])).rows;
+      const rows = await waiting(ANSWERED_HERE);
       const approvals: DeviceApprovalView[] = [];
       for (const row of rows) {
         if (terminalOutcome(row) || !row.target_machine_id || !row.machine_platform || !row.machine_shell) continue;
@@ -551,7 +555,10 @@ export class CloudLocalCommands {
           machine: { id: row.target_machine_id, name: row.target_name!, platform: row.machine_platform, shell: row.machine_shell },
           challenge: row.device_challenge!, createdAt: notice.createdAt, approvalDeadline: notice.approvalDeadline });
       }
-      return { approvals };
+      if (!elsewhere) return { approvals };
+      return { approvals, elsewhere: (await waiting(`NOT ${ANSWERED_HERE}`)).flatMap(row => terminalOutcome(row) || !row.target_machine_id ? []
+        : [{ requestId: row.request_id, workspaceId: row.workspace_id, chatId: row.chat_id, machine: { id: row.target_machine_id, name: row.target_name! },
+          approvalDeadline: row.approval_deadline.toISOString() }]) };
     }, { consistentRead: true });
   }
 
@@ -574,8 +581,11 @@ export class CloudLocalCommands {
       if (row.phase !== "pending") throw notPending();
       if (!row.device_challenge || !row.target_machine_id || !row.machine_platform || !row.machine_shell)
         throw new HttpError(409, "approval_not_ready", "The machine hasn't received this request yet");
-      const key = (await tx.query<{ public_key: string }>(`SELECT public_key FROM cloud_v2_approver_keys WHERE user_id=$1 AND key_id=$2
-        AND device_id=$3 AND revoked_at IS NULL`, [user.id,statement.approverKeyId,binding.deviceId])).rows[0];
+      // A key the machine never pinned would be ignored there, and storing its answer would shut out the app that may answer.
+      const key = (await tx.query<{ public_key: string }>(`SELECT k.public_key FROM cloud_v2_approver_keys k
+        JOIN cloud_v2_machine_approver_pins i ON i.user_id=k.user_id AND i.key_id=k.key_id AND i.machine_id=$4
+        WHERE k.user_id=$1 AND k.key_id=$2 AND k.device_id=$3 AND k.revoked_at IS NULL`,
+      [user.id,statement.approverKeyId,binding.deviceId,row.target_machine_id])).rows[0];
       if (!key) throw approverProofInvalid();
       const issued = Date.parse(statement.issuedAt), skew = DEVICE_APPROVAL_LIMITS.skewMs;
       if (!(issued >= row.created_at.getTime()-skew && issued <= row.approval_deadline.getTime()+skew && issued <= row.checked_at.getTime()+skew))

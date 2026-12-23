@@ -83,6 +83,7 @@ const OPENED: ReadonlyArray<readonly [method: string, path: RegExp, own: "machin
   ["POST", new RegExp(`^/v1/cloud-v2/machines/(${ID})/challenge$`), "machine"],
   ["PUT", new RegExp(`^/v1/cloud-v2/machines/(${ID})/registration$`), "machine"],
   ["GET", new RegExp(`^/v1/cloud-v2/machines/(${ID})/approver-revocations$`), "machine"],
+  ["PUT", new RegExp(`^/v1/cloud-v2/machines/(${ID})/always-allow$`), "machine"],
   ["POST", new RegExp(`^/v1/cloud-v2/devices/(${ID})/heartbeat$`), "device"],
   ["GET", new RegExp(`^/v1/cloud-v2/devices/(${ID})/(?:events|requests/${ID})$`), "device"],
   ["POST", new RegExp(`^/v1/cloud-v2/devices/(${ID})/requests/${ID}/(?:received|claim|result|ack)$`), "device"],

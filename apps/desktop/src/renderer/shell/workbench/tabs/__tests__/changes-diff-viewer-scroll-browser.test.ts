@@ -235,6 +235,8 @@ it.each(["markerless", "marked"] as const)(
         throw failure;
       }
       await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      // On a busy machine the whole read fits between two frames; the comparison below wants a third.
+      await page.waitForFunction(() => (window as unknown as ChangesDiffScrollWindow).scrollSamples.length > 2);
       const after = await captureGeometry(page);
       await page.evaluate(() => {
         (window as unknown as ChangesDiffScrollWindow).sampleScrollFrames = false;

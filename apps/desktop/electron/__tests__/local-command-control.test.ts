@@ -156,6 +156,7 @@ describe("device control client", () => {
     expect(f.calls[0]!.headers.get("x-zeros-sync-wanted")).toBe("1");
     expect(f.calls[0]!.headers.get("x-zeros-device-sync-hints")).toBe("1");
     expect(f.calls[0]!.headers.get("x-zeros-device-held-heartbeat")).toBe("1");
+    expect(f.calls[0]!.headers.get("x-zeros-device-may-have-run")).toBe("1");
   });
 
   it("sets another of this person's Macs' desired sync state (12.z), with both sync opt-ins, and reads syncWanted leniently", async () => {
