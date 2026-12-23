@@ -16,7 +16,7 @@ function repositoriesOf(doc: CloudWorkspaceDocument): Repository[] {
 }
 const sameRepository = (a: Repository, b: Repository) => a.id && b.id ? a.id === b.id : a.name === b.name;
 /** Their own, not shared, not archived, on a server with file links. */
-const linkable = (doc: CloudWorkspaceDocument, me: string) => doc.capabilities.fileLinks === 1 && doc.ownerUserId === me && !doc.sharing &&
+const linkable = (doc: CloudWorkspaceDocument, me: string) => doc.capabilities.fileLinks === 1 && doc.ownerUserId === me && !doc.sharing?.teamWriting &&
   !["archived", "deleting", "deleted"].includes(doc.status);
 
 export interface FileLinkTarget { doc: CloudWorkspaceDocument; end: FileLinkEnd }
