@@ -59,8 +59,10 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * `authority`: people, sharing, senders and the durable queue (remote-authority.ts). On a host someone enrolled, a session
  * without it is refused with `update-required`.
  * `operation-catalog`: the session may read which operations the host supports (remote-operation-catalog.ts).
+ * `publish-requests`: a permission request may carry the pull request it is about (`RemotePublishRequestSchema` in
+ * remote-github.ts), and Allow then carries what the device signed for it.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests']);
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

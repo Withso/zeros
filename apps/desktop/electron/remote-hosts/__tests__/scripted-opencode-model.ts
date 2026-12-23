@@ -17,7 +17,7 @@ export type ModelStep = typeof MODEL_STEPS[number];
 export const promptFor = (step: ModelStep) => `Run local check ${step}`;
 export const EDITED = "README.md";
 
-interface Scripted { command: string; lines: number; onTool?(content: unknown): void }
+interface Scripted { command: string; lines: number; tool?: { name: string; arguments: object }; onTool?(content: unknown): void }
 
 /** Serves the model and gives the OpenCode of this home its configuration and synthetic credential. */
 export async function scriptedOpenCodeModel({ folder, profile, executable }: { folder: string; profile: string; executable: string },
@@ -63,12 +63,13 @@ export async function scriptedOpenCodeModel({ folder, profile, executable }: { f
       const command = commands ? scripted?.command : commandFor(seen.context.length);
       lines = scripted?.lines ?? 0;
       onTool = scripted?.onTool;
-      if (!command) {
+      if (!command && !scripted?.tool) {
         if (lines) { await stream(); send({}, "stop"); }
         return void res.end('data: [DONE]\n\n');
       }
       send({ role: "assistant", tool_calls: [{ index: 0, id: `call_${seen.context.length}`, type: "function",
-        function: { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
+        function: scripted?.tool ? { name: scripted.tool.name, arguments: JSON.stringify(scripted.tool.arguments) }
+          : { name: "shell", arguments: JSON.stringify({ command, description: "Write local proof" }) } }] });
       send({}, "tool_calls");
     } else {
       if (body.tools?.length && body.messages.at(-1)?.role === "tool") {

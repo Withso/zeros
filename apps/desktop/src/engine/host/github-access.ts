@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import type { RemoteSignedText } from "@zeros/protocol/remote-directory";
 import {
-  remoteGithubIntent, RemoteGithubReplySchema, remoteGithubSigned, type RemoteGithubRequest,
+  remoteGithubIntent, RemoteGithubReplySchema, remoteGithubSigned, remotePullRequestText,
+  type RemoteGithubReply, type RemoteGithubRequest, type RemotePullRequest, type RemoteSignedIntent,
 } from "@zeros/protocol/remote-github";
 import { canonicalRemoteJson } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
@@ -56,13 +57,15 @@ function decode(bytes: Buffer) {
   try {
     const parsed = RemoteGithubReplySchema.safeParse(JSON.parse(bytes.toString("utf8")));
     if (!parsed.success) return;
-    if (parsed.data.state === "refused") return parsed.data;
+    if (parsed.data.state !== "token") return parsed.data;
     if (!token || !token.every(c => c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c === 45 || c === 46 || c === 95)) return;
     const result = { state: "token" as const, token, expiresInMs: parsed.data.expiresInMs };
     token = undefined;
     return result;
   } finally { token?.fill(0); }
 }
+
+export const pullRequestDigest = (pull: RemotePullRequest) => createHash("sha256").update(remotePullRequestText(pull)).digest("base64url");
 
 export class HostGithubAccess {
   constructor(private readonly deps: {
@@ -94,8 +97,9 @@ export class HostGithubAccess {
       let reply;
       try { reply = decode(bytes); } finally { bytes.fill(0); }
       if (!reply) return { refusal: "github-unavailable" };
+      if (reply.state === "pull-request" || (reply.state === "refused" && reply.reason.startsWith("pull-request"))) return { refusal: "github-unavailable" };
       if (reply.state === "refused") return { refusal: reply.reason === "repository-refused" ? refusal :
-        reply.reason === "not-allowed" ? "capability-not-granted" : reply.reason };
+        reply.reason === "not-allowed" ? "capability-not-granted" : reply.reason as RemoteAuthorityRefusal };
       token = reply.token;
       const deadline = started + reply.expiresInMs;
       const current = () => Date.now() < deadline && this.deps.deviceKey(controllerId) === deviceKey && this.deps.project(repositoryId) === approved && allowed();
@@ -106,5 +110,32 @@ export class HostGithubAccess {
       if (error instanceof CheckoutUncertain) throw error;
       return { refusal: "github-unavailable" };
     } finally { token?.fill(0); }
+  }
+
+  /** Whether this device signed exactly this for this workspace's repository. Checked again by the control plane. */
+  signed(scope: PublishBinding["scope"], intent: RemoteSignedIntent, use: "push" | "pull-request", pull: RemotePullRequest): string | null {
+    const { hostId, profileId, controllerId, repositoryId } = scope, deviceKey = this.deps.deviceKey(controllerId), project = this.deps.project(repositoryId);
+    let operationId: string;
+    try { operationId = String((JSON.parse(intent.payload) as { operationId?: unknown }).operationId); } catch { return null; }
+    return deviceKey && project && remoteGithubIntent(intent, { deviceKey, hostId, profileId, operationId, use, project, ...(use === "pull-request" && { pullRequest: pullRequestDigest(pull) }) }) &&
+      nodeRemoteCrypto.verify(deviceKey, remoteGithubSigned("intent", intent.payload), intent.signature) ? operationId : null;
+  }
+
+  project(repositoryId: string): string | null { return this.deps.project(repositoryId); }
+
+  /** The control plane opens it. This host only passes on what the device signed. */
+  async openPullRequest(scope: PublishBinding["scope"], intent: RemoteSignedIntent, pull: RemotePullRequest, allowed: () => boolean): Promise<Exclude<RemoteGithubReply, { state: "token" }> | null> {
+    if (!this.signed(scope, intent, "pull-request", pull) || !allowed()) return null;
+    const { signer } = this.deps;
+    const payload = canonicalRemoteJson({ format: 1, hostId: scope.hostId, profileId: scope.profileId, intent, pullRequest: pull } satisfies RemoteGithubRequest);
+    try {
+      const bytes = await this.deps.ask({ payload, keyId: createHash("sha256").update(signer.publicKey).digest("base64url").slice(0, 16),
+        signature: signer.sign(remoteGithubSigned("request", payload)) });
+      try {
+        const reply = decode(bytes);
+        if (reply?.state === "token") reply.token.fill(0);
+        return reply && reply.state !== "token" ? reply : null;
+      } finally { bytes.fill(0); }
+    } catch { return null; }
   }
 }

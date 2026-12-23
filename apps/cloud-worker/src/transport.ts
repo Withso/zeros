@@ -1,7 +1,7 @@
 import type { BotReply, BotSource } from "./bot-parent";
 import type { NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
-import type { CloudV2CheckoutFailure, CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest, CloudV2SetupStatus, CloudV2WorkerFrame, CloudV2WorkerTiming } from "@zeros/protocol/cloud-v2-relay";
+import type { CloudV2CheckoutFailure, CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest, CloudV2SetupStatus, CloudV2WorkerFrame, CloudV2WorkerTiming, CloudV2TurnFailure } from "@zeros/protocol/cloud-v2-relay";
 import type { CommandTarget, LocalCommandInput, LocalCommandResult } from "@zeros/protocol/local-commands";
 import type { LocalCommandCall } from "./local-commands/client";
 import type { McpAuthorizationRequest } from "./mcp/gateway";
@@ -93,4 +93,6 @@ export interface Transport {
   setSyncLayout?(layout: import("./inbound-bridge").SyncLayout): void;
   /** Best-effort diagnostics, independent of strict authority/history frames. */
   reportTiming?: (record: CloudV2WorkerTiming) => void;
+  /** Best effort: one closed record for each failed turn. */
+  reportTurnFailure?: (failure: CloudV2TurnFailure) => void;
 }

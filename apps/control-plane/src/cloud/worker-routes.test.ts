@@ -408,6 +408,17 @@ it("refuses a stale boot at the atomic failure write and rejects arbitrary error
   vi.mocked(f.deps.store.failWorkerCheckout).mockResolvedValue(false);
   expect((await f.request("checkout-failed", {})).status).toBe(401);
 });
+it("logs a failed turn's closed words, and refuses the agent's own text", async () => {
+  const f = fixture(), logger = { warn: vi.fn() }; f.deps.logger = logger;
+  const failure = { agent: "codex", kind: "protocol-error", step: "prompt_failed", reason: "provider_error", code: "unsupported_effort", status: 400, answered: false };
+  expect((await f.request("turn-failed", failure)).status).toBe(200);
+  expect(logger.warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^\[cloud-v2\] turn failed \{"workspaceId":"[0-9a-f]{8}",[^\n]+\}$/));
+  expect(JSON.parse(logger.warn.mock.calls[0]![0].slice("[cloud-v2] turn failed ".length))).toMatchObject(failure);
+  for (const extra of [{ message: "private words" }, { kind: "private words" }, { code: "private words" }])
+    expect((await f.request("turn-failed", { ...failure, ...extra })).status).toBe(400);
+  expect((await f.request("turn-failed", failure, { "x-zeros-worker-boot": randomUUID() })).status).toBe(401);
+  expect(logger.warn).toHaveBeenCalledOnce();
+});
 it("logs a checkout failure's closed step and reason, and refuses free text in either", async () => {
   const f = fixture(), logger = { warn: vi.fn() };
   f.deps.logger = logger;

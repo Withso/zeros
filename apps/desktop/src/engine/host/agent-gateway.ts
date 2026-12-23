@@ -4,6 +4,7 @@ import { AgentGateway } from "../agents/gateway";
 import { HostExecutionBoundary } from "../agents/containment/host-boundary";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
 import type { CursorHostFiles } from "../agents/adapters/cursor-sdk/host/host-client";
+import { publishTools } from "./publish-tool";
 import type { HostSessionEvents, HostSessionGateway, HostSessionTripwire } from "./agent-sessions";
 import { HostCredentialTripwire } from "./credential-sources";
 import { hostSandboxDenied } from "./sandbox-paths";
@@ -52,6 +53,8 @@ export function hostSessionGatewayWith(supervisorScript: string, cursorHost?: Cu
     events: { ...events, onAgentStderr: () => {}, onAgentExit: () => {} },
     personAnswersPermissions: true,
     hostPolicy: { privateRoots, sandboxDenied: () => hostSandboxDenied(profileRoot) },
+    // Only what the host itself answers. The gateway gives a host's sessions no other server.
+    sessionToolFactory: publishTools(() => events.publishing(), (id, ask, signal) => events.onPublishRequest(id, ask, signal)),
     // Named here, not found beside whatever file the gateway was bundled into.
     executionBoundary: new RoutingExecutionBoundary({ host: new HostExecutionBoundary({ projectRoot: profileRoot, supervisorScript }) }),
     // Cursor's session host, its SDK and helpers, named the same way.

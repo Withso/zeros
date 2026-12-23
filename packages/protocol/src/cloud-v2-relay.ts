@@ -181,6 +181,16 @@ export const CloudV2CheckoutFailureSchema = z.object({
     "auth_failed", "remote_unreachable", "timeout", "cancelled", "output_limit", "spawn_failed", "invalid_state", "unknown"]),
 }).strict();
 export type CloudV2CheckoutFailure = z.infer<typeof CloudV2CheckoutFailureSchema>;
+const failureWord = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+/** One failed turn for the control plane's log: closed words, and the provider's own code and HTTP status. Never its text,
+ * a chat or a person. An older control plane answers 404, which changes nothing. */
+export const CloudV2TurnFailureSchema = z.object({
+  agent: z.enum(["claude", "codex", "cursor"]), kind: failureWord, step: failureWord, reason: failureWord, cloud: failureWord.optional(),
+  code: z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/).optional(), status: z.number().int().min(100).max(599).optional(),
+  /** Whether the agent had written, thought or used a tool in this turn. */
+  answered: z.boolean(),
+}).strict();
+export type CloudV2TurnFailure = z.infer<typeof CloudV2TurnFailureSchema>;
 export const CLOUD_V2_MAX_DIGEST_CHATS = 4096;
 export const CloudV2HistoryDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 /** history-digest-deletions-v1: the reply also names the control plane's soft-deleted chats (kept until the workspace

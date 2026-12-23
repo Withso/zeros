@@ -542,6 +542,13 @@ it("bounds optional timing reports per phase and ignores an older control plane'
   expect(f.requests.filter(request => request.path === "hello")).toHaveLength(1);
   expect(f.requests.find(request => request.path === "timing")).toMatchObject({ body: { phase: "worker_checkout", durationMs: 10 }, authorized: true });
 });
+it("reports a failed turn's closed words once, and nothing else", async () => {
+  const f = await fixture();
+  const failure = { agent: "codex", kind: "protocol-error", step: "prompt_failed", reason: "provider_error", code: "unsupported_effort", status: 400, answered: false } as const;
+  f.transport.reportTurnFailure(failure);
+  f.transport.reportTurnFailure({ ...failure, kind: "Free text of a provider" });
+  await expect.poll(() => f.requests.filter(request => request.path === "turn-failed")).toMatchObject([{ body: failure, authorized: true }]);
+});
 it("ignores an older control plane that rejects a newer timing phase", async () => {
   const f = await fixture();
   let rejected = 0;

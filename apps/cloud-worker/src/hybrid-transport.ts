@@ -9,7 +9,7 @@ import type { CommandTarget, LocalCommandInput } from "@zeros/protocol/local-com
 import { requestLocalCommand, requestLocalCommandTargets, type LocalCommandCall } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
-  CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
+  CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent, type CloudV2TurnFailure, CloudV2TurnFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { InboundBridge, type SyncContexts, type SyncLayout } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
 import type { PromptOperation, Transport, TransportHandlers } from "./transport";
@@ -540,6 +540,12 @@ export class HybridTransport implements Transport {
       throw error;
     }
     this.options.onStatus?.("stopped");
+  }
+  /** One small request, no retries or recovery side effects, like a timing. */
+  reportTurnFailure(failure: CloudV2TurnFailure): void {
+    const parsed = CloudV2TurnFailureSchema.safeParse(failure);
+    if (this.stopped || !this.registered || !parsed.success) return;
+    void this.request("turn-failed", parsed.data, undefined, 2000).catch(() => {});
   }
   reportTiming(record: CloudV2WorkerTiming): void {
     if (this.stopped || !this.registered || this.reportedTimings.has(record.phase)) return;

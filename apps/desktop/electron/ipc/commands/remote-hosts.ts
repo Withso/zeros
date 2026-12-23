@@ -490,7 +490,8 @@ export const remoteHostsHistory: CommandHandler = (args, event) => {
 };
 export const remoteHostsAnswer: CommandHandler = (args, event) => {
   const { hostId, answer, response } = parsed(AnswerArgs, args);
-  return service.answer(callerOf(event), hostId, answer, response);
+  const caller = callerOf(event);
+  return service.answer(caller, hostId, answer, response, githubQuestion(caller));
 };
 export const remoteHostsPending: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);

@@ -23,6 +23,8 @@ import { promptFor } from "./scripted-opencode-model";
 const LEASE = "zd-1/0123456789ab", PRELOAD = join(__dirname, "fixtures/preview-fetch.mjs"), src = "/apps/desktop/src/renderer";
 const DATABASE = process.env.TEST_DATABASE_URL, SHOTS = resolve(".context/tmp/walk");
 
+/** What the agent asks for, and what its tool answered. */
+const ASK = "Open a pull request.", PULL = { title: "Greet the reader", body: "Closes #7." }, heard: string[] = [];
 it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person's first day", async () => {
   mkdirSync(SHOTS, { recursive: true });
   const relay = await localRelay({ minutes: 14 }), preview = await livePreview(relay.issuer, LEASE, DATABASE!);
@@ -36,6 +38,7 @@ it.runIf(process.env.ZEROS_TEST_WALK === "1" && !!DATABASE)("walks a new person'
   const model = await installOpenCode(host, { archive: process.env.ZEROS_TEST_OPENCODE_ARCHIVE! }, message =>
     message.includes(AWAY) ? { command: "", lines: 1_200 }
       : message.includes(promptFor("allow")) ? { command: `printf %s ${EDIT} > README.md`, lines: 0 }
+      : message.includes(ASK) ? { command: "", lines: 0, tool: { name: "zeros_open_pull_request", arguments: PULL }, onTool: content => { heard.push(JSON.stringify(content)); } }
       : message.includes("Commit all changes.") ? { command: "git add README.md && git commit -m Walk", lines: 0 } : { command: "", lines: 1 });
   onTestFinished(() => model.close());
   const login = randomBytes(24).toString("hex"), unlock: [string, string] = ["Host unlock phrase", host.phrase], signIn: [string, string] = ["CLI unlock phrase", login];
@@ -263,7 +266,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await page.getByRole("dialog").getByRole("option").filter({ hasText: promptFor("allow") }).first().click({ timeout: 10_000 });
     await page.getByText("Offline. Connect to see its chats.", { exact: true }).waitFor({ timeout: 10_000 });
     await page.getByText("Files", { exact: true }).first().click();
-    await page.getByText("Offline. Connect to see its files.", { exact: true }).waitFor({ timeout: 10_000 });
+    await page.getByText("Offline. Connect to see its files.", { exact: true }).filter({ visible: true }).waitFor({ timeout: 10_000 });
     await page.screenshot({ path: join(SHOTS, "files-offline.png") });
     return shown;
   });
@@ -339,6 +342,31 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
     await file.locator('[title="Discard"],[aria-label="Discard"]').first().click();
     await page.getByRole("dialog").getByRole("button", { name: /^Discard/ }).click();
     await expect.poll(contents, { timeout: 8000, interval: 500 }).toBe(EDIT);
+  });
+  await step("let the agent ask for a pull request, and press for exactly its words", async () => {
+    await tab("Files");
+    await page.locator('[data-item-path="README.md"]:visible').first().click();
+    const editor = page.locator(".cm-content[contenteditable=true]:visible").last();
+    await editor.getByText(EDIT).waitFor();
+    await editor.click();
+    await editor.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Hello, reader");
+    await editor.press("ControlOrMeta+s");
+    await expect.poll(contents, { timeout: 8000, interval: 500 }).toBe("Hello, reader");
+    await box().fill(ASK);
+    await page.getByRole("button", { name: /^(Send|Queue)/ }).last().click();
+    const card = page.locator("[data-permission-card]");
+    await card.getByText(PULL.title).first().waitFor({ timeout: 30_000 });
+    for (const text of ["Commit 1 file and push to acme/web", "Into main", PULL.body]) await card.getByText(text).first().waitFor();
+    await page.screenshot({ path: join(SHOTS, "pull-request-card.png") });
+    const before = questions.length;
+    await card.getByRole("button", { name: /Approve once/ }).click();
+    // Committed there in the person's name. The preview has no GitHub App, so nothing more, and the agent hears that.
+    await expect.poll(async () => (await read("git.log", { limit: 1 }))?.commits?.[0]?.subject, { timeout: 20_000, interval: 800 }).toBe(PULL.title);
+    await expect.poll(() => heard.at(-1), { timeout: 20_000 }).toContain("GitHub couldn't be reached");
+    expect(heard).toHaveLength(1);
+    expect(questions).toHaveLength(before);
+    return heard[0]!.slice(0, 200);
   });
   await step("allow this device a full terminal on the host", async () => {
     const { grants } = JSON.parse(host.cli("host", "devices", "--json"));
@@ -467,7 +495,7 @@ async function walk({ page, step, terminal, host, commands, main, preview, relay
   });
   await step("read why its changes aren't shown while it is off", async () => {
     await page.getByText("Changes", { exact: true }).filter({ visible: true }).first().click();
-    await page.locator("[data-workbench-frame=changes]").getByText("Offline. Connect to see its changes.", { exact: true }).waitFor({ timeout: 20_000 });
+    await page.locator("[data-workbench-frame=changes]").getByText("Offline. Connect to see its changes.", { exact: true }).filter({ visible: true }).waitFor({ timeout: 20_000 });
   });
   await step("be asked before switching it off deletes them", async () => {
     await settings();

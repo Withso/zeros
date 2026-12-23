@@ -6,6 +6,7 @@ import {withSystemTx} from "../db.js";
 import {seedCredentialOwner} from "./test-fixtures.js";
 import {DatabaseCloudAgentCredentialService} from "./agent-credentials.js";
 import {DatabaseCodexAuthRenewal,type CodexCredentialVersion} from "./codex-auth-renewal.js";
+import {CodexRenewalError} from "./codex-auth-keeper.js";
 import {syntheticCodexCache} from "./codex-auth-test-fixture.js";
 import {CODEX_AUTH_RUNTIME_VERSION,openCodexNativeCache,sealCodexNativeCache} from "./codex-auth-cache.js";
 
@@ -33,6 +34,16 @@ d("durable native Codex authentication renewal",()=>{
     });
     await expect(service.complete(await reserve(service))).rejects.toMatchObject({status:409});
     expect((await pool.query("SELECT credential_id FROM cloud_codex_refresh_fingerprints")).rows).toEqual([{credential_id:null}]);
+  });
+  it("logs once why a login could not be renewed, in fixed words and without whose it is",async()=>{
+    const lines:string[]=[],fails=(error:Error)=>new DatabaseCodexAuthRenewal(pool,keys,async(_,dispatch)=>{await dispatch();throw error;},line=>lines.push(line));
+    const service=fails(new CodexRenewalError("refused reason=expired"));
+    await expect(service.complete(await reserve(service))).rejects.toMatchObject({status:409});
+    expect(lines).toEqual(["[agent-credentials] codex login not renewed: refused reason=expired"]);
+    await pool.query("UPDATE cloud_codex_auth_caches SET state='ready',attempt_id=NULL,attempt_started_at=NULL");
+    const other=fails(new Error("planted-provider-text"));
+    await expect(other.complete(await reserve(other))).rejects.toMatchObject({status:409});
+    expect(lines.slice(1)).toEqual(["[agent-credentials] codex login not renewed: not saved"]);
   });
   it("rejects the same native seed across credentials and retains old seed rejection after rotation",async()=>{
     await expect(credentials.importCodex({...input,credentialId:randomUUID(),operationId:randomUUID()})).rejects.toMatchObject({status:409});

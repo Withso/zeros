@@ -127,6 +127,7 @@ export function describePermission(
   if (request.mcpTool) {
     return { title: titleOverride ?? `${request.mcpTool.server} wants to use ${request.mcpTool.tool}`, Icon: Wrench, label: null, detail: null, command: null };
   }
+  if (request.text) return { title: titleOverride ?? "Do you want to allow this action?", Icon: FileText, label: null, detail: null, command: null };
   const writeAccessPath = tc.kind === "execute" ? str(raw.codexWriteAccessPath) : null;
   if (writeAccessPath) {
     return {
@@ -531,6 +532,15 @@ export const PermissionCard = memo(function PermissionCard({
           className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 whitespace-pre select-text"
         >
           {diff}
+        </pre>
+      ) : null}
+
+      {request.text ? (
+        <pre
+          data-permission-text=""
+          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+        >
+          {request.text}
         </pre>
       ) : null}
 
