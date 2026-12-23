@@ -28,7 +28,7 @@ window.__ZEROS_NATIVE__ = {
 } as never;
 
 async function main() {
-  const React = await import("react"), { createRoot } = await import("react-dom/client");
+  const React = await import("react"), { createRoot } = await import("react-dom/client"), { Plus } = await import("lucide-react");
   const { TooltipProvider } = await import("../shared/ui/primitives");
   const { CloudWorkspaceDetails } = await import("../shell/conversation/cloud-workspace-details");
   const { LocalCommandApprovalHost } = await import("../features/agent/local-command-approvals");
@@ -64,7 +64,7 @@ async function main() {
     if (!asked) return ended ? <span>{ended}</span> : null;
     const message = { kind: "tool", id: prompt, toolCallId: prompt, nativeToolCallId: prompt, title: "mcp__zeros_workspace__RunLocalCommand", toolKind: "mcp", createdAt: 1, updatedAt: 2,
       status: ended === undefined ? "in_progress" : "completed", rawInput: { workspace: asked[1], command: asked[2] }, content: ended ? [{ type: "content", content: { type: "text", text: ended } }] : [] };
-    return <EventRowRenderer message={message as never} ctx={{ editBaselines: new Map(), chatId: chat } as never} />;
+    return <EventRowRenderer message={message as never} ctx={{ isStreaming: ended === undefined, editBaselines: new Map(), chatId: chat } as never} />;
   };
 
   const Files = ({ workspaceId }: { workspaceId: string }) => {
@@ -75,7 +75,7 @@ async function main() {
       return () => clearInterval(timer);
     }, [workspaceId, terminals]);
     return <>
-      <div><button onClick={() => list(true)}>Files</button> <button aria-label="New tab" onClick={() => offer(true)}><svg className="lucide-plus size-3" /></button></div>
+      <div><button onClick={() => list(true)}>Files</button> <button aria-label="New tab" onClick={() => offer(true)}><Plus className="size-3" /></button></div>
       {menu && <div role="menu"><button role="menuitem" onClick={() => { offer(false); list(false); add(all => [...all, crypto.randomUUID()]); }}>Terminal</button></div>}
       {listed ? seen.files.map(path => <FileItemContextMenu key={path} cwd={`cloud://${organization}/${workspaceId}`} path={path} folder={path.endsWith("/")}><div data-item-path={path}>{path}</div></FileItemContextMenu>)
         : terminals.slice(-1).map(terminal => <div key={terminal} className="xterm" tabIndex={0} onKeyDown={event => {
@@ -83,7 +83,7 @@ async function main() {
           if (event.key !== "Enter") return;
           void bridge.rehearsalNative("rehearsal_type", { workspaceId, terminal, line: typed.current });
           typed.current = "";
-        }}><div className="xterm-rows">{(seen.screens[terminal] ?? "$").split("\n").map((row, index) => <div key={index}>{row}</div>)}</div></div>)}
+        }}><div ref={rows => rows?.classList.add("xterm-rows")}>{(seen.screens[terminal] ?? "$").split("\n").map((row, index) => <div key={index}>{row}</div>)}</div></div>)}
     </>;
   };
 
