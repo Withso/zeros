@@ -27,6 +27,7 @@ import { installedDirectHost } from "./installed-direct-host";
 import { connectFromCloudChat } from "./connect-live-app";
 import { linkFilesBetweenWorkspaces } from "./file-link-live-app";
 import { commandInOtherWorkspace } from "./workspace-live-app";
+import { detailsWhileWaking, watchFirstLook } from "./first-look-proof";
 import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, visibleOnce, type Model } from "./own-mac-proof";
@@ -525,6 +526,24 @@ it.runIf(twoMacs === "removed" || twoMacs === "remover")("is removed from the pe
   }, model).finally(() => model?.close());
   stage("complete");
 }, 40 * 60_000);
+
+it.runIf(twoMacs === "look")("shows a first sign-in and the details of a waking workspace", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app }) => {
+    const picture = (name: string) => picturesOf(app.window, `${process.env.ZEROS_TEST_HANDOVER!}-pictures`)(name);
+    await app.launch();
+    const account = await handedOver<Account>("account.json", 15 * 60_000), watch = watchFirstLook(() => app.window, picture);
+    stage("sign-in");
+    await app.signIn(account);
+    await new Promise(done => setTimeout(done, 45_000));
+    await watch.stop();
+    console.log(`[first-look] ${JSON.stringify(watch.seen)}`);
+    stage("first look");
+    console.log(`[first-look] details ${JSON.stringify(await detailsWhileWaking(app.window, process.env.ZEROS_TEST_OTHER_WORKSPACE!, picture))}`);
+    stage("details");
+  });
+  stage("complete");
+}, 20 * 60_000);
 
 it.runIf(twoMacs === "commands")("asks for commands on the person's other computers from a Cloud chat", async () => {
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), folder = process.env.ZEROS_TEST_HANDOVER!;
