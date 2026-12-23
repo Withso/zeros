@@ -1,10 +1,11 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { LocalCommandJournal } from "../local-commands/journal";
 
+vi.mock("node:fs/promises", async original => { const real = await original<typeof import("node:fs/promises")>(); return { ...real, rename: vi.fn(real.rename) }; });
 const directories: string[] = [];
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
 async function directory() { const value = await mkdtemp(join(tmpdir(), "local-command-journal-")); directories.push(value); return value; }
@@ -30,6 +31,25 @@ describe("local command journal", () => {
     // A challenge that isn't 32 bytes of base64url makes the journal unreadable rather than trusted.
     await writeFile(join(root, "local-commands", file!), JSON.stringify({ version: 1, entries: { x: { state: "prompted", at: 1, challenge: "short" } } }));
     await expect(LocalCommandJournal.open(root, A)).rejects.toThrow("unreadable");
+  });
+
+  it("keeps the later of two steps written at once, and says when the last write is over, also a failed one", async () => {
+    const root = await directory(), journal = await LocalCommandJournal.open(root, A);
+    const real = vi.mocked(rename).getMockImplementation()!;
+    let write!: () => void;
+    vi.mocked(rename).mockImplementationOnce(async (...paths) => { await new Promise<void>(resolve => { write = resolve; }); return real(...paths); });
+    const first = journal.begin("r-1");
+    await vi.waitFor(() => expect(write).toBeTruthy());
+    const second = journal.begin("r-2");
+    await Promise.race([second, new Promise(resolve => setTimeout(resolve, 200))]);
+    write(); await Promise.all([first, second]);
+    expect((await LocalCommandJournal.open(root, A)).size).toBe(2);
+    vi.mocked(rename).mockRejectedValueOnce(new Error("disk full"));
+    const failed = journal.begin("r-3").catch((error: Error) => error.message), third = journal.begin("r-4");
+    await journal.settled();
+    expect(await failed).toBe("disk full");
+    expect(await third).toBe(true);
+    expect((await LocalCommandJournal.open(root, A)).size).toBe(4);
   });
 
   it("never lets a request that was approved or running start again after a restart", async () => {

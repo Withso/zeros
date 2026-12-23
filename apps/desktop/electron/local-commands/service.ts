@@ -114,7 +114,7 @@ export class LocalCommandService {
 
   /** Stop without unregistering (app quit): running commands end with their group. */
   async stop(): Promise<void> {
-    const lifetime = this.lifetime;
+    const lifetime = this.lifetime, journal = this.journal;
     this.lifetime = undefined;
     lifetime?.abort();
     clearInterval(this.heartbeat); this.heartbeat = undefined;
@@ -126,6 +126,7 @@ export class LocalCommandService {
     this.accountId = undefined;
     await this.loop?.catch(() => {});
     await Promise.allSettled([...this.chains.values()]);
+    await journal?.settled();
   }
 
   /** Sign-out: unregister first, which removes connections and cancels this Mac's outstanding work. */
@@ -481,10 +482,14 @@ export class LocalCommandService {
   private async recover(saysMayHaveRun: boolean): Promise<void> {
     const device = this.device, journal = this.journal;
     if (!device || !journal) return;
-    const left = journal.recover();
+    const left = journal.recover(), serving = this.lifetime?.signal;
     // Together: a waiting agent hears of the restart either way, and only for a moment waits for this word.
     await Promise.all(left.map(({ requestId, state }) =>
       this.report(device, requestId, { outcome: "interrupted", ...(saysMayHaveRun ? { mayHaveRun: state === "running" } : {}) })));
-    for (const { requestId } of left) await journal.finish(requestId, "interrupted");
+    // What isn't recorded is reported again after the next start, which changes nothing in Zeros.
+    for (const { requestId } of left) {
+      if (serving?.aborted) return;
+      await journal.finish(requestId, "interrupted").catch((error: NodeJS.ErrnoException) => this.log(`journal write failed code=${error.code ?? "unknown"}`));
+    }
   }
 }
