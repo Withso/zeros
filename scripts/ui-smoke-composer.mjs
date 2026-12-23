@@ -184,6 +184,17 @@ try {
   await waitForHttp(pageUrl);
 
   browser = await chromium.launch();
+  // Chromium 153 keeps up to 2 GB of each page load in files until it happens to collect garbage, and a runner's disk
+  // fills up. So collect it whenever a page has loaded, for the pages scenarios open themselves as well.
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    const context = await newContext(options);
+    context.on("page", async (page) => {
+      const session = await context.newCDPSession(page).catch(() => null);
+      page.on("load", () => void session?.send("HeapProfiler.collectGarbage").catch(() => {}));
+    });
+    return context;
+  };
   const newPage = async (options) => {
     const created = await browser.newPage(options);
     await incidents.watchPage(created, { devServerOrigin });

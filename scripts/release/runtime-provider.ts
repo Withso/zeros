@@ -19,6 +19,8 @@ const deploymentSchema = z.object({ id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$
 });
 type Deployment = z.infer<typeof deploymentSchema>;
 const stopped = new Set(["REMOVED", "FAILED", "SKIPPED", "CANCELED"]);
+// Railway keeps every deployment for good, so a list without a state outgrows any page limit. It refuses a state it doesn't know, and CANCELED is one.
+const ended = ["REMOVED", "FAILED", "SKIPPED"];
 
 function variablePin(variables: Record<string, unknown>, previous = false): RuntimePin | null {
   const sha256 = variables[previous ? "CLOUD_V2_RUNTIME_PREVIOUS_SHA256" : "CLOUD_V2_RUNTIME_SHA256"];
@@ -106,14 +108,15 @@ export function runtimeProvider(config: RuntimeReleaseConfig, env: NodeJS.Proces
     }
     return { variables, branch: source.branch as string };
   }
-  async function inventory(cleanup = false): Promise<Deployment[]> {
+  /** The deployments that haven't ended, or with `endedId` the ended ones, newest first, up to that one. */
+  async function inventory(cleanup = false, endedId?: string): Promise<Deployment[]> {
     const rows: Deployment[] = []; let after: string | null = null;
     for (let page = 0; page < 20; page++) {
-      const data = await railway(`query RuntimeDeployments($projectId:String!,$environmentId:String!,$serviceId:String!,$after:String) {
-        deployments(first:100,after:$after,input:{projectId:$projectId,environmentId:$environmentId,serviceId:$serviceId}) {
+      const data = await railway(`query RuntimeDeployments($projectId:String!,$environmentId:String!,$serviceId:String!,$status:DeploymentStatusInput!,$after:String) {
+        deployments(first:100,after:$after,input:{projectId:$projectId,environmentId:$environmentId,serviceId:$serviceId,status:$status}) {
           edges { node { id status projectId environmentId serviceId meta } } pageInfo { hasNextPage endCursor }
         }
-      }`, { ...target, after }, cleanup);
+      }`, { ...target, status: endedId ? { in: ended } : { notIn: ended }, after }, cleanup);
       const connection = data.deployments;
       const checked = z.array(z.object({ node: deploymentSchema })).safeParse(connection?.edges);
       requireCheck(checked.success && checked.data.length <= 100 && typeof connection.pageInfo?.hasNextPage === "boolean", "Railway runtime deployment inventory is unavailable");
@@ -122,7 +125,7 @@ export function runtimeProvider(config: RuntimeReleaseConfig, env: NodeJS.Proces
           "Railway runtime deployment inventory has foreign or repeated entries");
         rows.push(node);
       }
-      if (!connection.pageInfo.hasNextPage) return rows;
+      if (!connection.pageInfo.hasNextPage || endedId && rows.some(row => row.id === endedId)) return rows;
       requireCheck(typeof connection.pageInfo.endCursor === "string" && connection.pageInfo.endCursor !== after, "Railway runtime deployment inventory cannot be paged");
       after = connection.pageInfo.endCursor;
     }
@@ -255,7 +258,8 @@ export function runtimeProvider(config: RuntimeReleaseConfig, env: NodeJS.Proces
       try {
       if (deployDispatched) {
         if (!deploymentId) return { releaseDrain: false };
-        const rows = await inventory(true), targetDeployment = rows.find(row => row.id === deploymentId);
+        const own = (row: Deployment) => row.id === deploymentId;
+        const rows = await inventory(true), targetDeployment = rows.find(own) ?? (await inventory(true, deploymentId)).find(own);
         if (!targetDeployment) return { releaseDrain: false };
         exactSource(targetDeployment);
         if (targetDeployment.status === "SUCCESS" && rows.every(row => row.id === deploymentId || stopped.has(row.status))) {

@@ -410,7 +410,10 @@ async function status(profile: string, json: boolean, io: HostCliIo): Promise<nu
   }
   if (!result.ok || !("status" in result)) throw new Error("The host could not report its status.");
   const s = result.status;
-  io.out(json ? JSON.stringify({ running: true, ...s }) : [
+  io.out(json ? JSON.stringify({ running: true, ...s }) : s.updating ? [
+    `Running for ${s.profileRoot} (pid ${s.pid})`,
+    "Zeros is being updated. No device can use this computer until that is finished.",
+  ].join("\n") : [
     `Running for ${s.profileRoot} (pid ${s.pid})`,
     `Host ${s.hostId}, profile ${s.profileId}, boot ${s.bootId}`,
     `Controllers: ${s.controllers.active} active, ${s.controllers.expired} expired, ${s.controllers.revoked} revoked`,

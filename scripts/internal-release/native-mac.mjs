@@ -35,10 +35,11 @@ try {
   }
   report.step = "power and update";
   const verified = run(driver ? "verify" : "same-session");
-  assert.ok(verified.power === true && verified.updated === true && verified.rolledBack === true);
+  assert.ok(verified.power === true && verified.updated === true && verified.rolledBack === true && verified.resumed === true);
   report.power = verified.power;
   report.updated = verified.updated;
   report.rolledBack = verified.rolledBack;
+  report.resumed = verified.resumed;
   report.ok = true;
   report.step = "complete";
 } catch (error) { failed(report, error); }
