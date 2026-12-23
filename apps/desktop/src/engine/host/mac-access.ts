@@ -8,6 +8,7 @@ import { MacWorkspaces } from "./mac-workspaces";
 import { CredentialTripwire } from "./credential-tripwire";
 import { MachineRemovedError } from "./named-room";
 import { RelayRetry } from "./relay-retry";
+import type { RemoteServing } from "../serving-power";
 
 const configuration = z.strictObject({
   account: z.uuid(), origin: z.string().regex(/^https:\/\/zeros-relay-staging\.[a-z0-9-]+\.workers\.dev$/),
@@ -32,6 +33,8 @@ export class MacAccess {
   private running?: { abort: AbortController; config: Configuration; serving: Promise<Session> };
   /** What was switched on, from its first start until somebody ends it. */
   private kept?: { config: Configuration; retry: RelayRetry; timer?: NodeJS.Timeout };
+  /** The switch is on, however its first start went. */
+  private asked = false;
   private unlist?: () => void;
   /** Its owner removed this Mac, and its pairings here have not ended yet. */
   private removed?: string;
@@ -41,11 +44,15 @@ export class MacAccess {
   private write?: Write;
   private readonly requests = new Map<string, (reply: Receipt) => void>();
 
-  constructor(private readonly profile: { data: string; profileKey: Buffer; ports: LocalEnginePorts },
+  constructor(private readonly profile: { data: string; profileKey: Buffer; ports: LocalEnginePorts; changed?(remote: RemoteServing): void },
     private readonly start = startMacServing, private readonly release = releaseMacRoom,
     private readonly list = listUnreachableMac, private readonly hostId = readMacHostId) {}
 
   get active() { return !!this.running && !this.running.abort.signal.aborted; }
+
+  private report() {
+    this.profile.changed?.(this.active || this.kept ? "on" : this.asked ? "asked" : "off");
+  }
 
   private request(account: string, path: string, body: unknown): Promise<Receipt> {
     return this.active ? this.ask(account, path, body) : Promise.reject(new Error("No signed-in desktop"));
@@ -103,6 +110,7 @@ export class MacAccess {
     }
     this.forget();
     this.write = write;
+    this.asked = true;
     return this.serve({ ...config });
   }
 
@@ -115,11 +123,13 @@ export class MacAccess {
       request: (path, body) => this.request(config.account, path, body),
     }));
     const own = this.running = { config, abort, serving };
+    this.report();
     const ended = (since?: number) => {
       if (this.running === own) this.running = undefined;
       if (abort.signal.aborted) return;
       abort.abort();
       if (this.kept?.config === config) this.again(since !== undefined && performance.now() - since >= STEADY_MS);
+      this.report();
     };
     try {
       const host = await serving;
@@ -143,8 +153,10 @@ export class MacAccess {
   private wasRemoved(config: Configuration) {
     if (this.running?.config !== config) return;
     this.removed = config.account;
+    this.asked = false;
     this.forget();
     this.running.abort.abort();
+    this.report();
     try { this.write?.(JSON.stringify({ type: "engine.macRemoved", account: config.account }) + "\n"); }
     catch { /* The app is told at its next start. */ }
   }
@@ -194,9 +206,11 @@ export class MacAccess {
   private async end() {
     ++this.turn;
     const current = this.running;
+    this.asked = false;
     this.forget();
+    current?.abort.abort();
+    this.report();
     if (!current) return;
-    current.abort.abort();
     for (const finish of this.requests.values()) finish({ status: 503, data: null });
     try {
       const host = await current.serving.catch(() => undefined);

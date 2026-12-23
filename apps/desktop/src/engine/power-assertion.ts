@@ -1,4 +1,4 @@
-// Keeps the computer awake while an engine serves, on external power only. The
+// Keeps the computer awake until released, on external power only. The
 // display may still sleep. Each platform's helper ends with this process, even
 // after a crash: caffeinate watches its PID, the others read a pipe from it.
 import { spawn, type ChildProcess } from "node:child_process";

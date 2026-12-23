@@ -932,6 +932,7 @@ export class ZerosEngine {
   private readonly independent: boolean;
   private readonly ownerBootId?: string;
   private desktopWrite?: (line: string) => void;
+  private stateChanged?: (state: { attached: boolean; working: boolean }) => void;
   private desktopAdmission?: AbortController;
   private transports: Transport[] = [];
   private readonly router: MessageRouter;
@@ -1818,8 +1819,10 @@ export class ZerosEngine {
     this.activityHeartbeat = new EngineActivityHeartbeat({
       instance: this.local.instanceNonce,
       stopWhenIdle: true,
-      publish: (frame) =>
-        this.publishPrivateHostControl(`${JSON.stringify(frame)}\n`),
+      publish: (frame) => {
+        this.publishPrivateHostControl(`${JSON.stringify(frame)}\n`);
+        this.reportState();
+      },
       activeTurns: () => this.activeAgentExecutionCount(),
     });
 
@@ -2655,8 +2658,10 @@ export class ZerosEngine {
 
   /** Reachable only over the authenticated profile channel, never via a
    * renderer message. The engine and its turns outlive the desktop lease. */
-  desktopEndpoint(ownMac?: (message: unknown, write: (line: string) => void, ports: LocalEnginePorts) => void) {
+  desktopEndpoint(ownMac?: (message: unknown, write: (line: string) => void, ports: LocalEnginePorts) => void,
+    stateChanged?: (state: { attached: boolean; working: boolean }) => void) {
     if (!this.independent || !this.running) throw new Error("No independent engine is ready.");
+    this.stateChanged = stateChanged;
     return {
       port: this.actualPort,
       instance: this.local.instanceNonce,
@@ -2689,7 +2694,9 @@ export class ZerosEngine {
           clearDesktopCredentials();
           detachGithubCredential();
           setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
+          this.reportState();
         };
+        this.reportState();
         try { write(engineLocalAuthorityControlLine(this.localToken)); }
         catch (error) { detach(); throw error; }
         return {
@@ -2708,6 +2715,16 @@ export class ZerosEngine {
         };
       },
     };
+  }
+
+  private reportState(): void {
+    this.stateChanged?.({ attached: !!this.desktopWrite, working: this.agentsWorking() });
+  }
+
+  /** Unlike a turn that waits for its person and has nothing running in the background. */
+  private agentsWorking(): boolean {
+    return [...this.activeAgentExecutions()].some(id => !this.hasPendingAgentInteraction(id) ||
+      !!this.sessionLoadResponses.get(id)?.backgroundTasks?.tasks.length);
   }
 
   /** No turn, request, terminal, setup or build would be lost by stopping now. */

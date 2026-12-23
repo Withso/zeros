@@ -640,7 +640,7 @@ describe("chats kept on this device", () => {
     });
 
     it.each([["it had named it there before", true], ["it never had", false]])("go with its chats once Zeros names the computer without this device's own key, where %s", async (_, before) => {
-      const world = await kept(), { service, chat, c } = world;
+      const world = await kept(), { chat, c } = world;
       await world.save();
       await save(world, listed(chat.workspaceId));
       await disconnect(world);
