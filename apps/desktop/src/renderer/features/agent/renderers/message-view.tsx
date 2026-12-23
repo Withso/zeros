@@ -17,6 +17,7 @@ import type { AgentMessage } from "../use-agent-session";
 import type { RendererContext, RendererRegistry } from "./types";
 import { defaultRegistry, resolveRenderer } from "./registry";
 import { UnknownMessage } from "./unknown-message";
+import { localCommandCall } from "./workspace-tool-presentation";
 
 interface MessageViewProps {
   message: AgentMessage;
@@ -111,6 +112,8 @@ export const MessageView = memo(
     }
     if (prev.message.kind === "tool") {
       const id = prev.message.toolCallId;
+      // A command's row says when its turn stopped under it.
+      if (prev.ctx.isStreaming !== next.ctx.isStreaming && localCommandCall(prev.message)) return false;
       // Re-render when this card's inline permission cluster
       // appears or disappears. Match the toolCallId against pendingPermission
       // on both sides.

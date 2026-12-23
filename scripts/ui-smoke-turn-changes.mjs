@@ -29,6 +29,8 @@ export async function runTurnChangesSmoke({ page, check }) {
       await reset.click();
       const dialog = page.getByRole("dialog", { name: "Reset chat?" });
       await expect(dialog).toBeVisible();
+      // The pointer still rests where the menu entry was. A tooltip opening there would take the Escape below.
+      await page.mouse.move(0, 0);
       await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
       await expect(dialog.getByRole("button", { name: "Reset chat", exact: true })).toBeEnabled();
       // Files stay unless asked for; the count is this turn's distinct files and every later one's.

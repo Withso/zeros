@@ -13,6 +13,7 @@ import { MacAccess } from "../../../src/engine/host/mac-access";
 import { lazyMacAccess } from "../../../src/engine/host/mac-access-loader";
 import { openMacConnector } from "../../../src/engine/host/mac-connector";
 import { openMacLedger } from "../../../src/engine/host/mac-ledger";
+import { RelayRoutes } from "../../../src/engine/host/relay-routes";
 import { startMacServing } from "../../../src/engine/host/mac-serving";
 import { inviteMachine } from "../../../src/engine/host/machine-invite";
 import { generateDeviceKey, nodeRemoteCrypto } from "../../../src/engine/host/device-keys";
@@ -728,6 +729,21 @@ it("lists who may open this Mac, and cuts the one removed there off at once and 
   expect(await pair(m, device, "Laptop", keys[1]!)).toBe(hostId);
   await vi.waitFor(() => expect(connected(device)).toBe(true), { timeout: 10_000 });
   expect(connected(second)).toBe(true);
+});
+
+it("says that access ended also while the Relay still takes the removed device's pass", { timeout: 60_000 }, async () => {
+  const { m, device, hostId } = await paired(), [row] = await m.devices();
+  let tell!: () => void;
+  const told = new Promise<void>(resolve => { tell = resolve; });
+  const routes = RelayRoutes.prototype as unknown as { drain(): Promise<void> }, { drain } = routes;
+  vi.spyOn(routes, "drain").mockImplementation(async function (this: typeof routes) { await told; return drain.call(this); });
+  onTestFinished(() => { tell(); vi.restoreAllMocks(); });
+  expect(await m.devices(row!.key)).toEqual([]);
+  await vi.waitFor(() => expect(connected(device)).toBe(false), { timeout: 1_000 });
+  await vi.waitFor(() => expect(m.zeros.kept[0]!.devices).toEqual([]), { timeout: 1_000 });
+  expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
+  tell();
+  expect(await device.service.connect(caller, hostId)).toEqual({ ok: false, reason: "access-revoked" });
 });
 
 it.each(["remote access is off", "Zeros doesn't answer"])("keeps a device out that was removed while %s, and lets the other one back in", { timeout: 90_000 }, async kind => {

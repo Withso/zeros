@@ -34,28 +34,34 @@ function claimChat(chatId: string): () => void {
 function useVisibleChats(): ReadonlyMap<string, number> { useSyncExternalStore(subscribe, snapshot, snapshot); return visibleChats; }
 
 const decide = (approval: LocalCommandApprovalView, decision: LocalCommandDecision) =>
-  void decideLocalCommand(approval.requestId, decision).catch(() => toast.error(approval.machine ? `Couldn’t send your decision to ${machineName(approval.macName)}.` : "Couldn't send your decision to this Mac's request."));
+  void decideLocalCommand(approval.requestId, decision).catch(() => toast.error(approval.machine || approval.target ? `Couldn’t send your decision to ${machineName(approval.macName)}.` : "Couldn't send your decision to this Mac's request."));
 
-/** A paired computer's request arrives over the network and is signed as it is shown: nothing hidden, nothing cut. */
+/** A workspace as this app's own list names it, where it knows it; Zeros' name and title otherwise. */
+function workspaceNamed(id: string, name: string, title: string | null): { name: string; title: string | null } {
+  const known = cloudWorkspaceDocumentById(id), own = known && (workspaceNumberName(known) ?? known.name);
+  const shown = known?.title ?? (own === undefined || own === name ? title : null);
+  return { name: shownText(own ?? name), title: shown && shownText(shown) };
+}
+const joined = ({ name, title }: { name: string; title: string | null }) => title ? `${name} · ${title}` : name;
+
+/** A paired computer's or another workspace's request is answered as it is shown: nothing hidden, nothing cut. */
 function shownRequest(approval: LocalCommandApprovalView): LocalCommandApprovalView {
-  if (!approval.machine) return approval;
+  if (!approval.machine && !approval.target) return approval;
   const text = (value: string | undefined, key: string) => value === undefined ? {} : { [key]: shownText(value) };
-  // Named by this app's own list where it knows the workspace.
-  const known = cloudWorkspaceDocumentById(approval.workspaceId), own = known && (workspaceNumberName(known) ?? known.name);
-  const title = known?.title ?? (own === undefined || own === approval.workspaceName ? approval.workspaceTitle : null);
-  return { ...approval, macName: machineName(approval.macName), command: shownText(approval.command, true), workspaceName: shownText(own ?? approval.workspaceName),
-    workspaceTitle: title && shownText(title), chatTitle: shownText(approval.chatTitle), ...text(approval.cwd, "cwd"),
+  const asking = workspaceNamed(approval.workspaceId, approval.workspaceName, approval.workspaceTitle), { target } = approval;
+  return { ...approval, macName: target ? joined(workspaceNamed(target.id, approval.macName, target.title)) : machineName(approval.macName), command: shownText(approval.command, true), workspaceName: asking.name,
+    workspaceTitle: asking.title, chatTitle: shownText(approval.chatTitle), ...text(approval.cwd, "cwd"),
     ...text(approval.description, "description"), ...text(approval.reason, "reason"), ...text(approval.extendedTimeoutReason, "extendedTimeoutReason") };
 }
 
 function card(raised: LocalCommandApprovalView) {
   const approval = shownRequest(raised);
   return <LocalCommandApprovalCard key={approval.requestId} deciding={isDecidingLocalCommand(approval.requestId)} onDecide={decision => decide(approval, decision)}
-    request={{ requestId: approval.requestId, macName: approval.macName, workspaceName: approval.workspaceTitle ? `${approval.workspaceName} · ${approval.workspaceTitle}` : approval.workspaceName,
+    request={{ requestId: approval.requestId, macName: approval.macName, workspaceName: joined({ name: approval.workspaceName, title: approval.workspaceTitle }),
       chatTitle: approval.chatTitle || "Untitled chat", command: approval.command, timeoutMs: approval.timeoutMs,
       ...(approval.cwd ? { cwd: approval.cwd } : {}), ...(approval.description ? { description: approval.description } : {}), ...(approval.reason ? { reason: approval.reason } : {}),
       ...(approval.extendedTimeoutReason ? { extendedTimeoutReason: approval.extendedTimeoutReason } : {}), ...(approval.explicitFrom ? { explicitFrom: approval.explicitFrom } : {}),
-      ...(approval.machine ? { platform: approval.machine.platform } : {}) }} />;
+      ...(approval.machine ? { platform: approval.machine.platform } : {}), ...(approval.target ? { target: approval.target } : {}) }} />;
 }
 
 /** In a chat's dock: this chat's approvals, while the chat is the visible one. */

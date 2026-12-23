@@ -40,6 +40,8 @@ export class PromptInbox {
   private unpaused?: () => void;
   /** recovery-quiesce-v1: the control plane's hint, sent with no prompts. */
   onRecovery?: (hint: { id: string }) => void;
+  /** workspace-commands-v1: one approved for this workspace waits. */
+  onCommands?: () => void;
 
   get runtimeBusy(): boolean {
     return this.lifetime.signal.aborted || this.receiving || this.calls > 0 || this.held.size > 0 || this.store.outboxEntries().some(({ entry }) =>
@@ -224,6 +226,7 @@ export class PromptInbox {
         catch (error) { hintAbortedPoll = controller.signal.aborted; throw error; }
         finally { this.polling = undefined; }
         if (batch.recovery) this.onRecovery?.(batch.recovery);
+        if (batch.commands) this.onCommands?.();
         this.receiving = batch.stops.length > 0 || batch.prompts.length > 0;
         await Promise.all(batch.stops.map(async stop => {
           await this.agents.stopOutbox(stop.chatId, stop.epoch);

@@ -17,16 +17,19 @@ import { CloudDevicePairings } from "./pairings.js";
 import { CloudLocalCommandSignals } from "./signals.js";
 import type { LocalDevice } from "./contract.js";
 import { CloudLocalCommands } from "./requests.js";
+import { CloudWorkspaceCommands } from "./workspace-commands.js";
 import { CloudNotifyUser } from "../notify-user/store.js";
 
 /** `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
 export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool; presenceLease?: ProcessLease;
-  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean } = {}) {
+  tokenHandoff?: boolean; drain?: DeployDrain; deviceCommands?: boolean; workspaceCommands?: boolean } = {}) {
   await resetMigratedTestDatabase(pool);
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
   const requests = new CloudLocalCommands(pool,{ currentKeyVersion: 1, keys: { 1: Buffer.alloc(32,23).toString("base64url") } },devices);
   if (options.deviceCommands) requests.machineTargets = true;
+  if (options.workspaceCommands) requests.workspaceTargets = true;
+  const workspaces = options.workspaceCommands ? new CloudWorkspaceCommands(requests, (tx, id, user) => store.wakeForCommand(tx, id, user)) : undefined;
   const notifications = new CloudNotifyUser(pool,devices), machines = new CloudDeviceMachines(pool), pairings = new CloudDevicePairings(pool, devices);
   async function actor(): Promise<AuthedUser> {
     const id = randomUUID(), subject = `user_${id}`, sessionId = `session_${randomUUID()}`;
@@ -70,7 +73,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
         ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
-      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines } } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+      deviceMachines: machines, devicePairings: pairings, ...(options.deviceCommands ? { deviceApprovals: { requests, machines, ...(workspaces ? { workspaces } : {}) } } : {}), bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
     return app;
   };
   const app = routes();
@@ -78,9 +81,9 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  async function register(deviceId = randomUUID(), user = owner, requestId = randomUUID(), name = "Fixture Mac") {
+  async function register(deviceId = randomUUID(), user = owner, requestId = randomUUID(), name = "Fixture Mac", features = "") {
     const input = { requestId, name, capabilities: ["local-commands-v1"] };
-    const response = await call(`/v1/cloud-v2/devices/${deviceId}`, "PUT", input, { "x-test-actor": user.id });
+    const response = await call(`/v1/cloud-v2/devices/${deviceId}`, "PUT", input, { "x-test-actor": user.id, ...(features ? { "x-zeros-client-features": features } : {}) });
     expect(response.status).toBe(200);
     const result = await response.json() as { device: LocalDevice };
     const headers = { "x-test-actor": user.id, "x-zeros-device-id": deviceId,
@@ -94,7 +97,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     await signInIos();
     return submit(input, { ...headers, "x-test-client": "ios" });
   };
-  return { pool, store, devices, machines, pairings, signals, requests, notifications, owner, ownerIos, other, submitFromIos, organizationId, workspaceId, app, routes, call, register, prompt, submit };
+  return { pool, store, devices, machines, pairings, signals, requests, workspaces, notifications, owner, ownerIos, other, submitFromIos, organizationId, workspaceId, app, routes, call, register, prompt, submit };
 }
 export type LocalCommandsFixture = Awaited<ReturnType<typeof localCommandsFixture>>;
 

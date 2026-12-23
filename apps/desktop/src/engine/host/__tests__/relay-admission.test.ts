@@ -555,12 +555,12 @@ it.skipIf(process.platform === "win32")("selects the app explicitly alongside a 
   const { HostAdminChannel } = await import("../admin-channel");
   const { inviteRelayDevice } = await import("../relay-host");
   const home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "app-")));
+  vi.stubEnv("HOME", home);
   const data = path.join(home, "Library", "Application Support", "com.zeros.dev._installed.zeros-installed-abcdef");
   const profile = path.join(data, "remote");
   const root = running.macAdminRoot(profile), runtimeDir = path.join(root, "runtime");
   expect(Buffer.byteLength(path.join(profile, "runtime", "admin", "admin.sock"))).toBeGreaterThan(103);
   expect(Buffer.byteLength(path.join(runtimeDir, "admin", "admin.sock"))).toBeLessThanOrEqual(103);
-  vi.stubEnv("HOME", home);
   const { current, invite, pair, id } = fixture();
   const owner = claimProfile(data, "service");
   mkdirSync(profile, { recursive: true, mode: 0o700 });

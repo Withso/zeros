@@ -111,6 +111,16 @@ describe("device control client", () => {
     await expect(bad.control.heartbeat(device)).rejects.toBeInstanceOf(DeviceControlError);
   });
 
+  it("says at registration that it shows questions for other workspaces, and sends an answer with the shown digest", async () => {
+    const workspaceId = "11111111-1111-4111-8111-111111111111", digest = "a".repeat(64);
+    const f = fake(method => method === "PUT" ? Response.json({ device, presence, heartbeatIntervalMs: 25000 }) : Response.json({ requestId, decision: "deny" }));
+    await f.control.register(deviceId, { requestId, name: "Studio", capabilities: ["local-commands-v1"] });
+    expect(f.calls[0]!.headers.get("x-zeros-client-features")).toBe("workspace-command-approvals-v1");
+    await f.control.workspaceCommandAnswer(device, workspaceId, requestId, { decision: "deny", digest });
+    expect(f.calls[1]).toMatchObject({ method: "POST", path: `/v1/cloud-v2/workspaces/${workspaceId}/command-approvals/${requestId}`, body: { decision: "deny", digest } });
+    expect(f.calls[1]!.headers.get("x-zeros-device-id")).toBe(deviceId);
+  });
+
   it("posts a result and connects and disconnects a workspace Mac", async () => {
     const mac = { deviceId, name: "Studio", connected: true, active: false, reachable: true, expiresAt: iso };
     const f = fake((_method, path) => path.endsWith("/result") ? Response.json({ outcome: "completed" })

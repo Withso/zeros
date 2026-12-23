@@ -53,7 +53,7 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   const notify = (approval: LocalCommandApprovalView) => {
     if (!agentNotificationsEnabled() || !Notification.isSupported()) return;
     // Notification Center can show on a lock screen: no command text, only where it comes from.
-    const notification = new Notification({ title: `Run a command on ${approval.macName}?`,
+    const notification = new Notification({ title: `Run a command ${approval.target ? "in" : "on"} ${approval.macName}?`,
       body: `An agent in ${approval.workspaceTitle ?? approval.workspaceName} asks to run a command. Open Zeros to decide.` });
     notification.on("click", () => showApproval(approval.requestId));
     notifications.set(approval.requestId, notification);

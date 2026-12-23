@@ -60,6 +60,19 @@ describe.skipIf(process.platform === "win32")("local command runner", () => {
     await expect.poll(() => alive(holder), { timeout: 5_000 }).toBe(false);
   });
 
+  it("ends at the time limit although a daemon the command started, in a session of its own, keeps the output open", async () => {
+    const h = await home(), pidFile = join(h, "daemon.pid");
+    const daemon = `const child = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "inherit" }); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); child.unref();`;
+    const started = Date.now();
+    const result = await runLocalCommand({ command: `"$ZZ_NODE" -e "$ZZ_DAEMON"; echo started`, timeoutMs: 1_000 }, { shell: "/bin/sh", home: h, env: { PATH: process.env.PATH, ZZ_NODE: process.execPath, ZZ_DAEMON: daemon } });
+    const pid = Number(await readFile(pidFile, "utf8"));
+    try {
+      expect(result).toMatchObject({ outcome: "command_timed_out", timedOut: true, stdout: "started\n" });
+      expect(Date.now() - started).toBeLessThan(6_000);
+      expect(alive(pid)).toBe(true);
+    } finally { process.kill(pid, "SIGKILL"); }
+  }, 15_000);
+
   it("caps each stream at its limit, flags the cut, and never logs output", async () => {
     const h = await home(), log = vi.spyOn(console, "log"), warn = vi.spyOn(console, "warn"), error = vi.spyOn(console, "error");
     const result = await runLocalCommand({ command: "head -c 3000 /dev/zero | tr '\\0' a; echo short >&2", timeoutMs: 10_000 },

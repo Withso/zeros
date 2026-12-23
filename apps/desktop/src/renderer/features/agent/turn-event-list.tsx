@@ -370,7 +370,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
             label={waitingLabel}
             subject={waitingLabel ? { key: "cloud-computer-wait", label: waitingLabel }
               : subject.kind === "tool" || subject.kind === "thinking" || subject.kind === "status"
-              ? { key: loaderLineKey(subject), label: <LoaderLineLabel subject={subject}
+              ? { key: loaderLineKey(subject), label: <LoaderLineLabel subject={subject} chatId={ctx.chatId}
                 source={ctx.attachmentImagesActive !== false ? ctx.liveTextSource : undefined} /> }
               : null}
           />

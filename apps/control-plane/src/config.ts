@@ -518,6 +518,8 @@ export type CloudV2Config = {
   /** CLOUD_V2_DEVICE_COMMANDS: with devicePairing, a local command may name a paired machine (`device`), whose own key
    * claims it (cloud/local-commands/requests.ts). Dev previews only. Default off. */
   deviceCommands?: boolean;
+  /** Commands an agent runs in another Cloud workspace of the same person; only with deviceCommands. */
+  workspaceCommands?: boolean;
   /** CLOUD_V2_FILE_LINKS: server-side file links between a person's personal workspaces (cloud/file-links), in Dev
    * previews only. Default off: no routes, no runner and no query. */
   fileLinks?: boolean;
@@ -686,6 +688,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(devicePairing)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PAIRING must be off or on");
   const deviceCommands = env.CLOUD_V2_DEVICE_COMMANDS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceCommands)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_COMMANDS must be off or on");
+  const workspaceCommands = env.CLOUD_V2_WORKSPACE_COMMANDS?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(workspaceCommands)) throw new Error("Invalid environment: CLOUD_V2_WORKSPACE_COMMANDS must be off or on");
   const fileLinks = env.CLOUD_V2_FILE_LINKS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(fileLinks)) throw new Error("Invalid environment: CLOUD_V2_FILE_LINKS must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
@@ -792,6 +796,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceHeldHeartbeat: deviceHeldHeartbeat === "on",
     devicePairing: devicePairing === "on",
     deviceCommands: deviceCommands === "on",
+    workspaceCommands: workspaceCommands === "on",
     fileLinks: fileLinks === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",

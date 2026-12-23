@@ -25,6 +25,7 @@ import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent } fro
 import { fixtureSealing } from "./controller-fixtures";
 import { installedDirectHost } from "./installed-direct-host";
 import { connectFromCloudChat } from "./connect-live-app";
+import { commandInOtherWorkspace } from "./workspace-live-app";
 import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, visibleOnce, type Model } from "./own-mac-proof";
@@ -538,6 +539,21 @@ it.runIf(twoMacs === "commands")("asks for commands on the person's other comput
   });
   stage("complete");
 }, 180 * 60_000);
+
+// The preview needs CLOUD_V2_PROMPT_OUTBOX_ENABLED=true, and CLOUD_V2_DEVICE_PAIRING, CLOUD_V2_DEVICE_COMMANDS and CLOUD_V2_WORKSPACE_COMMANDS on.
+it.runIf(twoMacs === "workspaces")("asks for commands in the person's other Cloud workspace from a Cloud chat", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  const workspace = process.env.ZEROS_TEST_CLOUD_WORKSPACE ?? "", other = process.env.ZEROS_TEST_OTHER_WORKSPACE ?? "";
+  expect(!!workspace && !!other && workspace !== other && !!process.env.ZEROS_TEST_HANDOVER, "ZEROS_TEST_CLOUD_WORKSPACE, ZEROS_TEST_OTHER_WORKSPACE and ZEROS_TEST_HANDOVER").toBe(true);
+  await installedApp(async ({ app, open }) => {
+    stage("sign-in");
+    await open();
+    const outcome = await commandInOtherWorkspace({ page: app.window, workspace, other, stage, picture: picturesOf(app.window, `${process.env.ZEROS_TEST_HANDOVER!}-pictures`) });
+    console.log(`[workspace-live] ${JSON.stringify(outcome)}`);
+    expect(outcome).toEqual({ ok: true, step: "done" });
+  });
+  stage("complete");
+}, 60 * 60_000);
 
 it.runIf(twoMacs === "agents" || twoMacs === "agents-mac")("manages the agents of another computer, or is the Mac that keeps its own", async () => {
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n"), files = handover(process.env.ZEROS_TEST_HANDOVER!), waitMs = 40 * 60_000;

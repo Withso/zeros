@@ -227,6 +227,8 @@ export type CloudV2LifecycleDeps = {
   /** The pin the channel's current release replaced. A wake may start it from
    * disk instead of installing the channel pin inside the wake. */
   previousRuntimeSha256?: string;
+  /** An approved command waits for this workspace (CLOUD_V2_WORKSPACE_COMMANDS). */
+  commandWaits?(workspaceId: string): Promise<boolean>;
   runtimeForWorkspace?(workspace: CloudV2Workspace): Promise<CloudV2Runtime>;
   publicKeys: readonly string[];
   /** CLOUD_V2_WORKER_WATCHDOG_ENABLED: each runtime install adds the worker watchdog; without it, removes it. */
@@ -1058,7 +1060,9 @@ export class CloudV2Lifecycle {
         // A runtime shipped while the VM slept is installed now, unless the VM
         // already holds the release it replaced: that starts at once and the
         // pin is staged after the worker starts, for the next wake.
-        const keep = restoring ? undefined : this.keepableRuntime(workspace, boot.runtime);
+        const previous = restoring ? undefined : this.keepableRuntime(workspace, boot.runtime);
+        // The release before may not know the command this wake is for.
+        const keep = previous && await this.deps.commandWaits?.(workspace.id) ? undefined : previous;
         const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep),
           result => ({ runtimeChanged: result.changed, ...(result.kept ? { runtimeKept: true } : {}) }));
         // As on create, the route is inert until token delivery starts the worker, and is asked for once the machine has

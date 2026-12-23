@@ -10,7 +10,8 @@ vi.mock("../../../platform/local-commands", async original => {
     decideLocalCommand: async (id: string, decision: string) => { state.decided.push([id, decision]); if (state.fails) throw new Error("offline"); } };
 });
 vi.mock("../../../state/cloud-workspace-catalog", () => ({
-  cloudWorkspaceDocumentById: (id: string) => id === "11111111-1111-4111-8111-111111111111" ? { id, name: "example-repository", number: 7, title: "Fix login", organizationId: "22222222-2222-4222-8222-222222222222" } : undefined,
+  cloudWorkspaceDocumentById: (id: string) => id === "11111111-1111-4111-8111-111111111111" ? { id, name: "example-repository", number: 7, title: "Fix login", organizationId: "22222222-2222-4222-8222-222222222222" }
+    : id === "33333333-3333-4333-8333-333333333333" ? { id, name: "example-repository", number: 9, title: "Fix export", organizationId: "22222222-2222-4222-8222-222222222222" } : undefined,
 }));
 import { acceptLocalCommandApprovalsForTests, resetLocalCommandApprovalsForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
 import { LocalCommandApprovalHost, LocalCommandChatApprovals, approvalChatId } from "../local-command-approvals";
@@ -71,5 +72,13 @@ describe("local command approval surfaces", () => {
     state.fails = true;
     await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Yes")!.click());
     expect(error).toHaveBeenCalledExactlyOnceWith("Couldn’t send your decision to build-box.");
+  });
+
+  it("asks for another workspace under the name this app knows it by, with nothing hidden and no Yes always", () => {
+    const request = { ...approval("r1", "chat-a"), macName: "w-9", target: { id: "33333333-3333-4333-8333-333333333333", title: "another title", asleep: true }, command: "ls \u202etxt", cwd: "/home/user/app" };
+    acceptLocalCommandApprovalsForTests([request, { ...request, requestId: "r2", macName: "w-4\u202e", target: { id: "44444444-4444-4444-8444-444444444444", title: "Un\u2066known", asleep: false } }]);
+    const host = mount(createElement(LocalCommandApprovalHost));
+    for (const shown of ["Run this command in w-9 · Fix export?", "Run this command in w-4\\u202e · Un\\u2066known?", "ls \\u202etxt", "/home/user/app", "Asleep. It wakes for this."]) expect(host.textContent).toContain(shown);
+    for (const hidden of ["another title", "\u202e", "\u2066", "Yes always"]) expect(host.textContent).not.toContain(hidden);
   });
 });

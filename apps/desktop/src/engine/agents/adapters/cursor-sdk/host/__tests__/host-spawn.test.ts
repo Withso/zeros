@@ -8,6 +8,7 @@
 // is anchored at a neutral, non-repo dir instead, so that fallback is harmless.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -52,10 +53,13 @@ describe("resolveHostCwd", () => {
     else process.env.ZEROS_CURSOR_HOST_CWD = saved;
   });
 
-  it("defaults to a neutral temp dir, never the engine's process.cwd()", () => {
+  it("defaults to an empty folder of Zeros', never the engine's process.cwd()", () => {
     delete process.env.ZEROS_CURSOR_HOST_CWD;
     const dir = resolveHostCwd();
-    expect(dir).toBe(os.tmpdir());
+    expect(path.dirname(dir)).toBe(path.join(fs.realpathSync(process.env.ZEROS_DATA_DIR!), "private"));
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(resolveHostCwd()).toBe(dir);
+    expect(resolveHostCwd(false)).toBe(os.tmpdir());
     expect(dir).not.toBe(process.cwd());
   });
 

@@ -1,16 +1,21 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import { metaForEvent } from "../renderers/event-meta";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
+import { TurnEventList } from "../turn-event-list";
 import { toolPresentationReady } from "../renderers/tool-readiness";
 import { workspaceToolMeta } from "../renderers/workspace-tool-presentation";
 import { summaryIcons } from "../renderers/tool-summary";
 import { Laptop, Plug, Terminal } from "lucide-react";
-import { acceptLocalCommandApprovalsForTests, acceptLocalCommandsElsewhereForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
+import { acceptLocalCommandApprovalsForTests, acceptLocalCommandsElsewhereForTests, resetLocalCommandApprovalsForTests, type LocalCommandApprovalView } from "../../../platform/local-commands";
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { TooltipProvider } from "../../../shared/ui/primitives";
+
+const catalogStatus = vi.hoisted(() => new Map<string, string>());
+vi.mock("../../../state/cloud-workspace-catalog", async original => ({ ...await original<object>(),
+  cloudWorkspaceDocumentById: (id: string) => catalogStatus.has(id) ? { id, status: catalogStatus.get(id) } : undefined }));
 
 const args = { command: "xcrun simctl list devices | grep Booted", description: "List booted simulators", mac: "Studio" };
 const tool = (rawInput: unknown, title: string, status: AgentToolMessage["status"] = "completed", text?: string, toolKind = "mcp") =>
@@ -22,6 +27,10 @@ const shapes: Array<[string, unknown, string]> = [
   ["cursor", { providerIdentifier: "zeros_workspace", toolName: "RunLocalCommand", args }, "MCP RunLocalCommand"],
 ];
 const row = (message: AgentToolMessage) => renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(EventRowRenderer as never, { message, ctx: { editBaselines: new Map() } }) }));
+/** A running turn as the chat draws it: its current call is on the line at its end. */
+const runningLine = (events: AgentMessage[], chatId: string) => words(renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(TurnEventList, {
+  events, isActive: true, isStreaming: true, showActivity: true, ctx: { isStreaming: true, activeTurnStartedAt: 1, editBaselines: new Map(), pendingPermission: null,
+    pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId } as never }) })));
 const words = (html: string) => html.replace(/<[^>]+>/g, "\n").split("\n").map(part => part.trim()).filter(Boolean);
 
 describe("zeros_workspace tools in the transcript", () => {
@@ -117,7 +126,7 @@ describe("zeros_workspace tools in the transcript", () => {
     const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
     const chatId = cloudScopedId(target, "chat-1");
     const rowIn = (message: AgentToolMessage, chat: string | null) => renderToStaticMarkup(createElement(TooltipProvider, {
-      children: createElement(EventRowRenderer as never, { message, ctx: { editBaselines: new Map(), chatId: chat } }) }));
+      children: createElement(EventRowRenderer as never, { message, ctx: { isStreaming: true, editBaselines: new Map(), chatId: chat } }) }));
     const approval = { requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat",
       macName: "Studio", command: args.command, timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView;
     const running = tool(args, "mcp__zeros_workspace__RunLocalCommand", "in_progress");
@@ -136,13 +145,83 @@ describe("zeros_workspace tools in the transcript", () => {
     } finally { acceptLocalCommandApprovalsForTests([]); }
   });
 
+  it.each(shapes)("says on the running line what the turn's command waits for, alone and under a collapsed group, for %s", (_provider, rawInput, title) => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const approval = { requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat",
+      macName: "Studio", command: args.command, timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView;
+    const call = tool(rawInput, title, "in_progress");
+    const earlier = { ...tool({ command: "ls" }, "ls", "completed", undefined, "execute"), id: "earlier", toolCallId: "earlier" };
+    const live = (events: AgentMessage[], chat = "chat-1") => runningLine(events, cloudScopedId(target, chat));
+    try {
+      for (const events of [[call], [earlier, call]]) {
+        acceptLocalCommandApprovalsForTests([approval]);
+        expect(live(events).slice(-3)).toEqual([args.description, args.command, "Waiting for approval on Studio"]);
+        expect(live(events, "chat-2")).not.toContain("Waiting for approval on Studio");
+        acceptLocalCommandApprovalsForTests([]);
+        expect(live(events).slice(-2)).toEqual([args.description, args.command]);
+      }
+    } finally { resetLocalCommandApprovalsForTests(); }
+  });
+
+  it("says that a call ended with its stopped turn, never that something is still coming, until its own ending arrives", () => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" }, chatId = cloudScopedId(target, "chat-1");
+    const id = "33333333-3333-4333-8333-333333333333", input = { command: "make", workspace: "Fix export" };
+    const running = tool(input, "mcp__zeros_workspace__RunLocalCommand", "in_progress");
+    const inTurn = (message: AgentToolMessage, isStreaming: boolean, more: object = {}) => words(renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(TurnEventList, {
+      events: [message], isActive: true, isStreaming, showActivity: true, ctx: { isStreaming, activeTurnStartedAt: 1, editBaselines: new Map(), pendingPermission: null,
+        pendingQuestionToolCallIds: new Set(), subagentChildren: new Map(), chatId, ...more } as never }) })));
+    try {
+      catalogStatus.set(id, "waking");
+      acceptLocalCommandApprovalsForTests([{ requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat", macName: "w-9",
+        target: { id, title: "Fix export", asleep: true }, command: "make", timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView]);
+      acceptLocalCommandApprovalsForTests([]);
+      expect(inTurn(running, true)).toEqual(["Run a command in Fix export", "make", "Waking w-9"]);
+      expect(inTurn(running, false)).toEqual(["Run a command in Fix export", "make", "Stopped"]);
+      expect(inTurn(tool(args, "mcp__zeros_workspace__RunLocalCommand", "in_progress"), false).at(-1)).toBe("Stopped");
+      // Its own ending says more.
+      expect(inTurn(tool(input, "mcp__zeros_workspace__RunLocalCommand", "failed", "outcome: failed\nworkspace: w-9\nerror: workspace_not_started\n"), false).at(-1)).toBe("Couldn’t wake w-9");
+      // Saved rows shown before the chat is read again don't know whether their turn still runs.
+      expect(inTurn(tool(args, "mcp__zeros_workspace__RunLocalCommand", "in_progress"), false, { transcriptReadOnly: true }).at(-1)).toBe(args.command);
+    } finally { resetLocalCommandApprovalsForTests(); catalogStatus.clear(); }
+  });
+
+  it("names another workspace, waits for the answer, then wakes it only once the question was answered and it still sleeps", () => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const id = "33333333-3333-4333-8333-333333333333", input = { command: "make", workspace: "Fix export" };
+    const asRow = (message: AgentToolMessage, chat = "chat-1") => renderToStaticMarkup(createElement(TooltipProvider, {
+      children: createElement(EventRowRenderer as never, { message, ctx: { isStreaming: true, editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
+    const running = tool(input, "mcp__zeros_workspace__RunLocalCommand", "in_progress");
+    const question = { requestId: "r", workspaceId: target.workspaceId, workspaceName: "w-1", workspaceTitle: null, chatId: "chat-1", chatTitle: "Chat", macName: "w-9",
+      target: { id, title: "Fix export", asleep: true }, command: "make", timeoutMs: 60_000, approvalDeadline: "2026-11-11T10:00:00Z" } as LocalCommandApprovalView;
+    const catalog = (status: string) => { catalogStatus.set(id, status); };
+    try {
+      catalog("stopped");
+      expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]);
+      acceptLocalCommandApprovalsForTests([question]);
+      expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waiting for approval"]);
+      expect(runningLine([running], cloudScopedId(target, "chat-1"))).toEqual(words(asRow(running)));
+      expect(asRow(running)).toContain("lucide-cloud");
+      acceptLocalCommandApprovalsForTests([]);
+      for (const status of ["stopped", "stopping", "waking", "setting_up"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make", "Waking w-9"]); expect(runningLine([running], cloudScopedId(target, "chat-1"))).toEqual(words(asRow(running))); }
+      expect(asRow(running, "chat-2")).not.toContain("Waking");
+      expect(asRow(tool({ ...input, command: "ls" }, "mcp__zeros_workspace__RunLocalCommand", "in_progress"))).not.toContain("Waking");
+      for (const status of ["ready", "busy"]) { catalog(status); expect(words(asRow(running))).toEqual(["Run a command in Fix export", "make"]); }
+      const ended = (text: string) => words(asRow(tool(input, "mcp__zeros_workspace__RunLocalCommand", "failed", text))).at(-1);
+      expect(ended("outcome: failed\nworkspace: w-9\nw-9 couldn’t be started. The command was not run.\nerror: workspace_not_started\n")).toBe("Couldn’t wake w-9");
+      expect(ended("outcome: failed\nerror: workspace_not_found\n")).toBe("Could not start");
+      expect(ended("outcome: failed\nworkspace: w-9\nerror: cwd_not_found\n")).toBe("Folder not found");
+      expect(ended("outcome: denied\nworkspace: w-9\n")).toBe("Denied");
+    } finally { resetLocalCommandApprovalsForTests(); catalogStatus.clear(); }
+  });
+
   it("says where a command waits that another app answers, for its chat and its computer, without showing it", () => {
     const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
     const rowIn = (input: object, chat = "chat-1", status: AgentToolMessage["status"] = "in_progress") => renderToStaticMarkup(createElement(TooltipProvider, {
-      children: createElement(EventRowRenderer as never, { message: tool(input, "mcp__zeros_workspace__RunLocalCommand", status), ctx: { editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
+      children: createElement(EventRowRenderer as never, { message: tool(input, "mcp__zeros_workspace__RunLocalCommand", status), ctx: { isStreaming: true, editBaselines: new Map(), chatId: cloudScopedId(target, chat) } }) }));
     try {
       acceptLocalCommandsElsewhereForTests([{ requestId: "r", workspaceId: target.workspaceId, chatId: "chat-1", macName: "build-box" }]);
       expect(words(rowIn({ command: "make", device: "build-box" }))).toEqual(["Run a command on build-box", "make", "Waiting for approval on build-box"]);
+      expect(runningLine([tool({ command: "make", device: "build-box" }, "mcp__zeros_workspace__RunLocalCommand", "in_progress")], cloudScopedId(target, "chat-1")).at(-1)).toBe("Waiting for approval on build-box");
       for (const other of [rowIn({ command: "make", device: "other-box" }), rowIn({ command: "make" }), rowIn({ command: "make", device: "build-box" }, "chat-2")])
         expect(other).not.toContain("Waiting for approval");
     } finally { acceptLocalCommandsElsewhereForTests([]); }
