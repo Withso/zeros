@@ -27,6 +27,7 @@ import { installedDirectHost } from "./installed-direct-host";
 import { connectFromCloudChat } from "./connect-live-app";
 import { linkFilesBetweenWorkspaces } from "./file-link-live-app";
 import { commandInOtherWorkspace } from "./workspace-live-app";
+import { checkLocalPaths } from "./local-paths-proof";
 import { assignedLaunch, createPersonalChat, localChatConditions, ownMacSignIn, packagedWriter, showMachines } from "./installed-own-mac";
 import { reportOwnMacFailure, reportRequests } from "./own-mac-diagnostics";
 import { chooseModel, localModel, runOwnMacProof, storedWorkspace, visibleOnce, type Model } from "./own-mac-proof";
@@ -557,6 +558,18 @@ it.runIf(twoMacs === "workspaces")("asks for commands in the person's other Clou
 }, 60 * 60_000);
 
 // The preview needs CLOUD_V2_FILE_LINKS on. Both workspaces hold the same repository.
+it.runIf(twoMacs === "paths")("keeps its folders out of a person's builds", async () => {
+  const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
+  await installedApp(async ({ app, root, open }) => {
+    stage("sign-in");
+    await open();
+    const found = await checkLocalPaths({ page: app.window, root, repository: process.env.ZEROS_TEST_PRIVATE_REPOSITORY ?? "zeros-dev-tester-2/none", stage, picture: picturesOf(app.window, `${process.env.ZEROS_TEST_HANDOVER!}-pictures`) });
+    console.log(`[local-paths] ${JSON.stringify(found)}`);
+    expect(found).toMatchObject({ helpers: 1, made: "made" });
+  });
+  stage("complete");
+}, 30 * 60_000);
+
 it.runIf(twoMacs === "links")("links files between the person's two Cloud workspaces", async () => {
   const stage = (name: string) => process.stderr.write("\nzeros-own-mac-step " + name + "\n");
   const workspace = process.env.ZEROS_TEST_CLOUD_WORKSPACE ?? "", other = process.env.ZEROS_TEST_OTHER_WORKSPACE ?? "";
