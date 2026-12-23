@@ -51,7 +51,11 @@ function fixture(channel: "alpha" | "production" = "alpha") {
     if (body.query.includes("RuntimeState")) return Response.json({ data: state });
     if (body.query.includes("RuntimeDeployments")) {
       await inventoryRead();
-      return Response.json({ data: { deployments: { edges: deployments.map(node => ({ node })), pageInfo: { hasNextPage: false, endCursor: null } } } });
+      // Railway's own reading: newest first, a hundred a page, filtered by state only when the query passes a filter.
+      const status = /status\s*:\s*\$status/.test(body.query) ? body.variables.status : undefined, start = Number(body.variables.after ?? 0);
+      const rows = deployments.toReversed().filter(row => !status?.notIn?.includes(row.status) && (!status?.in || status.in.includes(row.status)));
+      return Response.json({ data: { deployments: { edges: rows.slice(start, start + 100).map(node => ({ node })),
+        pageInfo: { hasNextPage: rows.length > start + 100, endCursor: String(start + 100) } } } });
     }
     if (body.query.includes("RuntimeStage")) {
       Object.assign(variables, body.variables.input.variables);
@@ -65,7 +69,7 @@ function fixture(channel: "alpha" | "production" = "alpha") {
     }
     if (body.query.includes("RuntimeDeploy(")) {
       if (loseMutation) throw new Error("synthetic-provider-secret");
-      if (!deployPending) deployments[0].status = "REMOVED";
+      if (!deployPending) deployments.find(row => row.id === "old-deployment")!.status = "REMOVED";
       deployments.push(deployed("new-deployment", deployPending ? "BUILDING" : "SUCCESS"));
       if (!deployPending) Object.assign(identity, runtimeReleaseIdentity({ sha256: pin.sha256, release: pin.release }));
       return Response.json({ data: { serviceInstanceDeployV2: "new-deployment" } });
@@ -73,7 +77,8 @@ function fixture(channel: "alpha" | "production" = "alpha") {
     throw new Error("unexpected test request");
   };
   const provider = runtimeProvider(config, env, storage, { fetch: fetcher, pause: async () => {}, inspectDrain, record, signal: controller.signal });
-  return { config, env, target, storage, pin, previous, variables, state, identity, deployments, calls, lease, inspectDrain, provider, identityStatuses,
+  const addRemoved = (count: number) => { deployments.unshift(...Array.from({ length: count }, (_, at) => deployed(`removed-${at}`, "REMOVED"))); };
+  return { config, env, target, storage, pin, previous, variables, state, identity, deployments, addRemoved, calls, lease, inspectDrain, provider, identityStatuses,
     restart: () => runtimeProvider(config, env, storage, { fetch: fetcher, pause: async () => {}, inspectDrain, record,
       recovery: { stage: intents.findLast(intent => intent.kind === "stage"), deploy: intents.findLast(intent => intent.kind === "deploy") } } as never),
     intents, record, controller, inventoryRead, alphaRead, loseMutation: () => { loseMutation = true; }, pendingDeployment: () => { deployPending = true; } };
@@ -336,6 +341,28 @@ describe("runtime-only Railway boundary", () => {
       expect(f.calls.some(c => c.query.includes("RuntimeDeploy("))).toBe(false);
       expect(tx.deps.endDrain).toHaveBeenCalledOnce();
     } finally { clock.mockRestore(); }
+  });
+  it("releases a service that has thousands of removed deployments", async () => {
+    const f = fixture(), t = transaction(f); f.addRemoved(2_100);
+    await t.run();
+    expect(f.variables.CLOUD_V2_RUNTIME_SHA256).toBe(f.pin.sha256);
+    expect(f.calls.filter(call => call.query.includes("RuntimeDeployments")).every(call => call.variables.after === null)).toBe(true);
+  });
+  it.each(["FAILED", "REMOVED", "SKIPPED"])("restores the pin of its own %s deployment among thousands of removed ones", async status => {
+    const f = fixture(); f.addRemoved(2_100); f.pendingDeployment();
+    await f.provider.stage(f.pin, f.previous, f.lease);
+    const id = await f.provider.deploy(f.config.expectedCpSha, f.lease);
+    f.deployments.find(row => row.id === id)!.status = status;
+    await expect(f.provider.wait(id, f.pin, f.lease)).rejects.toThrow(/deployment failed/);
+    expect(await f.restart().recover(f.lease)).toEqual({ releaseDrain: true });
+    expect(f.variables.CLOUD_V2_RUNTIME_SHA256).toBe(f.previous.sha256);
+  });
+  it("keeps the drain when its own deployment is not listed at all", async () => {
+    const f = fixture(); f.pendingDeployment(); await f.provider.stage(f.pin, f.previous, f.lease);
+    const id = await f.provider.deploy(f.config.expectedCpSha, f.lease);
+    f.deployments.splice(f.deployments.findIndex(row => row.id === id), 1);
+    expect(await f.restart().recover(f.lease)).toEqual({ releaseDrain: false });
+    expect(f.calls.some(call => call.query.includes("RuntimeRestore("))).toBe(false);
   });
   it("does not release a drain while its acknowledged deployment is still pending", async () => {
     const f = fixture(), tx = transaction(f); f.pendingDeployment();

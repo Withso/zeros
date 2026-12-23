@@ -107,7 +107,8 @@ export function spawnContainedClaudeProcess(
   },
   executionBoundary?: PreparedBoundary,
 ): SpawnedProcess {
-  if (process.platform !== "darwin" && process.platform !== "linux") {
+  // Without a boundary the process group below is the only proof that Claude ended, and Windows has none.
+  if (!executionBoundary && process.platform !== "darwin" && process.platform !== "linux") {
     throw new Error(
       `Claude process-group containment is unsupported on ${process.platform}`,
     );
@@ -184,9 +185,10 @@ export function spawnContainedClaudeProcess(
     { once: true },
   );
 
-  if(boundaryProcess?.requiresOwnedSignals){
+  if(boundaryProcess&&(boundaryProcess.requiresOwnedSignals||process.platform==="win32")){
     // The SDK owns transport only. Its TERM/KILL ladder must not destroy the
     // original reaper before it can prove the owned descendants have exited.
+    // On Windows a kill would end only the supervisor and leave Claude running.
     return {
       stdin:child.stdin,stdout:child.stdout,
       get killed(){return tracked.termination!==null;},

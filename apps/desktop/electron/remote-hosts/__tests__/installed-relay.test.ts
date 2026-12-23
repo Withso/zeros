@@ -2,7 +2,7 @@ import { execFileSync, fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { randomToken } from "@zeros/protocol/relay/credentials";
 import { REMOTE_OPERATIONS } from "@zeros/protocol/remote-host";
@@ -11,63 +11,17 @@ import { localRuntime } from "../../../../../apps/relay/test/workerd";
 import { provision, rehearsal } from "../../../../../apps/relay/test/staging-run";
 import { forwardCloudText, grantCloudText } from "../../../src/engine/host/cloud-text";
 import { nodeRemoteCrypto, generateDeviceKey } from "../../../src/engine/host/device-keys";
-import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { RelayChildLink } from "../../../src/engine/transport/relay-child";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
 import { hostLaunchKeys } from "../host-launch-keys";
-import * as identity from "../controller-identity";
 import { internalController } from "../internal-controller";
 import { startGitFixture } from "./git-http-fixture";
 import { fixtureSealing } from "./controller-fixtures";
 import { RemoteHostsService, type RemoteHostsEvent } from "../service";
 import { installOpenCode } from "./installed-opencode";
 import { offlineOpenCode } from "./scripted-opencode-model";
-
-// The Windows guest hosts the real package. Its loopback peer has no Mac keychain or POSIX directory sync.
-function fixturePeer(root: string) {
-  if (process.platform === "win32") createPrivateWindowsProfile(root);
-  else mkdirSync(root, { mode: 0o700 });
-  const { accountControllerProfile, changeDirectory, readPrivateFile, writeNewPrivateFile } = identity;
-  const signers = new Map<string, ReturnType<typeof generateDeviceKey>["signer"]>();
-  vi.spyOn(identity, "accountControllerProfile").mockImplementation((dir, account) => {
-    if (dir !== root) return accountControllerProfile(dir, account);
-    expect(account).toBe("peer");
-    return { root, keys: root, hosts: join(root, "hosts.json"), pins: root, sshRuns: root, uncertain: root };
-  });
-  vi.spyOn(identity, "sealedPairingKeys").mockReturnValue({
-    async create(alias) {
-      if (signers.has(alias)) throw new Error("Duplicate test pairing");
-      const { signer } = generateDeviceKey();
-      signers.set(alias, signer);
-      return signer;
-    },
-    async load(alias) {
-      const signer = signers.get(alias);
-      if (!signer) throw new Error("Missing test pairing");
-      return signer;
-    },
-    forget(alias) { signers.delete(alias); },
-  });
-  vi.spyOn(identity, "changeDirectory").mockImplementation((dir, change) => {
-    return dir === root ? change() : changeDirectory(dir, change);
-  });
-  vi.spyOn(identity, "readPrivateFile").mockImplementation((file, limit = identity.CONTROLLER_FILE_LIMIT) => {
-    if (dirname(file) !== root) return readPrivateFile(file, limit);
-    try {
-      const bytes = readFileSync(file);
-      if (bytes.length > limit) throw new Error("Oversized peer record");
-      return bytes.toString("utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
-  });
-  vi.spyOn(identity, "writeNewPrivateFile").mockImplementation((file, text) => {
-    if (dirname(file) !== root) return writeNewPrivateFile(file, text);
-    writeFileSync(file, text, { flag: "wx", mode: 0o600 });
-  });
-}
+import { portablePeer } from "./fixtures/portable-peer";
 
 it.runIf(process.env.ZEROS_TEST_INSTALLED_RELAY === "1")("pairs an installed host over Relay, resumes without a controller socket and takes owner commands while running",
   () => exerciseHost(), 200_000);
@@ -176,7 +130,7 @@ async function exerciseHost(openCodeArchive?: string) {
     const { invitation } = await first.admin("invite");
     const seal = fixtureSealing();
     const peerDir = join(dir, "peer");
-    if (process.platform === "win32" || process.env.ZEROS_TEST_PORTABLE_PEER === "1") fixturePeer(peerDir);
+    if (process.platform === "win32" || process.env.ZEROS_TEST_PORTABLE_PEER === "1") portablePeer(peerDir);
     const controller = () => internalController(peerDir, "peer", seal, { staging: { origin, signer: peer } });
     client = controller();
     let code = "";
