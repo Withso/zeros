@@ -567,6 +567,10 @@ describe("changes through a paired workspace", () => {
     } finally { warning.mockRestore(); }
   });
 
+  it("says what to do when the other computer has no Git name", () => {
+    expect(panelFailure("git-identity-missing").message).toBe("Git has no name and email on that computer. Set them there, then try again.");
+  });
+
   it("fetches the current destination once after each reconnect before pushing", async () => {
     const { commands, bridge } = setup(read, undefined, revisions);
     const calls: string[] = [];

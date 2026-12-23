@@ -1,5 +1,6 @@
 import { withHostGitActor } from "../git/host-git-environment";
 import type { HostGitActor } from "./git-actor";
+import { accountGitAuthor, hasGitAuthor, writesCommit } from "./git-author";
 import type { TerminalChange, TerminalQuery } from "../../../shared/remote-terminal-contract";
 import type { TerminalIsolation } from "./launch-decision";
 import { accountShell } from "./account-shell";
@@ -9,7 +10,7 @@ import { HOST_SESSION_MODES, isHostSessionProvider, type HostLinkSignInProvider,
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fsyncSync, ftruncateSync, lstatSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
+import { CheckoutRefused, CheckoutUncertain, type CheckoutRead, type CheckoutWrite } from "../../../shared/remote-checkout-contract";
 import { approvedScope, exchangeBranch, type PublishBinding, type PublishScope } from "./publish-branch";
 import { createHostWorkspaceFromBranch } from "../git/cross-tool";
 import { createHostChild } from "./child-chat";
@@ -995,7 +996,8 @@ export class RealHostEnginePort implements HostEnginePort {
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId, repair);
     if (!proof) return null;
     if (proof.detached && ["git.commit", "git.merge", "git.push", "git.rebase", "git.revert", "git.cherryPick", "git.reset"].includes(request.operation)) return null;
-    return withHostGitActor(scope?.gitActor, () => withWorkspaceGitMutation(proof.path, async () => {
+    const author = scope?.gitActor ?? (writesCommit(request.operation) ? await accountGitAuthor(proof.path) : undefined);
+    return withHostGitActor(author, () => withWorkspaceGitMutation(proof.path, async () => {
       if (!this.stillOwned(proof) || !authorize()) return null;
       if (request.operation === "checkout.write") {
         const { path: name, expectedDigest } = request.params;
@@ -1163,6 +1165,7 @@ export class RealHostEnginePort implements HostEnginePort {
           return { name, sha: expectedTarget };
         }
         if (request.operation === "git.commit") {
+          if (!await hasGitAuthor(proof.path)) throw new CheckoutRefused("git-identity-missing");
           return await commit({ workspaceId: nativeWorkspaceId, ...request.params }, beforeSpawn);
         }
         if (request.operation === "git.createBranch" || request.operation === "git.tagCreate") {

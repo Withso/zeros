@@ -929,7 +929,7 @@ describe("what a session learns and delivers", () => {
     const dest = workspaceDestination((created.result as { workspaceId: string }).workspaceId);
     const refused = await session.operate("git.continue", dest, { kind: "merge", expectedTarget: target, expectedIndexFingerprint: index });
     expect(refused).toMatchObject({
-      ok: false, reason: "failed", error: { code: "git-identity-missing", message: expect.stringMatching(/user\.name and user\.email/) },
+      ok: false, reason: "failed", error: { code: "git-identity-missing", message: "Git has no name and email on that computer. Set them there, then try again." },
     });
     expect(c.controller.uncertainSends(HOST)).toEqual([]);
     expect(session.closed).toBe(false);
