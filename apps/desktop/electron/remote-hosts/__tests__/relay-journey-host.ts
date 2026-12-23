@@ -16,6 +16,10 @@
 // retired once the device is paired: there is nothing to work on, and the app
 // manages its agents (agents-proof.ts). Those are scripts, on a Mac or Linux.
 //
+// With --pull-request <owner/name> --repository <a clone of it> its agent asks
+// for pull requests in a copy of that clone, by clicks as well. Relay is asked
+// for only once go.json is in the folder (pull-request.browser.test.ts).
+//
 // Progress goes to stderr, one JSON summary to stdout. Neither ever holds an
 // invitation, a code, a phrase or a sign-in address.
 import { execFileSync } from "node:child_process";
@@ -27,11 +31,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { spawn } from "node-pty";
+import { RemoteGithubProjectSchema } from "@zeros/protocol/remote-github";
 import { callHostAdmin } from "../../../src/engine/host/admin-channel";
 import { managedOpenCode } from "../../../src/engine/host/__tests__/managed-opencode";
 import { createPrivateWindowsProfile } from "../../../src/engine/host/windows-profile";
 import { stagingTarget } from "../../../../relay/src/staging-proof";
-import { before, CUES, GRANT, handover, pause, printOf, REPOSITORY, TYPED, type Confirmed, type Invited, type Pasted } from "./relay-journey-handover";
+import { before, CUES, GRANT, handover, pause, printOf, PULL, REPOSITORY, TYPED, type Answered, type Confirmed, type Invited, type Pasted } from "./relay-journey-handover";
 import type { AgentsDone, AgentsReady } from "./agents-proof";
 import { installScriptedLogins } from "./scripted-agent-logins";
 import { EDITED, offlineOpenCode, promptFor, scriptedOpenCodeModel } from "./scripted-opencode-model";
@@ -49,20 +54,23 @@ const AWAY = 15 * seconds, LAST = 25 * seconds;
 const { values: options } = parseArgs({ options: {
   name: { type: "string" }, relay: { type: "string" }, preview: { type: "string" }, handover: { type: "string" },
   "wait-minutes": { type: "string", default: "40" }, "window-seconds": { type: "string", default: "315" },
+  "pull-request": { type: "string" }, repository: { type: "string" },
   clicks: { type: "boolean", default: false }, agents: { type: "boolean", default: false }, windows: { type: "string", default: "1" },
 } });
 
 /** The person clicks, on their own enrolled computer. */
-const personal = options.clicks || options.agents;
+const project = options["pull-request"], personal = options.clicks || options.agents || !!project;
 /** What the person's clicks left. The prints are compared with the app's own. */
 interface Clicked { repositoryUntouched: boolean; workspaces: number; committed: boolean; clean: boolean; note: string | null; saved: string | null; setup: boolean; run: boolean }
+/** What the pull requests left: the commits of each workspace. */
+interface Published { repositoryUntouched: boolean; commits: number[]; clean: boolean }
 interface Disk {
   repository: { untouched: boolean };
   workspaces: { files: Record<string, string>; edited: "original" | "written" | "denied" | "approved" | "other" }[];
 }
 const report = {
   name: options.name ?? "", platform: process.platform, arch: process.arch, ok: false, step: "arguments",
-  reason: undefined as string | undefined, seconds: {} as Record<string, number>, disk: null as Disk | null, clicked: null as Clicked | null, released: undefined as boolean | undefined,
+  reason: undefined as string | undefined, seconds: {} as Record<string, number>, disk: null as Disk | null, clicked: null as Clicked | null, published: null as Published | null, released: undefined as boolean | undefined,
   modelRequests: 0, room: "none" as "none" | "removed" | "left to expire", signedOut: false, cleaned: false,
 };
 const started = Date.now();
@@ -83,7 +91,7 @@ async function main() {
   const { name, relay, preview } = options;
   const wait = Number(options["wait-minutes"]) * minutes, window = Number(options["window-seconds"]) * seconds;
   if (!name || !/^[a-z0-9-]{1,32}$/.test(name) || !relay || !preview || !/^zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/.test(preview) ||
-      (options.agents && (options.clicks || windows)) || !options.handover || !["1", "2"].includes(options.windows) || !(wait > 0) || !(window > 2 * CLOSING)) throw new Failed("Check the arguments.");
+      (options.agents && (options.clicks || windows)) || (project && (options.clicks || options.agents || !options.repository || !RemoteGithubProjectSchema.safeParse(project).success)) || !options.handover || !["1", "2"].includes(options.windows) || !(wait > 0) || !(window > 2 * CLOSING)) throw new Failed("Check the arguments.");
   const origin = stagingTarget(relay);
   const files = handover(resolve(options.handover));
   const interrupted = new AbortController();
@@ -111,7 +119,7 @@ async function main() {
     ...(windows && { USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local") }),
     // The rehearsal answers for the preview and its sign-in on loopback.
     ...(process.env.ZEROS_JOURNEY_PRELOAD && { NODE_OPTIONS: `--import=${process.env.ZEROS_JOURNEY_PRELOAD}`, ZEROS_JOURNEY_PREVIEW: process.env.ZEROS_JOURNEY_PREVIEW!,
-      ...(personal && { ZEROS_JOURNEY_HOSTNAME: options.name! }) }),
+      ...(personal && { ZEROS_JOURNEY_HOSTNAME: options.name! }), ...(process.env.ZEROS_JOURNEY_GITHUB && { ZEROS_JOURNEY_GITHUB: process.env.ZEROS_JOURNEY_GITHUB }) }),
   };
   const run = (file: string, args: string[], timeout: number, cwd = home) => {
     try { return execFileSync(file, args, { cwd, env, timeout, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }); }
@@ -159,7 +167,7 @@ async function main() {
   /** Made up for this run: what the scripted Claude accepts. */
   const typed = randomBytes(12).toString("hex");
   let signedIn = false, enrolled = false, reserved = false, head = "";
-  let wrote: string | undefined;
+  let wrote: string | undefined, answers = 0;
   /** By clicks: what the agent writes here, and nowhere else. */
   const written = randomUUID();
 
@@ -190,6 +198,14 @@ async function main() {
       committed: !!tree && said("log", "-1", "--format=%s") === "Walk" && said("show", `HEAD:${EDITED}`) === written,
       clean: !!tree && !said("status", "--porcelain", "-uno"),
       note: note && printOf(note), saved: wrote ? printOf(wrote) : null, setup: !!text("setup-ran.txt"), run: !!text("run-ran.txt"),
+    };
+  }
+
+  function published(): Published {
+    const own = (tree: string, ...args: string[]) => run("git", args, 30 * seconds, tree).trim();
+    return {
+      repositoryUntouched: git("rev-parse", "HEAD").trim() === head && !git("status", "--porcelain").trim(),
+      commits: trees().map(tree => Number(own(tree, "rev-list", "--count", `${head}..HEAD`))), clean: trees().every(tree => !own(tree, "status", "--porcelain")),
     };
   }
 
@@ -252,17 +268,29 @@ async function main() {
       step("install managed OpenCode and its loopback model");
       cli(["agents", "install", "opencode"], 5 * minutes);
       const shellCommand = (command: string) => windows ? `cmd.exe /d /c "${command}"` : command;
-      model = await scriptedOpenCodeModel({ folder: home, profile, executable: managedOpenCode(home)!.executable }, options.clicks ? message =>
-        message.includes(promptFor("allow")) ? { command: windows ? shellCommand(`<nul set /p=${written}>${EDITED}`) : `printf %s ${written} > ${EDITED}`, lines: 0 }
-          : message.includes("Commit all changes.") ? { command: shellCommand(`git add ${EDITED} && git commit -q -m Walk`), lines: 0 } : { command: "", lines: 1 } : undefined);
+      const writes = (text: string) => ({ command: windows ? shellCommand(`<nul set /p=${text}>${EDITED}`) : `printf %s ${text} > ${EDITED}`, lines: 0 });
+      /** What the agent hears goes to the person's side, which waits for it. */
+      const asks = (title: string) => ({ command: "", lines: 0, tool: { name: "zeros_open_pull_request", arguments: { title, body: PULL.body } },
+        onTool: (content: unknown) => { answers++; files.write(`answer-${answers}.json`, { text: JSON.stringify(content) } satisfies Answered); } });
+      model = await scriptedOpenCodeModel({ folder: home, profile, executable: managedOpenCode(home)!.executable }, project ? message =>
+        message.includes(PULL.again) ? asks(PULL.second) : message.includes(PULL.empty) ? asks(PULL.nothing) : message.includes(PULL.ask) ? asks(PULL.title)
+          : message.includes(promptFor("allow")) ? writes(written) : message.includes(promptFor("revoke")) ? writes(randomUUID()) : { command: "", lines: 1 } : options.clicks ? message =>
+        message.includes(promptFor("allow")) ? writes(written)
+          : message.includes("Commit all changes.") ? { command: shellCommand("git add -A && git commit -q -m Walk"), lines: 0 } : { command: "", lines: 1 } : undefined);
     }
     step("make a repository and a host profile");
-    mkdirSync(repo);
-    git("init", "-b", "main");
+    if (project) {
+      run("git", ["clone", "-q", "--no-hardlinks", resolve(options.repository!), repo], 2 * minutes);
+      git("remote", "set-url", "origin", `https://github.com/${project}.git`);
+      if (!git("ls-files", EDITED).trim()) throw new Failed(`The clone has no ${EDITED}.`);
+    } else {
+      mkdirSync(repo);
+      git("init", "-b", "main");
+    }
     git("config", "user.name", "Test");
     git("config", "user.email", "test@example.invalid");
     git("config", "core.autocrlf", "false");
-    writeFileSync(join(repo, EDITED), "original");
+    if (!project) writeFileSync(join(repo, EDITED), "original");
     if (options.clicks) {
       writeFileSync(join(repo, "work.mjs"), `import { writeFileSync } from "node:fs";
 const [, , name] = process.argv;
@@ -272,8 +300,10 @@ setInterval(() => {}, 1000);
 `);
       git("add", "work.mjs");
     }
-    git("add", EDITED);
-    git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed");
+    if (!project) {
+      git("add", EDITED);
+      git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed");
+    }
     head = git("rev-parse", "HEAD").trim();
     const init = terminal(["host", "init", ...atProfile], [["New host unlock", phrase], ["Confirm host unlock", phrase], ["Store the unlock key", "n"]]);
     if (await before(waiting, init.exit) !== 0) throw new Failed("The host profile could not be made.");
@@ -317,9 +347,13 @@ setInterval(() => {}, 1000);
       await command(["host", "enroll", "--personal", "--name", name!, "--preview", preview!, ...atProfile], [hostPrompt, loginPrompt]);
       enrolled = true;
       cli(["host", "repositories", "approve", REPOSITORY, repo, ...atProfile]);
-      cli(["host", "repositories", "github", REPOSITORY, "acme/web", ...atProfile]);
+      cli(["host", "repositories", "github", REPOSITORY, project ?? "acme/web", ...atProfile]);
     }
 
+    if (project) {
+      step("wait for go.json");
+      await files.take("go.json", waiting, say);
+    }
     step("wait for Relay");
     const poll = () => origin.startsWith("https:") ? 5 * seconds : 1000;
     /** Whether the Worker serves now. An unsigned reservation has no effect: only the serving Worker calls it unauthenticated. */
@@ -431,6 +465,11 @@ setInterval(() => {}, 1000);
     asked.type(code);
     await says(options.agents ? "Device approved" : "Allowed a full terminal.");
     if (options.agents) return emptyComputer(signal);
+    if (project) {
+      step("serve the device");
+      await files.take("done.json", signal, say);
+      return;
+    }
     if (options.windows === "2") {
       step("wait for the first window to close");
       await relayCloses();
@@ -490,7 +529,9 @@ setInterval(() => {}, 1000);
   };
   await attempt("stop the host", stop);
   if (opened) report.seconds["host stopped"] = Math.round((Date.now() - opened) / 100) / 10;
-  if (head && !options.agents) await attempt("read what is on disk", () => { if (options.clicks) report.clicked = clicked(); else report.disk = disk(); });
+  if (head && !options.agents) await attempt("read what is on disk", () => { 
+    if (project) report.published = published(); else if (options.clicks) report.clicked = clicked(); else report.disk = disk();
+  });
   report.modelRequests = model?.seen.context.length ?? 0;
   const finish = async (args: string[], answers: [string, string][]) => {
     const child = terminal(args, answers);
@@ -517,7 +558,9 @@ setInterval(() => {}, 1000);
   const did = report.clicked;
   if (did && !(did.repositoryUntouched && did.workspaces === 1 && did.committed && did.clean && did.note && did.saved && did.setup && did.run))
     throw new Failed("What is on disk is not what the clicks left.");
-  if (options.agents) return finished();
+  if (project && !(report.published?.repositoryUntouched && report.published.clean && report.published.commits.sort().join() === "0,2"))
+    throw new Failed("What is on disk is not what the pull requests left.");
+  if (options.agents || project) return finished();
   const [workspace, ...others] = report.disk?.workspaces ?? [];
   if (!did && (!report.disk?.repository.untouched || !workspace || others.length || workspace.edited !== "approved" || workspace.files["denied.txt"] ||
       report.modelRequests !== 2)) throw new Failed("What is on disk is not what the journey left.");
