@@ -117,6 +117,9 @@ export async function beRemoved({ data, app, files, stage, login, appPid, quit, 
       stage("invite-again");
       await invited();
       await heard();
+      stage("invite-after-forget");
+      await invited();
+      await heard();
       stage("connected-again");
       await toggle().click({ timeout });
       await until(async () => !await on(), 1_000).catch(() => {});
@@ -230,6 +233,14 @@ export async function removeOther({ page, files, stage, become, accounts, round 
     await dialog.waitFor({ state: "hidden", timeout });
     if (await rows().count() !== before - 1 || await complains(page)) throw new Error("The row stayed");
   };
+  /** Only on this computer: it stays in the account. */
+  const forget = async () => {
+    await row().click({ timeout });
+    await page.getByRole("menuitem", exact("Forget")).click({ timeout });
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", exact("Forget")).click({ timeout });
+    await dialog.waitFor({ state: "hidden", timeout });
+  };
   const none = async () => {
     await readAgain();
     if (await rows().count()) throw new Error("A computer is still in the account");
@@ -259,6 +270,11 @@ export async function removeOther({ page, files, stage, become, accounts, round 
       stage("listed-as-new");
       await add(await heard());
       stage("added-again");
+      await forget();
+      await listed(unadded, 3 * minutes);
+      answer({ done: true });
+      await add(await heard());
+      stage("added-after-forget");
       answer({ done: true });
       await heard();
       await listed("Online", 4 * minutes);
